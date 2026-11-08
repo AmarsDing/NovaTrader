@@ -639,7 +639,7 @@
 .nt-term--first .nt-tape li {
   display: block;
   border-left: 2px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
 }
 
 /* 新行入场：背景 300ms 淡出。不加 shadowBlur——发光预算只给那五个对象 */

@@ -55,7 +55,7 @@ function pick(value: string | number) {
   color: var(--nt-text-2);
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   cursor: pointer;
   transition:
     color var(--nt-transition),

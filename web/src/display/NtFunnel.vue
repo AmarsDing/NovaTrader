@@ -53,7 +53,7 @@ function widthOf(stages: FunnelStage[], index: number): number {
 .nt-funnel__track {
   height: 8px;
   background: var(--nt-bg-3);
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   overflow: hidden;
 }
 
@@ -61,7 +61,7 @@ function widthOf(stages: FunnelStage[], index: number): number {
   display: block;
   height: 100%;
   background: linear-gradient(90deg, var(--nt-accent-border), var(--nt-accent));
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   transition: width 0.4s ease;
 }
 

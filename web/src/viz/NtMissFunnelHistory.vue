@@ -119,7 +119,7 @@ onMounted(async () => {
 .reason-tag {
   color: var(--nt-text-2);
   border: 1px solid var(--nt-border-1);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 0 6px;
   background: var(--nt-bg-1);
 }

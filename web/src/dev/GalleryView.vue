@@ -1417,7 +1417,7 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-swatch i {
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-2);
 }
 

@@ -189,14 +189,14 @@ function tierTone(height: number): string {
   flex: 1;
   height: 8px;
   background: var(--nt-bg-2);
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   overflow: hidden;
 }
 
 .lmini__track i {
   display: block;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   transition: width var(--nt-transition);
 }
 

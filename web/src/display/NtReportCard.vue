@@ -172,7 +172,7 @@ function isLegacy(r: ReportCardData | null): boolean {
   font-size: 10px;
   color: var(--nt-text-3);
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 0 5px;
 }
 
@@ -189,7 +189,7 @@ function isLegacy(r: ReportCardData | null): boolean {
   padding: 8px 9px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s, 4px);
+  border-radius: var(--nt-radius-s);
 }
 
 .nt-report__sec-title {
@@ -216,7 +216,7 @@ function isLegacy(r: ReportCardData | null): boolean {
   font-size: 11px;
   color: var(--nt-text-2);
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 0 5px;
 }
 
@@ -262,7 +262,7 @@ function isLegacy(r: ReportCardData | null): boolean {
 
 .nt-report__missing-chip {
   border: 1px dashed var(--nt-border-2, var(--nt-border-1));
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 0 4px;
   color: var(--nt-text-2);
 }
@@ -284,7 +284,7 @@ function isLegacy(r: ReportCardData | null): boolean {
   gap: 3px;
   padding: 6px 8px;
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s, 4px);
+  border-radius: var(--nt-radius-s);
 }
 
 .nt-report__scenario-name {

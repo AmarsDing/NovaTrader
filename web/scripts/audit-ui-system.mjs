@@ -52,7 +52,7 @@ for (const file of files.sort()) {
     tables: count(template, /<(?:NtTable|table)\b/g),
     localColors: ignored ? 0 : count(stylesNoMask, /#[\da-f]{3,8}\b|\brgba?\(\s*\d|\bhsla?\(\s*\d/gi),
     inlineStyles: count(template, /\s(?::)?style=/g),
-    fixedWidths: fixedWidthCount(stylesNoMask.split('\n').filter((line) => !line.includes('@media')).join('\n')),
+    fixedWidths: fixedWidthCount(stylesNoMask.split('\n').filter((line) => !line.includes('@media') && !line.includes('@container')).join('\n')),
     actions: [...new Set([...template.matchAll(/@(click|submit|delete|save|retry|refresh)[\w:.-]*=/g)].map((m) => m[1]))],
   });
 }

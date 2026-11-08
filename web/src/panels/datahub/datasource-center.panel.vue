@@ -735,7 +735,7 @@ onMounted(load)
   color: var(--nt-text-2);
   background: transparent;
   border: none;
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   cursor: pointer;
 }
 .chain__btn:hover:not(:disabled) {

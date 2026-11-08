@@ -307,7 +307,7 @@ kbd {
   font-family: var(--nt-font-mono);
   font-size: 0.85em;
   padding: 0.1rem 0.35rem;
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   color: var(--nt-accent);
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-1);

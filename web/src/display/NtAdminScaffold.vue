@@ -90,7 +90,7 @@ function toggle(open: boolean) {
   color: var(--nt-text-2);
   background: transparent;
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   cursor: pointer;
 }
 

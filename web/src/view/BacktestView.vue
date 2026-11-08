@@ -510,7 +510,7 @@ onBeforeUnmount(() => {
   padding: 7px 9px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s, 4px);
+  border-radius: var(--nt-radius-s);
 }
 
 .bt-assume__text {
@@ -530,7 +530,7 @@ onBeforeUnmount(() => {
   color: var(--nt-text-2);
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s, 4px);
+  border-radius: var(--nt-radius-s);
   white-space: pre-wrap;
   word-break: break-all;
 }
@@ -552,7 +552,7 @@ onBeforeUnmount(() => {
   width: 72px;
   height: 3px;
   background: var(--nt-border-1);
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   overflow: hidden;
 }
 

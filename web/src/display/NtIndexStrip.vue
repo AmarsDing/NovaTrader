@@ -114,7 +114,7 @@ onBeforeUnmount(() => {
   color: var(--nt-text-3);
   border: 1px solid var(--nt-border-2);
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
 }
 
 .hint {

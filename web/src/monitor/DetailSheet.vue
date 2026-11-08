@@ -221,7 +221,7 @@ function rowTone(row: DetailRow): string {
 .nt-deep__bar i {
   display: block;
   height: 6px;
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   background: var(--nt-accent-border);
 }
 

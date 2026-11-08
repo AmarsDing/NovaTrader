@@ -637,7 +637,7 @@ onBeforeUnmount(() => {
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--nt-border-2);
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   background: transparent;
   color: var(--nt-text-1);
   font: inherit;

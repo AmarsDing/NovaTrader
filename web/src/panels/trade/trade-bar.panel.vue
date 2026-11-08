@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
   line-height: 1;
   padding: 2px 5px;
   border: 1px solid currentColor;
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   opacity: 0.7;
 }
 

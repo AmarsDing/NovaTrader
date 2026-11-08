@@ -149,7 +149,7 @@ export default { name: 'TicketDetail' }
   font-size: 10px;
   color: var(--nt-warn);
   border: 1px solid var(--nt-warn);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 0 3px;
   white-space: nowrap;
 }
@@ -286,7 +286,7 @@ export default { name: 'TicketDetail' }
   font-family: var(--nt-font-mono);
   color: var(--nt-text-2);
   border: 1px solid var(--nt-border-1);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 1px 5px;
 }
 

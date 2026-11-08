@@ -108,7 +108,7 @@ async function toggle() {
   color: var(--nt-text-2);
   font-size: 12px;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   cursor: pointer;
 }
 

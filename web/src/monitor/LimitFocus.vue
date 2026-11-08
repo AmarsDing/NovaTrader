@@ -263,8 +263,8 @@ onBeforeUnmount(() => {
 }
 
 .limit-table {
-  width: 100%;
-  min-width: 760px;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 12px;
   white-space: nowrap;

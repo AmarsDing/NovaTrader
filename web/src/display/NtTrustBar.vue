@@ -144,7 +144,7 @@ function slotTitle(def: SlotDef): string | undefined {
   padding: 7px 9px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s, 4px);
+  border-radius: var(--nt-radius-s);
   min-width: 0;
 }
 

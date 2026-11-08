@@ -136,7 +136,7 @@ function pctOf(b: BlockerItem): number | null {
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-left-width: 2px;
-  border-radius: var(--nt-radius-s, 4px);
+  border-radius: var(--nt-radius-s);
 }
 
 .nt-blocker__row.is-danger {
@@ -187,7 +187,7 @@ function pctOf(b: BlockerItem): number | null {
   font-size: 10px;
   padding: 0 5px;
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   color: var(--nt-text-2);
 }
 
@@ -198,7 +198,7 @@ function pctOf(b: BlockerItem): number | null {
   color: var(--nt-accent);
   background: transparent;
   border: 1px solid var(--nt-accent);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   cursor: pointer;
 }
 
@@ -224,7 +224,7 @@ function pctOf(b: BlockerItem): number | null {
   flex: 1;
   height: 4px;
   background: var(--nt-border-1);
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   overflow: hidden;
 }
 

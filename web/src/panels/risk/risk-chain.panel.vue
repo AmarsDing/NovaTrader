@@ -288,7 +288,7 @@ onMounted(() => {
   font-size: 11px;
   color: var(--nt-warn);
   border: 1px solid var(--nt-border-1);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   padding: 0 5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

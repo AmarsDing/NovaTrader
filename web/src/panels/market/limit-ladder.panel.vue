@@ -525,7 +525,7 @@ onBeforeUnmount(() => {
 .tape-strip__seg {
   width: 14px;
   height: 6px;
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   background: var(--nt-bg-3);
 }
 
@@ -643,7 +643,7 @@ onBeforeUnmount(() => {
   flex: 1;
   height: 8px;
   background: var(--nt-bg-2);
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   overflow: hidden;
 }
 
@@ -651,7 +651,7 @@ onBeforeUnmount(() => {
   display: block;
   height: 100%;
   background: var(--nt-up);
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
 }
 
 .timeline li.broken .timeline__bar {

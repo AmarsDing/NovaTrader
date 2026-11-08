@@ -127,7 +127,7 @@ function lastText(ix: IndexQuoteView): string {
 .ix-card__tag {
   padding: 0 4px;
   border: 1px solid var(--nt-border-2);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   font-size: 10.5px;
   color: var(--nt-warn);
 }

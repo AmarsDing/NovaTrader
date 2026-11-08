@@ -278,7 +278,7 @@ async function doBackup() {
   margin: 8px 0 0;
   padding: 6px 10px;
   border: 1px solid var(--nt-border-1);
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }

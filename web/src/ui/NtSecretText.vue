@@ -74,7 +74,7 @@ async function copy() {
   color: var(--nt-text-2);
   background: transparent;
   border: 1px solid var(--nt-border-1);
-  border-radius: 4px;
+  border-radius: var(--nt-radius-s);
   padding: 1px 6px;
   cursor: pointer;
 }

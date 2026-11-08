@@ -71,7 +71,7 @@ function close() {
   place-items: center;
   padding: 24px;
   background: var(--nt-scrim);
-  backdrop-filter: blur(6px);
+  backdrop-filter: var(--nt-glass-filter); /* 收编自 blur(6px) 裸值（§6 玻璃统一令牌，同 AlertCenter/CommandPalette 先例） */
 }
 
 .nt-modal__sheet {

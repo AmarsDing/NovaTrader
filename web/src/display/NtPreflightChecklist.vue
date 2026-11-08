@@ -152,7 +152,7 @@ function pctOf(it: PreflightItem): number | null {
   font-size: var(--nt-fs-micro);
   padding: 0 5px;
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   color: var(--nt-text-3);
 }
 
@@ -172,7 +172,7 @@ function pctOf(it: PreflightItem): number | null {
   color: var(--nt-accent);
   background: transparent;
   border: 1px solid var(--nt-accent);
-  border-radius: 3px;
+  border-radius: var(--nt-radius-s);
   cursor: pointer;
 }
 
@@ -198,7 +198,7 @@ function pctOf(it: PreflightItem): number | null {
   flex: 1;
   height: 4px;
   background: var(--nt-border-1);
-  border-radius: 2px;
+  border-radius: var(--nt-radius-s);
   overflow: hidden;
 }
 
