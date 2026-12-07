@@ -1,9 +1,8 @@
 <script setup lang="ts">
 /**
- * ② 情报与追踪（NovaTrader Next V2）：
- * - 左栏：AI 晨报/盘中简报 + 数字三档核对审计账簿（有出处 / 重算通过 / 已略※）
- * - 右上：事件-价格共振追踪轴（NtIntelPriceTrack：真实 K 线叠加多源情报锚点）
- * - 右下：语义聚类情报账簿（中文业务标签归一，告别 raw tag 平铺）
+ * ② 情报与追踪（曜石 B4，2026-12-07 重排为一张舱面）：
+ * - 主区：事件与价格（NtIntelPriceTrack：真实 K 线叠加多源情报锚点）+ 情报聚类（按中文业务主题归并）
+ * - 右栏：智脑晨报（结论、风险、关注池、持仓看点、高优情报、数字三档核对留痕）+ 全市场热词
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { getBriefing, runBriefing, type Briefing } from '@/api/brain'
@@ -55,6 +54,13 @@ const clusters = computed<IntelClusterGroup[]>(() => {
     })
     .sort((a, b) => b.items.length - a.items.length)
 })
+
+/** 热词：最多 10 个，条长按本组最大值归一 */
+const topWords = computed(() => words.value.slice(0, 10))
+function wordValue(w: HotWord): number | null {
+  return w.score != null ? w.score : (w.count ?? null)
+}
+const wordMax = computed(() => Math.max(1, ...topWords.value.map((w) => wordValue(w) ?? 0)))
 
 function verdictLabel(v: string): string {
   if (v === 'sourced') return '有出处'
@@ -136,561 +142,363 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="intel-grid">
-    <!-- Left: AI Brief & 3-Tier Numerical Verification Audit -->
-    <section class="ai-panel">
-      <header class="panel-head">
-        <div class="panel-head__title">
-          <span class="icon-seat icon-seat--ai" aria-hidden="true">✦</span>
-          <div>
-            <h2>AI 市场简报 · 数字三档核对</h2>
-            <p>有出处 / 重算通过 / 无出处替换「（略※）」</p>
-          </div>
-        </div>
-        <NtButton v-if="!auth.isViewer()" size="sm" :loading="briefingBusy" @click="generateBriefing">
-          生成今日简报
-        </NtButton>
-      </header>
+  <div class="nd-deck nd-deck--split">
+    <div v-if="error" class="nd-error"><NtErrorGuide :error="error" /></div>
 
-      <div v-if="briefing" class="brief-content">
-        <div class="verdict-box">
-          <div class="verdict-box__meta mono">
-            <span>{{ briefing.date || '今日' }}</span>
-            <span v-if="briefing.createdAt">· {{ clock(briefing.createdAt) }}</span>
-            <span v-if="briefing.degraded" class="warn">· 模型降级</span>
-          </div>
-          <p v-if="briefing.headline" class="verdict-box__headline">{{ briefing.headline }}</p>
-          <p v-if="briefing.marketView" class="verdict-box__view">{{ briefing.marketView }}</p>
-          <p v-if="briefing.reason" class="verdict-box__reason">{{ briefing.reason }}</p>
-        </div>
-
-        <div v-if="briefing.risks.length" class="sub-block">
-          <h3>核心风险提示</h3>
-          <ul class="risk-list">
-            <li v-for="(r, idx) in briefing.risks" :key="idx">⚠ {{ r }}</li>
-          </ul>
-        </div>
-
-        <div v-if="briefing.watchlist.length" class="sub-block">
-          <h3>关注池线索</h3>
-          <ul class="watch-list">
-            <li
-              v-for="w in briefing.watchlist"
-              :key="w.symbol"
-              role="button"
-              tabindex="0"
-              @click="loadTrack(w.symbol)"
-              @keydown.enter.prevent="loadTrack(w.symbol)"
-              @keydown.space.prevent="loadTrack(w.symbol)"
-            >
-              <SymbolName v-if="w.symbol" :code="w.symbol" mode="inline" />
-              <span class="watch-reason">{{ w.reason || '—' }}</span>
-            </li>
-          </ul>
-        </div>
-
-        <div v-if="briefing.positions.length" class="sub-block">
-          <h3>持仓看点</h3>
-          <ul class="watch-list">
-            <li
-              v-for="p in briefing.positions"
-              :key="p.symbol"
-              role="button"
-              tabindex="0"
-              @click="loadTrack(p.symbol)"
-              @keydown.enter.prevent="loadTrack(p.symbol)"
-              @keydown.space.prevent="loadTrack(p.symbol)"
-            >
-              <SymbolName v-if="p.symbol" :code="p.symbol" mode="inline" />
-              <span class="watch-reason">{{ p.view || '—' }}</span>
-            </li>
-          </ul>
-        </div>
-
-        <div v-if="briefing.news.length" class="sub-block">
-          <h3>原始高优情报（{{ briefing.news.length }} 条）</h3>
-          <ul class="news-list">
-            <li v-for="n in briefing.news.slice(0, 12)" :key="n.id || n.title">
-              <span class="mono news-imp">P{{ n.importance ?? '—' }}</span>
-              <SymbolName v-if="n.symbol" :code="n.symbol" mode="inline" @click="loadTrack(n.symbol)" />
-              <span class="news-text">{{ n.title }}</span>
-            </li>
-          </ul>
-        </div>
-
-        <div v-if="briefing.evidence.length" class="sub-block">
-          <h3>数字核对留痕（{{ briefing.evidence.length }} 条）</h3>
-          <div class="audit-list">
-            <div v-for="(e, i) in briefing.evidence" :key="`${e.field}-${i}`" class="audit-row">
-              <div class="audit-row__top">
-                <span class="mono audit-field">[E{{ i + 1 }}] {{ e.field || '指标' }} · {{ e.span || '—' }}</span>
-                <span class="audit-badge" :class="e.verdict === 'omitted' ? 'warn' : 'ok'">
-                  {{ verdictLabel(e.verdict) }}
-                </span>
-              </div>
-              <p class="audit-row__desc">{{ e.match || '无出处，正文已替换为「（略※）」' }}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-      <p v-else class="empty-note">今日暂无晨报记录（模型未配置或未到 08:30 定时触发）。</p>
-    </section>
-
-    <!-- Right: Intel-to-Price Attribution + Semantic Clustered Feed -->
-    <div class="intel-right">
-      <NtErrorGuide :error="error" />
-
-      <section class="glass-panel">
-        <header class="panel-head">
-          <div class="panel-head__title">
-            <span class="icon-seat" aria-hidden="true">◉</span>
-            <div>
-              <h2>事件-价格共振追踪轴</h2>
-              <p>
-                将多源情报锚定到价格走势上，追踪事件后市场资金反应
-                <template v-if="intelSentiment != null">
-                  · 综合情感 <strong class="mono">{{ intelSentiment.toFixed(2) }}</strong>
-                </template>
-              </p>
-            </div>
-          </div>
-
-          <form class="code-form" @submit.prevent="loadTrack()">
-            <NtInput v-model="codeInput" placeholder="600519.SH" mono />
+    <!-- 主区：事件与价格 + 情报聚类 -->
+    <div class="nd-pane">
+      <section class="nd-sec" aria-label="事件与价格">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">事件与价格</h2>
+          <span class="nd-sec__hint">
+            把情报钉在价格走势上，看事件之后资金怎么走
+            <template v-if="intelSentiment != null"> · 综合情感 <span class="nd-mono">{{ intelSentiment.toFixed(2) }}</span></template>
+          </span>
+          <form class="nd-sec__meta code-form" @submit.prevent="loadTrack()">
+            <NtInput v-model="codeInput" placeholder="600519.SH" mono aria-label="证券代码" />
             <NtButton size="sm" variant="primary" :loading="trackBusy" @click="loadTrack()">追踪</NtButton>
           </form>
         </header>
-
-        <NtIntelPriceTrack :symbol="codeInput" :bars="bars" :intel="intel" :loading="trackBusy" />
+        <div class="track">
+          <NtIntelPriceTrack :symbol="codeInput" :bars="bars" :intel="intel" :loading="trackBusy" />
+        </div>
       </section>
 
-      <section class="glass-panel">
-        <header class="panel-head">
-          <div class="panel-head__title">
-            <span class="icon-seat" aria-hidden="true">≡</span>
-            <div>
-              <h2>全市场热词与语义聚类情报</h2>
-              <p>已按中文业务主题归一（消除英文 raw key 平铺）</p>
-            </div>
-          </div>
+      <section class="nd-sec" aria-label="情报聚类">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">情报聚类</h2>
+          <span class="nd-sec__hint">按中文业务主题归并 · <span class="nd-mono">{{ codeInput }}</span> 共 <span class="nd-mono">{{ intel.length }}</span> 条</span>
         </header>
-
-        <div v-if="words.length" class="hotword-strip">
-          <div
-            v-for="w in words.slice(0, 12)"
-            :key="w.type + w.target"
-            class="hw-chip"
-          >
-            <SymbolName v-if="w.type === 'stock'" :code="w.target" mode="inline" @click="loadTrack(w.target)" />
-            <span v-else>{{ hotWordLabel(w.target, w.type) }}</span>
-            <strong class="mono">{{ w.score != null ? w.score.toFixed(0) : (w.count ?? '—') }}</strong>
-          </div>
-        </div>
-
-        <div v-if="clusters.length" class="cluster-list">
-          <div v-for="g in clusters" :key="g.kind" class="cluster-card">
-            <div class="cluster-card__head">
+        <template v-if="clusters.length">
+          <div v-for="g in clusters" :key="g.kind" class="cluster">
+            <div class="cluster__head">
               <strong>{{ g.label }}</strong>
-              <span class="mono cluster-meta">
+              <span class="nd-mono cluster__meta">
                 {{ g.items.length }} 条
                 <template v-if="g.avgSentiment != null">
-                  · 情感 {{ g.avgSentiment > 0 ? '+' : '' }}{{ g.avgSentiment.toFixed(2) }}
+                  · 情感 <span :class="g.avgSentiment > 0 ? 'up' : g.avgSentiment < 0 ? 'down' : ''">{{ g.avgSentiment > 0 ? '+' : '' }}{{ g.avgSentiment.toFixed(2) }}</span>
                 </template>
               </span>
             </div>
-            <ul class="cluster-items">
-              <li v-for="it in g.items.slice(0, 4)" :key="it.id || it.title">
-                <span class="mono it-time">{{ clock(it.time) }}</span>
+            <ul class="nd-list">
+              <li v-for="it in g.items.slice(0, 4)" :key="it.id || it.title" class="nd-list__row">
+                <span class="nd-mono it-time">{{ clock(it.time) }}</span>
                 <span class="it-title">{{ it.title }}</span>
                 <span class="it-src">{{ it.source || '—' }}</span>
               </li>
             </ul>
           </div>
-        </div>
-        <p v-else class="empty-note">当前证券暂无聚类情报记录。</p>
+        </template>
+        <p v-else class="nd-blank">当前证券暂无聚类情报记录。</p>
       </section>
     </div>
+
+    <!-- 右栏：智脑晨报 + 热词 -->
+    <aside class="nd-pane" aria-label="智脑晨报">
+      <section class="nd-sec">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title nd-sec__title--ai"><span aria-hidden="true">✦</span>智脑晨报</h2>
+          <span v-if="briefing" class="nd-sec__hint nd-mono">{{ briefing.date || '今日' }}<template v-if="briefing.createdAt"> · {{ clock(briefing.createdAt) }}</template></span>
+          <div class="nd-sec__meta">
+            <span v-if="briefing?.degraded" class="nd-tag nd-tag--warn">模型降级</span>
+            <NtButton v-if="!auth.isViewer()" size="sm" :loading="briefingBusy" @click="generateBriefing">生成今日简报</NtButton>
+          </div>
+        </header>
+        <div v-if="briefing && (briefing.headline || briefing.marketView || briefing.reason)" class="nd-sec__body brief">
+          <p v-if="briefing.headline" class="brief__headline">{{ briefing.headline }}</p>
+          <p v-if="briefing.marketView" class="brief__view">{{ briefing.marketView }}</p>
+          <p v-if="briefing.reason" class="brief__reason">{{ briefing.reason }}</p>
+        </div>
+        <p v-else class="nd-blank">今日暂无晨报（模型未配置，或还没到 08:30 定时生成）。</p>
+      </section>
+
+      <section v-if="briefing?.risks.length" class="nd-sec" aria-label="风险提示">
+        <header class="nd-sec__head"><h2 class="nd-sec__title">风险提示</h2></header>
+        <ol class="numbered">
+          <li v-for="(r, idx) in briefing.risks" :key="idx"><span class="nd-mono">{{ String(idx + 1).padStart(2, '0') }}</span><span>{{ r }}</span></li>
+        </ol>
+      </section>
+
+      <section v-if="briefing?.watchlist.length" class="nd-sec" aria-label="关注池线索">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">关注池线索</h2>
+          <span class="nd-sec__hint">点一行在左侧追踪</span>
+        </header>
+        <ul class="nd-list">
+          <li
+            v-for="w in briefing.watchlist"
+            :key="w.symbol"
+            class="nd-list__row lead"
+            role="button"
+            tabindex="0"
+            @click="loadTrack(w.symbol)"
+            @keydown.enter.prevent="loadTrack(w.symbol)"
+            @keydown.space.prevent="loadTrack(w.symbol)"
+          >
+            <SymbolName v-if="w.symbol" :code="w.symbol" mode="inline" :clickable="false" />
+            <span class="lead__text">{{ w.reason || '—' }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="briefing?.positions.length" class="nd-sec" aria-label="持仓看点">
+        <header class="nd-sec__head"><h2 class="nd-sec__title">持仓看点</h2></header>
+        <ul class="nd-list">
+          <li
+            v-for="p in briefing.positions"
+            :key="p.symbol"
+            class="nd-list__row lead"
+            role="button"
+            tabindex="0"
+            @click="loadTrack(p.symbol)"
+            @keydown.enter.prevent="loadTrack(p.symbol)"
+            @keydown.space.prevent="loadTrack(p.symbol)"
+          >
+            <SymbolName v-if="p.symbol" :code="p.symbol" mode="inline" :clickable="false" />
+            <span class="lead__text">{{ p.view || '—' }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="briefing?.news.length" class="nd-sec" aria-label="高优情报">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">高优情报</h2>
+          <span class="nd-sec__hint nd-mono">{{ briefing.news.length }} 条</span>
+        </header>
+        <ul class="nd-list">
+          <li v-for="n in briefing.news.slice(0, 12)" :key="n.id || n.title" class="nd-list__row">
+            <span class="nd-tag">P{{ n.importance ?? '—' }}</span>
+            <SymbolName v-if="n.symbol" :code="n.symbol" mode="inline" @click="loadTrack(n.symbol)" />
+            <span class="it-title">{{ n.title }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="briefing?.evidence.length" class="nd-sec" aria-label="数字核对留痕">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">数字核对</h2>
+          <span class="nd-sec__hint">有出处 / 重算通过 / 无出处替换「略※」</span>
+        </header>
+        <ul class="nd-list">
+          <li v-for="(e, i) in briefing.evidence" :key="`${e.field}-${i}`" class="nd-list__row audit">
+            <span class="nd-tag" :class="e.verdict === 'omitted' ? '' : e.verdict === 'recomputed' ? 'nd-tag--accent' : 'nd-tag--ok'">{{ verdictLabel(e.verdict) }}</span>
+            <span class="audit__body">
+              <span class="nd-mono audit__field">E{{ i + 1 }} · {{ e.field || '指标' }} · {{ e.span || '—' }}</span>
+              <span class="audit__desc">{{ e.match || '无出处，正文已替换为「（略※）」' }}</span>
+            </span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="nd-sec" aria-label="全市场热词">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">热词</h2>
+          <span class="nd-sec__hint">按中文主题归并</span>
+        </header>
+        <ul v-if="topWords.length" class="words">
+          <li v-for="(w, i) in topWords" :key="w.type + w.target" class="words__row">
+            <span class="nd-mono words__rank">{{ i + 1 }}</span>
+            <span class="words__name">
+              <SymbolName v-if="w.type === 'stock'" :code="w.target" mode="inline" @click="loadTrack(w.target)" />
+              <template v-else>{{ hotWordLabel(w.target, w.type) }}</template>
+            </span>
+            <span class="nd-bar words__bar" :class="{ hot: i < 2 }"><i :style="{ width: `${Math.round(((wordValue(w) ?? 0) / wordMax) * 100)}%` }" /></span>
+            <span class="nd-mono words__val">{{ wordValue(w) != null ? Math.round(wordValue(w) as number) : '—' }}</span>
+          </li>
+        </ul>
+        <p v-else class="nd-blank">热词还没返回。</p>
+      </section>
+    </aside>
   </div>
 </template>
 
 <style scoped>
-.intel-grid {
-  display: grid;
-  grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.45fr);
-  gap: 16px;
-  align-items: start;
+.up {
+  color: var(--nt-up);
 }
 
-.intel-right {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.ai-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px;
-  background:
-    radial-gradient(circle at 0% 0%, var(--nt-ai-soft), transparent 32%),
-    var(--nt-glass-sheen),
-    var(--nt-data-bg);
-  border: 1px solid var(--nt-ai-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
-}
-
-.glass-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--nt-glass-sheen), var(--nt-data-bg);
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
-}
-
-.panel-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
-.panel-head__title {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.panel-head__title h2 {
-  margin: 0;
-  font-size: var(--nt-fs-title);
-  font-weight: 700;
-  color: var(--nt-text-1);
-}
-
-.panel-head__title p {
-  margin: 2px 0 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.icon-seat {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex-shrink: 0;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-accent-border);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-  font-size: var(--nt-fs-num-lg);
-  line-height: 1;
-}
-
-.icon-seat--ai {
-  border-color: var(--nt-ai-border);
-  background: var(--nt-ai-soft);
-  color: var(--nt-ai);
+.down {
+  color: var(--nt-down);
 }
 
 .code-form {
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
 
-.brief-content {
+.code-form :deep(.nt-input),
+.code-form :deep(input) {
+  width: 152px;
+}
+
+.track {
+  padding: 0 var(--nt-gutter, 20px) 16px;
+}
+
+.cluster + .cluster {
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.cluster__head {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 12px;
+  padding: 12px var(--nt-gutter, 20px) 8px;
 }
 
-.verdict-box {
-  padding: 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.verdict-box__meta {
-  display: flex;
-  gap: 8px;
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.verdict-box__headline {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
+.cluster__head strong {
+  font-size: var(--nt-fs-body);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
-.verdict-box__view {
-  margin: 0;
-  max-width: 72ch;
-  font-size: var(--nt-fs-body);
-  color: var(--nt-text-2);
-  line-height: 1.6;
-  text-wrap: pretty;
-}
-
-.verdict-box__reason {
-  margin: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-warn);
-}
-
-.risk-list,
-.news-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.risk-list li {
-  padding: 8px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-warn);
-  background: var(--nt-data-bg);
-  color: var(--nt-warn);
-  font-size: var(--nt-fs-caption);
-}
-
-.news-list {
-  max-height: 300px;
-  overflow-y: auto;
-}
-
-.news-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  padding: 8px;
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-data-inset);
-  font-size: var(--nt-fs-caption);
-}
-
-.news-imp {
-  padding: 0 4px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-warn);
-  color: var(--nt-warn);
-  font-size: var(--nt-fs-micro);
-}
-
-.news-text {
-  color: var(--nt-text-1);
-  line-height: 1.45;
-}
-
-.sub-block h3 {
-  margin: 0 0 8px;
+.cluster__meta {
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
-.watch-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.cluster .nd-list__row {
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
-.watch-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid transparent;
-  background: var(--nt-data-inset);
-  cursor: pointer;
-  transition: border-color var(--nt-transition);
-}
-
-.watch-list li:hover {
-  border-color: var(--nt-accent);
-}
-
-.watch-list li:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
-}
-
-.watch-reason {
+.it-time {
+  flex: none;
+  width: 48px;
   font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-}
-
-.audit-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 360px;
-  overflow-y: auto;
-}
-
-.audit-row {
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-data-inset);
-}
-
-.audit-row__top {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--nt-fs-caption);
-}
-
-.audit-field {
-  color: var(--nt-text-1);
-  font-weight: 600;
-}
-
-.audit-badge {
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid currentColor;
-  font-size: var(--nt-fs-micro);
-}
-
-.audit-badge.ok {
-  color: var(--nt-success);
-}
-
-.audit-badge.warn,
-.warn {
-  color: var(--nt-warn);
-}
-
-.audit-row__desc {
-  margin: 4px 0 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.hotword-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.hw-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  color: var(--nt-text-1);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-}
-
-.hw-chip:hover {
-  border-color: var(--nt-accent);
-}
-
-.hw-chip strong {
-  color: var(--nt-accent);
-}
-
-.cluster-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cluster-card {
-  padding: 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.cluster-card__head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-bottom: 8px;
-  font-size: var(--nt-fs-body);
-  color: var(--nt-text-1);
-}
-
-.cluster-meta {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.cluster-items {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.cluster-items li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 8px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-}
-
-.it-time,
-.it-src {
   color: var(--nt-text-3);
 }
 
 .it-title {
-  color: var(--nt-text-1);
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.empty-note {
-  margin: 0;
-  padding: 16px;
-  text-align: center;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
+.it-src {
+  flex: none;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
+}
+
+.brief__headline {
+  margin: 0;
+  max-width: 72ch;
+  font-size: var(--nt-fs-num-lg);
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--nt-text-1);
+  text-wrap: balance;
+}
+
+.brief__view,
+.brief__reason {
+  margin: 8px 0 0;
+  max-width: 72ch;
+  font-size: var(--nt-fs-body);
+  line-height: 20px;
+  color: var(--nt-text-2);
+  text-wrap: pretty;
+}
+
+.numbered {
+  margin: 0;
+  padding: 0 var(--nt-gutter, 20px) 16px;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.numbered li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+  font-size: var(--nt-fs-body);
+  line-height: 20px;
+  color: var(--nt-text-1);
+  text-wrap: pretty;
+}
+
+.numbered .nd-mono {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.lead {
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lead__text {
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  color: var(--nt-text-2);
+  text-wrap: pretty;
+}
+
+.audit__body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.audit__field {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.audit__desc {
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  color: var(--nt-text-3);
+  text-wrap: pretty;
+}
+
+.words {
+  margin: 0;
+  padding: 0 var(--nt-gutter, 20px) 16px;
+  list-style: none;
+}
+
+.words__row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 96px 40px;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  border-top: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-caption);
 }
 
-.mono {
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
+.words__rank {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
 }
 
-@media (max-width: 1080px) {
-  .intel-grid {
-    grid-template-columns: 1fr;
-  }
+.words__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nt-text-1);
+}
+
+.words__bar > i {
+  background: var(--nt-text-3);
+}
+
+.words__bar.hot > i {
+  background: var(--nt-ai);
+}
+
+.words__val {
+  text-align: right;
+  color: var(--nt-text-2);
 }
 </style>

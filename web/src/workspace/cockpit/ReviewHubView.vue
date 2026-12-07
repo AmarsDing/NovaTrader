@@ -1,9 +1,8 @@
 <script setup lang="ts">
 /**
- * ⑤ 复盘与绩效（NovaTrader Next V3）：
- * 对标「开盘啦复盘 + 掘金量化绩效报告」，将盘后情绪定稿、连板天梯晋级率、
- * 昨涨停今溢价排行、程序/AI 复盘报告、明日验证对账表与策略绩效收敛为一屏闭环。
- * 严格遵循「没取到 ≠ 0」与 --nt-* 视觉令牌规范。
+ * ⑤ 复盘与绩效（曜石 B4，2026-12-07 重排为一张舱面）：
+ * 顶带选复盘日 → 左：收盘定稿（情绪、封板、连板晋级率、题材）+ 复盘报告（程序版 / AI 日复盘 / AI 周报）
+ * → 右：昨日涨停今日溢价 + 明日验证对账 + 策略绩效。严格遵循「没取到 ≠ 0」。
  */
 import { computed, onMounted, ref } from 'vue'
 import {
@@ -202,623 +201,242 @@ onMounted(() => void loadAll())
 </script>
 
 <template>
-  <div class="rev-wrap">
-    <NtErrorGuide :error="error" retry="重新加载" :retry-loading="loading" @retry="loadAll(reviewDate)" />
+  <div class="nd-deck nd-deck--halves">
+    <div v-if="error" class="nd-error">
+      <NtErrorGuide :error="error" retry="重新加载" :retry-loading="loading" @retry="loadAll(reviewDate)" />
+    </div>
 
-    <!-- Header Strip: Trading Day Switcher -->
-    <section class="glass-card rev-bar">
-      <div class="title-group">
-        <span class="icon-seat" aria-hidden="true">❖</span>
-        <div>
-          <h2>盘后复盘定稿与策略绩效闭环</h2>
-          <p>对标短线实战复盘：收盘情绪定稿 · 连板晋级率 · 昨板溢价 · 程序/AI 复盘 · 明日验证对账</p>
-        </div>
-      </div>
-
-      <div class="date-strip">
+    <!-- 顶带：复盘日 -->
+    <div class="nd-band nd-sec__head band">
+      <h2 class="nd-sec__title">复盘日</h2>
+      <div v-if="availableDates.length" class="nd-seg" role="group" aria-label="选择复盘日">
         <button
           v-for="d in availableDates"
           :key="d"
           type="button"
-          class="date-chip mono"
-          :class="{ active: reviewDate === d }"
+          class="nd-seg__btn nd-mono"
+          :aria-pressed="reviewDate === d"
           @click="switchDate(d)"
-        >
-          {{ d }}
-        </button>
+        >{{ d.slice(5) }}</button>
+      </div>
+      <span v-else class="nd-sec__hint nd-mono">{{ reviewDate }}</span>
+      <span class="nd-sec__hint">非交易日自动定位到最近一个有数据的交易日</span>
+      <div class="nd-sec__meta">
+        <button type="button" class="nd-link" @click="emit('open-panel', 'emotion-review')">完整复盘面板</button>
         <NtButton size="sm" :loading="loading" @click="loadAll(reviewDate)">刷新</NtButton>
-        <NtButton size="sm" variant="quiet" @click="emit('open-panel', 'emotion-review')">完整复盘面板 →</NtButton>
       </div>
-    </section>
+    </div>
 
-    <div class="rev-grid">
-      <!-- LEFT: Frozen Emotion + Ladder Progression + Program/AI Review -->
-      <div class="rev-col">
-        <section class="glass-card">
-          <header class="card-head">
-            <div>
-              <h3>情绪定稿与连板结构（{{ reviewDate }}）</h3>
-              <p class="sub">收盘冻结口径 + 近 5 交易日连板晋级率</p>
-            </div>
-            <span v-if="frozen?.partial" class="warn-pill">部分字段缺失</span>
-          </header>
+    <!-- 左：收盘定稿 + 复盘报告 -->
+    <div class="nd-pane">
+      <section class="nd-sec" aria-label="收盘定稿">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">收盘定稿</h2>
+          <span class="nd-sec__hint nd-mono">{{ reviewDate }}</span>
+          <div class="nd-sec__meta">
+            <span v-if="frozen?.partial" class="nd-tag nd-tag--warn">部分字段缺失</span>
+          </div>
+        </header>
 
-          <div v-if="frozen" class="kpi-grid">
-            <div class="kpi-box">
-              <span>涨停 / 跌停</span>
-              <strong class="mono">
-                <em class="up">{{ frozen.upCount ?? '—' }}</em> / <em class="down">{{ frozen.downCount ?? '—' }}</em>
-              </strong>
-            </div>
-            <div class="kpi-box">
-              <span>封板率 / 炸板</span>
-              <strong class="mono">{{ sealRateFmt(frozen.sealRate) }} · {{ frozen.brokenCount ?? '—' }}</strong>
-            </div>
-            <div class="kpi-box">
-              <span>空间最高板</span>
-              <strong class="mono accent">{{ frozen.maxHeight != null ? `${frozen.maxHeight} 板` : '—' }}</strong>
-            </div>
-            <div class="kpi-box">
-              <span>封单质量（一封 / 回封 / 早盘）</span>
-              <strong class="mono">
-                {{ sealQuality.oneSeal ?? '—' }} / {{ sealQuality.reSeal ?? '—' }} / {{ sealQuality.morningSeal ?? '—' }}
-              </strong>
+        <div v-if="frozen" class="nd-kpis line">
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">涨停 / 跌停</div>
+            <div class="nd-kpi__v"><span :class="{ up: frozen.upCount != null }">{{ frozen.upCount ?? '—' }}</span><small>/</small><span :class="{ down: frozen.downCount != null }">{{ frozen.downCount ?? '—' }}</span></div>
+          </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">封板率</div>
+            <div class="nd-kpi__v">{{ sealRateFmt(frozen.sealRate) }}</div>
+            <div class="nd-kpi__s">炸板 {{ frozen.brokenCount ?? '—' }} 家</div>
+          </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">空间最高板</div>
+            <div class="nd-kpi__v accent">{{ frozen.maxHeight ?? '—' }}<small v-if="frozen.maxHeight != null">板</small></div>
+          </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">一封 / 回封 / 早盘封</div>
+            <div class="nd-kpi__v">{{ sealQuality.oneSeal ?? '—' }}<small> / </small>{{ sealQuality.reSeal ?? '—' }}<small> / </small>{{ sealQuality.morningSeal ?? '—' }}</div>
+          </div>
+        </div>
+        <p v-else class="nd-blank">{{ reviewDate }} 没有收盘情绪定稿存档。</p>
+
+        <div v-if="ladder?.total.length" class="promo">
+          <div class="promo__head">
+            <span class="promo__title">连板晋级率</span>
+            <span class="nd-sec__hint">近 5 个交易日</span>
+          </div>
+          <div class="promo__grid">
+            <div v-for="step in ladder.total" :key="step.fromHeight" class="promo__cell">
+              <span class="promo__k">{{ step.fromHeight }} → {{ step.fromHeight + 1 }} 板</span>
+              <strong class="nd-mono">{{ step.sample > 0 ? ratioPct(step.rate, 1) : '—' }}</strong>
+              <span class="nd-bar"><i :style="{ width: `${step.sample > 0 ? Math.max(2, Math.round(step.rate * 100)) : 0}%` }" /></span>
+              <span class="nd-mono promo__s">{{ step.succeeded }} / {{ step.sample }}</span>
             </div>
           </div>
-          <p v-else class="empty-note">{{ reviewDate }} 暂无收盘情绪定稿存档。</p>
+        </div>
 
-          <div v-if="ladder?.total.length" class="ladder-strip">
-            <div v-for="step in ladder.total" :key="step.fromHeight" class="ladder-card">
-              <div class="ladder-card__top">
-                <strong>{{ step.fromHeight }}→{{ step.fromHeight + 1 }} 板晋级</strong>
-                <span class="mono rate">{{ step.sample > 0 ? ratioPct(step.rate, 1) : '无样本' }}</span>
-              </div>
-              <div class="ladder-bar">
-                <span :style="{ width: `${step.sample > 0 ? Math.max(4, Math.round(step.rate * 100)) : 0}%` }" />
-              </div>
-              <span class="mono ladder-sub">{{ step.succeeded }} / {{ step.sample }} 只成功晋级</span>
+        <div v-if="topThemes.length" class="themes">
+          <span class="themes__k">涨停题材</span>
+          <span v-for="t in topThemes" :key="t.name" class="theme">{{ t.name }} <span class="nd-mono">{{ t.count }}</span></span>
+        </div>
+      </section>
+
+      <section class="nd-sec" aria-label="复盘报告">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title" :class="{ 'nd-sec__title--ai': reviewKind !== 'program' }">
+            <span v-if="reviewKind !== 'program'" aria-hidden="true">✦</span>复盘报告
+          </h2>
+          <div class="nd-seg" role="tablist" aria-label="复盘版本">
+            <button type="button" role="tab" class="nd-seg__btn" :aria-selected="reviewKind === 'program'" @click="switchKind('program')">程序版</button>
+            <button type="button" role="tab" class="nd-seg__btn" :aria-selected="reviewKind === 'ai'" @click="switchKind('ai')">AI 日复盘</button>
+            <button type="button" role="tab" class="nd-seg__btn" :aria-selected="reviewKind === 'ai_week'" @click="switchKind('ai_week')">AI 周报</button>
+          </div>
+          <div class="nd-sec__meta">
+            <NtButton v-if="!auth.isViewer()" size="sm" :loading="genBusy" @click="triggerAIReview">生成 AI 复盘</NtButton>
+          </div>
+        </header>
+
+        <div v-if="review?.content" class="nd-sec__body">
+          <pre class="review-pre">{{ review.content }}</pre>
+          <div v-if="review.lessons.length" class="lessons">
+            <span class="lessons__title">明日纪律</span>
+            <ol class="lessons__list">
+              <li v-for="(l, i) in review.lessons" :key="i"><span class="nd-mono">{{ String(i + 1).padStart(2, '0') }}</span><span>{{ l }}</span></li>
+            </ol>
+          </div>
+        </div>
+        <p v-else class="nd-blank">
+          {{ reviewDate }} 还没有「{{ reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报' }}」。
+        </p>
+      </section>
+    </div>
+
+    <!-- 右：昨涨停溢价 + 对账 + 绩效 -->
+    <div class="nd-pane">
+      <section class="nd-sec" aria-label="昨日涨停今日溢价">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">昨日涨停，今天怎么走</h2>
+          <span class="nd-sec__hint nd-mono">{{ premium?.tradeDate || '—' }}</span>
+          <div class="nd-sec__meta">
+            <span v-if="premium?.summary" class="nd-sec__hint">样本 <span class="nd-mono">{{ premium.summary.sample }}</span> · 再板 <span class="nd-mono up">{{ premium.summary.limitAgain }}</span></span>
+          </div>
+        </header>
+
+        <div v-if="premium?.summary" class="nd-kpis line">
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">开盘溢价</div>
+            <div class="nd-kpi__v" :class="pnlClass(premium.summary.openAvg)">{{ pctFmt(premium.summary.openAvg) }}</div>
+          </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">最高溢价</div>
+            <div class="nd-kpi__v" :class="pnlClass(premium.summary.highAvg)">{{ pctFmt(premium.summary.highAvg) }}</div>
+          </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">收盘溢价</div>
+            <div class="nd-kpi__v" :class="pnlClass(premium.summary.hasClose ? premium.summary.closeAvg : null)">
+              {{ premium.summary.hasClose ? pctFmt(premium.summary.closeAvg) : '—' }}
             </div>
           </div>
-
-          <div v-if="topThemes.length" class="theme-row">
-            <span class="sub">涨停题材归并 Top</span>
-            <div class="theme-chips">
-              <span v-for="t in topThemes" :key="t.name" class="theme-pill">
-                {{ t.name }} <strong class="mono">{{ t.count }}</strong>
-              </span>
-            </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">收盘红盘率</div>
+            <div class="nd-kpi__v">{{ premium.summary.hasClose ? ratioPct(premium.summary.closeWin, 1) : '—' }}</div>
           </div>
-        </section>
+        </div>
 
-        <section class="glass-card ai-card">
-          <header class="card-head">
-            <div>
-              <h3>复盘报告（{{ reviewDate }}）</h3>
-              <p class="sub">程序版八格硬读数与分段式 AI 复盘同屏切换</p>
-            </div>
-            <div class="kind-bar">
-              <button
-                type="button"
-                class="kind-chip"
-                :class="{ active: reviewKind === 'program' }"
-                @click="switchKind('program')"
-              >
-                程序版
-              </button>
-              <button
-                type="button"
-                class="kind-chip"
-                :class="{ active: reviewKind === 'ai' }"
-                @click="switchKind('ai')"
-              >
-                AI 日复盘
-              </button>
-              <button
-                type="button"
-                class="kind-chip"
-                :class="{ active: reviewKind === 'ai_week' }"
-                @click="switchKind('ai_week')"
-              >
-                AI 周报
-              </button>
-              <NtButton v-if="!auth.isViewer()" size="sm" :loading="genBusy" @click="triggerAIReview">
-                生成 AI 复盘
-              </NtButton>
-            </div>
-          </header>
+        <table v-if="premium?.rows.length" class="nd-tbl">
+          <thead>
+            <tr>
+              <th scope="col">标的</th>
+              <th scope="col" class="r">连板</th>
+              <th scope="col" class="r">开盘</th>
+              <th scope="col" class="r">最高</th>
+              <th scope="col" class="r">收盘</th>
+              <th scope="col">次日</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="r in premium.rows.slice(0, 10)"
+              :key="r.symbol"
+              class="click-row"
+              tabindex="0"
+              title="到作战中枢快查盘口与风控试算"
+              @click="emit('inspect-symbol', r.symbol)"
+              @keydown.enter.prevent="emit('inspect-symbol', r.symbol)"
+            >
+              <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
+              <td class="r nd-mono">{{ r.consecutive }} 板</td>
+              <td class="r nd-mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
+              <td class="r nd-mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
+              <td class="r nd-mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">{{ r.hasClose ? pctFmt(r.closePremium) : '—' }}</td>
+              <td><span class="nd-state" :class="r.limitAgain ? 'nd-state--accent' : ''">{{ r.limitAgain ? '再涨停' : '非板' }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="nd-blank">暂无昨日涨停溢价明细。</p>
+      </section>
 
-          <div v-if="review?.content" class="review-body">
-            <pre class="review-pre">{{ review.content }}</pre>
-            <div v-if="review.lessons.length" class="lessons-box">
-              <strong>明日纪律与教训要点</strong>
-              <ul>
-                <li v-for="(l, i) in review.lessons" :key="i">{{ l }}</li>
-              </ul>
-            </div>
+      <section class="nd-sec" aria-label="明日验证对账">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">候选池对账</h2>
+          <span class="nd-sec__hint">前一天选的票，第二天真实表现 · 近 <span class="nd-mono">{{ checks.length }}</span> 期</span>
+        </header>
+        <table v-if="checks.length" class="nd-tbl">
+          <thead>
+            <tr>
+              <th scope="col">信号日 → 验证日</th>
+              <th scope="col" class="r">候选</th>
+              <th scope="col" class="r">命中率</th>
+              <th scope="col" class="r">平均涨幅</th>
+              <th scope="col" class="r">再涨停</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in checks.slice(0, 6)" :key="`${c.signalDate}-${c.checkDate}`">
+              <td class="nd-mono">{{ c.signalDate }} → {{ c.checkDate }}</td>
+              <td class="r nd-mono">{{ c.candidateCount != null ? c.candidateCount : (c.missing.length ? `缺${c.missing.join('/')}` : '—') }}</td>
+              <td class="r nd-mono">{{ ratioPct(c.hitRate, 1) }}</td>
+              <td class="r nd-mono" :class="pnlClass(c.avgPct)">{{ pctFmt(c.avgPct) }}</td>
+              <td class="r nd-mono">{{ c.relimitCount ?? '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="nd-blank">暂无对账记录。</p>
+      </section>
+
+      <section class="nd-sec" aria-label="策略绩效">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">策略绩效</h2>
+          <span class="nd-sec__hint">近 20 笔已闭环成交</span>
+          <div class="nd-sec__meta">
+            <span v-if="perf && perf.sample > 0 && perf.sample < 20" class="nd-tag nd-tag--warn">样本 {{ perf.sample }} 笔，不足 20</span>
+            <button type="button" class="nd-link" @click="emit('open-panel', 'backtest')">回测与进化</button>
           </div>
-          <p v-else class="empty-note">
-            {{ reviewDate }} 尚未生成「{{ reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报' }}」记录。
-          </p>
-        </section>
-      </div>
-
-      <!-- RIGHT: Limit-Up Premium Board + Prediction Checks + Strategy Performance -->
-      <div class="rev-col">
-        <section class="glass-card">
-          <header class="card-head">
-            <div>
-              <h3>昨日涨停今日溢价（{{ premium?.tradeDate || '—' }}）</h3>
-              <p class="sub">点击标的直达作战中枢快查盘口与风控试算</p>
-            </div>
-            <span v-if="premium?.summary" class="mono prem-meta">
-              样本 {{ premium.summary.sample }} · 再板 <strong class="up">{{ premium.summary.limitAgain }}</strong>
-            </span>
-          </header>
-
-          <div v-if="premium?.summary" class="kpi-grid">
-            <div class="kpi-box">
-              <span>开盘溢价均值</span>
-              <strong class="mono" :class="pnlClass(premium.summary.openAvg)">
-                {{ pctFmt(premium.summary.openAvg) }}
-              </strong>
-            </div>
-            <div class="kpi-box">
-              <span>最高溢价均值</span>
-              <strong class="mono" :class="pnlClass(premium.summary.highAvg)">
-                {{ pctFmt(premium.summary.highAvg) }}
-              </strong>
-            </div>
-            <div class="kpi-box">
-              <span>收盘溢价均值</span>
-              <strong class="mono" :class="pnlClass(premium.summary.hasClose ? premium.summary.closeAvg : null)">
-                {{ premium.summary.hasClose ? pctFmt(premium.summary.closeAvg) : '—' }}
-              </strong>
-            </div>
-            <div class="kpi-box">
-              <span>收盘红盘胜率</span>
-              <strong class="mono">
-                {{ premium.summary.hasClose ? ratioPct(premium.summary.closeWin, 1) : '—' }}
-              </strong>
-            </div>
+        </header>
+        <div v-if="perf && perf.sample > 0" class="nd-kpis line">
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">样本</div>
+            <div class="nd-kpi__v">{{ perf.sample }}<small>笔</small></div>
           </div>
-
-          <div v-if="premium?.rows.length" class="tbl-wrap">
-            <table class="data-tbl">
-              <thead>
-                <tr>
-                  <th>标的</th>
-                  <th class="r">连板</th>
-                  <th class="r">开盘溢价</th>
-                  <th class="r">最高溢价</th>
-                  <th class="r">收盘溢价</th>
-                  <th class="r">次日态</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="r in premium.rows.slice(0, 10)"
-                  :key="r.symbol"
-                  class="click-row"
-                  @click="emit('inspect-symbol', r.symbol)"
-                >
-                  <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
-                  <td class="r mono">{{ r.consecutive }}板</td>
-                  <td class="r mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
-                  <td class="r mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
-                  <td class="r mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">
-                    {{ r.hasClose ? pctFmt(r.closePremium) : '—' }}
-                  </td>
-                  <td class="r">
-                    <span class="tag-pill" :class="r.limitAgain ? 'up' : ''">
-                      {{ r.limitAgain ? '再涨停' : '非板' }}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">胜率</div>
+            <div class="nd-kpi__v">{{ ratioPct(perf.winRate, 1) }}</div>
           </div>
-          <p v-else class="empty-note">暂无昨日涨停溢价明细。</p>
-        </section>
-
-        <section class="glass-card">
-          <header class="card-head">
-            <div>
-              <h3>明日验证对账（近 {{ checks.length }} 期）</h3>
-              <p class="sub">核验前日候选池次日真实收益与再板命中率</p>
-            </div>
-          </header>
-
-          <div v-if="checks.length" class="tbl-wrap">
-            <table class="data-tbl">
-              <thead>
-                <tr>
-                  <th>信号日 → 验证日</th>
-                  <th class="r">候选</th>
-                  <th class="r">命中率</th>
-                  <th class="r">均涨幅</th>
-                  <th class="r">再板</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="c in checks.slice(0, 6)" :key="`${c.signalDate}-${c.checkDate}`">
-                  <td class="mono">{{ c.signalDate }} → {{ c.checkDate }}</td>
-                  <td class="r mono">
-                    {{ c.candidateCount != null ? c.candidateCount : (c.missing.length ? `缺${c.missing.join('/')}` : '—') }}
-                  </td>
-                  <td class="r mono">{{ ratioPct(c.hitRate, 1) }}</td>
-                  <td class="r mono" :class="pnlClass(c.avgPct)">{{ pctFmt(c.avgPct) }}</td>
-                  <td class="r mono">{{ c.relimitCount ?? '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">盈亏比</div>
+            <div class="nd-kpi__v">{{ perf.plRatio.toFixed(2) }}</div>
           </div>
-          <p v-else class="empty-note">暂无明日验证对账记录。</p>
-        </section>
-
-        <section class="glass-card">
-          <header class="card-head">
-            <div>
-              <h3>策略实盘/模拟绩效（近 20 笔）</h3>
-              <p class="sub">来自已闭环成交归因（样本为 0 时保持「样本不足」，不造假胜率）</p>
-            </div>
-            <NtButton size="sm" variant="quiet" @click="emit('open-panel', 'backtest')">打开回测与进化 →</NtButton>
-          </header>
-
-          <div v-if="perf && perf.sample > 0" class="kpi-grid">
-            <div class="kpi-box">
-              <span>样本笔数</span>
-              <strong class="mono">{{ perf.sample }}</strong>
-            </div>
-            <div class="kpi-box">
-              <span>胜率</span>
-              <strong class="mono">{{ ratioPct(perf.winRate, 1) }}</strong>
-            </div>
-            <div class="kpi-box">
-              <span>盈亏比</span>
-              <strong class="mono">{{ perf.plRatio.toFixed(2) }}</strong>
-            </div>
-            <div class="kpi-box">
-              <span>最大回撤</span>
-              <strong class="mono down">{{ ratioPct(perf.maxDrawdown, 2) }}</strong>
-            </div>
+          <div class="nd-kpi">
+            <div class="nd-kpi__k">最大回撤</div>
+            <div class="nd-kpi__v down">{{ ratioPct(perf.maxDrawdown, 2) }}</div>
           </div>
-          <p v-else class="empty-note">当前已闭环交易样本不足（sample = 0），待 SIM 模拟盘产生平仓成交后自动聚合胜率与盈亏比。</p>
-        </section>
-      </div>
+        </div>
+        <p v-else class="nd-blank">已闭环交易样本不足（0 笔）。模拟盘有平仓成交后会自动算胜率和盈亏比，不拿 0 顶替。</p>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.rev-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.glass-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--nt-glass-sheen), var(--nt-data-bg);
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
-}
-
-.ai-card {
-  border-color: var(--nt-ai-border);
-  background:
-    radial-gradient(circle at 0% 0%, var(--nt-ai-soft), transparent 32%),
-    var(--nt-glass-sheen),
-    var(--nt-data-bg);
-}
-
-.rev-bar {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.title-group {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.title-group h2 {
-  margin: 0;
-  font-size: var(--nt-fs-title);
-  color: var(--nt-text-1);
-}
-
-.title-group p,
-.sub {
-  margin: 2px 0 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.icon-seat {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-accent-border);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-  font-size: var(--nt-fs-num-lg);
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.date-strip,
-.kind-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.date-chip,
-.kind-chip {
-  padding: 4px 12px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  color: var(--nt-text-2);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-}
-
-.date-chip.active,
-.kind-chip.active {
-  border-color: var(--nt-accent);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-  font-weight: 600;
-}
-
-.rev-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
-  gap: 12px;
-  align-items: start;
-}
-
-.rev-col {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.card-head h3 {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  font-weight: 700;
-  color: var(--nt-text-1);
-}
-
-.warn-pill {
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-warn);
-  color: var(--nt-warn);
-  font-size: var(--nt-fs-micro);
-}
-
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.kpi-box {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.kpi-box span {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.kpi-box strong {
-  font-size: var(--nt-fs-panel);
-  line-height: 1.2;
-  letter-spacing: -0.01em;
-  color: var(--nt-text-1);
-}
-
-.kpi-box em {
-  font-style: normal;
-}
-
-.ladder-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.ladder-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.ladder-card__top {
-  display: flex;
-  justify-content: space-between;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-1);
-}
-
-.rate {
-  color: var(--nt-accent);
-  font-weight: 600;
-}
-
-.ladder-bar {
-  height: 5px;
-  border-radius: var(--nt-radius-pill);
-  background: var(--nt-bg-0);
-  overflow: hidden;
-}
-
-.ladder-bar span {
-  display: block;
-  height: 100%;
-  background: var(--nt-accent);
-}
-
-.ladder-sub {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.theme-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.theme-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.theme-pill {
-  padding: 4px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-1);
-}
-
-.theme-pill strong {
-  color: var(--nt-accent);
-  margin-left: 4px;
-}
-
-.review-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.review-pre {
-  margin: 0;
-  padding: 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-  color: var(--nt-text-1);
-  font-family: var(--nt-font-sans);
-  font-size: var(--nt-fs-body);
-  line-height: 1.65;
-  white-space: pre-wrap;
-  max-height: 360px;
-  overflow-y: auto;
-}
-
-.lessons-box {
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-ai-border);
-  background: var(--nt-data-inset);
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-1);
-}
-
-.lessons-box ul {
-  margin: 4px 0 0;
-  padding-left: 16px;
-}
-
-.prem-meta {
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-}
-
-.tbl-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.data-tbl {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--nt-fs-caption);
-}
-
-.data-tbl th {
-  padding: 8px;
-  text-align: left;
-  color: var(--nt-text-3);
-  border-bottom: 1px solid var(--nt-border-1);
-}
-
-.data-tbl td {
-  padding: 8px;
-  border-bottom: 1px solid var(--nt-border-1);
-  color: var(--nt-text-1);
-}
-
-.data-tbl th.r,
-.data-tbl td.r {
-  text-align: right;
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.click-row {
-  cursor: pointer;
-}
-
-.click-row:hover td {
-  background: var(--nt-accent-soft);
-}
-
-.tag-pill {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.empty-note {
-  margin: 0;
-  padding: 16px;
-  text-align: center;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-  color: var(--nt-text-3);
-  font-size: var(--nt-fs-caption);
-}
-
 .up {
   color: var(--nt-up);
 }
@@ -831,20 +449,142 @@ onMounted(() => void loadAll())
   color: var(--nt-accent);
 }
 
-.mono {
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
+.band {
+  flex-wrap: wrap;
 }
 
-@media (max-width: 1120px) {
-  .rev-grid {
-    grid-template-columns: 1fr;
-  }
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ladder-strip {
-    grid-template-columns: 1fr;
-  }
+.line {
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.promo {
+  padding: 12px var(--nt-gutter, 20px) 16px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.promo__head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.promo__title {
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.promo__grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 16px;
+}
+
+.promo__cell {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.promo__k {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.promo__cell strong {
+  font-size: var(--nt-fs-num-lg);
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--nt-text-1);
+}
+
+.promo__cell .nd-bar > i {
+  background: var(--nt-up);
+}
+
+.promo__s {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.themes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px var(--nt-gutter, 20px) 16px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.themes__k {
+  margin-right: 4px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.theme {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  font-size: var(--nt-fs-caption);
+  line-height: 24px;
+  color: var(--nt-text-1);
+}
+
+.theme .nd-mono {
+  color: var(--nt-text-3);
+}
+
+.review-pre {
+  margin: 0;
+  max-height: 480px;
+  overflow: auto;
+  padding: 12px 16px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  color: var(--nt-text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lessons {
+  margin-top: 16px;
+}
+
+.lessons__title {
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.lessons__list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.lessons__list li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+  font-size: var(--nt-fs-body);
+  line-height: 20px;
+  color: var(--nt-text-1);
+  text-wrap: pretty;
+}
+
+.lessons__list .nd-mono {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
 }
 </style>

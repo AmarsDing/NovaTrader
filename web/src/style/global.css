@@ -4,6 +4,7 @@
 @import '../theme/dockview-theme.css';
 @import './controls.css';
 @import './page.css';
+@import './deck.css';
 
 *,
 *::before,

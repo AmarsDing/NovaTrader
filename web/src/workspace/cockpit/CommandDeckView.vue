@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
- * ① 作战中枢（NovaTrader Next V2）：
- * 显式 Bento 非对称双栏（~64% 左侧主决策画布 + ~36% 右侧随行执行舱）。
- * - 顶层：市场情绪气候仪（NtRegimeRibbon）
- * - 主卡：催化强度 × 四维信念共振雷达（NtConvictionRadar）↔ 高密度金融账簿双模切换
+ * ① 作战中枢（曜石 B3，2026-12-07 重排）：一张舱面，左主区 + 右随行执行舱，内部用发丝线分区。
+ * - 首行：今日盈亏 + 今日链路（数据 → 研判 → 信号 → 风控 → 执行 → 复盘，NtChainSpine），回答「今天能不能做」；
+ *   取代原「快速就绪引导」与「数据源离线」横幅，缺口清单收进链路结论的悬停提示。
+ * - 情绪条（NtRegimeStrip）+ 主线板块。
+ * - 信号队列：待执行 / 已执行 / 漏选三个页签，默认表格；雷达图与连板溢价作为视图切换保留。
  * - AI 域卡：结论前置盘中简报 + 数字三档核对可点击溯源芯片
  * - 右侧随行舱：多空博弈分裂条 + 规则定价 R 倍数标尺 + 5 道风控闸门灯 + 两段试算确认下单 / 转 L2 条件单
  * 100% 接真 store / 真 API，严格遵守「没取到 ≠ 0」与 Fail-Closed 风控纪律。
@@ -12,13 +13,16 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getBriefing, type Briefing, type EvidenceItem } from '@/api/brain'
 import { getConfigValues } from '@/api/config'
 import { listSources, type DataSource } from '@/api/datahub'
+import { listCandidates } from '@/api/strategy'
+import type { Candidate } from '@/api/types/strategy'
 import { createPlan } from '@/api/automation'
 import { getLadder, getLimitPremium, getQuote, type LadderSummary, type PremiumSummary, type QuoteView } from '@/api/market'
 import { getRiskReport, previewOrder, type PreviewReply, type RiskReport } from '@/api/risk'
 import { cancelOrder, placeOrder } from '@/api/trade'
 import NtDebateSplitBar from '@/display/NtDebateSplitBar.vue'
 import NtPriceRuler from '@/display/NtPriceRuler.vue'
-import NtRegimeRibbon from '@/display/NtRegimeRibbon.vue'
+import NtChainSpine, { type ChainNode } from '@/display/NtChainSpine.vue'
+import NtRegimeStrip from '@/display/NtRegimeStrip.vue'
 import NtRiskGateStrip, { type RiskGateLamp } from '@/display/NtRiskGateStrip.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import NtButton from '@/ui/NtButton.vue'
@@ -35,14 +39,18 @@ import { useSignalsStore } from '@/stores/signals'
 import { useSymbolStore } from '@/stores/symbol'
 import { useTradeStore } from '@/stores/trade'
 import {
+  buildGaps,
+  buildMissed,
   buildTickets,
   countBlockedSources,
   laneRemainText,
   riskRewardOf,
+  type DeskGap,
   type DeskTicket,
+  type MissTicket,
 } from '@/view/decision-desk'
 import { pendingTradeKey, readPendingTrade } from '@/view/trade-draft'
-import { canCancelOrder, clock, messageOf, orderStatusLabel, pnlClass, ppText, price, ratioPct, sideLabel, strategyLabel } from '@/utils/format'
+import { amount, canCancelOrder, clock, messageOf, missLabel, orderStatusLabel, pnlClass, ppText, price, ratioPct, sideLabel, signed, strategyLabel } from '@/utils/format'
 import { isValidOrderVolume, minBuyLot, roundBuyShares, volumeHint } from '@/utils/ashare-lot'
 import { normalizeCode } from '@/utils/symbol'
 import { serverNow } from '@/utils/server-clock'
@@ -66,7 +74,8 @@ const toast = useToast()
 
 const loading = ref(false)
 const error = ref('')
-const centerMode = ref<'radar' | 'ledger' | 'ladder'>('radar')
+/** 信号队列视图：ledger=表格（默认）/ radar=雷达图 / ladder=连板与昨板溢价 */
+const centerMode = ref<'radar' | 'ledger' | 'ladder'>('ledger')
 const userPickedMode = ref(false)
 const radarFilter = ref<'all' | 'gold' | 'buy' | 'warn'>('all')
 const selectedId = ref('')
@@ -81,6 +90,16 @@ const ladder = ref<LadderSummary | null>(null)
 const premium = ref<PremiumSummary | null>(null)
 const activeEvidence = ref<EvidenceItem | null>(null)
 const nowTick = ref(serverNow())
+const lastLoadedAt = ref(0)
+const candidates = ref<Candidate[]>([])
+const sourcesFailed = ref(false)
+const sourcesLoaded = ref(false)
+/** 信号队列页签 */
+const deckTab = ref<'pending' | 'executed' | 'missed'>('pending')
+const userPickedTab = ref(false)
+const queueEl = ref<HTMLElement | null>(null)
+/** 漏选表最多显示的行数（漏斗一天可能几百条，全量看去「自动交易与风控」的漏斗归因） */
+const MISSED_LIMIT = 50
 
 /** 无活跃信号票时，右侧执行舱无缝切换为「任意标的快查与极速下单舱」 */
 const manualCodeInput = ref(symbolStore.code || '600519.SH')
@@ -112,15 +131,52 @@ const allTickets = computed<DeskTicket[]>(() => {
   return [...built.pending, ...built.executed]
 })
 
-const filteredTickets = computed<DeskTicket[]>(() =>
-  allTickets.value.filter((t) => {
-    const score = t.degraded ? (t.ruleScore ?? 0) : (t.score ?? 0)
-    if (radarFilter.value === 'gold') return score >= 80 && !t.degraded && t.objections.length === 0
-    if (radarFilter.value === 'buy') return t.side === 'buy'
-    if (radarFilter.value === 'warn') return t.objections.length > 0 || t.degraded || t.votes.some((v) => v.against)
-    return true
-  }),
+function passFilter(t: DeskTicket): boolean {
+  const score = t.degraded ? (t.ruleScore ?? 0) : (t.score ?? 0)
+  if (radarFilter.value === 'gold') return score >= 80 && !t.degraded && t.objections.length === 0
+  if (radarFilter.value === 'buy') return t.side === 'buy'
+  if (radarFilter.value === 'warn') return t.objections.length > 0 || t.degraded || t.votes.some((v) => v.against)
+  return true
+}
+
+const filteredTickets = computed<DeskTicket[]>(() => allTickets.value.filter(passFilter))
+const pendingTickets = computed(() => allTickets.value.filter((t) => t.lane === 'pending'))
+const executedTickets = computed(() => allTickets.value.filter((t) => t.lane === 'executed'))
+const missed = computed<MissTicket[]>(() => buildMissed(candidates.value))
+/** 当前页签下、经筛选后的信号票 */
+const tabTickets = computed(() =>
+  (deckTab.value === 'executed' ? executedTickets.value : pendingTickets.value).filter(passFilter),
 )
+
+function pickTab(tab: 'pending' | 'executed' | 'missed') {
+  userPickedTab.value = true
+  deckTab.value = tab
+  if (tab === 'missed' && centerMode.value === 'radar') centerMode.value = 'ledger'
+}
+
+/** 有待执行先看待执行，否则已执行，再否则漏选；用户点过页签后不再自动跳 */
+watch(
+  () => [pendingTickets.value.length, executedTickets.value.length, missed.value.length] as const,
+  ([p, e, m]) => {
+    if (userPickedTab.value) return
+    deckTab.value = p > 0 ? 'pending' : e > 0 ? 'executed' : m > 0 ? 'missed' : 'pending'
+  },
+  { immediate: true },
+)
+
+function scoreOf(t: DeskTicket): number | null {
+  return t.degraded ? t.ruleScore : t.score
+}
+
+function ticketState(t: DeskTicket): { tone: 'accent' | 'warn' | 'ok' | 'up' | 'down' | ''; text: string } {
+  if (t.lane === 'executed') {
+    if (t.hasPnl && t.pnlPct != null) return { tone: t.pnlPct > 0 ? 'up' : t.pnlPct < 0 ? 'down' : '', text: `${t.pnlPct > 0 ? '+' : ''}${t.pnlPct.toFixed(2)}%` }
+    return { tone: 'ok', text: t.closedNote || '已执行' }
+  }
+  if (t.objections.length > 0) return { tone: 'warn', text: '存在异议' }
+  if (t.degraded) return { tone: 'warn', text: '规则分' }
+  return { tone: 'accent', text: '待确认' }
+}
 
 const selected = computed<DeskTicket | null>(() => {
   if (manualMode.value) return null
@@ -240,6 +296,145 @@ async function cancelOneOrder(orderId: string) {
 
 const blockedSourceCount = computed(() => countBlockedSources(sources.value))
 
+/* ── 今日链路：六个环节都按真状态取值，取不到写「—」并说原因 ───────────── */
+const noTape = computed(
+  () => !market.ready || market.up == null || market.down == null || (market.up === 0 && market.down === 0),
+)
+const briefingMissing = computed(
+  () => !briefing.value || (!briefing.value.headline && !briefing.value.marketView && briefing.value.news.length === 0),
+)
+const gaps = computed<DeskGap[]>(() => {
+  const list = buildGaps({
+    sourcesFailed: sourcesFailed.value,
+    sourcesEmpty: sourcesLoaded.value && !sourcesFailed.value && sources.value.length === 0,
+    sourcesBlocked: blockedSourceCount.value,
+    noTape: noTape.value,
+    briefingMissing: briefingMissing.value,
+    briefingStale: !!briefing.value?.stale,
+    anyDegraded: allTickets.value.some((t) => t.degraded),
+    paperDays: account.paperDays,
+    killActive: risk.ready && risk.killActive,
+    live: isLive(),
+  })
+  if (risk.ready && risk.mode === 'L0') {
+    list.push({ id: 'l0', level: 'warn', text: '自动驾驶在 L0：只看不下单', panel: 'risk-chain' })
+  }
+  return list
+})
+const gapBlockers = computed(() => gaps.value.filter((g) => g.level === 'block').map((g) => g.text))
+const gapWarnings = computed(() => gaps.value.filter((g) => g.level !== 'block').map((g) => g.text))
+const verdict = computed(() =>
+  gapBlockers.value.length > 0
+    ? { tone: 'block' as const, label: `阻断 ${gapBlockers.value.length}` }
+    : { tone: 'ok' as const, label: '可以交易' },
+)
+
+const MODE_TEXT: Record<string, string> = { L0: '只观察', L1: '人工确认', L2: '条件巡航', L3: '自动实盘' }
+const afterClose = computed(() => {
+  const d = new Date(nowTick.value)
+  return d.getHours() * 60 + d.getMinutes() >= 15 * 60 + 30
+})
+
+const spineNodes = computed<ChainNode[]>(() => {
+  const total = sources.value.filter((row) => row.enabled).length
+  const blocked = blockedSourceCount.value
+  const data: ChainNode = sourcesFailed.value
+    ? { id: 'data', en: 'Data', cn: '数据', metric: '—', note: '数据源服务没有应答', status: 'block' }
+    : !sourcesLoaded.value
+      ? { id: 'data', en: 'Data', cn: '数据', metric: '—', note: '正在读取数据源', status: 'idle' }
+      : {
+          id: 'data',
+          en: 'Data',
+          cn: '数据',
+          metric: String(Math.max(0, total - blocked)),
+          unit: `/ ${total} 源`,
+          note: noTape.value
+            ? '快照未入库'
+            : blocked > 0
+              ? `${blocked} 源离线`
+              : total === 0
+                ? '未登记数据源'
+                : '全部在线',
+          status: noTape.value ? 'block' : blocked > 0 || total === 0 ? 'warn' : 'ok',
+        }
+
+  const b = briefing.value
+  const brain: ChainNode = briefingMissing.value || !b
+    ? { id: 'brain', en: 'Brain', cn: '研判', metric: '未生成', note: '08:30 定时生成', status: 'idle' }
+    : b.degraded
+      ? { id: 'brain', en: 'Brain', cn: '研判', metric: '降级', note: '走规则分', status: 'warn' }
+      : b.stale
+        ? { id: 'brain', en: 'Brain', cn: '研判', metric: '过期', note: '不是今天的', status: 'warn' }
+        : { id: 'brain', en: 'Brain', cn: '研判', metric: '就绪', note: b.createdAt ? `晨报 ${clock(b.createdAt)} 生成` : '晨报已生成', status: 'ok' }
+
+  const signal: ChainNode = !signalStore.ready
+    ? { id: 'signal', en: 'Signal', cn: '信号', metric: '—', note: '信号待同步', status: 'idle' }
+    : {
+        id: 'signal',
+        en: 'Signal',
+        cn: '信号',
+        metric: String(pendingTickets.value.length),
+        unit: '待执行',
+        note: `漏选 ${missed.value.length}`,
+        status: allTickets.value.some((t) => t.degraded) ? 'warn' : 'ok',
+      }
+
+  const riskNode: ChainNode = !risk.ready
+    ? { id: 'risk', en: 'Risk', cn: '风控', metric: '—', note: '风控状态未核对', status: 'idle' }
+    : risk.killActive
+      ? { id: 'risk', en: 'Risk', cn: '风控', metric: '急停', note: 'Kill 已触发', status: 'block' }
+      : {
+          id: 'risk',
+          en: 'Risk',
+          cn: '风控',
+          metric: riskReport.value?.rejected != null ? String(riskReport.value.rejected) : '—',
+          unit: '次拦截',
+          note: `买入 ${risk.buysToday ?? '—'} / ${buyLimit.value ?? '—'} 次`,
+          status: 'ok',
+        }
+
+  const exec: ChainNode = !risk.ready
+    ? { id: 'exec', en: 'Exec', cn: '执行', metric: '—', note: '执行模式未核对', status: 'idle' }
+    : {
+        id: 'exec',
+        en: 'Exec',
+        cn: '执行',
+        metric: risk.mode || '—',
+        unit: MODE_TEXT[risk.mode] ?? '',
+        note: account.accountOk ? `持仓 ${account.positions.length} · 成交 ${trade.fills.length}` : '账户待核对',
+        status: risk.mode === 'L0' ? 'warn' : account.accountOk ? 'ok' : 'idle',
+      }
+
+  const review: ChainNode = {
+    id: 'review',
+    en: 'Review',
+    cn: '复盘',
+    metric: '—',
+    note: afterClose.value ? '已收盘' : '15:30 后定稿',
+    status: afterClose.value ? 'ok' : 'idle',
+  }
+  return [data, brain, signal, riskNode, exec, review]
+})
+
+const asOfText = computed(() => (lastLoadedAt.value ? clock(lastLoadedAt.value) : ''))
+
+function onSpineSelect(id: string) {
+  if (id === 'data') emit('navigate', 'pipeline')
+  else if (id === 'brain') {
+    if (briefing.value?.degraded) window.dispatchEvent(new CustomEvent('nt:open-config'))
+    else emit('navigate', 'intel')
+  } else if (id === 'signal') {
+    pickTab('pending')
+    centerMode.value = 'ledger'
+    queueEl.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  } else if (id === 'risk' || id === 'exec') emit('navigate', 'autopilot')
+  else if (id === 'review') emit('navigate', 'review')
+}
+
+/* ── 今日盈亏（账户未核对时不显示旧数字） ─────────────────────────────── */
+const heroPnl = computed(() => (account.accountOk ? (account.dayPnl ?? account.unrealized) : null))
+const heroLabel = computed(() => (account.dayPnl != null ? '今日盈亏' : '浮动盈亏'))
+
 /** 5 道紧凑风控硬闸门灯位：严守真状态，绝不伪造通过。 */
 const riskGates = computed<RiskGateLamp[]>(() => {
   const t = selected.value
@@ -355,11 +550,12 @@ watch(
   },
 )
 
+/** 没有任何信号票也没有漏选时，默认给连板溢价看盘面；用户切过视图后不再自动换 */
 watch(
-  () => allTickets.value.length,
+  () => allTickets.value.length + missed.value.length,
   (len) => {
     if (userPickedMode.value) return
-    centerMode.value = len > 0 ? 'radar' : 'ladder'
+    centerMode.value = len > 0 ? 'ledger' : 'ladder'
   },
   { immediate: true },
 )
@@ -390,10 +586,18 @@ async function loadAll() {
     getLadder(5),
     getLimitPremium(5, 12),
     trade.refresh(book),
+    listCandidates({ limit: 200 }),
   ])
   if (results[5].status === 'fulfilled') riskReport.value = results[5].value
   if (results[6].status === 'fulfilled') briefing.value = results[6].value
-  if (results[7].status === 'fulfilled') sources.value = results[7].value
+  if (results[7].status === 'fulfilled') {
+    sources.value = results[7].value
+    sourcesFailed.value = false
+  } else {
+    sourcesFailed.value = true
+  }
+  sourcesLoaded.value = true
+  if (results[12].status === 'fulfilled') candidates.value = results[12].value
   if (results[8].status === 'fulfilled') {
     const parsed = Number(results[8].value['risk.max_single_pct'])
     maxSinglePct.value = Number.isFinite(parsed) && parsed > 0 ? parsed : null
@@ -408,6 +612,7 @@ async function loadAll() {
   if (!selected.value && !manualQuote.value) {
     void loadManualQuote(manualSymbol.value, false)
   }
+  lastLoadedAt.value = serverNow()
   loading.value = false
 }
 
@@ -607,17 +812,6 @@ function verdictText(v: string): string {
   return v || '—'
 }
 
-const setupSteps = computed(() => {
-  const dataOk = sources.value.length > 0 && blockedSourceCount.value === 0
-  const aiOk = Boolean(briefing.value && !briefing.value.degraded)
-  const simOk = risk.ready && risk.mode !== 'L0'
-  return [
-    { id: 'data', done: dataOk, label: '① 接通行情数据源', hint: dataOk ? '数据源已在线' : `${blockedSourceCount.value || '待'} 源离线/待配`, action: () => emit('navigate', 'pipeline') },
-    { id: 'ai', done: aiOk, label: '② 配置智脑大模型', hint: aiOk ? '模型研判就绪' : '未配则自动退回规则分', action: () => window.dispatchEvent(new CustomEvent('nt:open-config')) },
-    { id: 'sim', done: simOk, label: '③ 启动模拟盘运行', hint: simOk ? `当前模式 ${risk.mode}` : '当前 L0 纯观察，点此切换 L1/L2', action: () => emit('navigate', 'autopilot') },
-  ]
-})
-const showSetupGuide = computed(() => setupSteps.value.some((s) => !s.done))
 
 function onCockpitOrder(ev: Event) {
   const side = (ev as CustomEvent<{ side?: 'buy' | 'sell' }>).detail?.side
@@ -673,39 +867,44 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="deck-grid">
-    <!-- LEFT 64%: Regime + Hero Radar/Ledger + Executive Brief -->
+  <div class="deck">
+    <!-- 左主区：今日盈亏 + 今日链路 → 情绪条 → 信号队列 → 智脑简报 -->
     <div class="deck-main">
-      <NtErrorGuide :error="error" retry="重新加载" :retry-loading="loading" @retry="loadAll" />
-
-      <section v-if="showSetupGuide" class="setup-guide" aria-label="系统就绪三步引导">
-        <span class="setup-guide__title">快速就绪引导</span>
-        <div class="setup-guide__steps">
-          <button
-            v-for="step in setupSteps"
-            :key="step.id"
-            type="button"
-            class="setup-step"
-            :class="{ done: step.done }"
-            @click="step.action()"
-          >
-            <span class="setup-step__mark">{{ step.done ? '✓' : '○' }}</span>
-            <span>
-              <strong>{{ step.label }}</strong>
-              <small>{{ step.hint }}</small>
-            </span>
-          </button>
-        </div>
-      </section>
-
-      <div v-if="blockedSourceCount > 0" class="gap-strip">
-        <span>检测到 <strong>{{ blockedSourceCount }}</strong> 个数据源离线或断路，缺项保持「—」不编造。</span>
-        <button type="button" class="gap-strip__btn" @click="emit('navigate', 'pipeline')">
-          查看数据管线拓扑 →
-        </button>
+      <div v-if="error" class="deck-error">
+        <NtErrorGuide :error="error" retry="重新加载" :retry-loading="loading" @retry="loadAll" />
       </div>
 
-      <NtRegimeRibbon
+      <div class="hero-row">
+        <div class="hero">
+          <div class="hero__label">
+            {{ heroLabel }}
+            <span class="nd-tag">{{ account.book === 'LIVE' ? '实盘账户' : '模拟账户' }}</span>
+          </div>
+          <div class="hero__value mono" :class="heroPnl != null ? pnlClass(heroPnl) : 'dim'">{{ signed(heroPnl) }}</div>
+          <div class="hero__sub">
+            <span>已实现 <span class="mono">{{ account.accountOk ? signed(account.realized) : '—' }}</span></span>
+            <span>浮动 <span class="mono">{{ account.accountOk ? signed(account.unrealized) : '—' }}</span></span>
+          </div>
+          <div class="hero__sub">
+            <span>权益 <span class="mono">{{ account.accountOk ? amount(account.equity) : '—' }}</span></span>
+            <span>可用 <span class="mono">{{ account.accountOk ? amount(account.cash) : '—' }}</span></span>
+          </div>
+          <p v-if="!account.accountOk" class="hero__hint">账户待核对，不显示旧数字</p>
+        </div>
+
+        <NtChainSpine
+          class="hero-row__spine"
+          :nodes="spineNodes"
+          :verdict="verdict"
+          :warnings="gapWarnings"
+          :blockers="gapBlockers"
+          :as-of="asOfText"
+          @select="onSpineSelect"
+        />
+      </div>
+
+      <NtRegimeStrip
+        class="row"
         :phase="market.phase"
         :position-scale="market.positionScale"
         :up="market.up"
@@ -717,242 +916,247 @@ onBeforeUnmount(() => {
         :buys-today="risk.buysToday"
         :buy-limit="buyLimit"
         :rejected-count="riskReport?.rejected ?? null"
-        :kill-active="risk.ready && risk.killActive"
         :used-pct="usedPct"
       />
 
-      <section v-if="market.sectors.length" class="sector-strip" aria-label="主线板块热度">
-        <span class="sector-strip__label">主线板块</span>
-        <div class="sector-strip__list">
+      <div v-if="market.sectors.length" class="sector-row row" aria-label="主线板块">
+        <span class="sector-row__label">主线板块</span>
+        <div class="sector-row__list">
           <button
-            v-for="sec in market.sectors.slice(0, 6)"
+            v-for="sec in market.sectors.slice(0, 8)"
             :key="sec.name"
             type="button"
             class="sector-pill"
+            :title="sec.leader ? `打开行情：${sec.leader}` : '去情报与追踪'"
             @click="sec.leader ? emit('open-panel', 'market', { symbol: sec.leader }) : emit('navigate', 'intel')"
           >
             <span class="sector-pill__name">{{ sec.name }}</span>
-            <strong class="mono" :class="pnlClass(sec.avgPct)">
+            <span class="mono" :class="pnlClass(sec.avgPct)">
               {{ sec.avgPct != null && sec.avgPct > 0 ? '+' : '' }}{{ ppText(sec.avgPct, 2) }}
-            </strong>
+            </span>
           </button>
         </div>
-      </section>
+      </div>
 
-      <!-- HERO BENTO CARD: Catalyst × Conviction Radar ↔ Ledger -->
-      <section class="hero-card">
-        <header class="card-head">
-          <div class="card-head__title">
-            <span class="icon-seat" aria-hidden="true">◈</span>
-            <div>
-              <h2>催化强度 × 四维信念共振雷达</h2>
-              <p>点击气泡或账簿行，右侧随行执行舱与 AI 智脑即时联动</p>
-            </div>
+      <!-- 信号队列：页签 + 筛选 + 视图切换在一行 -->
+      <section ref="queueEl" class="nd-sec row" aria-label="信号队列">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">信号队列</h2>
+          <div class="tabs" role="tablist" aria-label="信号状态">
+            <button type="button" role="tab" class="tab" :aria-selected="deckTab === 'pending'" @click="pickTab('pending')">
+              待执行<span class="mono">{{ signalStore.ready ? pendingTickets.length : '—' }}</span>
+            </button>
+            <button type="button" role="tab" class="tab" :aria-selected="deckTab === 'executed'" @click="pickTab('executed')">
+              已执行<span class="mono">{{ signalStore.ready ? executedTickets.length : '—' }}</span>
+            </button>
+            <button type="button" role="tab" class="tab" :aria-selected="deckTab === 'missed'" @click="pickTab('missed')">
+              漏选<span class="mono">{{ missed.length }}</span>
+            </button>
           </div>
 
-          <div class="chip-bar">
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: radarFilter === 'all' }"
-              @click="radarFilter = 'all'"
-            >
-              全部 ({{ allTickets.length }})
-            </button>
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: radarFilter === 'gold' }"
-              @click="radarFilter = 'gold'"
-            >
-              ★ 黄金区
-            </button>
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: radarFilter === 'buy' }"
-              @click="radarFilter = 'buy'"
-            >
-              买入
-            </button>
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: radarFilter === 'warn' }"
-              @click="radarFilter = 'warn'"
-            >
-              ⚠ 异议/降级
-            </button>
-            <span class="chip-sep" aria-hidden="true">|</span>
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: centerMode === 'radar' }"
-              @click="setCenterMode('radar')"
-            >
-              雷达图
-            </button>
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: centerMode === 'ledger' }"
-              @click="setCenterMode('ledger')"
-            >
-              高密度账簿
-            </button>
-            <button
-              type="button"
-              class="chip"
-              :class="{ active: centerMode === 'ladder' }"
-              @click="setCenterMode('ladder')"
-            >
-              连板与昨板溢价
-            </button>
-            <NtButton size="sm" :loading="loading" @click="loadAll">刷新</NtButton>
+          <div class="nd-sec__meta">
+            <div v-if="deckTab !== 'missed' && centerMode !== 'ladder'" class="nd-seg" role="group" aria-label="信号筛选">
+              <button type="button" class="nd-seg__btn" :aria-pressed="radarFilter === 'all'" @click="radarFilter = 'all'">全部</button>
+              <button type="button" class="nd-seg__btn" :aria-pressed="radarFilter === 'gold'" title="综合分 ≥ 80、模型在线、没有异议" @click="radarFilter = 'gold'">黄金区</button>
+              <button type="button" class="nd-seg__btn" :aria-pressed="radarFilter === 'buy'" @click="radarFilter = 'buy'">买入</button>
+              <button type="button" class="nd-seg__btn" :aria-pressed="radarFilter === 'warn'" title="存在异议或模型降级" @click="radarFilter = 'warn'">异议 / 降级</button>
+            </div>
+            <div class="nd-seg" role="group" aria-label="视图">
+              <button type="button" class="nd-seg__btn" :aria-pressed="centerMode === 'ledger'" @click="setCenterMode('ledger')">表格</button>
+              <button
+                type="button"
+                class="nd-seg__btn"
+                :aria-pressed="centerMode === 'radar'"
+                :disabled="deckTab === 'missed'"
+                title="催化强度 × 四维信念雷达（漏选页签不适用）"
+                @click="setCenterMode('radar')"
+              >雷达</button>
+              <button type="button" class="nd-seg__btn" :aria-pressed="centerMode === 'ladder'" @click="setCenterMode('ladder')">连板溢价</button>
+            </div>
+            <NtButton size="sm" :loading="loading" title="重新读取信号、行情、风控与账户" @click="loadAll">刷新</NtButton>
           </div>
         </header>
 
-        <NtConvictionRadar
-          v-if="centerMode === 'radar'"
-          :tickets="filteredTickets"
-          :selected-id="selected?.id ?? ''"
-          :loading="loading"
-          @select="selectTicket"
-        />
-
-        <div v-else-if="centerMode === 'ladder'" class="ladder-board">
+        <!-- 连板与昨板溢价 -->
+        <div v-if="centerMode === 'ladder'" class="ladder-board">
           <div class="ladder-kpi-row">
-            <div v-for="step in ladder?.total ?? []" :key="step.fromHeight" class="lad-pill">
-              <span>{{ step.fromHeight }}→{{ step.fromHeight + 1 }}板晋级</span>
-              <strong class="mono accent">{{ step.sample > 0 ? ratioPct(step.rate, 1) : '—' }}</strong>
+            <div v-for="step in ladder?.total ?? []" :key="step.fromHeight" class="lad-kpi">
+              <span class="lad-kpi__k">{{ step.fromHeight }} → {{ step.fromHeight + 1 }} 板晋级</span>
+              <strong class="mono">{{ step.sample > 0 ? ratioPct(step.rate, 1) : '—' }}</strong>
               <small class="mono">{{ step.succeeded }}/{{ step.sample }}</small>
             </div>
-            <div v-if="premium?.summary" class="lad-pill">
-              <span>昨板开盘/收盘溢价</span>
+            <div v-if="premium?.summary" class="lad-kpi">
+              <span class="lad-kpi__k">昨板开盘 / 收盘溢价</span>
               <strong class="mono" :class="pnlClass(premium.summary.openAvg)">
                 {{ pctFmt(premium.summary.openAvg) }} / {{ premium.summary.hasClose ? pctFmt(premium.summary.closeAvg) : '—' }}
               </strong>
               <small class="mono">胜率 {{ premium.summary.hasClose ? ratioPct(premium.summary.closeWin, 0) : '—' }} · 再板 {{ premium.summary.limitAgain }}</small>
             </div>
-            <button type="button" class="text-link lad-more" @click="emit('navigate', 'review')">
-              完整盘后复盘 →
-            </button>
+            <button type="button" class="nd-link lad-more" @click="emit('navigate', 'review')">完整盘后复盘</button>
           </div>
 
-          <div v-if="premium?.rows.length" class="ledger-wrap">
-            <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th>昨涨停标的（点击进右舱快查下单）</th>
-                  <th class="r">连板</th>
-                  <th class="r">开盘溢价</th>
-                  <th class="r">最高溢价</th>
-                  <th class="r">收盘溢价</th>
-                  <th class="r">次日态</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="r in premium.rows.slice(0, 8)"
-                  :key="r.symbol"
-                  class="ledger-row"
-                  :class="{ active: !selected && manualSymbol === r.symbol }"
-                  @click="loadManualQuote(r.symbol)"
-                >
-                  <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
-                  <td class="r mono">{{ r.consecutive }}板</td>
-                  <td class="r mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
-                  <td class="r mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
-                  <td class="r mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">
-                    {{ r.hasClose ? pctFmt(r.closePremium) : '—' }}
-                  </td>
-                  <td class="r">
-                    <span class="status-tag" :class="r.limitAgain ? 'up' : ''">
-                      {{ r.limitAgain ? '再涨停' : '非板' }}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else class="ledger-empty">暂无昨日涨停溢价与连板晋级数据。</p>
-        </div>
-
-        <div v-else class="ledger-wrap">
-          <p v-if="!filteredTickets.length" class="ledger-empty">当前筛选下暂无信号票。</p>
-          <table v-else class="ledger-table">
+          <table v-if="premium?.rows.length" class="nd-tbl">
             <thead>
               <tr>
-                <th>标的 / 策略</th>
-                <th class="r">方向</th>
-                <th class="r">评分</th>
-                <th class="r">入场区间</th>
-                <th class="r">盈亏比</th>
-                <th class="r">状态</th>
+                <th scope="col">昨涨停标的</th>
+                <th scope="col" class="r">连板</th>
+                <th scope="col" class="r">开盘溢价</th>
+                <th scope="col" class="r">最高溢价</th>
+                <th scope="col" class="r">收盘溢价</th>
+                <th scope="col" class="r">次日态</th>
               </tr>
             </thead>
             <tbody>
               <tr
-                v-for="t in filteredTickets"
-                :key="t.id"
-                class="ledger-row"
-                :class="{ active: selected?.id === t.id }"
-                @click="selectTicket(t.id)"
+                v-for="r in premium.rows.slice(0, 12)"
+                :key="r.symbol"
+                tabindex="0"
+                :aria-selected="!selected && manualSymbol === r.symbol"
+                title="在右侧执行舱快查并下单"
+                @click="loadManualQuote(r.symbol)"
+                @keydown.enter.prevent="loadManualQuote(r.symbol)"
+              >
+                <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
+                <td class="r mono">{{ r.consecutive }} 板</td>
+                <td class="r mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
+                <td class="r mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
+                <td class="r mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">{{ r.hasClose ? pctFmt(r.closePremium) : '—' }}</td>
+                <td class="r"><span class="state"><i class="state__dot" :class="r.limitAgain ? 'is-up' : ''" />{{ r.limitAgain ? '再涨停' : '非板' }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="nd-blank">暂无昨日涨停溢价与连板晋级数据。</p>
+        </div>
+
+        <!-- 雷达图 -->
+        <div v-else-if="centerMode === 'radar'" class="radar-wrap">
+          <NtConvictionRadar
+            :tickets="filteredTickets"
+            :selected-id="selected?.id ?? ''"
+            :loading="loading"
+            @select="selectTicket"
+          />
+          <div class="legend">
+            <span><i class="legend__dot is-up" />买入信号</span>
+            <span><i class="legend__dot is-down" />卖出 / 止盈</span>
+            <span><i class="legend__dot is-warn" />存在异议 / 模型降级</span>
+          </div>
+        </div>
+
+        <!-- 漏选表 -->
+        <template v-else-if="deckTab === 'missed'">
+          <table v-if="missed.length" class="nd-tbl nd-tbl--2">
+            <thead>
+              <tr>
+                <th scope="col">标的 / 策略模板</th>
+                <th scope="col" class="r">规则分</th>
+                <th scope="col" class="r">综合分</th>
+                <th scope="col">没选上的原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="m in missed.slice(0, MISSED_LIMIT)"
+                :key="m.symbol + m.strategy"
+                tabindex="0"
+                :aria-selected="!selected && manualSymbol === m.symbol"
+                title="在右侧执行舱快查"
+                @click="loadManualQuote(m.symbol)"
+                @keydown.enter.prevent="loadManualQuote(m.symbol)"
               >
                 <td>
-                  <SymbolName :code="t.symbol" mode="inline" />
-                  <span class="row-sub">{{ strategyLabel(t.strategy) }}</span>
+                  <div class="sym">
+                    <SymbolName :code="m.symbol" mode="inline" :clickable="false" />
+                    <span class="sym__sub">{{ strategyLabel(m.strategy) }}</span>
+                  </div>
                 </td>
-                <td class="r" :class="t.side === 'buy' ? 'up' : t.side === 'sell' ? 'down' : ''">
-                  {{ sideLabel(t.side) }}
+                <td class="r mono">{{ m.ruleScore ?? '—' }}</td>
+                <td class="r mono">{{ m.finalScore ?? '—' }}</td>
+                <td><span class="state"><i class="state__dot is-warn" />{{ missLabel(m.reason) }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="missed.length > MISSED_LIMIT" class="foot-note">
+            共 {{ missed.length }} 条，按规则分显示前 {{ MISSED_LIMIT }} 条。
+            <button type="button" class="nd-link" @click="emit('navigate', 'autopilot')">看漏选归因</button>
+          </p>
+          <p v-if="!missed.length" class="nd-blank">今天没有漏选记录。</p>
+        </template>
+
+        <!-- 信号表 -->
+        <template v-else>
+          <table v-if="tabTickets.length" class="nd-tbl nd-tbl--2">
+            <thead>
+              <tr>
+                <th scope="col">时间</th>
+                <th scope="col">标的 / 策略模板</th>
+                <th scope="col">方向</th>
+                <th scope="col">综合分</th>
+                <th scope="col" class="r">入场区间</th>
+                <th scope="col" class="r">止损</th>
+                <th scope="col" class="r">止盈</th>
+                <th scope="col" class="r">盈亏比</th>
+                <th scope="col" class="r">{{ deckTab === 'executed' ? '了结' : '有效期' }}</th>
+                <th scope="col">状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="t in tabTickets"
+                :key="t.id"
+                tabindex="0"
+                :aria-selected="selected?.id === t.id"
+                @click="selectTicket(t.id)"
+                @keydown.enter.prevent="selectTicket(t.id)"
+              >
+                <td class="mono t3">{{ t.time ? clock(t.time) : '—' }}</td>
+                <td>
+                  <div class="sym">
+                    <SymbolName :code="t.symbol" mode="inline" :clickable="false" />
+                    <span class="sym__sub">{{ strategyLabel(t.strategy) }}</span>
+                  </div>
                 </td>
-                <td class="r mono">
-                  {{ t.degraded ? `规则 ${t.ruleScore ?? '—'}` : (t.score ?? '—') }}
+                <td>
+                  <span class="side-tag" :class="t.side === 'buy' ? 'is-up' : t.side === 'sell' ? 'is-down' : ''">{{ sideLabel(t.side) }}</span>
                 </td>
-                <td class="r mono">{{ price(t.entryLow) }}–{{ price(t.entryHigh) }}</td>
+                <td>
+                  <span class="score" :class="{ 'is-high': (scoreOf(t) ?? 0) >= 85 && !t.degraded }" :title="t.degraded ? '模型降级，显示规则分' : '综合分'">
+                    <span class="mono">{{ scoreOf(t) ?? '—' }}</span>
+                    <span class="score__bar"><i :style="{ width: `${Math.max(0, Math.min(100, scoreOf(t) ?? 0))}%` }" /></span>
+                    <small v-if="t.degraded">规则</small>
+                  </span>
+                </td>
+                <td class="r mono">{{ price(t.entryLow) }}<span class="t3"> – </span>{{ price(t.entryHigh) }}</td>
+                <td class="r mono">{{ price(t.stop) }}</td>
+                <td class="r mono">{{ price(t.take) }}</td>
                 <td class="r mono">{{ riskRewardOf(t) }}</td>
-                <td class="r">
-                  <span class="status-tag" :class="{ warn: t.objections.length > 0 || t.degraded }">
-                    {{ t.lane === 'executed' ? (t.closedNote || '已执行') : laneRemainText(t.validUntil, nowTick) }}
+                <td class="r mono t2">{{ t.lane === 'executed' ? (t.closedAt ? clock(t.closedAt) : '—') : laneRemainText(t.validUntil, nowTick) }}</td>
+                <td>
+                  <span class="state" :class="`is-${ticketState(t).tone}`">
+                    <i class="state__dot" />{{ ticketState(t).text }}
                   </span>
                 </td>
               </tr>
             </tbody>
           </table>
-        </div>
-
-        <footer class="card-foot">
-          <div class="legend">
-            <span><i class="dot dot--up" />买入信号</span>
-            <span><i class="dot dot--down" />卖出 / 止盈</span>
-            <span><i class="dot dot--warn" />存在异议 / 模型降级</span>
-          </div>
-          <span class="mono">确定性规则：电蓝 · AI 智脑：AI 紫 · 红涨绿跌</span>
-        </footer>
+          <p v-else-if="!signalStore.ready" class="nd-blank">信号还没同步，稍等或点「刷新」。</p>
+          <p v-else class="nd-blank">
+            {{ radarFilter === 'all' ? (deckTab === 'executed' ? '今天还没有已执行的信号。' : '当前没有待执行信号。') : '当前筛选下没有信号。' }}
+          </p>
+        </template>
       </section>
 
-      <!-- AI DOMAIN BRIEF CARD -->
-      <section class="ai-card">
-        <header class="card-head">
-          <div class="card-head__title">
-            <span class="icon-seat icon-seat--ai" aria-hidden="true">✦</span>
-            <div>
-              <h2>智脑市场简报 · 结论前置</h2>
-              <p>
-                <template v-if="briefing?.createdAt">生成于 {{ clock(briefing.createdAt) }}</template>
-                <template v-else>数字经三档核对（有出处 / 重算通过 / 略※）</template>
-              </p>
-            </div>
-          </div>
-
-          <div class="brief-actions">
-            <span v-if="briefing?.degraded" class="audit-pill audit-pill--warn">模型降级</span>
-            <span v-else-if="briefing" class="audit-pill">
+      <!-- 智脑简报 -->
+      <section class="nd-sec row" aria-label="智脑简报">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title nd-sec__title--ai"><span aria-hidden="true">✦</span>智脑简报</h2>
+          <span v-if="briefing?.createdAt" class="nd-sec__hint">生成于 <span class="mono">{{ clock(briefing.createdAt) }}</span></span>
+          <div class="nd-sec__meta">
+            <span v-if="briefing?.degraded" class="nd-tag nd-tag--warn">模型降级</span>
+            <span v-else-if="briefing" class="nd-tag nd-tag--ai">
               {{ briefing.omittedCount ? `略 ${briefing.omittedCount} 项无出处` : '三档核对通过' }}
             </span>
-            <button type="button" class="text-link" @click="emit('navigate', 'intel')">
-              完整情报与事件追踪 →
-            </button>
+            <button type="button" class="nd-link" @click="emit('navigate', 'intel')">情报与追踪</button>
           </div>
         </header>
 
@@ -960,7 +1164,7 @@ onBeforeUnmount(() => {
           <template v-if="briefing && (briefing.headline || briefing.marketView || briefing.news.length)">
             <p v-if="briefing.headline" class="brief-headline">{{ briefing.headline }}</p>
             <p v-if="briefing.marketView" class="brief-view">{{ briefing.marketView }}</p>
-            <p v-else-if="briefing.reason" class="brief-reason">{{ briefing.reason }}</p>
+            <p v-else-if="briefing.reason" class="brief-view">{{ briefing.reason }}</p>
             <ul v-if="briefing.news.length && !briefing.marketView" class="brief-news">
               <li v-for="n in briefing.news.slice(0, 4)" :key="n.id || n.title">
                 <span class="mono imp-tag">P{{ n.importance ?? '—' }}</span>
@@ -980,7 +1184,7 @@ onBeforeUnmount(() => {
                 }"
                 @click="toggleEvidence(ev)"
               >
-                [E{{ idx + 1 }}·{{ verdictText(ev.verdict) }}] {{ ev.field || ev.span }}
+                E{{ idx + 1 }} · {{ verdictText(ev.verdict) }} · {{ ev.field || ev.span }}
               </button>
             </div>
             <div v-if="activeEvidence" class="cite-detail">
@@ -988,14 +1192,14 @@ onBeforeUnmount(() => {
               <span>{{ activeEvidence.match || '无出处，正文已替换为「（略※）」' }}</span>
             </div>
           </template>
-          <p v-else class="brief-empty">
-            今日晨报尚未生成或模型未配置。可前往「情报与追踪」按需生成，或继续依据规则分与行情操作。
+          <p v-else class="nd-blank empty--inline">
+            今日晨报还没生成或模型没配置。可以去「情报与追踪」手动生成，或者先按规则分和行情操作。
           </p>
         </div>
       </section>
     </div>
 
-    <!-- RIGHT 36%: Dual-Mode Execution Cabin + Live Portfolio/Orders Card -->
+    <!-- 右侧随行执行舱：选中信号时看票，否则是任意标的快查；下方是随行账本 -->
     <div class="deck-side">
       <aside class="cabin-shell" aria-label="随行决策与执行舱">
         <template v-if="selected">
@@ -1047,8 +1251,8 @@ onBeforeUnmount(() => {
             <div class="reasons-head">
               <span>研判依据与异议</span>
               <div class="reasons-links">
-                <button type="button" class="text-link" @click="emit('navigate', 'intel')">事件-价格轴</button>
-                <button type="button" class="text-link text-link--ai" @click="emit('open-ai')">✦ 智脑追问</button>
+                <button type="button" class="nd-link" @click="emit('navigate', 'intel')">事件-价格轴</button>
+                <button type="button" class="nd-link nd-link--ai" @click="emit('open-ai')">✦ 智脑追问</button>
               </div>
             </div>
 
@@ -1065,7 +1269,7 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
-        <!-- Manual Quick-Lookup & Order Ticket Mode when no signal ticket is active -->
+        <!-- 没有选中信号时：任意标的快查与下单 -->
         <template v-else>
           <header class="cabin-head">
             <div class="cabin-head__left">
@@ -1115,15 +1319,15 @@ onBeforeUnmount(() => {
               <button type="button" class="sz-chip mono" @click="applySizeFraction(0.25)">25%</button>
               <button type="button" class="sz-chip mono" @click="applySizeFraction(0.5)">50%</button>
               <button type="button" class="sz-chip mono" @click="applySizeFraction(1)">全仓</button>
-              <button type="button" class="text-link" @click="emit('open-panel', 'market', { symbol: manualSymbol })">K线</button>
-              <button type="button" class="text-link text-link--ai" @click="emit('open-ai')">✦智脑</button>
+              <button type="button" class="nd-link" @click="emit('open-panel', 'market', { symbol: manualSymbol })">K线</button>
+              <button type="button" class="nd-link nd-link--ai" @click="emit('open-ai')">✦智脑</button>
             </div>
           </div>
         </template>
 
         <NtRiskGateStrip :gates="riskGates" @inspect="(p) => emit('open-panel', p)" />
 
-        <!-- Unified Two-Stage Safe Execution Bar -->
+        <!-- 两段式下单：先风控试算，通过后才能确认 -->
         <div class="exec-box">
           <div class="exec-inputs">
             <label class="exec-field">
@@ -1176,7 +1380,7 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <!-- Live Portfolio & Orders Watch Card (eliminates right-column dead space) -->
+      <!-- 随行账本：持仓 / 委托 / 成交 -->
       <section class="cabin-shell port-card" aria-label="随行持仓与当日委托">
         <header class="port-head">
           <div class="port-tabs">
@@ -1190,7 +1394,7 @@ onBeforeUnmount(() => {
               成交 ({{ trade.fills.length }})
             </button>
           </div>
-          <button type="button" class="text-link" @click="emit('open-panel', 'trade')">完整账本 →</button>
+          <button type="button" class="nd-link" @click="emit('open-panel', 'trade')">完整账本 →</button>
         </header>
 
         <template v-if="portTab === 'positions'">
@@ -1266,1003 +1470,34 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.setup-guide {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-bg-1);
-}
-
-.setup-guide__title {
-  font-size: var(--nt-fs-caption);
-  font-weight: 600;
-  color: var(--nt-text-2);
-  white-space: nowrap;
-}
-
-.setup-guide__steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex: 1;
-}
-
-.setup-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-2);
-  background: var(--nt-bg-2);
-  color: var(--nt-text-1);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  text-align: left;
-  cursor: pointer;
-}
-
-.setup-step:hover {
-  border-color: var(--nt-accent);
-}
-
-.setup-step.done {
-  border-color: color-mix(in srgb, var(--nt-success) 45%, var(--nt-border-1));
-  color: var(--nt-text-2);
-}
-
-.setup-step strong {
-  display: block;
-  font-weight: 600;
-}
-
-.setup-step small {
-  display: block;
-  color: var(--nt-text-3);
-  font-size: var(--nt-fs-micro);
-}
-
-.setup-step__mark {
-  font-weight: 700;
-  color: var(--nt-warn);
-}
-
-.setup-step.done .setup-step__mark {
-  color: var(--nt-success);
-}
-
-.deck-grid {
+/* ── 一张舱面：左主区 + 右随行执行舱，内部发丝线分区（曜石 B3） ─────────────── */
+.deck {
   display: grid;
-  grid-template-columns: minmax(0, 1.72fr) minmax(320px, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) clamp(380px, 28%, 520px);
   align-items: start;
+  min-width: 0;
+  background: var(--nt-stage-light, none), var(--nt-bg-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-l);
+  box-shadow: var(--nt-edge-light);
 }
 
 .deck-main {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
   min-width: 0;
+  container: deck-main / inline-size;
 }
 
-.deck-side {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
+.deck-main > .row {
+  border-top: 1px solid var(--nt-border-1);
 }
 
-.ladder-board {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.deck-error {
+  padding: 12px var(--nt-gutter, 20px) 0;
 }
 
-.ladder-kpi-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.lad-pill {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.lad-pill strong {
-  font-size: var(--nt-fs-body);
-  color: var(--nt-text-1);
-}
-
-.lad-more {
-  margin-left: auto;
-  align-self: center;
-}
-
-.quick-lookup {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.quick-lookup__in {
-  max-width: 150px;
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: var(--nt-fs-caption);
-}
-
-.quote-mini {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-2);
-}
-
-.quote-mini em {
-  font-style: normal;
-  font-weight: 600;
-}
-
-.manual-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.side-toggle {
-  display: inline-flex;
-  border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
-  overflow: hidden;
-}
-
-.side-btn {
-  min-height: 26px;
-  padding: 2px 12px;
-  border: none;
-  border-radius: 0;
-  background: var(--nt-data-bg);
-  color: var(--nt-text-2);
-  font-size: var(--nt-fs-caption);
-}
-
-.side-btn.active {
-  background: var(--nt-bg-3);
-  font-weight: 700;
-}
-
-.size-chips {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sz-chip {
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  color: var(--nt-text-2);
-  font-size: var(--nt-fs-micro);
-}
-
-.sz-chip:hover {
-  border-color: var(--nt-accent);
-  color: var(--nt-accent);
-}
-
-.port-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.port-tabs {
-  display: flex;
-  gap: 4px;
-}
-
-.port-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.port-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  font-size: var(--nt-fs-caption);
-}
-
-.port-row.click-row {
-  cursor: pointer;
-}
-
-.port-row.click-row:hover {
-  border-color: var(--nt-accent);
-}
-
-.port-row.click-row:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
-}
-
-.port-row__l,
-.port-row__r {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.port-row__r {
-  text-align: right;
-}
-
-.port-row__top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.port-sub {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.port-empty {
-  margin: 0;
-  padding: 12px;
-  text-align: center;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  color: var(--nt-text-3);
-  font-size: var(--nt-fs-caption);
-}
-
-.gap-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-warn);
-  background: var(--nt-data-bg);
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-1);
-}
-
-.gap-strip__btn {
-  padding: 2px 12px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-warn);
-  background: transparent;
-  color: var(--nt-warn);
-  font: inherit;
-  cursor: pointer;
-}
-
-.sector-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-}
-
-.sector-strip__label {
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-  font-weight: 600;
-}
-
-.sector-strip__list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.sector-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-inset);
-  color: var(--nt-text-1);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-  transition: border-color var(--nt-transition);
-}
-
-.sector-pill:hover {
-  border-color: var(--nt-accent);
-}
-
-.sector-pill__name {
-  color: var(--nt-text-2);
-}
-
-.hero-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background:
-    radial-gradient(circle at 0% 0%, var(--nt-accent-soft), transparent 32%),
-    var(--nt-glass-sheen),
-    var(--nt-data-bg);
-  border: 1px solid var(--nt-accent-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light), var(--nt-glow-soft);
-}
-
-.ai-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background:
-    radial-gradient(circle at 0% 0%, var(--nt-ai-soft), transparent 32%),
-    var(--nt-glass-sheen),
-    var(--nt-data-bg);
-  border: 1px solid var(--nt-ai-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
-}
-
-.card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
-.card-head__title {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.card-head__title h2 {
-  margin: 0;
-  font-size: var(--nt-fs-title);
-  font-weight: 700;
-  color: var(--nt-text-1);
-}
-
-.card-head__title p {
-  margin: 2px 0 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.icon-seat {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex-shrink: 0;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-accent-border);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-  font-size: var(--nt-fs-num-lg);
-  line-height: 1;
-}
-
-.icon-seat--ai {
-  border-color: var(--nt-ai-border);
-  background: var(--nt-ai-soft);
-  color: var(--nt-ai);
-}
-
-.chip-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.chip {
-  padding: 4px 12px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: transparent;
-  color: var(--nt-text-2);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-  transition:
-    color var(--nt-transition),
-    background var(--nt-transition),
-    border-color var(--nt-transition);
-}
-
-.chip:hover {
-  border-color: var(--nt-border-2);
-  color: var(--nt-text-1);
-}
-
-.chip.active {
-  border-color: var(--nt-accent);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-}
-
-.chip-sep {
-  color: var(--nt-border-2);
-}
-
-.ledger-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.ledger-empty {
-  margin: 0;
-  padding: 28px;
-  text-align: center;
-  color: var(--nt-text-3);
-  font-size: var(--nt-fs-caption);
-}
-
-.ledger-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--nt-fs-body);
-}
-
-.ledger-table th {
-  padding: 8px 12px;
-  text-align: left;
-  font-size: var(--nt-fs-caption);
-  font-weight: 500;
-  color: var(--nt-text-3);
-  border-bottom: 1px solid var(--nt-border-1);
-}
-
-.ledger-table th.r,
-.ledger-table td.r {
-  text-align: right;
+.mono {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-.ledger-row {
-  border-left: 2px solid transparent;
-  border-bottom: 1px solid var(--nt-border-1);
-  cursor: pointer;
-  transition: background var(--nt-transition);
-}
-
-.ledger-row:hover {
-  background: var(--nt-bg-2);
-}
-
-.ledger-row.active {
-  border-left-color: var(--nt-accent);
-  background: var(--nt-bg-3);
-}
-
-.ledger-row td {
-  padding: 8px 12px;
-}
-
-.row-sub {
-  margin-left: 8px;
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.status-tag {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-2);
-}
-
-.status-tag.warn {
-  color: var(--nt-warn);
-}
-
-.card-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--nt-radius-pill);
-}
-
-.dot--up {
-  background: var(--nt-up);
-}
-
-.dot--down {
-  background: var(--nt-down);
-}
-
-.dot--warn {
-  border: 2px solid var(--nt-warn);
-}
-
-.brief-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-
-.audit-pill {
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-raised);
-  color: var(--nt-success);
-  font-size: var(--nt-fs-micro);
-}
-
-.audit-pill--warn {
-  color: var(--nt-warn);
-  border-color: var(--nt-warn);
-}
-
-.brief-body {
-  padding: 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.brief-headline {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  font-weight: 600;
-  color: var(--nt-text-1);
-}
-
-.brief-view,
-.brief-empty {
-  margin: 0;
-  max-width: 72ch;
-  font-size: var(--nt-fs-body);
-  color: var(--nt-text-2);
-  line-height: 1.6;
-  text-wrap: pretty;
-}
-
-.brief-reason {
-  margin: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-warn);
-}
-
-.brief-news {
-  list-style: none;
-  margin: 4px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.brief-news li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-1);
-}
-
-.imp-tag {
-  padding: 0 4px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-warn);
-  color: var(--nt-warn);
-  font-size: var(--nt-fs-micro);
-  flex-shrink: 0;
-}
-
-.news-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cite-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.cite-chip {
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-2);
-  background: var(--nt-data-raised);
-  color: var(--nt-text-1);
-  font: inherit;
-  font-size: var(--nt-fs-micro);
-  cursor: pointer;
-}
-
-.cite-chip.warn {
-  border-color: var(--nt-warn);
-  color: var(--nt-warn);
-}
-
-.cite-chip.active,
-.cite-chip:hover {
-  border-color: var(--nt-accent);
-  color: var(--nt-accent);
-}
-
-.cite-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-accent-border);
-  background: var(--nt-data-inset);
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-}
-
-.cite-detail strong {
-  color: var(--nt-text-1);
-}
-
-/* Right Execution Cabin */
-.cabin-shell {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background: var(--nt-glass-sheen), var(--nt-data-bg);
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
-}
-
-.cabin-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--nt-border-1);
-}
-
-.cabin-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.side-pill {
-  padding: 1px 8px;
-  border-radius: var(--nt-radius-pill);
-  font-size: var(--nt-fs-micro);
-  font-weight: 600;
-  border: 1px solid currentColor;
-}
-
-.cabin-meta {
-  margin-top: 4px;
-  display: flex;
-  gap: 8px;
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.cabin-head__right {
-  text-align: right;
-}
-
-.hero-price {
-  font-size: var(--nt-fs-hero);
-  font-weight: 700;
-  color: var(--nt-text-0);
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-}
-
-.score-sub {
-  margin-top: 2px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-accent);
-  font-weight: 600;
-}
-
-.reasons-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.reasons-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-  font-weight: 600;
-}
-
-.reasons-links {
-  display: flex;
-  gap: 12px;
-}
-
-.text-link {
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--nt-accent);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-}
-
-.text-link:hover {
-  text-decoration: underline;
-}
-
-.text-link--ai {
-  color: var(--nt-ai);
-}
-
-.obj-list,
-.reason-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: var(--nt-fs-caption);
-}
-
-.obj-list li {
-  padding: 8px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-warn);
-  background: var(--nt-data-inset);
-  color: var(--nt-warn);
-}
-
-.reason-list li {
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-data-inset);
-  color: var(--nt-text-1);
-}
-
-.reason-empty {
-  margin: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.exec-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.exec-inputs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.exec-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-inset);
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
-.exec-field input {
-  width: 100%;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--nt-text-1);
-  font-size: var(--nt-fs-panel);
-  font-weight: 700;
-}
-
-.exec-field strong {
-  font-size: var(--nt-fs-panel);
-}
-
-.accent {
-  color: var(--nt-accent);
-}
-
-.exec-feedback {
-  margin: 0;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-inset);
-  font-size: var(--nt-fs-caption);
-}
-
-.exec-feedback--ok {
-  border-color: var(--nt-success);
-  color: var(--nt-success);
-}
-
-.exec-feedback--warn {
-  border-color: var(--nt-warn);
-  color: var(--nt-warn);
-}
-
-.exec-feedback--error {
-  border-color: var(--nt-danger);
-  color: var(--nt-danger);
-}
-
-.exec-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.btn-trial,
-.btn-confirm,
-.btn-plan {
-  min-height: 44px;
-  padding: 8px 16px;
-  border-radius: var(--nt-radius-m);
-  font: inherit;
-  font-size: var(--nt-fs-body);
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity var(--nt-transition), border-color var(--nt-transition);
-}
-
-.btn-trial {
-  flex: 1;
-  border: 1px solid var(--nt-accent);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-}
-
-.btn-confirm {
-  flex: 1.2;
-  border: 1px solid transparent;
-}
-
-.btn-confirm.buy {
-  background: var(--nt-up);
-  color: var(--nt-on-danger);
-}
-
-.btn-confirm.sell {
-  background: var(--nt-down);
-  color: var(--nt-on-success);
-}
-
-.btn-plan {
-  border: 1px solid var(--nt-border-2);
-  background: var(--nt-data-raised);
-  color: var(--nt-text-2);
-}
-
-.btn-trial:disabled,
-.btn-confirm:disabled,
-.btn-plan:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.cabin-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 16px 8px;
-}
-
-.cabin-empty__title {
-  margin: 0;
-  font-size: var(--nt-fs-title);
-  font-weight: 700;
-  color: var(--nt-text-1);
-}
-
-.cabin-empty__sub {
-  margin: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-  line-height: 1.6;
-}
-
-.cabin-empty__sub code {
-  padding: 1px 4px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-2);
-  background: var(--nt-data-inset);
-  color: var(--nt-accent);
-  font-family: var(--nt-font-mono);
-}
-
-.cabin-empty__btns {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
 }
 
 .up {
@@ -2273,14 +1508,1073 @@ onBeforeUnmount(() => {
   color: var(--nt-down);
 }
 
-.mono {
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
+.accent {
+  color: var(--nt-accent);
 }
 
-@media (max-width: 1120px) {
-  .deck-grid {
-    grid-template-columns: 1fr;
+.t2 {
+  color: var(--nt-text-2);
+}
+
+.t3 {
+  color: var(--nt-text-3);
+}
+
+/* ── 首行：今日盈亏 + 今日链路 ─────────────────────────────────────────────── */
+.hero-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: 32px;
+  padding: 20px var(--nt-gutter, 20px);
+}
+
+.hero {
+  min-width: 0;
+}
+
+.hero__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  color: var(--nt-text-2);
+}
+
+.hero__value {
+  margin-top: 4px;
+  font-family: var(--nt-font-display, var(--nt-font-sans));
+  font-size: var(--nt-fs-display, 40px);
+  line-height: 44px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--nt-text-0);
+  white-space: nowrap;
+}
+
+.hero__value.dim {
+  color: var(--nt-text-3);
+}
+
+.hero__sub {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: var(--nt-fs-caption);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+.hero__sub .mono {
+  margin-left: 4px;
+  color: var(--nt-text-2);
+}
+
+.hero__hint {
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-warn);
+}
+
+.hero-row__spine {
+  min-width: 0;
+}
+
+/* ── 主线板块 ─────────────────────────────────────────────────────────────── */
+.sector-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px var(--nt-gutter, 20px);
+  min-width: 0;
+}
+
+.sector-row__label {
+  flex: none;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.sector-row__list {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sector-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  line-height: 28px;
+  cursor: pointer;
+  transition: background var(--nt-transition);
+}
+
+.sector-pill:hover {
+  background: var(--nt-bg-3);
+}
+
+.sector-pill:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.sector-pill__name {
+  font-weight: 500;
+}
+
+.tabs {
+  display: flex;
+  align-self: stretch;
+  gap: 4px;
+}
+
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-body);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--nt-transition);
+}
+
+.tab .mono {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.tab:hover {
+  color: var(--nt-text-1);
+}
+
+.tab[aria-selected='true'] {
+  color: var(--nt-text-1);
+}
+
+.tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -4px;
+  height: 2px;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-accent);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+  border-radius: var(--nt-radius-s);
+}
+
+.sym {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.sym__sub {
+  font-size: var(--nt-fs-micro);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+.side-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+}
+
+.side-tag.is-up {
+  color: var(--nt-up);
+  background: var(--nt-up-soft);
+}
+
+.side-tag.is-down {
+  color: var(--nt-down);
+  background: var(--nt-down-soft);
+}
+
+.score {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.score .mono {
+  min-width: 20px;
+  text-align: right;
+}
+
+.score__bar {
+  width: 40px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-bg-3);
+}
+
+.score__bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--nt-text-3);
+}
+
+.score.is-high .mono {
+  color: var(--nt-text-0);
+}
+
+.score.is-high .score__bar i {
+  background: var(--nt-accent);
+}
+
+.score small {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-warn);
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nt-text-2);
+  white-space: nowrap;
+}
+
+.state__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-text-3);
+}
+
+.state.is-accent .state__dot,
+.state__dot.is-accent {
+  background: var(--nt-accent);
+}
+
+.state.is-warn .state__dot,
+.state__dot.is-warn {
+  background: var(--nt-warn);
+}
+
+.state.is-ok .state__dot {
+  background: var(--nt-success);
+}
+
+.state.is-up,
+.state.is-up .state__dot,
+.state__dot.is-up {
+  color: var(--nt-up);
+  background: none;
+}
+
+.state__dot.is-up,
+.state.is-up .state__dot {
+  background: var(--nt-up);
+}
+
+.state.is-down {
+  color: var(--nt-down);
+}
+
+.state.is-down .state__dot {
+  background: var(--nt-down);
+}
+
+.empty--inline {
+  padding: 0;
+}
+
+.foot-note {
+  margin: 0;
+  padding: 12px var(--nt-gutter, 20px);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+/* ── 连板与昨板溢价 ───────────────────────────────────────────────────────── */
+.ladder-kpi-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 32px;
+  padding: 12px var(--nt-gutter, 20px) 16px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.lad-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.lad-kpi__k {
+  font-size: var(--nt-fs-caption);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+.lad-kpi strong {
+  margin-top: 4px;
+  font-size: var(--nt-fs-num-lg);
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--nt-text-1);
+}
+
+.lad-kpi small {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.lad-more {
+  margin-left: auto;
+}
+
+/* ── 雷达 ─────────────────────────────────────────────────────────────────── */
+.radar-wrap {
+  padding: 0 var(--nt-gutter, 20px) 16px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-top: 12px;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legend__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--nt-radius-pill);
+}
+
+.legend__dot.is-up {
+  background: var(--nt-up);
+}
+
+.legend__dot.is-down {
+  background: var(--nt-down);
+}
+
+.legend__dot.is-warn {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--nt-warn);
+}
+
+/* ── 智脑简报 ─────────────────────────────────────────────────────────────── */
+.brief-body {
+  padding: 4px var(--nt-gutter, 20px) 20px;
+}
+
+.brief-headline {
+  margin: 0;
+  max-width: 72ch;
+  font-size: var(--nt-fs-num-lg);
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--nt-text-1);
+  text-wrap: balance;
+}
+
+.brief-view {
+  margin: 8px 0 0;
+  max-width: 72ch;
+  font-size: var(--nt-fs-body);
+  line-height: 20px;
+  color: var(--nt-text-2);
+  text-wrap: pretty;
+}
+
+.brief-news {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.brief-news li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--nt-fs-body);
+  color: var(--nt-text-1);
+}
+
+.imp-tag {
+  flex: none;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.news-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-row {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cite-chip {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-ai-soft);
+  color: var(--nt-ai);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+}
+
+.cite-chip.warn {
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
+}
+
+.cite-chip.active,
+.cite-chip:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.cite-chip:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.cite-detail {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.cite-detail strong {
+  font-weight: 500;
+  color: var(--nt-text-1);
+}
+
+/* ── 右侧随行执行舱：粘在视口内，主操作永远看得见 ─────────────────────────── */
+.deck-side {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  min-width: 0;
+  max-height: calc(100dvh - 128px);
+  overflow-y: auto;
+  border-left: 1px solid var(--nt-border-1);
+}
+
+.cabin-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px var(--nt-gutter, 20px);
+}
+
+.cabin-shell + .cabin-shell {
+  border-top: 1px solid var(--nt-border-1);
+}
+
+.cabin-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cabin-head__left {
+  flex: 1 1 auto;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cabin-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--nt-fs-title);
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.side-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+}
+
+.side-pill.up {
+  color: var(--nt-up);
+  background: var(--nt-up-soft);
+}
+
+.side-pill.down {
+  color: var(--nt-down);
+  background: var(--nt-down-soft);
+}
+
+.cabin-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.cabin-head__right {
+  flex: none;
+  text-align: right;
+}
+
+.hero-price {
+  font-family: var(--nt-font-display, var(--nt-font-sans));
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-hero);
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--nt-text-0);
+}
+
+.hero-price.up {
+  color: var(--nt-up);
+}
+
+.hero-price.down {
+  color: var(--nt-down);
+}
+
+.score-sub {
+  margin-top: 4px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.quick-lookup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-lookup :deep(.nt-btn) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.quick-lookup__in {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 96px;
+  max-width: 160px;
+  height: var(--nt-ctl-h, 32px);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-1);
+  color: var(--nt-text-1);
+  font-size: var(--nt-fs-body);
+  outline: none;
+}
+
+.quick-lookup__in:focus {
+  box-shadow: inset 0 0 0 1px var(--nt-accent);
+}
+
+.quote-mini {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.quote-mini em {
+  font-style: normal;
+}
+
+.manual-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.side-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-0);
+}
+
+.side-btn {
+  height: 28px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: none;
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-body);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.side-btn.active {
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
+}
+
+.side-btn.active.up {
+  color: var(--nt-up);
+  background: var(--nt-up-soft);
+}
+
+.side-btn.active.down {
+  color: var(--nt-down);
+  background: var(--nt-down-soft);
+}
+
+.size-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sz-chip {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-caption);
+  cursor: pointer;
+}
+
+.sz-chip:hover {
+  background: var(--nt-bg-3);
+  color: var(--nt-text-1);
+}
+
+.side-btn:focus-visible,
+.sz-chip:focus-visible,
+.chip:focus-visible,
+.btn-trial:focus-visible,
+.btn-confirm:focus-visible,
+.btn-plan:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.reasons-box {
+  display: grid;
+  gap: 8px;
+}
+
+.reasons-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.reasons-links {
+  display: flex;
+  gap: 12px;
+}
+
+.obj-list,
+.reason-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.obj-list li,
+.reason-list li {
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  color: var(--nt-text-2);
+  text-wrap: pretty;
+}
+
+.obj-list li {
+  color: var(--nt-warn);
+}
+
+.reason-empty {
+  margin: 0;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+/* 下单区粘在执行舱底部：执行舱内容再长，试算与确认按钮也一直看得见 */
+.exec-box {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  gap: 12px;
+  margin: 0 calc(-1 * var(--nt-gutter, 20px)) -16px;
+  padding: 16px var(--nt-gutter, 20px);
+  border-top: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
+}
+
+.exec-inputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(72px, 0.6fr);
+  gap: 12px;
+}
+
+.exec-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.exec-field > span {
+  font-size: var(--nt-fs-caption);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+.exec-field input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-1);
+  color: var(--nt-text-1);
+  font-size: var(--nt-fs-panel);
+  outline: none;
+  transition: box-shadow var(--nt-transition);
+}
+
+.exec-field input:focus {
+  box-shadow: inset 0 0 0 1px var(--nt-accent);
+}
+
+.exec-field strong {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  font-size: var(--nt-fs-panel);
+  font-weight: 500;
+}
+
+.exec-feedback {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--nt-radius-m);
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  text-wrap: pretty;
+}
+
+.exec-feedback--ok {
+  color: var(--nt-success);
+  background: var(--nt-success-soft);
+}
+
+.exec-feedback--warn {
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+}
+
+.exec-feedback--error {
+  color: var(--nt-danger);
+  background: var(--nt-danger-soft);
+}
+
+.exec-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-trial,
+.btn-confirm,
+.btn-plan {
+  height: var(--nt-ctl-h-lg, 44px);
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--nt-radius-m);
+  font: inherit;
+  font-size: var(--nt-fs-panel);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--nt-transition),
+    color var(--nt-transition),
+    transform var(--nt-dur-1, 120ms) var(--nt-ease, ease-out);
+}
+
+.btn-trial:active:not(:disabled),
+.btn-confirm:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* 第一步：次操作 */
+.btn-trial {
+  flex: 1 1 0;
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
+  box-shadow: inset 0 0 0 1px var(--nt-border-2);
+}
+
+.btn-trial:hover:not(:disabled) {
+  background: var(--nt-bg-3);
+}
+
+/* 第二步：实色主操作（方向写在文字里，红绿只表示涨跌） */
+.btn-confirm {
+  flex: 1.4 1 0;
+  background: var(--nt-accent);
+  color: var(--nt-on-accent);
+}
+
+.btn-confirm:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--nt-accent) 88%, var(--nt-text-0));
+}
+
+.btn-plan {
+  flex: none;
+  padding: 0 12px;
+  background: none;
+  color: var(--nt-text-2);
+  box-shadow: inset 0 0 0 1px var(--nt-border-1);
+}
+
+.btn-plan:hover:not(:disabled) {
+  color: var(--nt-text-1);
+  background: var(--nt-bg-2);
+}
+
+.btn-trial:disabled,
+.btn-confirm:disabled,
+.btn-plan:disabled {
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* ── 随行账本 ─────────────────────────────────────────────────────────────── */
+.port-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.port-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-0);
+}
+
+.chip {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: none;
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chip:hover {
+  color: var(--nt-text-1);
+}
+
+.chip.active {
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
+}
+
+.port-list {
+  display: grid;
+  margin: 0 -8px;
+}
+
+.port-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 4px 8px;
+  border-radius: var(--nt-radius-s);
+}
+
+.port-row + .port-row {
+  box-shadow: inset 0 1px 0 var(--nt-border-0);
+}
+
+.port-row.click-row {
+  cursor: pointer;
+}
+
+.port-row.click-row:hover {
+  background: var(--nt-bg-2);
+}
+
+.port-row.click-row:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+}
+
+.port-row__l {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.port-row__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--nt-fs-body);
+}
+
+.port-row__r {
+  flex: none;
+  display: grid;
+  justify-items: end;
+  gap: 0;
+  font-size: var(--nt-fs-body);
+}
+
+.port-row__r strong {
+  font-weight: 500;
+  color: var(--nt-text-1);
+}
+
+.port-sub {
+  font-size: var(--nt-fs-micro);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+.port-empty {
+  margin: 0;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+/* ── 响应式：窄主区收单列；视口不够两栏时执行舱落到下方 ─────────────────── */
+@container deck-main (max-width: 760px) {
+  .hero-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .nd-sec__head {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 1279px) {
+  .deck {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .deck-side {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--nt-border-1);
   }
 }
 </style>

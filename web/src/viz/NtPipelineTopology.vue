@@ -210,20 +210,19 @@ const svgHeight = computed(() => Math.max(305, sourceNodes.value.length * 46 + 4
 </template>
 
 <style scoped>
+/* 曜石 B4：拓扑直接放在舱面里，不再套一层卡片；画布最宽按 viewBox 的 1.15 倍，避免宽屏下字和线被放大 */
 .topo-wrap {
   width: 100%;
   overflow-x: auto;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  padding: 12px;
 }
 
 .topo-svg {
   display: block;
   width: 100%;
+  max-width: 1040px;
   min-width: 580px;
   height: auto;
+  margin: 0 auto;
   user-select: none;
 }
 
@@ -243,30 +242,33 @@ const svgHeight = computed(() => Math.max(305, sourceNodes.value.length * 46 + 4
 
 .edge {
   fill: none;
-  stroke: var(--nt-border-1);
-  stroke-width: 1.3;
-  stroke-dasharray: 4 4;
+  stroke: var(--nt-border-2);
+  stroke-width: 1;
+  stroke-dasharray: 3 5;
 }
 
 .edge.active {
   stroke: var(--nt-accent);
-  stroke-width: 1.9;
+  stroke-width: 1.2;
   stroke-dasharray: none;
+  opacity: 0.7;
 }
 
 .edge--eng.active {
   stroke: var(--nt-border-2);
-  stroke-width: 1.5;
+  stroke-width: 1;
+  opacity: 1;
 }
 
+/* 节点：状态主要看圆点，描边只在异常时用语义色，正常节点保持安静 */
 .node__box {
-  fill: var(--nt-data-inset);
+  fill: var(--nt-bg-2);
   stroke: var(--nt-border-1);
-  stroke-width: 1.4;
+  stroke-width: 1;
 }
 
 .node--ok .node__box {
-  stroke: var(--nt-success);
+  stroke: var(--nt-border-2);
 }
 
 .node--ok .node__dot {
@@ -274,7 +276,7 @@ const svgHeight = computed(() => Math.max(305, sourceNodes.value.length * 46 + 4
 }
 
 .node--warn .node__box {
-  stroke: var(--nt-warn);
+  stroke: color-mix(in srgb, var(--nt-warn) 55%, transparent);
 }
 
 .node--warn .node__dot {
@@ -282,7 +284,7 @@ const svgHeight = computed(() => Math.max(305, sourceNodes.value.length * 46 + 4
 }
 
 .node--down .node__box {
-  stroke: var(--nt-danger);
+  stroke: color-mix(in srgb, var(--nt-danger) 65%, transparent);
 }
 
 .node--down .node__dot {
@@ -304,8 +306,8 @@ const svgHeight = computed(() => Math.max(305, sourceNodes.value.length * 46 + 4
 }
 
 .node--engine .node__lbl {
-  fill: var(--nt-text-0);
-  font-weight: 600;
+  fill: var(--nt-text-1);
+  font-weight: 500;
 }
 
 .mono {

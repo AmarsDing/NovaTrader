@@ -1,0 +1,485 @@
+/*
+ * 舱面结构件（曜石 B4，2026-12-07）：五条航道共用的「一张舱面 + 发丝线分区」骨架。
+ * - 结构规则（位置、尺寸、间距、对齐）在这里；颜色、字体只取 --nt-* 令牌，换皮肤不用改这里。
+ * - 前缀 nd-（Nova Deck），避免与组件内 scoped 类名、存量全局类冲突。
+ * - 标题栏 40px（AGENTS §6 第 21 条）；工具栏单行（第 19 条）；数据区实底，不加模糊。
+ */
+
+/* ── 舱面与分栏 ─────────────────────────────────────────────────────────────── */
+.nd-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+  background: var(--nt-stage-light, none), var(--nt-bg-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-l);
+  box-shadow: var(--nt-edge-light);
+}
+
+/* 主从两栏：主区自适应，从栏随宽度在 360–560px 之间 */
+.nd-deck--split {
+  grid-template-columns: minmax(0, 1fr) clamp(360px, 34%, 560px);
+}
+
+/* 近似对半：两边都是主要内容（如复盘） */
+.nd-deck--halves {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+
+.nd-pane {
+  min-width: 0;
+  container: nd-pane / inline-size;
+}
+
+.nd-pane + .nd-pane {
+  border-left: 1px solid var(--nt-border-1);
+}
+
+/* 横贯整张舱面的一行（顶带等） */
+.nd-band {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-bottom: 1px solid var(--nt-border-1);
+}
+
+.nd-error {
+  grid-column: 1 / -1;
+  padding: 12px var(--nt-gutter, 20px) 0;
+}
+
+/* ── 区块：标题栏 + 内容，区块之间一条分区线 ───────────────────────────────── */
+.nd-sec {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.nd-sec + .nd-sec {
+  border-top: 1px solid var(--nt-border-1);
+}
+
+.nd-sec__head {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 40px;
+  padding: 4px 12px 4px var(--nt-gutter, 20px);
+}
+
+.nd-sec__title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--nt-fs-panel);
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+.nd-sec__title--ai {
+  color: var(--nt-ai);
+}
+
+.nd-sec__hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.nd-sec__meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+
+.nd-sec__meta .nt-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.nd-sec__body {
+  padding: 4px var(--nt-gutter, 20px) 20px;
+}
+
+@container nd-pane (max-width: 560px) {
+  .nd-sec__head {
+    flex-wrap: wrap;
+  }
+}
+
+/* ── 分段切换（页签 / 视图 / 筛选） ─────────────────────────────────────────── */
+.nd-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-0);
+}
+
+.nd-seg__btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: none;
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--nt-transition),
+    background var(--nt-transition);
+}
+
+.nd-seg__btn:hover:not(:disabled) {
+  color: var(--nt-text-1);
+}
+
+.nd-seg__btn[aria-pressed='true'],
+.nd-seg__btn[aria-selected='true'] {
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
+}
+
+.nd-seg__btn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.nd-seg__btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.nd-seg__btn .nd-mono {
+  margin-left: 4px;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+/* ── KPI 格：一行几格，格间一条竖向细线 ───────────────────────────────────── */
+.nd-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  min-width: 0;
+}
+
+.nd-kpi {
+  min-width: 0;
+  padding: 12px var(--nt-gutter, 20px) 16px;
+}
+
+.nd-kpi + .nd-kpi {
+  border-left: 1px solid var(--nt-border-0);
+}
+
+.nd-kpi__k {
+  font-size: var(--nt-fs-caption);
+  line-height: 16px;
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nd-kpi__v {
+  margin-top: 4px;
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-num-lg);
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+.nd-kpi__v small {
+  margin: 0 2px;
+  font-family: var(--nt-font-sans);
+  font-size: var(--nt-fs-caption);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--nt-text-3);
+}
+
+.nd-kpi__s {
+  margin-top: 4px;
+  font-size: var(--nt-fs-micro);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+/* ── 表格：发丝行线、数值列等宽右对齐、可点行左侧一条操作色 ───────────────── */
+.nd-tbl {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.nd-tbl th {
+  height: 32px;
+  padding: 0 12px;
+  border-top: 1px solid var(--nt-border-0);
+  border-bottom: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-caption);
+  font-weight: 500;
+  color: var(--nt-text-3);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.nd-tbl td {
+  height: var(--nt-row-h-lg, 40px);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-body);
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+/* 双行标的行（名称 + 策略 / 代码） */
+.nd-tbl--2 td {
+  height: var(--nt-row-h-2, 48px);
+}
+
+.nd-tbl tr:last-child td {
+  border-bottom: 0;
+}
+
+.nd-tbl th:first-child,
+.nd-tbl td:first-child {
+  padding-left: var(--nt-gutter, 20px);
+}
+
+.nd-tbl th:last-child,
+.nd-tbl td:last-child {
+  padding-right: var(--nt-gutter, 20px);
+}
+
+.nd-tbl .r {
+  text-align: right;
+}
+
+.nd-tbl td.wrap {
+  white-space: normal;
+  min-width: 160px;
+  line-height: 20px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: var(--nt-text-2);
+}
+
+.nd-tbl tbody tr {
+  transition: background var(--nt-transition);
+}
+
+.nd-tbl tbody tr[tabindex] {
+  cursor: pointer;
+}
+
+.nd-tbl tbody tr[tabindex]:hover {
+  background: var(--nt-bg-2);
+}
+
+.nd-tbl tbody tr[aria-selected='true'] {
+  background: var(--nt-bg-2);
+  box-shadow: inset 2px 0 0 var(--nt-accent);
+}
+
+.nd-tbl tbody tr:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+}
+
+/* ── 列表：一行一项，行间发丝线 ────────────────────────────────────────────── */
+.nd-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nd-list__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px var(--nt-gutter, 20px);
+  border-top: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-body);
+  line-height: 20px;
+  color: var(--nt-text-1);
+}
+
+.nd-list__row[tabindex],
+.nd-list__row[role='button'] {
+  cursor: pointer;
+  transition: background var(--nt-transition);
+}
+
+.nd-list__row[tabindex]:hover,
+.nd-list__row[role='button']:hover {
+  background: var(--nt-bg-2);
+}
+
+.nd-list__row:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+}
+
+/* ── 标签、状态点、空态、链接 ─────────────────────────────────────────────── */
+.nd-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.nd-tag--accent {
+  color: var(--nt-accent);
+  background: var(--nt-accent-soft);
+}
+
+.nd-tag--ok {
+  color: var(--nt-success);
+  background: var(--nt-success-soft);
+}
+
+.nd-tag--warn {
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+}
+
+.nd-tag--danger {
+  color: var(--nt-danger);
+  background: var(--nt-danger-soft);
+}
+
+.nd-tag--ai {
+  color: var(--nt-ai);
+  background: var(--nt-ai-soft);
+}
+
+.nd-tag--up {
+  color: var(--nt-up);
+  background: var(--nt-up-soft);
+}
+
+.nd-tag--down {
+  color: var(--nt-down);
+  background: var(--nt-down-soft);
+}
+
+.nd-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nt-text-2);
+  white-space: nowrap;
+}
+
+.nd-state::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-text-3);
+}
+
+.nd-state--ok::before {
+  background: var(--nt-success);
+}
+
+.nd-state--warn::before {
+  background: var(--nt-warn);
+}
+
+.nd-state--danger::before {
+  background: var(--nt-danger);
+}
+
+.nd-state--accent::before {
+  background: var(--nt-accent);
+}
+
+.nd-blank {
+  margin: 0;
+  padding: 24px var(--nt-gutter, 20px);
+  font-size: var(--nt-fs-body);
+  line-height: 20px;
+  color: var(--nt-text-3);
+}
+
+.nd-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nt-accent);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nd-link--ai {
+  color: var(--nt-ai);
+}
+
+.nd-link:hover {
+  text-decoration: underline;
+}
+
+.nd-link:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+  border-radius: var(--nt-radius-s);
+}
+
+.nd-mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.nd-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-bg-3);
+}
+
+.nd-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--nt-accent);
+}
+
+/* ── 响应式：视口不够两栏时，从栏落到主区下方 ─────────────────────────────── */
+@media (max-width: 1279px) {
+  .nd-deck--split,
+  .nd-deck--halves {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nd-pane + .nd-pane {
+    border-left: 0;
+    border-top: 1px solid var(--nt-border-1);
+  }
+}

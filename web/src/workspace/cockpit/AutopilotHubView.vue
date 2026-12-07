@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * ③ 自动交易与风控（NovaTrader Next V2）：
- * - 顶带：L0 观察 / L1 半自动 / L2 条件巡航 权限切换器 + SIM 20 日实盘准入环 + 东财文件单通道状态
- * - 左栏：条件巡航计划队列（支持单条授权 / 撤回，全走 api/automation 真契约）
- * - 右栏：Miss-Funnel 漏选归因漏斗（走 api/strategy listCandidates + groupMissed）
+ * ③ 自动交易与风控（曜石 B4，2026-12-07 重排为一张舱面）：
+ * - 顶带：自动驾驶档位 L0 / L1 / L2 + 模拟盘 20 日准入进度 + 执行通道
+ * - 主区：条件单（单条授权 / 撤权，走 api/automation）+ 委托与执行意图审计
+ * - 右栏：漏选归因（listCandidates + groupMissed；今日没有时用近 7 日漏斗聚合）
  */
 import { computed, onMounted, ref } from 'vue'
 import { authorizePlan, listIntents, listPlans, type ExecutionIntent, type PlanRecord } from '@/api/automation'
@@ -45,17 +45,31 @@ const missWindowLabel = ref('今日')
 const historyFunnelDays = ref<MissFunnelDayItem[]>([])
 
 const MODES = [
-  { code: 'L0', title: 'L0 纯观察', tag: '只读', desc: '仅采集数据、输出简报与四维评分，不触发任何委托。' },
-  { code: 'L1', title: 'L1 半自动确认', tag: '推荐', desc: '规则算好价格与仓位，经人工确认后过风控执行。' },
-  { code: 'L2', title: 'L2 条件巡航', tag: '受控', desc: '预授权条件单在区间触发后自动提交 SIM（实盘需满 20 日准入）。' },
+  { code: 'L0', title: '只观察', desc: '只采集数据、出简报和四维评分，不下任何委托。' },
+  { code: 'L1', title: '人工确认', desc: '规则算好价格和仓位，人工确认后过风控执行。' },
+  { code: 'L2', title: '条件巡航', desc: '预授权的条件单在区间内触发后自动提交模拟盘；实盘要满 20 日准入。' },
 ] as const
 
 const paperDays = computed(() => account.paperDays ?? admission.report?.consecutive_days ?? null)
-const ringOffset = computed(() => {
+const admissionPct = computed(() => {
   const days = paperDays.value ?? 0
-  const ratio = Math.max(0, Math.min(1, days / PAPER_DAYS_REQUIRED))
-  return 201 * (1 - ratio)
+  return Math.round(Math.max(0, Math.min(1, days / PAPER_DAYS_REQUIRED)) * 100)
 })
+
+/** 计划状态 → 状态点颜色 */
+function planTone(rec: PlanRecord): string {
+  if (rec.state === 'revoked') return ''
+  if (rec.mode === 'sim_auto') return 'nd-state--accent'
+  return 'nd-state--warn'
+}
+
+/** 通道状态 → 状态点颜色 */
+function channelTone(status: string): string {
+  const st = (status || '').toLowerCase()
+  if (['ok', 'online', 'connected', 'ready', 'healthy'].some((k) => st.includes(k))) return 'nd-state--ok'
+  if (['down', 'error', 'fail', 'offline', 'disconnected'].some((k) => st.includes(k))) return 'nd-state--danger'
+  return ''
+}
 
 const maxGroupCount = computed(() => Math.max(1, ...missedGroups.value.map((g) => g.count)))
 
@@ -164,681 +178,532 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div class="ap-wrap">
-    <NtErrorGuide :error="error" retry="重试" :retry-loading="loading" @retry="loadAll" />
+  <div class="nd-deck nd-deck--split">
+    <div v-if="error" class="nd-error">
+      <NtErrorGuide :error="error" retry="重试" :retry-loading="loading" @retry="loadAll" />
+    </div>
 
-    <!-- Top Strip: Mode Selector + 20-Day Admission Ring + Broker Gateway -->
-    <section class="ap-top">
-      <div class="glass-card ap-modes">
-        <div class="card-head">
-          <h2>自动驾驶权限档位</h2>
-          <span class="sub">大模型不直接下单 · 规则算价 · 必过风控</span>
+    <!-- 顶带：档位 / 准入 / 通道 -->
+    <div class="nd-band band">
+      <section class="band__cell band__cell--modes" aria-label="自动驾驶档位">
+        <div class="band__head">
+          <h2 class="nd-sec__title">自动驾驶档位</h2>
+          <span class="nd-sec__hint">智脑不直接下单 · 规则算价 · 必过风控</span>
         </div>
-        <div class="mode-grid">
+        <div class="modes" role="group" aria-label="切换档位">
           <button
             v-for="m in MODES"
             :key="m.code"
             type="button"
-            class="mode-btn"
-            :class="{ active: risk.mode === m.code }"
+            class="mode"
+            :aria-pressed="risk.mode === m.code"
             :disabled="auth.isViewer() || modeBusy"
+            :title="m.desc"
             @click="selectMode(m.code)"
           >
-            <div class="mode-btn__top">
-              <strong>{{ m.title }}</strong>
-              <span class="mono tag">{{ m.tag }}</span>
-            </div>
-            <p>{{ m.desc }}</p>
+            <strong class="nd-mono">{{ m.code }}</strong>
+            <span>{{ m.title }}</span>
           </button>
         </div>
-      </div>
+        <p class="band__note">{{ MODES.find((m) => m.code === risk.mode)?.desc || '档位未核对，提交保持拦截。' }}</p>
+      </section>
 
-      <div class="glass-card ap-ring">
-        <svg viewBox="0 0 80 80" class="ring-svg" role="img" aria-label="SIM 20日准入进度">
-          <circle cx="40" cy="40" r="32" class="ring-bg" />
-          <circle
-            cx="40"
-            cy="40"
-            r="32"
-            class="ring-fg"
-            stroke-dasharray="201"
-            :stroke-dashoffset="ringOffset"
-            transform="rotate(-90 40 40)"
-          />
-          <text x="40" y="44" text-anchor="middle" class="ring-txt mono">
-            {{ paperDays != null ? `${paperDays}/${PAPER_DAYS_REQUIRED}` : '—' }}
-          </text>
-        </svg>
-        <div class="ring-meta">
-          <h3>SIM 实盘准入</h3>
-          <p>连续达标 {{ paperDays ?? '—' }} / {{ PAPER_DAYS_REQUIRED }} 交易日</p>
-          <p class="mono">实盘总闸：{{ admission.liveEnabled ? '已放行' : 'Fail-Closed 锁定' }}</p>
-          <button type="button" class="link-btn" @click="emit('open-panel', 'trade')">核验准入证据 →</button>
+      <section class="band__cell" aria-label="模拟盘准入">
+        <div class="band__head">
+          <h2 class="nd-sec__title">模拟盘准入</h2>
+          <span class="nd-sec__hint">连续 {{ PAPER_DAYS_REQUIRED }} 个交易日</span>
         </div>
-      </div>
+        <div class="admit">
+          <span class="admit__big nd-mono">{{ paperDays ?? '—' }}</span>
+          <span class="admit__unit">/ {{ PAPER_DAYS_REQUIRED }} 日达标</span>
+        </div>
+        <div class="nd-bar admit__bar" role="img" :aria-label="`已达标 ${paperDays ?? '未知'} 日，共需 ${PAPER_DAYS_REQUIRED} 日`">
+          <i :style="{ width: `${admissionPct}%` }" />
+        </div>
+        <div class="band__foot">
+          <span class="nd-state" :class="admission.liveEnabled ? 'nd-state--ok' : 'nd-state--warn'">
+            实盘总闸{{ admission.liveEnabled ? '已放行' : '锁定' }}
+          </span>
+          <button type="button" class="nd-link" @click="emit('open-panel', 'trade')">核验准入证据</button>
+        </div>
+      </section>
 
-      <div class="glass-card ap-broker">
-        <div class="card-head">
-          <h3>东财文件单通道</h3>
-          <span class="chan-pill" :class="admission.brokerConnected ? 'ok' : 'warn'">
-            {{ admission.brokerConnected ? '已连接' : 'SIM 隔离中' }}
+      <section class="band__cell" aria-label="执行通道">
+        <div class="band__head">
+          <h2 class="nd-sec__title">执行通道</h2>
+          <span class="nd-tag" :class="admission.brokerConnected ? 'nd-tag--ok' : 'nd-tag--warn'">
+            东财文件单{{ admission.brokerConnected ? '已连接' : '未连接' }}
           </span>
         </div>
-        <p class="sub">broker-gw · Windows 东方财富量化 CSV 文件单</p>
-        <div v-if="channels.length" class="chan-list mono">
-          <span v-for="c in channels" :key="c.channel">{{ c.channel }}: {{ c.status }}</span>
+        <ul v-if="channels.length" class="chan">
+          <li v-for="c in channels" :key="c.channel">
+            <span class="nd-state" :class="channelTone(c.status)">{{ c.channel }}</span>
+            <span class="nd-mono chan__st">{{ c.status }}</span>
+          </li>
+        </ul>
+        <p v-else class="band__note">不影响模拟盘。实盘放行前要先恢复通道。</p>
+        <div class="band__foot">
+          <button type="button" class="nd-link" @click="emit('open-panel', 'risk-chain')">打开风控链规则</button>
         </div>
-        <p v-else class="sub">不阻塞 SIM 模拟撮合；实盘放行前须恢复通道。</p>
-        <button type="button" class="link-btn" @click="emit('open-panel', 'risk-chain')">打开风控链规则 →</button>
-      </div>
-    </section>
+      </section>
+    </div>
 
-    <!-- Bottom Split: Conditional Plans + Execution Audit | Miss Funnel -->
-    <div class="ap-bottom">
-      <div class="ap-left-col">
-        <section class="glass-card">
-          <header class="card-head">
-            <div>
-              <h2>条件巡航与执行计划（{{ account.book }}）</h2>
-              <p class="sub">每条条件单带快照版本号与失效条件，支持一键暂停/撤权</p>
-            </div>
+    <!-- 主区：条件单 + 执行审计 -->
+    <div class="nd-pane">
+      <section class="nd-sec" aria-label="条件单">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">条件单</h2>
+          <span class="nd-sec__hint">{{ account.book }} · 每张带快照版本和失效条件</span>
+          <div class="nd-sec__meta">
             <NtButton size="sm" :loading="loading" @click="loadAll">刷新</NtButton>
-          </header>
-
-          <div v-if="plans.length" class="plan-list">
-            <div v-for="rec in plans" :key="rec.plan.plan_id" class="plan-row">
-              <div class="plan-row__main">
-                <div class="plan-row__head">
-                  <span class="mono plan-id">{{ rec.plan.plan_id }}</span>
+          </div>
+        </header>
+        <table v-if="plans.length" class="nd-tbl">
+          <thead>
+            <tr>
+              <th scope="col">标的 / 计划</th>
+              <th scope="col">方向</th>
+              <th scope="col" class="r">入场区间</th>
+              <th scope="col" class="r">止损</th>
+              <th scope="col" class="r">止盈</th>
+              <th scope="col">状态</th>
+              <th scope="col" class="r">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="rec in plans" :key="rec.plan.plan_id" :title="rec.plan.summary || rec.reason || '规则生成条件单'">
+              <td>
+                <div class="sym">
                   <SymbolName :code="rec.plan.symbol" mode="inline" />
-                  <span class="side" :class="rec.plan.side === 'buy' ? 'up' : 'down'">
-                    {{ sideLabel(rec.plan.side) }}
-                  </span>
-                  <span class="mono px">
-                    区间 {{ price(rec.plan.entry_low) }}–{{ price(rec.plan.entry_high) }} · 止损 {{ price(rec.plan.stop_loss) }} · 止盈 {{ price(rec.plan.take_profit) }}
-                  </span>
+                  <span class="nd-mono sym__sub">{{ rec.plan.plan_id }}</span>
                 </div>
-                <p class="plan-summary">{{ rec.plan.summary || rec.reason || '规则生成条件单' }}</p>
-              </div>
-              <div class="plan-row__acts">
-                <span class="state-pill mono">{{ rec.state }} · {{ rec.mode || 'draft' }}</span>
-                <NtButton
-                  v-if="!auth.isViewer() && rec.mode !== 'sim_auto'"
-                  size="sm"
-                  :loading="planBusyId === rec.plan.plan_id"
-                  @click="toggleAuth(rec, 'sim_auto')"
-                >
-                  授权巡航
-                </NtButton>
-                <NtButton
-                  v-if="!auth.isViewer() && rec.state !== 'revoked'"
-                  size="sm"
-                  variant="quiet"
-                  :loading="planBusyId === rec.plan.plan_id"
-                  @click="toggleAuth(rec, 'revoke')"
-                >
-                  撤权
-                </NtButton>
-              </div>
-            </div>
+              </td>
+              <td><span class="nd-tag" :class="rec.plan.side === 'buy' ? 'nd-tag--up' : 'nd-tag--down'">{{ sideLabel(rec.plan.side) }}</span></td>
+              <td class="r nd-mono">{{ price(rec.plan.entry_low) }} – {{ price(rec.plan.entry_high) }}</td>
+              <td class="r nd-mono">{{ price(rec.plan.stop_loss) }}</td>
+              <td class="r nd-mono">{{ price(rec.plan.take_profit) }}</td>
+              <td><span class="nd-state nd-mono" :class="planTone(rec)">{{ rec.state }} · {{ rec.mode || 'draft' }}</span></td>
+              <td class="r">
+                <span class="acts">
+                  <NtButton
+                    v-if="!auth.isViewer() && rec.mode !== 'sim_auto'"
+                    size="sm"
+                    :loading="planBusyId === rec.plan.plan_id"
+                    @click="toggleAuth(rec, 'sim_auto')"
+                  >授权巡航</NtButton>
+                  <NtButton
+                    v-if="!auth.isViewer() && rec.state !== 'revoked'"
+                    size="sm"
+                    variant="quiet"
+                    :loading="planBusyId === rec.plan.plan_id"
+                    @click="toggleAuth(rec, 'revoke')"
+                  >撤权</NtButton>
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="nd-blank">没有活跃的条件单。在「作战中枢」选中信号后点「转L2」创建。</p>
+      </section>
+
+      <section class="nd-sec" aria-label="委托与执行意图">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">执行审计</h2>
+          <div class="nd-seg" role="tablist" aria-label="审计类型">
+            <button type="button" role="tab" class="nd-seg__btn" :aria-selected="auditTab === 'orders'" @click="auditTab = 'orders'">
+              近期委托<span class="nd-mono">{{ orders.length }}</span>
+            </button>
+            <button type="button" role="tab" class="nd-seg__btn" :aria-selected="auditTab === 'intents'" @click="auditTab = 'intents'">
+              执行意图<span class="nd-mono">{{ intents.length }}</span>
+            </button>
           </div>
-          <p v-else class="empty-note">
-            当前账本暂无活跃条件巡航计划。可在「作战中枢」选中信号点击「转L2」创建，或在下方审计近期委托与执行意图。
-          </p>
-        </section>
-
-        <!-- Execution Orders & Historical Intents Audit -->
-        <section class="glass-card">
-          <header class="card-head">
-            <div>
-              <h2>执行委托与意图审计（{{ account.book }}）</h2>
-              <p class="sub">逐笔核对委托身份、风控回报与历史幂等执行意图</p>
-            </div>
-            <div class="audit-tabs">
-              <button
-                type="button"
-                class="tab-chip"
-                :class="{ active: auditTab === 'orders' }"
-                @click="auditTab = 'orders'"
-              >
-                近期委托 ({{ orders.length }})
-              </button>
-              <button
-                type="button"
-                class="tab-chip"
-                :class="{ active: auditTab === 'intents' }"
-                @click="auditTab = 'intents'"
-              >
-                执行意图 ({{ intents.length }})
-              </button>
-            </div>
-          </header>
-
-          <template v-if="auditTab === 'orders'">
-            <div v-if="orders.length" class="tbl-wrap">
-              <table class="audit-tbl">
-                <thead>
-                  <tr>
-                    <th>标的</th>
-                    <th>方向</th>
-                    <th class="r">价格</th>
-                    <th class="r">数量 / 成交</th>
-                    <th>状态 / 备注</th>
-                    <th class="r">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="o in orders.slice(0, 10)" :key="o.id">
-                    <td><SymbolName :code="o.symbol" mode="inline" /></td>
-                    <td :class="o.side === 'buy' ? 'up' : 'down'">{{ sideLabel(o.side) }}</td>
-                    <td class="r mono">{{ price(o.price) }}</td>
-                    <td class="r mono">{{ o.volume ?? '—' }} / {{ o.filled ?? 0 }}</td>
-                    <td>
-                      <span class="state-pill mono">{{ orderStatusLabel(o.status) }}</span>
-                      <span v-if="o.reason" class="ord-reason">{{ o.reason }}</span>
-                    </td>
-                    <td class="r">
-                      <NtButton
-                        v-if="!auth.isViewer() && canCancelOrder(o.status)"
-                        size="sm"
-                        variant="quiet"
-                        :loading="cancelBusyId === o.id"
-                        @click="cancelOneOrder(o.id)"
-                      >
-                        撤单
-                      </NtButton>
-                      <span v-else class="mono muted">—</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <p v-else class="empty-note">当前账本暂无委托记录。</p>
-          </template>
-
-          <template v-else>
-            <div v-if="intents.length" class="tbl-wrap">
-              <table class="audit-tbl">
-                <thead>
-                  <tr>
-                    <th>原委托编号</th>
-                    <th>计划</th>
-                    <th>状态</th>
-                    <th>说明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="it in (showAllIntents ? intents : intents.slice(0, 6))" :key="it.client_order_id + it.business_key">
-                    <td class="mono">{{ it.client_order_id.slice(0, 18) }}</td>
-                    <td class="mono">{{ it.plan_id || '手动单' }}</td>
-                    <td><span class="state-pill mono">{{ it.state }}</span></td>
-                    <td class="intent-reason">{{ it.reason || '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div v-if="intents.length > 6" class="audit-foot">
-              <button type="button" class="link-btn" @click="showAllIntents = !showAllIntents">
-                {{ showAllIntents ? '收起至 6 条' : `展开全部 ${intents.length} 条执行意图` }}
-              </button>
-            </div>
-            <p v-else-if="!intents.length" class="empty-note">暂无历史执行意图记录。</p>
-          </template>
-        </section>
-      </div>
-
-      <section class="glass-card">
-        <header class="card-head">
-          <div>
-            <h2>Miss-Funnel 漏选归因（{{ missWindowLabel }} · 共 {{ missedCount }} 只）</h2>
-            <p class="sub">
-              {{ missedGroups.some((g) => g.rows.length > 0) ? '统计规则与风控拦截原因，点击标的直达信号中枢核查' : '按近多日拦截原因聚合统计，点右侧按钮打开信号中枢核查明细' }}
-            </p>
-          </div>
-          <NtButton size="sm" variant="quiet" @click="emit('open-panel', 'signals')">信号中枢 →</NtButton>
+          <span class="nd-sec__hint">同一意图只执行一次</span>
         </header>
 
-        <div v-if="missedGroups.length" class="miss-list">
-          <div v-for="g in missedGroups" :key="g.reason" class="miss-card">
-            <div class="miss-card__top">
-              <strong>{{ g.label }}</strong>
-              <span class="mono">{{ g.count }} 只</span>
+        <template v-if="auditTab === 'orders'">
+          <table v-if="orders.length" class="nd-tbl">
+            <thead>
+              <tr>
+                <th scope="col">标的</th>
+                <th scope="col">方向</th>
+                <th scope="col" class="r">价格</th>
+                <th scope="col" class="r">数量 / 成交</th>
+                <th scope="col">状态</th>
+                <th scope="col">说明</th>
+                <th scope="col" class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="o in orders.slice(0, 10)" :key="o.id">
+                <td><SymbolName :code="o.symbol" mode="inline" /></td>
+                <td><span class="nd-tag" :class="o.side === 'buy' ? 'nd-tag--up' : 'nd-tag--down'">{{ sideLabel(o.side) }}</span></td>
+                <td class="r nd-mono">{{ price(o.price) }}</td>
+                <td class="r nd-mono">{{ o.volume ?? '—' }} / {{ o.filled ?? 0 }}</td>
+                <td><span class="nd-state">{{ orderStatusLabel(o.status) }}</span></td>
+                <td class="reason">{{ o.reason || '—' }}</td>
+                <td class="r">
+                  <NtButton
+                    v-if="!auth.isViewer() && canCancelOrder(o.status)"
+                    size="sm"
+                    variant="quiet"
+                    :loading="cancelBusyId === o.id"
+                    @click="cancelOneOrder(o.id)"
+                  >撤单</NtButton>
+                  <span v-else class="muted">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="nd-blank">当前账本没有委托记录。</p>
+        </template>
+
+        <template v-else>
+          <table v-if="intents.length" class="nd-tbl">
+            <thead>
+              <tr>
+                <th scope="col">委托编号</th>
+                <th scope="col">计划</th>
+                <th scope="col">状态</th>
+                <th scope="col">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in (showAllIntents ? intents : intents.slice(0, 8))" :key="it.client_order_id + it.business_key">
+                <td class="nd-mono">{{ it.client_order_id.slice(0, 18) }}</td>
+                <td class="nd-mono">{{ it.plan_id || '手动单' }}</td>
+                <td><span class="nd-state nd-mono">{{ it.state }}</span></td>
+                <td class="reason">{{ it.reason || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="intents.length > 8" class="more">
+            <button type="button" class="nd-link" @click="showAllIntents = !showAllIntents">
+              {{ showAllIntents ? '收起到 8 条' : `展开全部 ${intents.length} 条` }}
+            </button>
+          </p>
+          <p v-else-if="!intents.length" class="nd-blank">没有执行意图记录。</p>
+        </template>
+      </section>
+    </div>
+
+    <!-- 右栏：漏选归因 -->
+    <aside class="nd-pane" aria-label="漏选归因">
+      <section class="nd-sec">
+        <header class="nd-sec__head">
+          <h2 class="nd-sec__title">漏选归因</h2>
+          <span class="nd-sec__hint">{{ missWindowLabel }} · 共 <span class="nd-mono">{{ missedCount }}</span> 只</span>
+          <div class="nd-sec__meta">
+            <button type="button" class="nd-link" @click="emit('open-panel', 'signals')">信号中枢</button>
+          </div>
+        </header>
+        <ul v-if="missedGroups.length" class="miss">
+          <li v-for="g in missedGroups" :key="g.reason" class="miss__row">
+            <div class="miss__top">
+              <span class="miss__label">{{ g.label }}</span>
+              <span class="nd-mono miss__count">{{ g.count }} 只</span>
             </div>
-            <div class="miss-bar">
-              <span :style="{ width: `${Math.max(6, Math.round((g.count / maxGroupCount) * 100))}%` }" />
-            </div>
-            <div class="miss-samples">
+            <div class="nd-bar miss__bar"><i :style="{ width: `${Math.max(4, Math.round((g.count / maxGroupCount) * 100))}%` }" /></div>
+            <div v-if="g.rows.length" class="miss__samples">
               <button
                 v-for="row in g.rows.slice(0, 4)"
                 :key="row.symbol + row.strategy"
                 type="button"
-                class="sample-chip"
+                class="sample"
+                :title="`规则分 ${row.ruleScore ?? '—'}，打开信号中枢核查`"
                 @click="emit('open-panel', 'signals', { symbol: row.symbol })"
               >
-                <SymbolName :code="row.symbol" mode="inline" />
-                <span class="mono">{{ row.ruleScore ?? '—' }}</span>
+                <SymbolName :code="row.symbol" mode="inline" :clickable="false" />
+                <span class="nd-mono">{{ row.ruleScore ?? '—' }}</span>
               </button>
             </div>
-          </div>
-        </div>
-        <p v-else class="empty-note">暂无候选漏选记录。</p>
+          </li>
+        </ul>
+        <p v-else class="nd-blank">没有漏选记录。</p>
       </section>
-    </div>
+    </aside>
   </div>
 </template>
 
 <style scoped>
-.ap-wrap {
+/* 顶带：档位格稍宽，其余等分 */
+.band {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.band__cell {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 16px var(--nt-gutter, 20px);
 }
 
-.ap-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(240px, 0.9fr) minmax(240px, 0.9fr);
-  gap: 12px;
+.band__cell + .band__cell {
+  border-left: 1px solid var(--nt-border-1);
 }
 
-.ap-bottom {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
-  gap: 12px;
-  align-items: start;
-}
-
-.ap-left-col {
+.band__head {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  gap: 8px 12px;
   min-width: 0;
 }
 
-.audit-tabs {
-  display: flex;
-  gap: 8px;
+.band__head .nd-tag {
+  margin-left: auto;
 }
 
-.tab-chip {
-  padding: 4px 12px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  color: var(--nt-text-2);
+.band__note {
+  margin: 0;
+  font-size: var(--nt-fs-caption);
+  line-height: 20px;
+  color: var(--nt-text-3);
+  text-wrap: pretty;
+}
+
+.band__foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--nt-fs-caption);
+}
+
+.modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 12px 12px;
+  border: 0;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
   font: inherit;
   font-size: var(--nt-fs-caption);
-  cursor: pointer;
-}
-
-.tab-chip.active {
-  border-color: var(--nt-accent);
-  background: var(--nt-accent-soft);
-  color: var(--nt-accent);
-  font-weight: 600;
-}
-
-.tbl-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.audit-tbl {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--nt-fs-caption);
-}
-
-.audit-tbl th {
-  padding: 8px 8px;
   text-align: left;
-  color: var(--nt-text-3);
-  border-bottom: 1px solid var(--nt-border-1);
+  cursor: pointer;
+  transition: background var(--nt-transition);
 }
 
-.audit-tbl td {
-  padding: 8px 8px;
-  border-bottom: 1px solid var(--nt-border-1);
+.mode strong {
+  font-size: var(--nt-fs-panel);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.mode:hover:not(:disabled) {
+  background: var(--nt-bg-3);
+}
+
+.mode[aria-pressed='true'] {
+  background: var(--nt-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--nt-accent-border);
   color: var(--nt-text-1);
 }
 
-.audit-tbl th.r,
-.audit-tbl td.r {
-  text-align: right;
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
+.mode[aria-pressed='true'] strong {
+  color: var(--nt-accent);
 }
 
-.ord-reason,
-.intent-reason {
-  margin-left: 8px;
-  color: var(--nt-text-3);
-  font-size: var(--nt-fs-micro);
+.mode:disabled {
+  cursor: not-allowed;
 }
 
-.audit-foot {
+.mode:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.admit {
   display: flex;
-  justify-content: flex-end;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.admit__big {
+  font-size: var(--nt-fs-hero);
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--nt-text-1);
+}
+
+.admit__unit {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.admit__bar {
+  height: 8px;
+}
+
+.admit__bar > i {
+  background: var(--nt-success);
+}
+
+.chan {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.chan li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--nt-fs-caption);
+}
+
+.chan__st {
+  color: var(--nt-text-3);
+}
+
+.sym {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.sym__sub {
+  font-size: var(--nt-fs-micro);
+  line-height: 16px;
+  color: var(--nt-text-3);
+}
+
+.acts {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.reason {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
 }
 
 .muted {
   color: var(--nt-text-3);
 }
 
-.glass-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--nt-glass-sheen), var(--nt-data-bg);
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
-}
-
-.card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.card-head h2,
-.card-head h3,
-.ring-meta h3 {
+.more {
   margin: 0;
-  font-size: var(--nt-fs-title);
-  font-weight: 700;
-  color: var(--nt-text-1);
+  padding: 12px var(--nt-gutter, 20px);
+  border-top: 1px solid var(--nt-border-0);
 }
 
-.sub {
-  margin: 2px 0 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
+.miss {
+  margin: 0;
+  padding: 0 var(--nt-gutter, 20px) 16px;
+  list-style: none;
 }
 
-.mode-grid {
+.miss__row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--nt-border-0);
 }
 
-.mode-btn {
+.miss__top {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px;
-  text-align: left;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-inset);
-  color: var(--nt-text-1);
-  font: inherit;
-  cursor: pointer;
-  transition: border-color var(--nt-transition), background var(--nt-transition);
-}
-
-.mode-btn:hover:not(:disabled) {
-  border-color: var(--nt-border-2);
-}
-
-.mode-btn.active {
-  border-color: var(--nt-accent);
-  background: var(--nt-bg-3);
-  box-shadow: inset 3px 0 var(--nt-accent);
-}
-
-.mode-btn:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-
-.mode-btn__top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: var(--nt-fs-body);
-}
-
-.mode-btn__top strong {
-  color: var(--nt-text-1);
-}
-
-.mode-btn p {
-  margin: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.tag {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-accent);
-}
-
-.ap-ring {
-  flex-direction: row;
-  align-items: center;
-  gap: 16px;
-}
-
-.ring-svg {
-  width: 72px;
-  height: 72px;
-  flex-shrink: 0;
-}
-
-.ring-bg {
-  fill: none;
-  stroke: var(--nt-border-1);
-  stroke-width: 6;
-}
-
-.ring-fg {
-  fill: none;
-  stroke: var(--nt-accent);
-  stroke-width: 6;
-  stroke-linecap: round;
-}
-
-.ring-txt {
-  fill: var(--nt-text-0);
-  font-size: var(--nt-fs-panel);
-  font-weight: 700;
-}
-
-.ring-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-}
-
-.ring-meta p {
-  margin: 0;
-}
-
-.chan-pill {
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid currentColor;
-  font-size: var(--nt-fs-micro);
-}
-
-.chan-pill.ok {
-  color: var(--nt-success);
-}
-
-.chan-pill.warn {
-  color: var(--nt-warn);
-}
-
-.chan-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-1);
-}
-
-.link-btn {
-  align-self: flex-start;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--nt-accent);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-}
-
-.link-btn:hover {
-  text-decoration: underline;
-}
-
-.plan-list,
-.miss-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.plan-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
 }
 
-.plan-row__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.miss__label {
   font-size: var(--nt-fs-body);
-}
-
-.plan-id {
-  color: var(--nt-accent);
-  font-weight: 600;
-}
-
-.px {
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-}
-
-.plan-summary {
-  margin: 4px 0 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-}
-
-.plan-row__acts {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.state-pill {
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-2);
-  color: var(--nt-text-2);
-  font-size: var(--nt-fs-micro);
-}
-
-.miss-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.miss-card__top {
-  display: flex;
-  justify-content: space-between;
-  font-size: var(--nt-fs-body);
+  font-weight: 500;
   color: var(--nt-text-1);
 }
 
-.miss-bar {
-  width: 100%;
-  height: 5px;
-  border-radius: var(--nt-radius-pill);
-  overflow: hidden;
-  background: var(--nt-bg-0);
+.miss__count {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
 }
 
-.miss-bar span {
-  display: block;
-  height: 100%;
-  background: var(--nt-accent-2);
+/* 只有最大的一类用预警色，其余中性灰，避免整栏一片黄 */
+.miss__bar > i {
+  background: var(--nt-text-3);
 }
 
-.miss-samples {
+.miss__row:first-child .miss__bar > i {
+  background: var(--nt-warn);
+}
+
+.miss__samples {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.sample-chip {
+.sample {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-inset);
-  color: var(--nt-text-2);
+  align-items: baseline;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
   font: inherit;
-  font-size: var(--nt-fs-micro);
+  font-size: var(--nt-fs-caption);
+  line-height: 24px;
   cursor: pointer;
 }
 
-.sample-chip:hover {
-  border-color: var(--nt-accent);
-}
-
-.empty-note {
-  margin: 0;
-  padding: 16px;
-  text-align: center;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
+.sample .nd-mono {
   color: var(--nt-text-3);
-  font-size: var(--nt-fs-caption);
 }
 
-.up {
-  color: var(--nt-up);
+.sample:hover {
+  background: var(--nt-bg-3);
 }
 
-.down {
-  color: var(--nt-down);
+.sample:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
-.mono {
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 1080px) {
-  .ap-top,
-  .ap-bottom {
-    grid-template-columns: 1fr;
+@media (max-width: 1279px) {
+  .band {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-  .mode-grid {
-    grid-template-columns: 1fr;
+
+  .band__cell--modes {
+    grid-column: 1 / -1;
+    border-bottom: 1px solid var(--nt-border-1);
+  }
+
+  .band__cell:nth-child(2) {
+    border-left: 0;
+  }
+}
+
+@media (max-width: 879px) {
+  .band {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .band__cell + .band__cell {
+    border-left: 0;
+    border-top: 1px solid var(--nt-border-1);
   }
 }
 </style>

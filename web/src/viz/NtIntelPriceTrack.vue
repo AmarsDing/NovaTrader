@@ -241,13 +241,10 @@ function fmtDelta(v: number | null): string {
   gap: 8px;
 }
 
+/* 曜石 B4：图直接放在舱面里，不再套卡片；限制最大高度，宽屏下坐标字不会被放大 */
 .svg-box {
   width: 100%;
   overflow-x: auto;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
-  padding: 8px;
 }
 
 .track-svg {
@@ -255,15 +252,15 @@ function fmtDelta(v: number | null): string {
   width: 100%;
   min-width: 460px;
   height: auto;
+  max-height: 320px;
   user-select: none;
 }
 
 .track-empty {
-  padding: 28px 16px;
+  padding: 32px 16px;
   text-align: center;
   border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
-  background: var(--nt-data-bg);
+  background: var(--nt-bg-0);
 }
 
 .track-empty__title {
