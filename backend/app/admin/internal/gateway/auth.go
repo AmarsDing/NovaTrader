@@ -1,18 +1,34 @@
 package gateway
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-const tokenTTL = 7 * 24 * time.Hour
+// tokenTTL 默认缩短为 24 小时（此前 7 天暴露窗口偏大），可通过 NT_TOKEN_TTL_HOURS（1..168）覆盖。
+const tokenTTL = 24 * time.Hour
+
+func effectiveTokenTTL() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("NT_TOKEN_TTL_HOURS"))
+	if raw == "" {
+		return tokenTTL
+	}
+	h, err := strconv.Atoi(raw)
+	if err != nil || h < 1 || h > 168 {
+		return tokenTTL
+	}
+	return time.Duration(h) * time.Hour
+}
 
 // User 是配置里的本地账号。密码只存 bcrypt。
 type User struct {
@@ -27,6 +43,8 @@ type Principal struct {
 	Name    string
 	Display string
 	Role    string
+	// Epoch 是签发时的账号口令版本号；与当前 app.auth.<user>.pwd_epoch 不一致即失效。
+	Epoch int64
 }
 
 type claims struct {
@@ -34,10 +52,16 @@ type claims struct {
 	Role    string `json:"r"`
 	Display string `json:"n"`
 	Exp     int64  `json:"exp"`
+	Epoch   int64  `json:"e,omitempty"`
 }
 
-// Issue 签发桌面端令牌。
+// Issue 签发桌面端令牌（内部用途，版本号固定 0）。
 func Issue(secret string, user User, now time.Time) (string, error) {
+	return IssueWithEpoch(secret, user, 0, now)
+}
+
+// IssueWithEpoch 签发带口令版本号的令牌；改密后旧令牌因版本号不匹配被拒。
+func IssueWithEpoch(secret string, user User, epoch int64, now time.Time) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", errors.New("token secret is empty")
 	}
@@ -45,7 +69,8 @@ func Issue(secret string, user User, now time.Time) (string, error) {
 		User:    user.Name,
 		Role:    user.Role,
 		Display: displayOf(user),
-		Exp:     now.Add(tokenTTL).Unix(),
+		Exp:     now.Add(effectiveTokenTTL()).Unix(),
+		Epoch:   epoch,
 	})
 	if err != nil {
 		return "", err
@@ -71,18 +96,18 @@ func Parse(secret, token string, now time.Time) (Principal, error) {
 	if err := json.Unmarshal(raw, &c); err != nil || c.User == "" || now.Unix() >= c.Exp {
 		return Principal{}, errors.New("bad token")
 	}
-	return Principal{Name: c.User, Display: c.Display, Role: c.Role}, nil
+	return Principal{Name: c.User, Display: c.Display, Role: c.Role, Epoch: c.Epoch}, nil
 }
 
-// AllowSocket 决定 WebSocket 升级是否放行。只有验过的令牌可以连。
+// AllowSocket 决定 WebSocket 升级是否放行。只有验过的令牌、且口令版本号未过期可以连。
 func AllowSocket(secret, token string, now time.Time) bool {
-	_, err := Parse(secret, token, now)
-	return err == nil
+	p, err := Parse(secret, token, now)
+	return err == nil && EpochValid(context.Background(), p)
 }
 
-// CheckPassword 用 bcrypt 比对。账号不存在时也走一次比对，避免用耗时区分账号。
+// CheckPassword 用 bcrypt 比对。账号不存在时也走一次完整 60 字节 bcrypt 比对，避免用耗时区分账号。
 func CheckPassword(users []User, name, password string) (User, bool) {
-	var dummy = []byte("$2a$10$7EqJtq98hPqEX7fNZaFWo.OLxY5C5nC5nC5nC5nC5nC5nC5nC5nC")
+	var dummy = []byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
 	for _, user := range users {
 		if user.Name != name {
 			continue

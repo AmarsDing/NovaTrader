@@ -1,22 +1,22 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
 
-func writeCORS(w http.ResponseWriter) {
-	h := w.Header()
-	h.Set("Access-Control-Allow-Origin", "*")
-	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-User")
-	h.Set("Access-Control-Max-Age", "86400")
-}
+	"server/app/admin/internal/gateway"
+)
 
-func withCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeCORS(w)
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// withCORS 给健康检查与 /metrics 这类网关之外的端点补跨域头。
+// 白名单规则与网关一致（D-04c），不再固定 ACAO:*。
+func withCORS(settings gateway.Settings) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gateway.WriteCORS(w, r, settings)
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

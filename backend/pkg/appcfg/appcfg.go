@@ -8,6 +8,7 @@ import (
 
 	"server/ent"
 	"server/pkg/params"
+	"server/pkg/secret"
 )
 
 // 配置页写入 strategy_config 的 app.* 键。各服务启动后按这个缓存读取，盖过配置文件。
@@ -57,6 +58,20 @@ func Snapshot(ctx context.Context) map[string]string {
 	return c.snapshot(ctx, "brain")
 }
 
+// Invalidate 丢掉当前缓存，让下一次 Get 重新读库。写入方（admin 配置保存/改口令）成功后调用：
+// 否则「保存成功」后 5 秒内仍读旧值，改口令后立刻用新口令登录会被旧哈希拒掉。
+func Invalidate() {
+	c := current.Load()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.rows = nil
+	c.at = time.Time{}
+	c.receipts = nil
+	c.mu.Unlock()
+}
+
 func (c *cache) snapshot(ctx context.Context, service string) map[string]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -86,7 +101,24 @@ func (c *cache) snapshot(ctx context.Context, service string) map[string]string 
 func (c *cache) load(ctx context.Context) (params.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return params.Read(ctx, c.client)
+	snap, err := params.Read(ctx, c.client)
+	if err != nil {
+		return snap, err
+	}
+	// 读侧解密（配置中心 P1）：密钥类值在库内是 encv1: 密文，消费方只应看到明文。
+	// 解密失败（主密钥不匹配/缺失）按「该键未配置」处理——fail-closed，不清空库内值。
+	for k, v := range snap.Values {
+		if v == "" || !params.Secret(k) {
+			continue
+		}
+		plain, err := secret.DecryptValue(v)
+		if err != nil {
+			delete(snap.Values, k)
+			continue
+		}
+		snap.Values[k] = plain
+	}
+	return snap, nil
 }
 
 func (c *cache) ack(ctx context.Context, service string) {

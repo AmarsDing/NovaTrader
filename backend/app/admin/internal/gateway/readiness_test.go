@@ -64,6 +64,8 @@ func TestReadinessRequiresToken(t *testing.T) {
 }
 
 func TestReadinessAllGreen(t *testing.T) {
+	// 配置闸要求 Tushare 令牌已有来源；用环境变量兜底避免依赖界面状态。
+	t.Setenv("TUSHARE_TOKEN", "readiness-test-token")
 	upstreams := map[string]string{
 		"risk":    readinessUpstream(t, `{"mode":"NORMAL","configReady":true,"ready":true,"killSwitch":{"active":false}}`).URL,
 		"trade":   readinessUpstream(t, `{"reportJson":"{}","consecutiveDays":20,"requiredDays":20,"runEvidenceReady":true,"liveEnabled":false,"brokerConnected":true}`).URL,
@@ -80,11 +82,11 @@ func TestReadinessAllGreen(t *testing.T) {
 	if len(resp.Blockers) != 0 {
 		t.Fatalf("全绿不应有 blocker：%+v", resp.Blockers)
 	}
-	// 全绿时 risk_config 不出现，固定 6 道；序固定（首闸 risk_engine）。
-	if len(resp.Gates) != 6 {
-		t.Fatalf("闸门应为 6 道，实际 %d：%+v", len(resp.Gates), resp.Gates)
+	// 全绿时 risk_config 不出现，固定 7 道（末闸 config）；序固定（首闸 risk_engine）。
+	if len(resp.Gates) != 7 {
+		t.Fatalf("闸门应为 7 道，实际 %d：%+v", len(resp.Gates), resp.Gates)
 	}
-	if resp.Gates[0].Gate != "risk_engine" || resp.Gates[len(resp.Gates)-1].Gate != "llm_config" {
+	if resp.Gates[0].Gate != "risk_engine" || resp.Gates[len(resp.Gates)-1].Gate != "config" {
 		t.Fatalf("闸门序漂移：%+v", resp.Gates)
 	}
 	for _, gt := range resp.Gates {
@@ -111,10 +113,15 @@ func TestReadinessBlocksWithProgress(t *testing.T) {
 	if resp.Ready {
 		t.Fatalf("多闸不绿应 ready=false；gates=%+v", resp.Gates)
 	}
-	if len(resp.Gates) != 7 {
-		t.Fatalf("risk_config 应随 configReady=false 出现，共 7 道，实际 %d：%+v", len(resp.Gates), resp.Gates)
+	if len(resp.Gates) != 8 {
+		t.Fatalf("risk_config 应随 configReady=false 出现，共 8 道，实际 %d：%+v", len(resp.Gates), resp.Gates)
 	}
 	b := blockersByName(resp)
+
+	// 配置闸：Tushare 令牌未配置 → warn，不阻塞交易。
+	if gt := b["config"]; gt.State != "warn" || gt.Severity != "warn" || !strings.Contains(gt.Why, "Tushare") {
+		t.Errorf("config 应 warn 且点名 Tushare：%+v", gt)
+	}
 
 	if gt := b["risk_engine"]; gt.State != "down" || gt.Severity != "danger" {
 		t.Errorf("risk_engine 应 down/danger：%+v", gt)
@@ -160,8 +167,11 @@ func TestReadinessLLMUnconfigured(t *testing.T) {
 		t.Fatalf("无已配置模型档应 ready=false：code=%d ready=%v", code, resp.Ready)
 	}
 	b := blockersByName(resp)
-	if len(b) != 1 {
-		t.Fatalf("应只有 llm_config 一闸：%+v", resp.Blockers)
+	if len(b) != 2 {
+		t.Fatalf("应只有 llm_config 与 config 两闸：%+v", resp.Blockers)
+	}
+	if gt := b["config"]; gt.State != "warn" {
+		t.Errorf("config 应 warn：%+v", gt)
 	}
 	if gt := b["llm_config"]; gt.State != "down" || gt.Severity != "danger" || gt.Deeplink != "/config#models" {
 		t.Errorf("llm_config 无配置应 down/danger 指配置页：%+v", gt)
@@ -197,5 +207,56 @@ func TestReadinessUpstreamDownFailClosed(t *testing.T) {
 		if gt.State != want.state || gt.Severity != want.severity {
 			t.Errorf("%s 应 %s/%s，实际 %+v", want.gate, want.state, want.severity, gt)
 		}
+	}
+}
+
+// disabled（按配置未启用：结构性死源、未配令牌的官方源）不是故障。
+// 计入 danger 会让就绪闸长期红灯，值班对红灯脱敏后真故障反而看不见。
+func TestReadinessSourcesDisabledIsNotDown(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		state  string
+		sev    string
+		whyHas string
+	}{
+		{
+			name:   "部分启用+部分未启用 → ok 且点名未启用",
+			body:   `{"sources":[{"source":"eastmoney","state":"closed"},{"source":"tushare","state":"disabled"},{"source":"tdx_local","state":"disabled"}]}`,
+			state:  "ok",
+			whyHas: "tushare",
+		},
+		{
+			name:   "全部未启用 → warn",
+			body:   `{"sources":[{"source":"tushare","state":"disabled"}]}`,
+			state:  "warn",
+			whyHas: "均未启用",
+		},
+		{
+			name:  "断路器打开仍是 danger",
+			body:  `{"sources":[{"source":"eastmoney","state":"open"},{"source":"tushare","state":"disabled"}]}`,
+			state: "down",
+			sev:   "danger",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := readinessUpstream(t, c.body)
+			g := &Gate{Settings: Settings{Upstreams: map[string]string{"datahub": srv.URL}}}
+			rows := g.readinessSources(t.Context(), srv.Client())
+			if len(rows) != 1 {
+				t.Fatalf("应只有一条闸：%+v", rows)
+			}
+			row := rows[0]
+			if row.State != c.state {
+				t.Errorf("state 应 %s，实际 %s（why=%s）", c.state, row.State, row.Why)
+			}
+			if c.sev != "" && row.Severity != c.sev {
+				t.Errorf("severity 应 %s，实际 %s", c.sev, row.Severity)
+			}
+			if c.whyHas != "" && !strings.Contains(row.Why, c.whyHas) {
+				t.Errorf("why 应包含 %q，实际 %q", c.whyHas, row.Why)
+			}
+		})
 	}
 }

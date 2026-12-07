@@ -2,10 +2,10 @@ package gateway
 
 import (
 	"encoding/json"
-	adminv1 "server/api/admin/v1"
-	"server/pkg/params"
 	"net/http"
 	"net/http/httptest"
+	adminv1 "server/api/admin/v1"
+	"server/pkg/params"
 	"strings"
 	"testing"
 

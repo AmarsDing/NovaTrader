@@ -23,6 +23,10 @@ const (
 	FieldTarget = "target"
 	// FieldDetail holds the string denoting the detail field in the database.
 	FieldDetail = "detail"
+	// FieldPhase holds the string denoting the phase field in the database.
+	FieldPhase = "phase"
+	// FieldOutcome holds the string denoting the outcome field in the database.
+	FieldOutcome = "outcome"
 	// FieldOk holds the string denoting the ok field in the database.
 	FieldOk = "ok"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
@@ -39,6 +43,8 @@ var Columns = []string{
 	FieldAction,
 	FieldTarget,
 	FieldDetail,
+	FieldPhase,
+	FieldOutcome,
 	FieldOk,
 	FieldCreatedAt,
 }
@@ -68,6 +74,14 @@ var (
 	TargetValidator func(string) error
 	// DefaultDetail holds the default value on creation for the "detail" field.
 	DefaultDetail string
+	// DefaultPhase holds the default value on creation for the "phase" field.
+	DefaultPhase string
+	// PhaseValidator is a validator for the "phase" field. It is called by the builders before save.
+	PhaseValidator func(string) error
+	// DefaultOutcome holds the default value on creation for the "outcome" field.
+	DefaultOutcome string
+	// OutcomeValidator is a validator for the "outcome" field. It is called by the builders before save.
+	OutcomeValidator func(string) error
 	// DefaultOk holds the default value on creation for the "ok" field.
 	DefaultOk bool
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
@@ -105,6 +119,16 @@ func ByTarget(opts ...sql.OrderTermOption) OrderOption {
 // ByDetail orders the results by the detail field.
 func ByDetail(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDetail, opts...).ToFunc()
+}
+
+// ByPhase orders the results by the phase field.
+func ByPhase(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPhase, opts...).ToFunc()
+}
+
+// ByOutcome orders the results by the outcome field.
+func ByOutcome(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOutcome, opts...).ToFunc()
 }
 
 // ByOk orders the results by the ok field.

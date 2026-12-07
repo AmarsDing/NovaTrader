@@ -9,6 +9,7 @@ import (
 	"server/app/admin/internal/gateway"
 	"server/app/admin/internal/server"
 	"server/conf"
+	cfgsecret "server/pkg/secret"
 	alog "server/utils/log"
 
 	"github.com/go-kratos/kratos/v2"
@@ -78,6 +79,27 @@ func main() {
 	settings := gateway.BuildSettings(users, upstream, secret)
 	if bc.GetRedis() != nil {
 		settings.RedisAddr = bc.GetRedis().GetAddr()
+	}
+	// D-04：弱密钥拒绝启动，凭据可用环境变量覆盖（配置是 git 跟踪的）。
+	helper := log.NewHelper(logger)
+	// 配置中心 P1：主密钥启动自检。不可用只降级（密钥类按未配置处理、保存被拒），
+	// 绝不清空或覆盖库内密文。指纹用于与备份核对，本身不是密钥。
+	if src, fp, err := cfgsecret.ConfigKeyStatus(); err != nil {
+		helper.Warnf("配置加密密钥不可用：%v；界面保存密钥类配置会被拒绝，已存密文按未配置处理", err)
+	} else {
+		helper.Infof("配置加密密钥已加载：来源=%s 指纹=%s", src, fp)
+	}
+	if err := gateway.ApplyEnvOverrides(&settings); err != nil {
+		helper.Errorf("环境变量覆盖失败：%v", err)
+		os.Exit(1)
+	}
+	if err := settings.Validate(); err != nil {
+		helper.Errorf("admin 启动被拒绝：%v", err)
+		helper.Errorf("修复方式：设置 >=%d 字节随机密钥（openssl rand -hex 32），写入 configs 的 auth.key 或用环境变量 %s 注入", gateway.MinTokenSecretLen, gateway.EnvAuthKey)
+		os.Exit(1)
+	}
+	for _, warning := range gateway.DefaultPasswordWarnings(settings.Users) {
+		helper.Warnf("安全告警：%s", warning)
 	}
 	app, cleanup, err := wireApp(bc.GetAdmin(), bc.GetNats(), settings, bc.GetPostgres(), logger)
 	if err != nil {

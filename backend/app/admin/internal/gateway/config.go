@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"server/pkg/appcfg"
 	"server/pkg/params"
+	"server/pkg/secret"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,7 +69,54 @@ func configPublic(s params.Snapshot) map[string]any {
 			values[k] = v
 		}
 	}
-	return map[string]any{"schema_version": 1, "revision": s.Revision, "created_at": s.CreatedAt, "values": values, "secret_set": secret, "note": "保存版本和服务加载版本分别展示；无回执表示尚未观测，不代表已生效。"}
+	return map[string]any{"schema_version": 1, "revision": s.Revision, "created_at": s.CreatedAt, "values": values, "secret_set": secret, "secret_tail": secretTails(s), "secret_source": secretSources(s), "note": "保存版本和服务加载版本分别展示；无回执表示尚未观测，不代表已生效。"}
+}
+
+// secretTails 只回密钥值的末 4 位（口令哈希绝不回尾号）。
+func secretTails(s params.Snapshot) map[string]string {
+	out := map[string]string{}
+	for k, v := range s.Values {
+		if v == "" || !params.Secret(k) {
+			continue
+		}
+		if _, kind, _, ok := params.AuthKey(k); ok && kind == "password_hash" {
+			continue
+		}
+		plain, err := secret.DecryptValue(v)
+		if err != nil {
+			continue
+		}
+		r := []rune(plain)
+		if len(r) > 4 {
+			out[k] = string(r[len(r)-4:])
+		}
+	}
+	return out
+}
+
+// secretSources 说明密钥当前由哪一层提供：ui（已存界面值）/ env（环境变量兜底）/ file。
+func secretSources(s params.Snapshot) map[string]string {
+	env := map[string]string{
+		"app.ds.tushare.token":   "TUSHARE_TOKEN",
+		"app.ds.tavily.token":    "TAVILY_API_KEY",
+		"app.auth.metrics_token": EnvMetricsToken,
+	}
+	out := map[string]string{}
+	for k := range s.Values {
+		if !params.Secret(k) {
+			continue
+		}
+		if s.Values[k] != "" {
+			out[k] = "ui"
+			continue
+		}
+		if name, ok := env[k]; ok && strings.TrimSpace(os.Getenv(name)) != "" {
+			out[k] = "env"
+			continue
+		}
+		out[k] = "file"
+	}
+	return out
 }
 func previewConfig(current params.Snapshot, values map[string]string, replace bool) configPreview {
 	out := configPreview{SchemaVersion: 1, BaseRevision: current.Revision, Changes: []configChange{}, Services: []string{}, KnownEffects: []string{}, UnknownEffects: []string{"未执行策略回测；收益、信号数量、外部服务连通性及在途任务影响尚未测定。"}}
@@ -155,7 +205,7 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/api/config" {
-		g.writeConfig(w, r, store, current)
+		g.writeConfig(w, r, store, current, nil)
 		return
 	}
 	if principal.Role == "viewer" {
@@ -236,6 +286,20 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 	if !replace {
 		values = patch
 	}
+	// 口令只走 /api/config/password：那里校验当前口令并把版本号自增，旧令牌立即失效。
+	for k := range patch {
+		if _, kind, _, ok := params.AuthKey(k); ok && kind == "password_hash" {
+			writeErr(w, 400, "口令请在「访问与安全」里修改（需当前口令）")
+			return
+		}
+	}
+	// 清除密钥单独审计（config.secret.clear），值不落审计。
+	cleared := make([]string, 0, 2)
+	for k, v := range patch {
+		if v == "" && params.Secret(k) && current.Values[k] != "" {
+			cleared = append(cleared, k)
+		}
+	}
 	preview := previewConfig(current, values, replace)
 	if isPreview {
 		writeJSON(w, 200, preview)
@@ -250,6 +314,13 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	if len(cleared) > 0 {
+		sort.Strings(cleared)
+		if err = g.audit(r.Context(), Entry{Actor: principal.Name, Role: principal.Role, Action: "config.secret.clear", Target: clip(strings.Join(cleared, ","), 256), OK: true, Detail: "cleared=" + strconv.Itoa(len(cleared))}); err != nil {
+			writeErr(w, 503, "审计写入失败")
+			return
+		}
+	}
 	if err = g.audit(r.Context(), Entry{Actor: principal.Name, Role: principal.Role, Action: "config.save", Target: clip(strings.Join(keys, ","), 256), OK: true, Detail: "attempt base_revision=" + strconv.Itoa(*req.Base)}); err != nil {
 		writeErr(w, 503, "审计写入失败")
 		return
@@ -271,9 +342,17 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "配置保存失败")
 		return
 	}
-	g.writeConfig(w, r, store, saved)
+	// 写方立刻让本进程缓存失效：否则保存后 5 秒内读到的仍是旧值（改口令/改来源尤其明显）。
+	appcfg.Invalidate()
+	extra := map[string]any{}
+	// 数据源重算结果必须整块挂在 source_reload 下：早期实现把 attempted/updated 等字段平铺到
+	// 顶层，前端按 source_reload.message 读取时会永远读不到（部署验证发现）。
+	if reload := g.reloadSources(r.Context(), saved, patch); reload != nil {
+		extra["source_reload"] = reload
+	}
+	g.writeConfig(w, r, store, saved, extra)
 }
-func (g *Gate) writeConfig(w http.ResponseWriter, r *http.Request, store RevisionStore, s params.Snapshot) {
+func (g *Gate) writeConfig(w http.ResponseWriter, r *http.Request, store RevisionStore, s params.Snapshot, extra map[string]any) {
 	out := configPublic(s)
 	// Every registered reader observes the same global snapshot version. Include
 	// readers whose last override was removed, so clear/rollback still waits for
@@ -299,6 +378,11 @@ func (g *Gate) writeConfig(w http.ResponseWriter, r *http.Request, store Revisio
 	history, err := store.ConfigHistory(r.Context())
 	if err == nil {
 		out["history"] = history
+	}
+	if extra != nil {
+		for k, v := range extra {
+			out[k] = v
+		}
 	}
 	w.Header().Set("ETag", strconv.Quote(strconv.Itoa(s.Revision)))
 	writeJSON(w, 200, out)

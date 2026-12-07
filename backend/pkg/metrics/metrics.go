@@ -41,6 +41,13 @@ func Counter(name, help string) *counter {
 
 func (c *counter) Inc() { c.n.Add(1) }
 
+// Add 累加一个非负增量（例如累计耗时毫秒数）。
+func (c *counter) Add(n int64) {
+	if n > 0 {
+		c.n.Add(n)
+	}
+}
+
 // Gauge 注册一个可增可减的瞬时值，例如最近一轮的延迟。
 func Gauge(name, help string) *gauge {
 	g := &gauge{name: name, help: help}

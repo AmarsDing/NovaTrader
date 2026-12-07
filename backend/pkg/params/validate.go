@@ -15,7 +15,105 @@ import (
 )
 
 func Secret(key string) bool {
-	return strings.HasSuffix(key, ".token") || strings.HasSuffix(key, ".key") || key == "app.notify.webhook" || key == "app.notify.secret"
+	if strings.HasSuffix(key, ".token") || strings.HasSuffix(key, ".key") || key == "app.notify.webhook" || key == "app.notify.secret" {
+		return true
+	}
+	// 配置中心口令哈希与指标抓取令牌同样按密钥对待：落库加密、列表只回「已设置」、不回明文。
+	// 注意 app.auth.metrics_token 以 "_token" 结尾，不匹配上面的 ".token"，必须显式登记。
+	if _, kind, _, ok := AuthKey(key); ok && (kind == "password_hash" || kind == "metrics_token") {
+		return true
+	}
+	return false
+}
+
+// --- 访问与安全键族（app.auth.*，配置中心 P2） --------------------------------
+// 语义：
+//   - app.auth.metrics_token            Prometheus 抓取令牌（secret）
+//   - app.auth.allowed_origins          浏览器跨域白名单，逗号分隔的 origin
+//   - app.auth.<user>.password_hash     账号口令 bcrypt（secret，落库加密）
+//   - app.auth.<user>.pwd_epoch         口令版本号，改密自增；旧令牌据此失效
+//
+// 读取顺序恒为 界面 > 环境变量 > 配置文件；env 仅兜底，不再需要改 .env 才能换口令。
+
+const authPrefix = "app.auth."
+
+// AuthKey 判定 app.auth.* 键：kind ∈ {metrics_token, allowed_origins, password_hash, pwd_epoch}。
+func AuthKey(key string) (name, kind string, user string, ok bool) {
+	rest, found := strings.CutPrefix(key, authPrefix)
+	if !found {
+		return "", "", "", false
+	}
+	switch rest {
+	case "metrics_token":
+		return key, "metrics_token", "", true
+	case "allowed_origins":
+		return key, "allowed_origins", "", true
+	}
+	for _, suffix := range []string{".password_hash", ".pwd_epoch"} {
+		if raw, cut := strings.CutSuffix(rest, suffix); cut {
+			if !validUserName(raw) {
+				return "", "", "", false
+			}
+			return key, strings.TrimPrefix(suffix, "."), raw, true
+		}
+	}
+	return "", "", "", false
+}
+
+func validUserName(name string) bool {
+	if len(name) < 1 || len(name) > 32 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkAuthValue 校验 app.auth.* 的值。错误文案不带提交值（口令哈希也算凭据）。
+func checkAuthValue(key, value string) error {
+	_, kind, _, ok := AuthKey(key)
+	if !ok {
+		return fmt.Errorf("未登记的参数键")
+	}
+	switch kind {
+	case "metrics_token":
+		if len(value) > 256 || strings.ContainsAny(value, " \t\r\n") {
+			return fmt.Errorf("%s: 令牌不能含空白且不超过256字符", key)
+		}
+	case "allowed_origins":
+		for _, item := range splitOrigins(value) {
+			u, err := url.Parse(item)
+			if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+				return fmt.Errorf("%s: 每项需为 scheme://host[:port]（不带路径/凭据/查询串）", key)
+			}
+		}
+	case "password_hash":
+		if len(value) != 60 || !(strings.HasPrefix(value, "$2a$") || strings.HasPrefix(value, "$2b$") || strings.HasPrefix(value, "$2y$")) {
+			return fmt.Errorf("%s: 需为 bcrypt 哈希，口令请走改密接口", key)
+		}
+	case "pwd_epoch":
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n < 0 || n > 1<<31 {
+			return fmt.Errorf("%s: 口令版本号需为非负整数", key)
+		}
+	}
+	return nil
+}
+
+// splitOrigins 与网关同口径：逗号/分号/空白分隔，逐项去尾斜杠。
+func splitOrigins(raw string) []string {
+	f := func(r rune) bool { return r == ',' || r == ';' || r == '\n' || r == '\t' || r == ' ' }
+	var out []string
+	for _, item := range strings.FieldsFunc(strings.TrimSpace(raw), f) {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, strings.TrimRight(item, "/"))
+		}
+	}
+	return out
 }
 
 // --- M13-T15 演练回执键（risk.drill.<name>.receipt） ---------------------------
@@ -104,6 +202,8 @@ func Target(key string) (service, effective string) {
 		return "notify", "下一次通知读取；配置缓存最长5秒"
 	case strings.HasPrefix(key, "app.alert."):
 		return "admin", "前端经 /api/config 快照读取；下一次拉取生效"
+	case strings.HasPrefix(key, "app.auth."):
+		return "admin", "下一次请求读取；配置缓存最长5秒"
 	default:
 		return "unknown", "加载点未登记"
 	}
@@ -190,16 +290,18 @@ var numericRules = func() map[string]numberRule {
 		}
 	}
 	add("min_list_days fb.no_limit_days", 0, 10000, true)
+	add("enable_extended_templates", 0, 1, true)
 	add("rule_top_n ai_top_n max_daily_signals", 0, 10000, true)
 	add("signal_ttl_minutes buy_cooldown_minutes sell_cooldown_minutes", 1, 10080, true)
-	add("atr_period pd.lookback fb.hold_days pd.hold_days", 1, 1000, true)
+	add("atr_period pd.lookback fb.hold_days pd.hold_days lr.min_streak lr.max_streak lr.hold_days as.hold_days vb.lookback vb.hold_days", 1, 1000, true)
 	// B9 形态前置窗口（pkg/rules/shape.go）：近窗/基线根数下限 1。
 	add("shape.recent shape.base", 1, 250, true)
 	add("min_amount fb.big_amount", 0, 1e14, false)
-	add("rule_weight ai_weight stage_coef.ICE stage_coef.RECOVER stage_coef.WARM stage_coef.HOT stage_coef.FADE stop_atr take_atr entry_band_atr fb.amount_ratio pd.strong_gain pd.shrink_max", 0, 100, false)
+	add("rule_weight ai_weight stage_coef.ICE stage_coef.RECOVER stage_coef.WARM stage_coef.HOT stage_coef.FADE stop_atr take_atr entry_band_atr fb.amount_ratio pd.strong_gain pd.shrink_max lr.amount_ratio as.vol_ratio_min vb.amount_ratio", 0, 100, false)
 	add("select_score high_score", 0, 100, false)
+	add("lr.gap_min", -0.3, 0.3, false)
 	// shape.band 0 = 扫描层关停形态前置（语义见 pkg/rules 与 scan.go 闸段注释）。
-	add("max_stop_pct sell_slip_pct position_per_stock normal_position_factor fb.gap_min fb.gap_max fb.strength_min pd.dd_min pd.dd_max pd.dd_ideal pd.ma_band pd.rebound_min pd.floor_pct shape.band", 0, 1, false)
+	add("max_stop_pct sell_slip_pct position_per_stock normal_position_factor fb.gap_min fb.gap_max fb.strength_min pd.dd_min pd.dd_max pd.dd_ideal pd.ma_band pd.rebound_min pd.floor_pct shape.band lr.gap_max lr.strength_min as.prev_gain_min as.gap_min as.gap_max vb.min_gain vb.max_gain", 0, 1, false)
 	return m
 }()
 var appAllowed = func() map[string]string {
@@ -268,10 +370,11 @@ func ValidatePatch(current, patch map[string]string) (map[string]string, error) 
 		if value == "" {
 			_, a := numericRules[key]
 			_, b := appAllowed[key]
+			_, _, _, authOK := AuthKey(key)
 			defaults := risk.Defaults()
 			_, c := defaults.Get(strings.TrimPrefix(key, "risk."))
 			_, drill := DrillReceiptKey(key)
-			if a || b || key == market.RulesKey || key == market.SectorWeightsKey || (strings.HasPrefix(key, "risk.") && c) || drill {
+			if a || b || authOK || key == market.RulesKey || key == market.SectorWeightsKey || (strings.HasPrefix(key, "risk.") && c) || drill {
 				out[key] = ""
 				continue
 			}
@@ -324,6 +427,10 @@ func ValidatePatch(current, patch map[string]string) (map[string]string, error) 
 			}
 			if r.Pct < 0 || r.Limit < 0 || r.Breadth < 0 || r.Overseas < 0 || r.MinMembers < 1 || r.MinMembers > 10000 || r.LeaderMinAmount < 0 {
 				return nil, fmt.Errorf("板块参数超出范围")
+			}
+		case strings.HasPrefix(key, "app.auth."):
+			if err := checkAuthValue(key, value); err != nil {
+				return nil, err
 			}
 		default:
 			kind, ok := appAllowed[key]
@@ -409,7 +516,15 @@ func ValidatePatch(current, patch map[string]string) (map[string]string, error) 
 	for k, v := range out {
 		merged[k] = v
 	}
-	for _, pair := range [][2]string{{"m06.fb.gap_min", "m06.fb.gap_max"}, {"m06.pd.dd_min", "m06.pd.dd_max"}, {"m06.select_score", "m06.high_score"}} {
+	for _, pair := range [][2]string{
+		{"m06.fb.gap_min", "m06.fb.gap_max"},
+		{"m06.pd.dd_min", "m06.pd.dd_max"},
+		{"m06.lr.min_streak", "m06.lr.max_streak"},
+		{"m06.lr.gap_min", "m06.lr.gap_max"},
+		{"m06.as.gap_min", "m06.as.gap_max"},
+		{"m06.vb.min_gain", "m06.vb.max_gain"},
+		{"m06.select_score", "m06.high_score"},
+	} {
 		lo, a := strconv.ParseFloat(merged[pair[0]], 64)
 		hi, b := strconv.ParseFloat(merged[pair[1]], 64)
 		if a == nil && b == nil && lo > hi {
@@ -544,7 +659,13 @@ func hhmmToMinutes(raw string) (int, bool) {
 // tradeTemplateNames 现行生产模板白名单。同步纪律：与 pkg/rules 注册的模板常量
 // 同源——参数量不能 import strategy biz（biz→params 依赖环），故在用 pkg/rules 的
 // 导出常量登记；新增生产模板先在 pkg/rules 落常量再加进本表。
-var tradeTemplateNames = []string{rules.NameFirstBoard, rules.NamePullback}
+var tradeTemplateNames = []string{
+	rules.NameFirstBoard,
+	rules.NamePullback,
+	rules.NameLeaderRelay,
+	rules.NameAuctionStrong,
+	rules.NameVolumeBreakout,
+}
 
 var tradeTemplateSet = func() map[string]bool {
 	m := make(map[string]bool, len(tradeTemplateNames))

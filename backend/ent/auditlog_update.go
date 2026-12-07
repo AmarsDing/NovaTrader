@@ -98,6 +98,34 @@ func (_u *AuditLogUpdate) SetNillableDetail(v *string) *AuditLogUpdate {
 	return _u
 }
 
+// SetPhase sets the "phase" field.
+func (_u *AuditLogUpdate) SetPhase(v string) *AuditLogUpdate {
+	_u.mutation.SetPhase(v)
+	return _u
+}
+
+// SetNillablePhase sets the "phase" field if the given value is not nil.
+func (_u *AuditLogUpdate) SetNillablePhase(v *string) *AuditLogUpdate {
+	if v != nil {
+		_u.SetPhase(*v)
+	}
+	return _u
+}
+
+// SetOutcome sets the "outcome" field.
+func (_u *AuditLogUpdate) SetOutcome(v string) *AuditLogUpdate {
+	_u.mutation.SetOutcome(v)
+	return _u
+}
+
+// SetNillableOutcome sets the "outcome" field if the given value is not nil.
+func (_u *AuditLogUpdate) SetNillableOutcome(v *string) *AuditLogUpdate {
+	if v != nil {
+		_u.SetOutcome(*v)
+	}
+	return _u
+}
+
 // SetOk sets the "ok" field.
 func (_u *AuditLogUpdate) SetOk(v bool) *AuditLogUpdate {
 	_u.mutation.SetOk(v)
@@ -180,6 +208,16 @@ func (_u *AuditLogUpdate) check() error {
 			return &ValidationError{Name: "target", err: fmt.Errorf(`ent: validator failed for field "AuditLog.target": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.Phase(); ok {
+		if err := auditlog.PhaseValidator(v); err != nil {
+			return &ValidationError{Name: "phase", err: fmt.Errorf(`ent: validator failed for field "AuditLog.phase": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.Outcome(); ok {
+		if err := auditlog.OutcomeValidator(v); err != nil {
+			return &ValidationError{Name: "outcome", err: fmt.Errorf(`ent: validator failed for field "AuditLog.outcome": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -209,6 +247,12 @@ func (_u *AuditLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.Detail(); ok {
 		_spec.SetField(auditlog.FieldDetail, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Phase(); ok {
+		_spec.SetField(auditlog.FieldPhase, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Outcome(); ok {
+		_spec.SetField(auditlog.FieldOutcome, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Ok(); ok {
 		_spec.SetField(auditlog.FieldOk, field.TypeBool, value)
@@ -302,6 +346,34 @@ func (_u *AuditLogUpdateOne) SetDetail(v string) *AuditLogUpdateOne {
 func (_u *AuditLogUpdateOne) SetNillableDetail(v *string) *AuditLogUpdateOne {
 	if v != nil {
 		_u.SetDetail(*v)
+	}
+	return _u
+}
+
+// SetPhase sets the "phase" field.
+func (_u *AuditLogUpdateOne) SetPhase(v string) *AuditLogUpdateOne {
+	_u.mutation.SetPhase(v)
+	return _u
+}
+
+// SetNillablePhase sets the "phase" field if the given value is not nil.
+func (_u *AuditLogUpdateOne) SetNillablePhase(v *string) *AuditLogUpdateOne {
+	if v != nil {
+		_u.SetPhase(*v)
+	}
+	return _u
+}
+
+// SetOutcome sets the "outcome" field.
+func (_u *AuditLogUpdateOne) SetOutcome(v string) *AuditLogUpdateOne {
+	_u.mutation.SetOutcome(v)
+	return _u
+}
+
+// SetNillableOutcome sets the "outcome" field if the given value is not nil.
+func (_u *AuditLogUpdateOne) SetNillableOutcome(v *string) *AuditLogUpdateOne {
+	if v != nil {
+		_u.SetOutcome(*v)
 	}
 	return _u
 }
@@ -401,6 +473,16 @@ func (_u *AuditLogUpdateOne) check() error {
 			return &ValidationError{Name: "target", err: fmt.Errorf(`ent: validator failed for field "AuditLog.target": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.Phase(); ok {
+		if err := auditlog.PhaseValidator(v); err != nil {
+			return &ValidationError{Name: "phase", err: fmt.Errorf(`ent: validator failed for field "AuditLog.phase": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.Outcome(); ok {
+		if err := auditlog.OutcomeValidator(v); err != nil {
+			return &ValidationError{Name: "outcome", err: fmt.Errorf(`ent: validator failed for field "AuditLog.outcome": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -447,6 +529,12 @@ func (_u *AuditLogUpdateOne) sqlSave(ctx context.Context) (_node *AuditLog, err 
 	}
 	if value, ok := _u.mutation.Detail(); ok {
 		_spec.SetField(auditlog.FieldDetail, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Phase(); ok {
+		_spec.SetField(auditlog.FieldPhase, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Outcome(); ok {
+		_spec.SetField(auditlog.FieldOutcome, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Ok(); ok {
 		_spec.SetField(auditlog.FieldOk, field.TypeBool, value)

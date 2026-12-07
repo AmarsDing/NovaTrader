@@ -156,6 +156,14 @@ func buildConfigSchemaCatalog() []*adminv1.ConfigSchemaCategory {
 			},
 		},
 		{
+			Id: "access", Title: "访问与安全",
+			Note: "保存后最长 5 秒生效，不需要重建容器。读取顺序：界面 > 环境变量 > 配置文件；口令在下方单独修改（需当前口令）。",
+			Fields: []*adminv1.ConfigSchemaField{
+				{Key: "app.auth.allowed_origins", Label: "允许来源", Hint: "浏览器跨域白名单，逗号分隔，例如 http://192.168.4.44:9302；留空只放行同源与回环地址", Kind: "text", Fallback: "", Store: "config", Section: "访问", Wide: true},
+				appF("app.auth.metrics_token", "指标抓取令牌", "Prometheus 抓 /metrics 用。留空回落 NT_METRICS_TOKEN；建议至少 16 位随机字符", "", "secret", "访问"),
+			},
+		},
+		{
 			Id: "funnel", Title: "选股漏斗",
 			Note: "硬过滤。下次扫描读取，写入参数表。",
 			Fields: []*adminv1.ConfigSchemaField{

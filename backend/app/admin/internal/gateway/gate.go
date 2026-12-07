@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -15,14 +16,27 @@ import (
 	"github.com/go-kratos/kratos/v2/log"
 )
 
+// 审计阶段与结果判定。转发类动作先写 attempt（结果未知，ok 恒 false），
+// 转发结束后按真实响应追加 result 行；任何结果未知时都不会出现 ok=true。
+const (
+	PhaseAttempt = "attempt"
+	PhaseResult  = "result"
+
+	OutcomePending = "pending"
+	OutcomeSuccess = "success"
+	OutcomeFailure = "failure"
+)
+
 // Entry 是一条审计。
 type Entry struct {
-	Actor  string
-	Role   string
-	Action string
-	Target string
-	Detail string
-	OK     bool
+	Actor   string
+	Role    string
+	Action  string
+	Target  string
+	Detail  string
+	OK      bool
+	Phase   string
+	Outcome string
 }
 
 // Row 是审计查询返回的一行（带主键与入库时间）。
@@ -34,6 +48,8 @@ type Row struct {
 	Target    string    `json:"target"`
 	Detail    string    `json:"detail"`
 	OK        bool      `json:"ok"`
+	Phase     string    `json:"phase"`
+	Outcome   string    `json:"outcome"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -44,8 +60,9 @@ type Auditor interface {
 }
 
 // AuditReader 是审计查询能力；实现可选，没接库时不实现。
+// phase 取值：空（默认，只看结果行，保持历史调用方语义）、attempt、result、all。
 type AuditReader interface {
-	List(ctx context.Context, action string, limit int) ([]Row, error)
+	List(ctx context.Context, action, phase string, limit int) ([]Row, error)
 }
 
 // BackupRunner 跑一次数据库备份；实现放在 data 层（pg_dump）。
@@ -86,6 +103,8 @@ type Gate struct {
 
 	once               sync.Once
 	proxies            map[string]*httputil.ReverseProxy
+	limiterOnce        sync.Once
+	limiter            *LoginLimiter
 	observationOnce    sync.Once
 	observationHandler http.Handler
 	environmentOnce    sync.Once
@@ -110,8 +129,13 @@ func (g *Gate) now() time.Time {
 	return time.Now()
 }
 
+func (g *Gate) loginLimiter() *LoginLimiter {
+	g.limiterOnce.Do(func() { g.limiter = NewLoginLimiter(g.now) })
+	return g.limiter
+}
+
 func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	writeCORS(w)
+	WriteCORS(w, r, g.Settings)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -149,6 +173,12 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.backup(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/audit":
 		g.listAudit(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/config/test":
+		g.configTest(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/config/security":
+		g.configSecurity(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/config/password":
+		g.configPassword(w, r)
 	case r.URL.Path == "/api/config" || strings.HasPrefix(r.URL.Path, "/api/config/"):
 		g.config(w, r)
 	default:
@@ -179,25 +209,40 @@ func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "令牌密钥未配置")
 		return
 	}
-	user, ok := CheckPassword(g.Settings.Users, req.UserName, req.Password)
+	limiter := g.loginLimiter()
+	limitKey := clientIP(r) + "|" + strings.ToLower(req.UserName)
+	if retryAfter, allowed := limiter.Allow(limitKey); !allowed {
+		seconds := int(retryAfter/time.Second) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		loginRateLimitedTotal.Inc()
+		g.audit(r.Context(), Entry{Actor: clip(req.UserName, 64), Action: "login", Phase: PhaseResult, Outcome: OutcomeFailure, Detail: "rate_limited"})
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("登录尝试过于频繁，请 %d 秒后再试", seconds))
+		return
+	}
+	user, ok := CheckPassword(g.effectiveUsers(r.Context()), req.UserName, req.Password)
 	if !ok {
-		g.audit(r.Context(), Entry{Actor: clip(req.UserName, 64), Action: "login", OK: false, Detail: "rejected"})
+		limiter.Fail(limitKey)
+		loginFailuresTotal.Inc()
+		g.audit(r.Context(), Entry{Actor: clip(req.UserName, 64), Action: "login", Phase: PhaseResult, Outcome: OutcomeFailure, Detail: "rejected"})
 		writeErr(w, http.StatusUnauthorized, "账号或密码错误")
 		return
 	}
-	token, err := Issue(g.Settings.Secret, user, g.now())
+	limiter.Reset(limitKey)
+	loginSuccessTotal.Inc()
+	token, err := IssueWithEpoch(g.Settings.Secret, user, g.pwdEpoch(r.Context(), user.Name), g.now())
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "令牌签发失败")
 		return
 	}
 	if err := g.audit(r.Context(), Entry{
-		Actor: user.Name, Role: user.Role, Action: "login", OK: true, Detail: "ok",
+		Actor: user.Name, Role: user.Role, Action: "login", OK: true, Phase: PhaseResult, Outcome: OutcomeSuccess, Detail: "ok",
 	}); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "审计写入失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token": token,
+		"token":                token,
+		"must_change_password": IsDefaultPasswordHash(user.PasswordHash),
 		"user": map[string]string{
 			"id":           user.Name,
 			"name":         user.Name,
@@ -219,11 +264,20 @@ func (g *Gate) listAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := strings.TrimSpace(r.URL.Query().Get("action"))
+	// phase 为空时只返回 result 行：与拆分前「一次动作一条审计」的读法保持一致；
+	// 需要看「转发尝试」明细时显式传 phase=attempt，phase=all 返回全部。
+	phase := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("phase")))
+	switch phase {
+	case "", PhaseAttempt, PhaseResult, "all":
+	default:
+		writeErr(w, http.StatusBadRequest, "phase 只支持 attempt/result/all")
+		return
+	}
 	limit, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
 	if err != nil {
 		limit = 100
 	}
-	rows, err := reader.List(r.Context(), action, limit)
+	rows, err := reader.List(r.Context(), action, phase, limit)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "审计读取失败")
 		return
@@ -273,14 +327,14 @@ func (g *Gate) backup(w http.ResponseWriter, r *http.Request) {
 	result, err := g.Backup.Backup(ctx)
 	if err != nil {
 		_ = g.audit(r.Context(), Entry{
-			Actor: principal.Name, Role: principal.Role, Action: "ops.backup",
-			Target: clip(BackupConfirm, 32), OK: false, Detail: clip(err.Error(), 512),
+			Actor: principal.Name, Role: principal.Role, Action: "ops.backup", Phase: PhaseResult, Outcome: OutcomeFailure,
+			Target: clip(BackupConfirm, 32), Detail: clip(err.Error(), 512),
 		})
 		writeErr(w, http.StatusServiceUnavailable, "备份失败："+clip(err.Error(), 200))
 		return
 	}
 	if err := g.audit(r.Context(), Entry{
-		Actor: principal.Name, Role: principal.Role, Action: "ops.backup",
+		Actor: principal.Name, Role: principal.Role, Action: "ops.backup", Phase: PhaseResult, Outcome: OutcomeSuccess,
 		Target: clip(result.Path, 256), OK: true,
 		Detail: result.Database + " " + strconv.FormatInt(result.Size, 10) + " bytes",
 	}); err != nil {
@@ -305,10 +359,17 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "没有这个接口")
 		return
 	}
-	if action := auditAction(r.Method, r.URL.Path); action != "" {
+	action := auditAction(r.Method, r.URL.Path)
+	auditTarget := r.URL.Path
+	// 审计里的方法固定用客户端的原始方法：下面 HEAD 会被降级成 GET 转发，
+	// 若用 r.Method 记结果，attempt 行是 HEAD、result 行却变成 GET，同一动作两行对不上。
+	auditMethod := r.Method
+	if action != "" {
+		// D-09：先落「转发尝试」（pending，ok=false），转发结束再按真实响应追加 result。
+		// 任何结果未知的时刻都不会出现 ok=true；审计库不可写时敏感动作照旧直接 503。
 		if err := g.audit(r.Context(), Entry{
 			Actor: principal.Name, Role: principal.Role, Action: action,
-			Target: clip(r.URL.Path, 256), OK: true, Detail: r.Method,
+			Target: clip(r.URL.Path, 256), Phase: PhaseAttempt, Outcome: OutcomePending, Detail: r.Method,
 		}); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, "审计写入失败")
 			return
@@ -317,17 +378,55 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 	proxy := g.proxy(item.name)
 	if proxy == nil {
 		writeErr(w, http.StatusBadGateway, "上游未配置")
+		g.recordResult(r.Context(), principal, action, auditTarget, auditMethod, http.StatusBadGateway)
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, item.trim)
-	r.URL.Path = item.join + rest
+	forwardPath := item.join + rest
+	r.URL.Path = forwardPath
 	// 身份与角色都由网关重写（Header.Set 覆盖浏览器直连伪造），
 	// 下游敏感写操作据此做 Owner 判定（T7-02：backtest 审批三件套）。
 	r.Header.Set("X-User", principal.Name)
 	r.Header.Set("X-User-Role", principal.Role)
+	// D-10：HEAD 统一降级为 GET 转发。上游 kratos 只注册了 GET，HEAD 会落到 404；
+	// 降级后由 net/http 负责丢弃响应体，客户端仍只拿到头与内容长度。
+	if r.Method == http.MethodHead {
+		r.Method = http.MethodGet
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), item.timeout)
 	defer cancel()
-	proxy.ServeHTTP(w, r.WithContext(ctx))
+	if action == "" {
+		proxy.ServeHTTP(w, r.WithContext(ctx))
+		return
+	}
+	rec := &statusRecorder{ResponseWriter: w}
+	proxy.ServeHTTP(rec, r.WithContext(ctx))
+	// 结果写入不能复用请求 ctx（客户端断开/请求超时都会取消），单独给短超时。
+	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	defer writeCancel()
+	g.recordResult(writeCtx, principal, action, auditTarget, auditMethod, rec.Status())
+}
+
+// recordResult 追加一条真实结果审计；status=0 表示上游未给出响应（未知，保持 pending）。
+func (g *Gate) recordResult(ctx context.Context, p Principal, action, target, method string, status int) {
+	if action == "" {
+		return
+	}
+	outcome, ok, detail := OutcomeFailure, false, fmt.Sprintf("%s %d", method, status)
+	switch {
+	case status >= 200 && status < 300:
+		// 只把 2xx 记为成功：3xx 表示上游没有真正执行（API 上游不产生重定向），
+		// 记成 ok=true 会让审计把「没落地」的写动作报成已生效。
+		outcome, ok = OutcomeSuccess, true
+	case status == 0:
+		outcome, detail = OutcomePending, method+" unknown"
+	}
+	if err := g.audit(ctx, Entry{
+		Actor: p.Name, Role: p.Role, Action: action, Target: clip(target, 256),
+		Phase: PhaseResult, Outcome: outcome, OK: ok, Detail: detail,
+	}); err != nil && g.Log != nil {
+		g.Log.Errorf("审计结果写入失败 action=%s target=%s: %v", action, target, err)
+	}
 }
 
 func (g *Gate) principal(r *http.Request) (Principal, bool) {
@@ -338,6 +437,10 @@ func (g *Gate) principal(r *http.Request) (Principal, bool) {
 	}
 	p, err := Parse(g.Settings.Secret, token, g.now())
 	if err != nil {
+		return Principal{}, false
+	}
+	// 改密后版本号自增，旧令牌立即失效（账号级吊销；全站版本号留二期）。
+	if !g.epochValid(r.Context(), p) {
 		return Principal{}, false
 	}
 	return p, true
@@ -353,7 +456,11 @@ func (g *Gate) audit(ctx context.Context, e Entry) error {
 		}
 		return nil
 	}
-	return g.Audit.Write(ctx, e)
+	err := g.Audit.Write(ctx, e)
+	if err != nil {
+		auditWriteFailures.Inc()
+	}
+	return err
 }
 
 var errAuditOff = errString("audit disabled")
@@ -368,6 +475,7 @@ func sensitive(action string) bool {
 	}
 	switch action {
 	case "login", "risk.mode", "risk.killswitch", "risk.killswitch.reset", "risk.params", "config.save",
+		"config.password.change", "config.secret.clear",
 		"trade.order", "trade.cancel", "trade.confirm", "trade.grant_live", "trade.revoke_live", "trade.cash_baseline", "strategy.approve", "strategy.reject", "strategy.rollback",
 		"ops.backup", "ops.disposition", "ops.dead_letter_replay":
 		return true
@@ -452,7 +560,7 @@ func (g *Gate) proxy(name string) *httputil.ReverseProxy {
 			}
 			proxy := httputil.NewSingleHostReverseProxy(target)
 			proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-				writeCORS(w)
+				WriteCORS(w, r, g.Settings)
 				writeErr(w, http.StatusBadGateway, "服务不可用")
 			}
 			g.proxies[name] = proxy
@@ -476,12 +584,4 @@ func writeJSON(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
-}
-
-func writeCORS(w http.ResponseWriter) {
-	h := w.Header()
-	h.Set("Access-Control-Allow-Origin", "*")
-	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-User")
-	h.Set("Access-Control-Max-Age", "86400")
 }

@@ -140,14 +140,16 @@ func (s *RiskService) ResetKillSwitch(ctx context.Context, req *v1.ResetKillSwit
 }
 
 func (s *RiskService) UpdateParam(ctx context.Context, req *v1.UpdateParamRequest) (*v1.StateReply, error) {
-	if req.BaseRevision == nil || req.GetBaseRevision() < 0 {
-		return nil, kerrors.New(428, "CONFIG_BASE_REQUIRED", "保存需base_revision")
-	}
-	ctx = params.WithBase(ctx, int(req.GetBaseRevision()))
+	// D-07：先校验参数本身，再要求 base_revision。空键/非法值应得到 400，
+	// 而不是先报「缺 base_revision」把调用方引到并发控制上。
 	key := risk.KeyPrefix + strings.TrimPrefix(strings.TrimSpace(req.GetKey()), risk.KeyPrefix)
 	if _, err := params.ValidatePatch(s.e.State().Params, map[string]string{key: req.GetValue()}); err != nil {
 		return nil, kerrors.BadRequest("CONFIG_INVALID", err.Error())
 	}
+	if req.BaseRevision == nil || req.GetBaseRevision() < 0 {
+		return nil, kerrors.New(428, "CONFIG_BASE_REQUIRED", "保存需base_revision")
+	}
+	ctx = params.WithBase(ctx, int(req.GetBaseRevision()))
 	st, err := s.e.UpdateParam(ctx, req.GetKey(), req.GetValue(), strings.TrimSpace(req.GetOperator()))
 	if err != nil {
 		return nil, mapErr(err)

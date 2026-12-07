@@ -112,6 +112,8 @@ var (
 		{Name: "action", Type: field.TypeString, Size: 64},
 		{Name: "target", Type: field.TypeString, Size: 256, Default: ""},
 		{Name: "detail", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "phase", Type: field.TypeString, Size: 16, Default: "result"},
+		{Name: "outcome", Type: field.TypeString, Size: 16, Default: ""},
 		{Name: "ok", Type: field.TypeBool, Default: false},
 		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 	}
@@ -124,12 +126,12 @@ var (
 			{
 				Name:    "auditlog_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{AuditLogColumns[7]},
+				Columns: []*schema.Column{AuditLogColumns[9]},
 			},
 			{
 				Name:    "auditlog_action_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{AuditLogColumns[3], AuditLogColumns[7]},
+				Columns: []*schema.Column{AuditLogColumns[3], AuditLogColumns[9]},
 			},
 		},
 	}

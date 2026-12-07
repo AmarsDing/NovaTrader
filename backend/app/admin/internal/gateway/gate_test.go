@@ -91,13 +91,25 @@ func TestLoginAndProxy(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/backtest/strategies?limit=1", nil)
 	req.Header.Set("Authorization", "Bearer "+body.Token)
+	req.Header.Set("Origin", "http://127.0.0.1:9302")
 	got := httptest.NewRecorder()
 	gate.ServeHTTP(got, req)
 	if got.Code != 200 || seen != "/v1/backtest/strategies" || user != "ada" {
 		t.Fatalf("proxy status %d path %s user %s body %s", got.Code, seen, user, got.Body)
 	}
-	if got.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatal("missing CORS")
+	// D-04c：白名单内的跨域回显 Origin，不再回 ACAO:*。
+	if got.Header().Get("Access-Control-Allow-Origin") != "http://127.0.0.1:9302" {
+		t.Fatalf("CORS got %q", got.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 白名单外源不得拿到 ACAO（浏览器会拦截读取）。
+	bad := httptest.NewRequest(http.MethodGet, "/api/backtest/strategies?limit=1", nil)
+	bad.Header.Set("Authorization", "Bearer "+body.Token)
+	bad.Header.Set("Origin", "http://evil.example")
+	badRes := httptest.NewRecorder()
+	gate.ServeHTTP(badRes, bad)
+	if badRes.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("evil origin got ACAO %q", badRes.Header().Get("Access-Control-Allow-Origin"))
 	}
 
 	ordered := postJSON(t, gate, "/api/trade/orders", `{"symbol":"000001"}`, body.Token)
@@ -221,6 +233,61 @@ func login(t *testing.T, gate *Gate, name, password string) string {
 		t.Fatal(err)
 	}
 	return body.Token
+}
+
+func TestAuditSplitsAttemptAndResult(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer okUp.Close()
+	badUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer badUp.Close()
+
+	audit := &memAudit{}
+	gate := testGate(string(hash), audit)
+	gate.Settings.Upstreams["trade"] = okUp.URL
+	gate.Settings.Upstreams["risk"] = badUp.URL
+	owner := login(t, gate, "ada", "pw")
+
+	if res := postJSON(t, gate, "/api/trade/orders", `{"symbol":"000001"}`, owner); res.Code != http.StatusOK {
+		t.Fatalf("success forward %d %s", res.Code, res.Body)
+	}
+	if res := postJSON(t, gate, "/api/risk/params", `{}`, owner); res.Code != http.StatusInternalServerError {
+		t.Fatalf("failure forward %d %s", res.Code, res.Body)
+	}
+
+	byAction := map[string][]Entry{}
+	for _, e := range audit.rows {
+		if e.Action == "login" {
+			continue
+		}
+		byAction[e.Action] = append(byAction[e.Action], e)
+	}
+	// 每次转发都必须有 attempt 在前、result 在后，且 attempt 绝不带 ok=true。
+	for _, action := range []string{"trade.order", "risk.params"} {
+		rows := byAction[action]
+		if len(rows) != 2 {
+			t.Fatalf("%s rows %+v", action, rows)
+		}
+		if rows[0].Phase != PhaseAttempt || rows[0].Outcome != OutcomePending || rows[0].OK {
+			t.Fatalf("%s attempt %+v", action, rows[0])
+		}
+		if rows[1].Phase != PhaseResult {
+			t.Fatalf("%s result phase %+v", action, rows[1])
+		}
+	}
+	if got := byAction["trade.order"][1]; !got.OK || got.Outcome != OutcomeSuccess {
+		t.Fatalf("success result %+v", got)
+	}
+	if got := byAction["risk.params"][1]; got.OK || got.Outcome != OutcomeFailure {
+		t.Fatalf("failure result %+v", got)
+	}
 }
 
 func TestAuditListEndpoint(t *testing.T) {
@@ -523,7 +590,7 @@ func (m *memAudit) Write(_ context.Context, e Entry) error {
 	return nil
 }
 
-func (m *memAudit) List(_ context.Context, action string, limit int) ([]Row, error) {
+func (m *memAudit) List(_ context.Context, action, phase string, limit int) ([]Row, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -533,10 +600,25 @@ func (m *memAudit) List(_ context.Context, action string, limit int) ([]Row, err
 		if action != "" && e.Action != action {
 			continue
 		}
+		p := e.Phase
+		if p == "" {
+			p = PhaseResult
+		}
+		switch phase {
+		case PhaseAttempt:
+			if p != PhaseAttempt {
+				continue
+			}
+		case PhaseResult, "":
+			if p != PhaseResult {
+				continue
+			}
+		}
 		out = append(out, Row{
 			ID:    i + 1,
 			Actor: e.Actor, Role: e.Role, Action: e.Action,
 			Target: e.Target, Detail: e.Detail, OK: e.OK,
+			Phase: p, Outcome: e.Outcome,
 			CreatedAt: time.Date(2026, 10, 9, 3, 0, i, 0, time.UTC),
 		})
 	}

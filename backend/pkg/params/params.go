@@ -9,7 +9,9 @@ import (
 	"server/ent/confighead"
 	"server/ent/strategyconfig"
 	"server/ent/strategyversion"
+	"server/pkg/secret"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -116,6 +118,13 @@ func save(ctx context.Context, c *ent.Client, base int, values map[string]string
 	if base < 0 {
 		return Snapshot{}, ErrConflict
 	}
+	// 写穿加密（配置中心 P1）：密钥类值落库前统一转 encv1: 密文。主密钥不可用时
+	// 直接拒绝保存——宁可保存失败，也不能把明文写进库。已经是密文（回滚/幂等）跳过。
+	sealed, err := sealSecrets(values)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	values = sealed
 	if err := ensureHead(ctx, c); err != nil {
 		return Snapshot{}, err
 	}
@@ -242,3 +251,21 @@ func Get(ctx context.Context, c *ent.Client, key string) (string, error) {
 	return v, nil
 }
 func ActiveID(ctx context.Context, c *ent.Client) (int, error) { return CurrentRevision(ctx, c) }
+
+// sealSecrets 对密钥类键做写穿加密。空值（清除）保持空串，已是密文的跳过，
+// 无前缀的旧明文在这一步转成密文。返回新 map，不改调用方入参。
+func sealSecrets(values map[string]string) (map[string]string, error) {
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		if v == "" || !Secret(k) || secret.IsEncrypted(v) {
+			out[k] = v
+			continue
+		}
+		enc, err := secret.EncryptValue(strings.TrimSpace(v))
+		if err != nil {
+			return nil, fmt.Errorf("%s: 加密失败（配置密钥不可用，已拒绝明文入库）", k)
+		}
+		out[k] = enc
+	}
+	return out, nil
+}
