@@ -25,9 +25,7 @@ pull_one() {
   docker rmi "$src" >/dev/null 2>&1 || true
 }
 
-pull_one "${PG_IMAGE:-pgvector/pgvector:pg18}" "${NT_PGVECTOR_MIRROR:-docker.m.daocloud.io/pgvector/pgvector:pg18}"
-pull_one "${REDIS_IMAGE:-redis:7}"
-pull_one "${NATS_IMAGE:-nats:2.10}"
+# 中间件镜像由共享栈 E:\teamwork\infra 维护，本项目只拉应用侧基础镜像
 pull_one "${ALPINE_IMAGE:-alpine:latest}"
 pull_one "${GOLANG_IMAGE:-golang:1.26}"
 pull_one "${PYTHON_IMAGE:-python:3.11-slim}"

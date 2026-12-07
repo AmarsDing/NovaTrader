@@ -85,10 +85,17 @@ docker run --rm \
     set -e
     if [[ -f package-lock.json ]]; then npm ci --prefer-offline; else npm install; fi
     npm run build:fast
+    # 构建后断言（D-03）：默认端口必须真的进了产物，否则说明构建期变量被静默丢失，
+    # 部署版首屏会退回 2001（历史事故）。运行期 config.js 注入是兜底，但构建值也要对。
+    if ! grep -rq -- "$VITE_DEFAULT_HTTP_PORT" dist/assets; then
+      echo "[build] 断言失败：dist/assets 中找不到默认端口 $VITE_DEFAULT_HTTP_PORT" >&2
+      exit 1
+    fi
     chown -R "$HOST_UID:$HOST_GID" /src/dist || true
   '
 cp -a "$SRC_DIR/web/dist" "$WEB_CTX/dist"
 cp "$DEPLOY_DIR/docker/web.nginx.conf" "$WEB_CTX/web.nginx.conf"
+cp "$DEPLOY_DIR/docker/web-entrypoint.sh" "$WEB_CTX/web-entrypoint.sh"
 cp "$DEPLOY_DIR/docker/Dockerfile.web" "$WEB_CTX/Dockerfile"
 docker build -t "$WEB_IMG" "$WEB_CTX"
 rm -rf "$WEB_CTX"

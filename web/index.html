@@ -26,6 +26,8 @@
       html[data-theme='light'] { background: #e9f2f7 }
     </style>
     <title>NovaTrader 智脑</title>
+    <!-- 运行期端点注入（D-03）：部署容器启动时按环境变量重写该文件；缺失时前端回退构建期默认值。 -->
+    <script src="/config.js"></script>
   </head>
   <body>
     <div id="app"></div>

@@ -9,17 +9,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
 HTTP_PORT="${ADMIN_HTTP_PORT:-22001}"
 WS_HINT="${ADMIN_WS_PORT:-22003}"
 WEB_PORT="${WEB_PORT:-9302}"
-NATS_HTTP="${NATS_HTTP_PORT:-28222}"
+NATS_HTTP="${NATS_HTTP_PORT:-8222}"
 fail=0
 
 ok() { echo "[smoke] ✓ $1"; }
 bad() { echo "[smoke] ✗ $1"; fail=1; }
 
-st=$(docker inspect --format '{{.State.Health.Status}}' nt-postgres 2>/dev/null || echo missing)
-[[ "$st" == healthy ]] && ok "container nt-postgres" || bad "container nt-postgres ($st)"
+# 中间件为工作区共享栈（E:\teamwork\infra），容器名 teamwork-*
+st=$(docker inspect --format '{{.State.Health.Status}}' teamwork-postgres 2>/dev/null || echo missing)
+[[ "$st" == healthy ]] && ok "container teamwork-postgres" || bad "container teamwork-postgres ($st)"
 
-st=$(docker inspect --format '{{.State.Health.Status}}' nt-redis 2>/dev/null || echo missing)
-[[ "$st" == healthy ]] && ok "container nt-redis" || bad "container nt-redis ($st)"
+st=$(docker inspect --format '{{.State.Health.Status}}' teamwork-redis 2>/dev/null || echo missing)
+[[ "$st" == healthy ]] && ok "container teamwork-redis" || bad "container teamwork-redis ($st)"
 
 st=$(docker inspect --format '{{.State.Health.Status}}' nt-app 2>/dev/null || echo missing)
 [[ "$st" == healthy ]] && ok "container nt-app" || bad "container nt-app ($st)"

@@ -5,7 +5,8 @@
 # 返回逐条明细 → 与插入行逐字段对拍。覆盖：时间窗、rule/symbol/reason 过滤、分页。
 #
 # 依赖（部署窗口 compose 拉起后均在）：
-#   - PostgreSQL  可达（默认 127.0.0.1:5435，可用 PGHOST/PGPORT 覆盖；账号默认 postgres/postgres）
+#   - PostgreSQL  可达（默认 127.0.0.1:5436，可用 PGHOST/PGPORT 覆盖；账号默认 novatrader_app）
+#     共享栈角色口令见 E:\teamwork\infra\.env 的 NT_PG_PASSWORD
 #   - NATS        127.0.0.1:4222（risk 启动依赖，NATS_URL 可覆盖）
 #   - Redis       127.0.0.1:6379（risk 启动依赖，REDIS_ADDR 可覆盖）
 #   - Go 1.2x（用于 go run 起 risk；或预置 RISK_BIN 指向已编译二进制）
@@ -23,7 +24,7 @@
 #   3) 抽屉应列出本脚本插入的 e2e-rej-* 明细（时间倒序），筛选/翻页可用
 set -euo pipefail
 
-PGHOST="${PGHOST:-127.0.0.1}"; PGPORT="${PGPORT:-5435}"
+PGHOST="${PGHOST:-127.0.0.1}"; PGPORT="${PGPORT:-5436}"
 PGUSER="${PGUSER:-postgres}"; export PGPASSWORD="${PGPASSWORD:-postgres}"
 PGDATABASE="${PGDATABASE:-novatrader}"
 RISK_HTTP="${RISK_HTTP:-127.0.0.1:2081}"

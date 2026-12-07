@@ -5,27 +5,41 @@ networks:
   nt-net:
     external: true
     name: nt-net
+  # 工作区共享中间件网络（E:\teamwork\infra），提供 postgres / redis / nats
+  teamwork:
+    external: true
+    name: teamwork
 
 services:
   app:
     image: ${NT_APP_IMAGE:-novatrader-app:runtime}
     container_name: nt-app
     restart: unless-stopped
-    networks: [nt-net]
+    mem_limit: 4g
+    cpus: "4.0"
+    networks: [nt-net, teamwork]
     ports:
       - "${ADMIN_HTTP_PORT:-22001}:2001"
       - "${ADMIN_WS_PORT:-22003}:2003"
     environment:
       TZ: Asia/Shanghai
       TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+      # D-04：安全项走环境变量注入（配置文件是 git 跟踪的，口令/密钥不固化在仓库）。
+      NT_AUTH_KEY: ${NT_AUTH_KEY:-}
+      NT_ADMIN_PASSWORD: ${NT_ADMIN_PASSWORD:-}
+      NT_VIEWER_PASSWORD: ${NT_VIEWER_PASSWORD:-}
+      NT_ALLOWED_ORIGINS: ${NT_ALLOWED_ORIGINS:-}
+      NT_METRICS_TOKEN: ${NT_METRICS_TOKEN:-}
+      NT_TOKEN_TTL_HOURS: ${NT_TOKEN_TTL_HOURS:-24}
+      # 配置中心 P1：主密钥手工注入优先；留空则用挂载的 secrets/appcfg.key。
+      NT_CONFIG_KEY: ${NT_CONFIG_KEY:-}
+      NT_CONFIG_KEY_FILE: ${NT_CONFIG_KEY_FILE:-}
     volumes:
       - ../runtime/configs:/app/configs:ro
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/app-logs:/app/logs
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets
+    # 中间件已上收为共享栈（不在本 compose 内），启动前由 scripts/deploy.sh 校验其健康
     depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      nats: { condition: service_started }
       pyworker: { condition: service_started }
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2001/healthz || exit 1"]
@@ -40,11 +54,21 @@ services:
   # nt-mcp 机器面（三仓联动 P3，2026-11-02）：与 app 同镜像第二二进制，
   # Streamable HTTP :9303（仅内网）。只读四件（行情快照/持仓/信号/回测报告）；
   # 下单/改仓/审批绝不进 MCP。Bearer 走 NT_MCP_TOKEN（env:/enc:），enabled=false 进程退出。
+  #
+  # profiles: ["mcp"] —— 默认不启动。原因：ntmcp.enabled=false 时进程会立即干净退出，
+  # restart: unless-stopped 会变成 60s 一次的重启循环（上轮实测），故这里用 "no"：
+  # 配错（enabled=false 或 NT_MCP_TOKEN 为空）只退出一次，docker compose ps 可见 exited，
+  # 不会循环重启掩盖配置错误。
+  # 显式启用（两步都要，缺一不可）：
+  #   1) deploy/env/.env 里 NTMCP_ENABLED=true、NT_MCP_TOKEN=<强随机>，再跑 scripts/render_config.sh
+  #   2) cd NovaTrader/deploy && docker compose -f compose/base.compose.yml -f compose/app.compose.yml \
+  #        --env-file env/.env --profile mcp up -d ntmcp
   ntmcp:
     image: ${NT_APP_IMAGE:-novatrader-app:runtime}
     container_name: nt-mcp
-    restart: unless-stopped
-    networks: [nt-net]
+    profiles: ["mcp"]
+    restart: "no"
+    networks: [nt-net, teamwork]
     entrypoint: ["/app/bin/ntmcp"]
     command: ["-conf", "/app/configs"]
     ports:
@@ -56,9 +80,6 @@ services:
       - ../runtime/configs:/app/configs:ro
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/app-logs:/app/logs
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets
-    depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
     logging:
       driver: json-file
       options: { max-size: "20m", max-file: "2" }
@@ -67,6 +88,8 @@ services:
     image: ${NT_PYWORKER_IMAGE:-novatrader-pyworker:runtime}
     container_name: nt-pyworker
     restart: unless-stopped
+    mem_limit: 1g
+    cpus: "1.5"
     networks: [nt-net]
     environment:
       TZ: Asia/Shanghai
@@ -81,9 +104,18 @@ services:
     image: ${NT_WEB_IMAGE:-novatrader-web:runtime}
     container_name: nt-web
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
     networks: [nt-net]
     ports:
       - "${WEB_PORT:-9302}:80"
+    environment:
+      TZ: Asia/Shanghai
+      # D-03：运行期端点注入，由 web-entrypoint.sh 生成 /config.js；
+      # 与 app 暴露的宿主端口保持一致，前端首屏不再回退 2001。
+      NT_DEFAULT_HOST: ${NT_DEFAULT_HOST:-127.0.0.1}
+      NT_DEFAULT_HTTP_PORT: ${ADMIN_HTTP_PORT:-22001}
+      NT_DEFAULT_WS_PORT: ${ADMIN_WS_PORT:-22003}
     depends_on:
       app: { condition: service_healthy }
     logging:
