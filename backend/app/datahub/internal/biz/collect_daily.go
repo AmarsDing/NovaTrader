@@ -348,7 +348,10 @@ func (c *Collector) CollectHsgtTop10(ctx context.Context, day time.Time, only st
 
 // CollectSectors 同步板块与成分。成分消失的记 out_date，新出现的记 in_date。
 func (c *Collector) CollectSectors(ctx context.Context, only string) (CollectSummary, error) {
-	items, src, err := Run(ctx, c.p, DomainSector, RunOptions{Only: only, Timeout: 5 * time.Minute},
+	// 东财板块成分逐板块请求（~500 个 × 3 类榜单）且客户端 QPS=2，源默认 60s 远不够：Budget
+	// 放宽的是「整批 fetch」的期限（夜间实测约 15 分钟，作业上限 30 分钟）——D-05。
+	// 单个 HTTP 请求仍受 sources.eastmoney.timeout（60s）约束，避免一个卡住的连接吃掉整个预算。
+	items, src, err := Run(ctx, c.p, DomainSector, RunOptions{Only: only, Timeout: 25 * time.Minute, Budget: 25 * time.Minute},
 		func(ctx context.Context, s Source) ([]Sector, error) {
 			return s.(SectorSource).Sectors(ctx)
 		},

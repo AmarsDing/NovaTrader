@@ -43,6 +43,68 @@ func testPipe(t *testing.T, srcs []Source, names ...string) *Pipeline {
 	return p
 }
 
+func TestPipelineDisabledSourceReason(t *testing.T) {
+	now := time.Date(2026, 10, 8, 10, 0, 0, 0, shanghai())
+	a := &fakeSnap{name: SourceTushare, err: errors.New("no token")}
+	b := &fakeSnap{name: SourceEastmoney, items: []Snapshot{{Symbol: "600519.SH", Time: now, Last: 1500}}}
+	cfg := Config{
+		AllowUnofficial: true,
+		BreakerFailures: 3,
+		BreakerCooldown: time.Minute,
+		Sources: map[string]SourceConfig{
+			SourceTushare:   {Enabled: true, Official: true},
+			SourceEastmoney: {Enabled: true, Official: true},
+		},
+		Domains:         map[string]DomainConfig{DomainSnapshot: {Enabled: true, Sources: []string{SourceTushare, SourceEastmoney}}},
+		DisabledReasons: map[string]string{SourceTushare: "未配置令牌"},
+	}
+	p, _ := NewPipeline(cfg, []Source{a, b}, nil)
+	p.now = func() time.Time { return now }
+
+	// 禁用源不参与调用：直接由第二个源成功，失败计数保持 0。
+	if _, src, err := Run(context.Background(), p, DomainSnapshot, RunOptions{},
+		func(ctx context.Context, s Source) (*SnapshotBatch, error) {
+			x, err := s.(SnapshotSource).Snapshots(ctx, nil)
+			return &x, err
+		},
+		func(v *SnapshotBatch) error { return nil }); err != nil || src != SourceEastmoney {
+		t.Fatalf("run src=%s err=%v", src, err)
+	}
+	if a.calls != 0 {
+		t.Fatalf("disabled source called %d times", a.calls)
+	}
+	var got *Health
+	for i := range p.Health() {
+		if h := p.Health()[i]; h.Source == SourceTushare {
+			got = &h
+		}
+	}
+	if got == nil || got.State != StateDisabled || got.LastError != "disabled: 未配置令牌" {
+		t.Fatalf("health %+v", got)
+	}
+}
+
+func TestDomainEnabledSkipsAllDisabledSources(t *testing.T) {
+	// D-09：域里唯一的源启动即禁用（缺凭据）时，域应整体跳过，
+	// 而不是每天跑一次 NoSourceError 失败刷日志；显式启用后恢复可用。
+	a := &fakeSnap{name: SourceTushare}
+	cfg := Config{
+		BreakerFailures: 3,
+		BreakerCooldown: time.Minute,
+		Sources:         map[string]SourceConfig{SourceTushare: {Enabled: true, Official: true}},
+		Domains:         map[string]DomainConfig{DomainSnapshot: {Enabled: true, Sources: []string{SourceTushare}}},
+		DisabledReasons: map[string]string{SourceTushare: "未配置令牌"},
+	}
+	p, _ := NewPipeline(cfg, []Source{a}, nil)
+	if p.DomainEnabled(DomainSnapshot) {
+		t.Fatal("唯一源被禁用时域应跳过")
+	}
+	p.SetSourceEnabled(SourceTushare, true)
+	if !p.DomainEnabled(DomainSnapshot) {
+		t.Fatal("显式启用后域应恢复可用")
+	}
+}
+
 func TestPipelineFailoverAndRecover(t *testing.T) {
 	now := time.Date(2026, 10, 8, 10, 0, 0, 0, shanghai())
 	good := Snapshot{Symbol: "600519.SH", Time: now, Last: 1500, High: 1510, Low: 1490, Volume: 1}

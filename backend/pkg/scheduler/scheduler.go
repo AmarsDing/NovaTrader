@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -32,35 +33,92 @@ type Scheduler struct {
 	cal   *tradecal.Calendar
 	jobs  []Job
 	store Store
+	// 失败冷却（D-05 背压）：同一个 slot 的一轮重试用尽后，按 10m/30m/1h/2h 退避推迟
+	// 下一轮。串行调度器里，长期失败的长作业（板块成分一轮约 15 分钟）若每拍都重跑，
+	// 会把后续作业饿死到 MaxDelay 之外；冷却保证失败作业不再独占总线。
+	mu       sync.Mutex
+	cooldown map[string]time.Time
+	rounds   map[string]int
 }
 
 func New(cal *tradecal.Calendar, store Store, jobs ...Job) *Scheduler {
 	if cal == nil {
 		cal = tradecal.Default
 	}
-	return &Scheduler{cal: cal, store: store, jobs: jobs}
+	return &Scheduler{
+		cal:      cal,
+		jobs:     jobs,
+		store:    store,
+		cooldown: map[string]time.Time{},
+		rounds:   map[string]int{},
+	}
 }
 
 // Tick 检查当前时刻到期的任务。错过的时刻在 MaxDelay 内会补跑一次。
 // 同一轮里会多扫几遍，让依赖任务排在后面也能在这次 Tick 里执行。
+// 单个作业失败不中断本轮：只记录首个错误并在扫描结束后返回，避免失败作业阻断后续作业
+// （D-05：板块采集失败曾让 08:05/08:10 的早间作业一直等到 MaxDelay 才跑）。
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	now = now.In(tradecal.Shanghai())
+	attempted := map[string]bool{}
+	var firstErr error
 	for pass := 0; pass < len(s.jobs); pass++ {
 		progress := false
 		for _, job := range s.jobs {
-			ran, err := s.runJob(ctx, job, now)
-			if err != nil {
-				return err
+			if attempted[job.Name] {
+				continue
 			}
+			ran, err := s.runJob(ctx, job, now)
 			if ran {
+				attempted[job.Name] = true
 				progress = true
+			}
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", job.Name, err)
 			}
 		}
 		if !progress {
-			return nil
+			break
 		}
 	}
-	return nil
+	return firstErr
+}
+
+func slotKey(name string, slot time.Time) string {
+	return name + "|" + slot.In(tradecal.Shanghai()).Format("2006-01-02T15:04")
+}
+
+// cooldownActive 报告该作业该 slot 是否仍在失败冷却中。
+func (s *Scheduler) cooldownActive(name string, slot, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until, ok := s.cooldown[slotKey(name, slot)]
+	return ok && now.Before(until)
+}
+
+// noteFailure 记录一轮失败并把下一轮推迟 10m/30m/1h/2h（上限 2h）。
+func (s *Scheduler) noteFailure(name string, slot, now time.Time) {
+	key := slotKey(name, slot)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.rounds[key] + 1
+	s.rounds[key] = n
+	wait := 10 * time.Minute
+	for i := 1; i < n && wait < 2*time.Hour; i++ {
+		wait *= 3
+	}
+	if wait > 2*time.Hour {
+		wait = 2 * time.Hour
+	}
+	s.cooldown[key] = now.Add(wait)
+}
+
+func (s *Scheduler) clearFailure(name string, slot time.Time) {
+	key := slotKey(name, slot)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.cooldown, key)
+	delete(s.rounds, key)
 }
 
 func (s *Scheduler) runJob(ctx context.Context, job Job, now time.Time) (bool, error) {
@@ -73,6 +131,9 @@ func (s *Scheduler) runJob(ctx context.Context, job Job, now time.Time) (bool, e
 		delay = 6 * time.Hour
 	}
 	if now.Sub(slot) > delay {
+		return false, nil
+	}
+	if s.cooldownActive(job.Name, slot, now) {
 		return false, nil
 	}
 	if job.TradingDayOnly {
@@ -120,10 +181,13 @@ func (s *Scheduler) runJob(ctx context.Context, job Job, now time.Time) (bool, e
 			return false, err
 		}
 		if runErr == nil {
+			s.clearFailure(job.Name, slot)
 			return true, nil
 		}
 	}
-	return false, runErr
+	// 本轮重试用尽：进入冷却，避免同一个 slot 每 20 秒重跑一轮长作业。
+	s.noteFailure(job.Name, slot, now)
+	return true, runErr
 }
 
 // Memory 是测试和单进程用的执行记录。

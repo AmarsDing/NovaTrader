@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"server/app/market/internal/biz"
@@ -11,7 +12,9 @@ import (
 	"server/ent/limitpremium"
 	"server/ent/marketbreadth"
 	"server/ent/marketdata"
+	"server/ent/sectorheat"
 	"server/ent/seatstats"
+	"server/ent/stockfactor"
 	"server/pkg/market"
 	"server/pkg/tradecal"
 
@@ -39,6 +42,21 @@ func (r *Repo) DailyBarDays(ctx context.Context, from, to time.Time) ([]biz.Dail
 		out = append(out, biz.DailyBarDay{Symbol: row.Symbol, Day: row.BarTime.In(tradecal.Shanghai())})
 	}
 	return out, nil
+}
+
+// CountDay 返回某数据集在指定交易日已落库的行数，供回补前的污染检查。
+func (r *Repo) CountDay(ctx context.Context, dataset string, day time.Time) (int, error) {
+	d := pgDay(day)
+	switch dataset {
+	case "limit_premium":
+		return r.db.LimitPremium.Query().Where(limitpremium.TradeDateEQ(d)).Count(ctx)
+	case "sector_heat":
+		return r.db.SectorHeat.Query().Where(sectorheat.TradeDateEQ(d)).Count(ctx)
+	case "stock_factor":
+		return r.db.StockFactor.Query().
+			Where(stockfactor.TradeDateEQ(d), stockfactor.KindEQ("close")).Count(ctx)
+	}
+	return 0, fmt.Errorf("unknown replay dataset %q", dataset)
 }
 
 // DailyBarsOn 返回某交易日全部 1d 收盘行，按 symbol 索引。

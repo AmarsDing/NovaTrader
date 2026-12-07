@@ -54,6 +54,35 @@ func TestSkipsHolidayAndMakeupWeekend(t *testing.T) {
 	}
 }
 
+func TestFailingJobDoesNotBlockOthersAndCoolsDown(t *testing.T) {
+	mem := NewMemory()
+	fails := 0
+	bad := Job{
+		Name: "bad", Spec: "0 9 * * *", TradingDayOnly: true, MaxDelay: time.Hour,
+		Run: func(context.Context) error { fails++; return errors.New("boom") },
+	}
+	goodRan := 0
+	good := Job{
+		Name: "good", Spec: "10 9 * * *", TradingDayOnly: true, MaxDelay: time.Hour,
+		Run: func(context.Context) error { goodRan++; return nil },
+	}
+	s := New(tradecal.Default, mem, bad, good)
+	// 09:12 两个作业都到期：bad 失败不能让同轮的 good 一起停摆。
+	if err := s.Tick(context.Background(), sh("2026-10-08 09:12:00")); err == nil {
+		t.Fatal("应返回失败作业的错误")
+	}
+	if fails != 1 || goodRan != 1 {
+		t.Fatalf("fails=%d goodRan=%d（失败作业不应阻断后续作业）", fails, goodRan)
+	}
+	// 同一个 slot 进入冷却：下一拍不再重跑，避免长作业每 20 秒重来一轮饿死调度器。
+	if err := s.Tick(context.Background(), sh("2026-10-08 09:13:00")); err != nil {
+		t.Fatal(err)
+	}
+	if fails != 1 {
+		t.Fatalf("冷却期内不应重跑：fails=%d", fails)
+	}
+}
+
 func TestCatchUpRetryAndDependency(t *testing.T) {
 	mem := NewMemory()
 	attempts := 0

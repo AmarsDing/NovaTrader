@@ -200,6 +200,32 @@ func TestPipelineOverrideQPSRate(t *testing.T) {
 	}
 }
 
+// ⑧Budget 放宽源默认超时（整包抓取域），Timeout 仍只收紧——D-05 板块成分域 60s 撞线。
+func TestPipelineRunBudgetRaisesSourceTimeout(t *testing.T) {
+	good := &fakeSnap{name: "sina"}
+	p := overridePipe(t, []Source{good}, map[string]SourceConfig{
+		"sina": {Enabled: true, Official: true, Timeout: 50 * time.Millisecond},
+	}, []string{"sina"})
+	p.now = time.Now
+	p.get = mapGet(map[string]string{})
+
+	// fetch 睡 200ms：源默认 50ms 会被切断，Budget 放行。
+	sleepy := func(ctx context.Context, s Source) (*SnapshotBatch, error) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return &SnapshotBatch{Items: []Snapshot{{Symbol: "600519.SH", Time: time.Now(), Last: 100}}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if _, _, err := Run(context.Background(), p, DomainSnapshot, RunOptions{}, sleepy, nil); err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("default source timeout must cut slow fetch, err=%v", err)
+	}
+	if _, src, err := Run(context.Background(), p, DomainSnapshot, RunOptions{Budget: 2 * time.Second}, sleepy, nil); err != nil || src != "sina" {
+		t.Fatalf("budget must widen source timeout: src=%s err=%v", src, err)
+	}
+}
+
 type nonSnapshotSource struct{ name string }
 
 func (s *nonSnapshotSource) Name() string { return s.name }
