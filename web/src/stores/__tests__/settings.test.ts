@@ -93,9 +93,9 @@ it('页面隐藏和恢复标志即时更新，显示质量和动态偏好保持'
 it('色觉安全模式写入 data 属性并跨实例恢复', () => {
   const store = settings()
   store.init()
-  expect(document.documentElement.dataset.colorVision).toBe('default')
+  expect(document.documentElement.dataset.colorvision).toBe('default')
   store.setColorVision('safe')
-  expect(document.documentElement.dataset.colorVision).toBe('safe')
+  expect(document.documentElement.dataset.colorvision).toBe('safe')
   expect(JSON.parse(localStorage.getItem('nt.settings.v1') || '{}').colorVision).toBe('safe')
   setActivePinia(createPinia())
   const restored = settings()

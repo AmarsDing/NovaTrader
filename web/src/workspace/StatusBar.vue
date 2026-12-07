@@ -152,11 +152,9 @@ onBeforeUnmount(() => {
   gap: 4px 12px;
   padding: 4px 12px;
   flex-wrap: wrap;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  border-top: 1px solid var(--nt-glass-border);
-  box-shadow: var(--nt-edge-light);
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  border-top: 1px solid var(--nt-border-1);
 }
 
 .cell {

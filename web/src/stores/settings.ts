@@ -55,7 +55,8 @@ export const useSettingsStore = defineStore('settings', () => {
     const root = target.documentElement
     root.dataset.theme = theme.value
     root.dataset.density = density.value
-    root.dataset.colorVision = colorVision.value
+    // 属性名必须是 data-colorvision（tokens.css 与 tokens.ts 都按这个名字匹配；驼峰写法会变成 data-color-vision）。
+    root.dataset.colorvision = colorVision.value
     root.dataset.visualQuality = visualQuality.value
     root.dataset.motion = reducedMotion.value ? 'reduced' : 'full'
     root.dataset.pageVisibility = target.visibilityState !== 'hidden' ? 'visible' : 'hidden'

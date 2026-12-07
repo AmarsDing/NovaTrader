@@ -162,6 +162,20 @@ describe('live chart theme', () => {
     expect(disconnect).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes chart palette when data-colorvision attribute toggles', async () => {
+    style.textContent += `\n:root[data-colorvision='safe'] { --nt-up: #f87e64; --nt-down: #46a0fe; }\n`
+    const scope = effectScope()
+    const colors = scope.run(() => useChartPalette())!
+    expect(colors.value.up).toBe('#eb1234')
+    document.documentElement.dataset.colorvision = 'safe'
+    await new Promise<void>((resolve) => queueMicrotask(resolve))
+    await nextTick()
+    expect(colors.value.up).toBe('#f87e64')
+    expect(colors.value.down).toBe('#46a0fe')
+    document.documentElement.removeAttribute('data-colorvision')
+    scope.stop()
+  })
+
   it('rebuilds ECharts series and axes on a theme switch without altering data', async () => {
     const wrapper = shallowMount(NtSectorBar, { props: { rows: [{ name: '半导体', avgPct: 2.5 }, { name: '银行', avgPct: -1 }] } })
     wrappers.push(wrapper)

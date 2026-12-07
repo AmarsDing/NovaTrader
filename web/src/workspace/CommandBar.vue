@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 顶栏 chrome（不进 dock）：品牌 + 权益/盈亏 + Kill Switch + 命令面板入口 + 布局预设 + 用户。
- * 分层玻璃 chrome；数字保留等宽和稳定对比，不使用文字光晕。
+ * 顶栏 chrome（不进 dock）：我在哪 + 权益/盈亏/待执行 + 搜索与命令 + Kill Switch + 用户与布局菜单。
+ * 曜石外壳（2026-12-07）：品牌、智脑、配置入口移到左导航；顶栏实底、只留一条底线。数字保留等宽和稳定对比。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -24,16 +24,17 @@ import { getWorkbench } from './inject'
 const props = withDefaults(
   defineProps<{
     workspaceMode?: 'cockpit' | 'dock'
-    aiOpen?: boolean
+    /** 当前所在：航道名或「专家多屏」，由工作台传入。 */
+    title?: string
+    titleEn?: string
   }>(),
-  { workspaceMode: 'cockpit', aiOpen: false },
+  { workspaceMode: 'cockpit', title: 'NovaTrader', titleEn: '' },
 )
 const emit = defineEmits<{
   (e: 'palette'): void
   (e: 'config'): void
   (e: 'focus-command'): void
   (e: 'toggle-mode'): void
-  (e: 'toggle-ai'): void
 }>()
 
 const router = useRouter()
@@ -217,10 +218,12 @@ function logout() {
 
 <template>
   <header class="bar">
-    <div class="brand">
+    <div class="where">
+      <h1 class="where__title">{{ props.title }}</h1>
+      <span v-if="props.titleEn" class="where__en">{{ props.titleEn }}</span>
       <NovaStatusPulse :active="isLive()" />
-      <span class="logo">NovaTrader</span>
-      <span class="sub">智脑</span>
+      <!-- 外壳级提醒（不是实时、默认口令等）：紧凑告警按钮，说明放悬浮提示，不另占一行横幅 -->
+      <slot name="notices" />
     </div>
 
     <div class="metrics">
@@ -239,18 +242,12 @@ function logout() {
     </div>
 
     <div class="actions">
-      <KillSwitchBar />
-      <button
-        type="button"
-        class="ai-pill"
-        :class="{ active: props.aiOpen }"
-        title="展开随行 AI 智脑研判抽屉"
-        @click="emit('toggle-ai')"
-      >
-        ✦ 智脑
+      <button type="button" class="search" title="搜索标的、面板或命令（Ctrl+K）" @click="emit('palette')">
+        <NtIcon name="search" :size="16" />
+        <span class="search__ph">搜索标的、面板或命令</span>
+        <kbd>Ctrl</kbd><kbd>K</kbd>
       </button>
-      <NtButton size="sm" title="按分类配置数据源、模型、风控与安全口令" @click="emit('config')">配置</NtButton>
-      <NtButton size="sm" title="快速搜索标的/面板/命令 (Ctrl+K)" @click="emit('palette')">命令 Ctrl+K</NtButton>
+      <KillSwitchBar />
       <div class="preset-wrap">
         <NtButton size="sm" :aria-expanded="menuOpen" @click="toggleMenu">
           {{ displayName }} ▾
@@ -263,12 +260,17 @@ function logout() {
               class="preset-menu__name"
               @click="menuOpen = false; emit('toggle-mode')"
             >
-              {{ props.workspaceMode === 'cockpit' ? '切换至专家多屏（27 面板）' : '返回五航道智脑驾驶舱（推荐）' }}
+              {{ props.workspaceMode === 'cockpit' ? '切换至专家多屏（27 面板）' : '返回五航道驾驶舱' }}
             </button>
           </div>
           <div class="preset-menu__row">
             <button type="button" class="preset-menu__name" @click="toggleTheme">
-              外观主题：{{ settings.theme === 'dark' ? '深海暗色（点击切月白）' : '月白亮色（点击切深海）' }}
+              外观主题：{{ settings.theme === 'dark' ? '曜石暗色（点击切晨雾）' : '晨雾亮色（点击切曜石）' }}
+            </button>
+          </div>
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="menuOpen = false; emit('config')">
+              配置中心（数据源、模型、风控、口令）
             </button>
           </div>
           <div class="preset-menu__row">
@@ -345,94 +347,128 @@ function logout() {
   z-index: 40;
   display: flex;
   align-items: center;
-  gap: 12px 20px;
-  padding: 8px 16px;
-  flex-wrap: wrap;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
-  border-top: 1px solid var(--nt-glass-highlight);
-  border-bottom: 1px solid var(--nt-glass-border);
-  box-shadow: var(--nt-edge-light); /* §7 glow 白名单：顶栏非常驻发光件，glow-soft 删、栏底光轨删 */
+  gap: 8px 24px;
+  min-height: var(--nt-topbar-h, 52px);
+  padding: 4px 16px 4px 4px;
+  /* 常规桌面宽度下单行：标题与操作不收缩，中间的指标区让位 */
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--nt-border-1);
 }
 
-.brand,
+
+.where,
 .actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
+  flex: none;
 }
 
-.mode-pill,
-.theme-pill,
-.ai-pill {
-  padding: 4px 12px;
-  border-radius: var(--nt-radius-pill);
-  border: 1px solid var(--nt-border-2);
-  background: var(--nt-data-raised);
-  color: var(--nt-text-1);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  cursor: pointer;
-  transition: border-color var(--nt-transition), color var(--nt-transition), background var(--nt-transition);
+.where {
+  gap: 8px 12px;
 }
 
-.mode-pill:hover,
-.theme-pill:hover {
-  border-color: var(--nt-accent);
-  color: var(--nt-accent);
+/* 顶栏按钮图文不折行、不被挤扁（AGENTS §6 第 19 条） */
+.actions :deep(.nt-btn) {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
-.ai-pill {
-  border-color: var(--nt-ai-border);
-  background: var(--nt-ai-soft);
-  color: var(--nt-ai);
+.where__title,
+.where__en {
+  align-self: baseline;
+}
+
+.where__title {
+  margin: 0;
+  font-size: var(--nt-fs-title);
+  line-height: 24px;
   font-weight: 600;
+  color: var(--nt-text-0);
+  white-space: nowrap;
 }
 
-.ai-pill.active,
-.ai-pill:hover {
-  border-color: var(--nt-ai);
-  box-shadow: var(--nt-glow-ai);
-}
-
-.logo {
-  font-weight: 700;
-  color: var(--nt-text-1);
-  letter-spacing: 0.035em;
-}
-
-.logo::before {
-  content: '';
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 8px;
-  border: 2px solid var(--nt-accent);
-  background: var(--nt-accent-soft);
-  transform: rotate(45deg);
-}
-
-.sub {
+.where__en {
+  font-family: var(--nt-font-mono);
   font-size: var(--nt-fs-micro);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.where :deep(.pulse) {
+  align-self: center;
+}
+
+/* 搜索入口：长得像输入框，点开的是命令面板。 */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 280px;
+  min-width: 44px;
+  flex-shrink: 1;
+  height: var(--nt-ctl-h, 32px);
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-1);
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-body);
+  cursor: pointer;
+  transition: border-color var(--nt-transition), color var(--nt-transition);
+}
+
+.search:hover {
+  border-color: var(--nt-border-2);
   color: var(--nt-text-2);
-  padding: 2px 8px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-2);
+}
+
+.search:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.search__ph {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search kbd {
+  min-width: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: 4px;
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  line-height: 16px;
+  text-align: center;
 }
 
 .metrics {
   display: flex;
-  flex: 1;
-  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  justify-content: flex-start;
   gap: 32px;
+  padding-left: 24px;
+  border-left: 1px solid var(--nt-border-1);
 }
 
 .metric {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
+  white-space: nowrap;
 }
 
 .metric .label {
@@ -441,8 +477,10 @@ function logout() {
 }
 
 .metric .value {
-  font-size: var(--nt-fs-num-lg); /* 收编自 16px 裸值 */
-  font-weight: 600; /* 650→600：字重台阶 400/500/600/700 */
+  font-size: var(--nt-fs-title);
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--nt-text-1);
 }
 
 .metric.up .value {
@@ -497,9 +535,10 @@ button.metric {
   width: 280px;
   padding: 12px;
   z-index: 80;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
-  border: 1px solid var(--nt-glass-border);
+  background: var(--nt-overlay-bg, var(--nt-glass-bg));
+  -webkit-backdrop-filter: var(--nt-overlay-filter, none);
+  backdrop-filter: var(--nt-overlay-filter, none);
+  border: 1px solid var(--nt-overlay-border, var(--nt-glass-border));
   border-radius: var(--nt-radius-m);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
 }
@@ -618,5 +657,36 @@ button.metric {
 
 .preset-menu__foot button:first-child {
   margin-right: auto;
+}
+
+/* 窄屏：标题一行、搜索与急停一行、账户指标一行。放在样式末尾，保证盖过上面的桌面规则。 */
+@media (max-width: 879px) {
+  .bar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .where {
+    flex: 1 1 100%;
+  }
+
+  .actions {
+    order: 2;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .search {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  .metrics {
+    order: 3;
+    flex: 1 1 100%;
+    gap: 24px;
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 </style>
