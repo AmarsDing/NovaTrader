@@ -28,6 +28,17 @@ const currentStage = computed<TripleStage | ''>(() => {
 /** 版本号从 snapshot 现有字段取，取不到就只渲染态名（§9.2）；运行版仅在没有回执缺口时可确证为当前保存版。 */
 const savedVersionText = computed(() => (props.snapshot != null ? ` v${props.snapshot.revision}` : ''))
 const runningVersionText = computed(() => (!hasPending.value && props.snapshot != null ? ` v${props.snapshot.revision}` : ''))
+const receiptSummaryText = computed(() => {
+  const s = props.snapshot
+  if (!s) return '0'
+  if (s.targetServices?.length) {
+    const ok = s.targetServices.filter((svc) =>
+      s.receipts.some((r) => r.service === svc && r.revision === s.revision && r.status !== 'failed'),
+    ).length
+    return `${ok}/${s.targetServices.length}`
+  }
+  return String(s.receipts.length)
+})
 const stageClass = (stage: TripleStage) => ({ [`stage--${stage}`]: true, 'stage--current': currentStage.value === stage })
 </script>
 <template>
@@ -40,11 +51,16 @@ const stageClass = (stage: TripleStage) => ({ [`stage--${stage}`]: true, 'stage-
     <p>保存后需等待目标服务回执。缓存加载不代表外部接口已连通；时间为最后观测，离线实例不会伪报成功。</p>
     <p v-if="snapshot?.receiptError" class="warn">{{ snapshot.receiptError }}</p>
     <p v-if="!snapshot?.receipts.length">尚未观测到服务加载回执。</p>
-    <p v-for="service in snapshot?.targetServices || []" :key="service">{{ service }}：{{ snapshot?.receipts.some(r => r.service === service && r.revision === snapshot?.revision && r.status !== 'failed') ? '已有当前版本回执，详见实例和观测时间' : '当前版本尚无成功加载回执' }}</p>
-    <div v-for="r in snapshot?.receipts || []" :key="`${r.service}:${r.instance}:${r.scope}`" class="receipt">
-      <strong>{{ r.service }} · {{ r.scope }}</strong><span>#{{ r.revision }} · {{ status(r.status) }}{{ r.revision !== snapshot?.revision ? ' · 落后于保存版本' : '' }}</span>
-      <small>{{ r.observedAt }} · 实例 {{ r.instance.slice(0, 8) }} · {{ r.detail }}</small>
-    </div>
+    <details v-if="(snapshot?.targetServices?.length || snapshot?.receipts.length)" class="receipt-fold">
+      <summary>
+        服务加载回执明细（{{ receiptSummaryText }} 已达当前版）
+      </summary>
+      <p v-for="service in snapshot?.targetServices || []" :key="service">{{ service }}：{{ snapshot?.receipts.some(r => r.service === service && r.revision === snapshot?.revision && r.status !== 'failed') ? '已有当前版本回执，详见实例和观测时间' : '当前版本尚无成功加载回执' }}</p>
+      <div v-for="r in snapshot?.receipts || []" :key="`${r.service}:${r.instance}:${r.scope}`" class="receipt">
+        <strong>{{ r.service }} · {{ r.scope }}</strong><span>#{{ r.revision }} · {{ status(r.status) }}{{ r.revision !== snapshot?.revision ? ' · 落后于保存版本' : '' }}</span>
+        <small>{{ r.observedAt }} · 实例 {{ r.instance.slice(0, 8) }} · {{ r.detail }}</small>
+      </div>
+    </details>
     <details v-if="snapshot?.history.length && !compact"><summary>历史版本与回滚</summary><div v-for="v in snapshot.history" :key="v.revision" class="history"><span>#{{ v.revision }} · {{ v.createdAt }}</span><button v-if="v.revision !== snapshot.revision" type="button" @click="$emit('rollback', v.revision)">预览恢复</button></div><p>恢复会创建新版本，不改写历史版本。</p></details>
     <div v-if="preview" class="preview" aria-label="配置影响预览">
       <strong>基于 #{{ preview.baseRevision }} · {{ preview.changes.length }} 项变更</strong>
@@ -63,7 +79,7 @@ p,small { color:var(--nt-text-2); line-height:1.6; }
 button { color:var(--nt-accent); border:1px solid var(--nt-border-1); border-radius:var(--nt-radius-s); padding:4px 8px; background:transparent; cursor:pointer; }
 summary { cursor:pointer; padding:8px 0; }
 /* 生效三态（§9.2）：当前档按其 tone 高亮（编辑中 accent / 待生效 warn / 生效 success），其余淡化。 */
-.triple { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:8px 0 4px; font-size: var(--nt-fs-caption); }
+.triple { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 4px; font-size: var(--nt-fs-caption); }
 .triple__sep { color: var(--nt-text-3); }
 .stage { color: var(--nt-text-3); }
 .stage--current { font-weight: 600; }

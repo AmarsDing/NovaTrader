@@ -2,7 +2,8 @@ import { request } from '@/api/http'
 
 export interface ConfigReceipt { service: string; instance: string; scope: string; revision: number; status: string; detail: string; observedAt: string }
 export interface ConfigVersion { revision: number; createdAt: string; active: boolean }
-export interface ConfigSnapshot { revision: number; values: Record<string, string>; secretSet: Record<string, boolean>; receipts: ConfigReceipt[]; history: ConfigVersion[]; createdAt: string; note: string; receiptError: string; targetServices?: string[] }
+export interface ConfigSnapshot { revision: number; values: Record<string, string>; secretSet: Record<string, boolean>; secretTail?: Record<string, string>; secretSource?: Record<string, string>; receipts: ConfigReceipt[]; history: ConfigVersion[]; createdAt: string; note: string; receiptError: string; targetServices?: string[]; sourceReload?: SourceReload }
+export interface SourceReload { attempted: boolean; updated: string[]; pending: string[]; failed: string[]; message: string }
 export interface ConfigChange { key: string; before: string; after: string; secret: boolean; service: string; effective: string }
 export interface ConfigPreview { baseRevision: number; changes: ConfigChange[]; services: string[]; knownEffects: string[]; unknownEffects: string[]; invalidatesPlans: boolean }
 function record(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
@@ -13,7 +14,12 @@ function list(value: unknown): unknown[] { return Array.isArray(value) ? value :
 export function normalizeConfigSnapshot(value: unknown): ConfigSnapshot {
   const r = record(value)
   if (r.schema_version !== 1 && r.schemaVersion !== 1) throw new Error('后端未提供版本化配置合同，不能安全保存')
-  return { targetServices: list(r.target_services ?? r.targetServices).map(text), revision: revision(r.revision), values: stringMap(r.values), secretSet: Object.fromEntries(Object.entries(record(r.secret_set ?? r.secretSet)).map(([key, val]) => [key, val === true])), receipts: list(r.receipts).map(item => { const row = record(item); return { service: text(row.service), instance: text(row.instance), scope: text(row.scope), revision: revision(row.revision), status: text(row.status), detail: text(row.detail), observedAt: text(row.observed_at ?? row.observedAt) } }), history: list(r.history).map(item => { const row = record(item); return { revision: revision(row.revision), createdAt: text(row.created_at ?? row.createdAt), active: row.active === true } }), createdAt: text(r.created_at ?? r.createdAt), note: text(r.note), receiptError: text(r.receipt_error ?? r.receiptError) }
+  return { targetServices: list(r.target_services ?? r.targetServices).map(text), revision: revision(r.revision), values: stringMap(r.values), secretSet: Object.fromEntries(Object.entries(record(r.secret_set ?? r.secretSet)).map(([key, val]) => [key, val === true])), secretTail: stringMap(r.secret_tail ?? r.secretTail), secretSource: stringMap(r.secret_source ?? r.secretSource), sourceReload: normalizeSourceReload(r.source_reload ?? r.sourceReload), receipts: list(r.receipts).map(item => { const row = record(item); return { service: text(row.service), instance: text(row.instance), scope: text(row.scope), revision: revision(row.revision), status: text(row.status), detail: text(row.detail), observedAt: text(row.observed_at ?? row.observedAt) } }), history: list(r.history).map(item => { const row = record(item); return { revision: revision(row.revision), createdAt: text(row.created_at ?? row.createdAt), active: row.active === true } }), createdAt: text(r.created_at ?? r.createdAt), note: text(r.note), receiptError: text(r.receipt_error ?? r.receiptError) }
+}
+function normalizeSourceReload(value: unknown): SourceReload | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const r = record(value)
+  return { attempted: r.attempted === true, updated: list(r.updated).map(text), pending: list(r.pending).map(text), failed: list(r.failed).map(text), message: text(r.message) }
 }
 export async function getConfigSnapshot(): Promise<ConfigSnapshot> { return normalizeConfigSnapshot(await request('/api/config')) }
 // Legacy read facade is kept for read-only decision evidence; writes need a snapshot.
@@ -127,3 +133,43 @@ export function normalizeConfigSchema(value: unknown): ConfigSchema {
   return { schemaVersion: 1, categories }
 }
 export async function getConfigSchema(): Promise<ConfigSchema> { return normalizeConfigSchema(await request('/api/config/schema')) }
+
+// ---------- 访问与安全（P3/P5）：测试连接、改口令、运维只读 ----------
+export interface ConfigTestResult { ok: boolean; code: string; message: string; latencyMs: number; checkedAt: string }
+export interface ConfigSecurityUser { name: string; role: string; passwordSource: string; passwordDefault: boolean; pwdEpoch: number }
+export interface ConfigSecurity {
+  authKey: { configured: boolean; length: number; source: string; ok: boolean; editable: boolean; hint: string }
+  configKey: { fingerprint: string; source: string; ok: boolean; error: string; plaintextSecrets: number; decryptFailures: number; hint: string }
+  users: ConfigSecurityUser[]
+  metricsToken: { set: boolean; source: string }
+  allowedOrigins: { values: string[]; source: string }
+  ntmcp: { enabled: boolean; tokenConfigured: boolean; requiresRebuild: boolean }
+  effectiveOrder: string[]
+}
+export async function testConfigValue(key: string, value?: string): Promise<ConfigTestResult> {
+  const r = record(await request('/api/config/test', { method: 'POST', json: value ? { key, value } : { key } }))
+  return { ok: r.ok === true, code: text(r.code), message: text(r.message), latencyMs: typeof r.latency_ms === 'number' ? r.latency_ms : 0, checkedAt: text(r.checked_at) }
+}
+export async function getConfigSecurity(): Promise<ConfigSecurity> {
+  const r = record(await request('/api/config/security'))
+  const authKey = record(r.auth_key)
+  const configKey = record(r.config_key)
+  const metrics = record(r.metrics_token)
+  const origins = record(r.allowed_origins)
+  const ntmcp = record(r.ntmcp)
+  return {
+    authKey: { configured: authKey.configured === true, length: typeof authKey.length === 'number' ? authKey.length : 0, source: text(authKey.source), ok: authKey.ok === true, editable: authKey.editable === true, hint: text(authKey.hint) },
+    configKey: { fingerprint: text(configKey.fingerprint), source: text(configKey.source), ok: configKey.ok === true, error: text(configKey.error), plaintextSecrets: typeof configKey.plaintext_secrets === 'number' ? configKey.plaintext_secrets : 0, decryptFailures: typeof configKey.decrypt_failures === 'number' ? configKey.decrypt_failures : 0, hint: text(configKey.hint) },
+    users: list(r.users).map(item => { const u = record(item); return { name: text(u.name), role: text(u.role), passwordSource: text(u.password_source), passwordDefault: u.password_default === true, pwdEpoch: typeof u.pwd_epoch === 'number' ? u.pwd_epoch : 0 } }),
+    metricsToken: { set: metrics.set === true, source: text(metrics.source) },
+    allowedOrigins: { values: list(origins.values).map(text), source: text(origins.source) },
+    ntmcp: { enabled: ntmcp.enabled === true, tokenConfigured: ntmcp.token_configured === true, requiresRebuild: ntmcp.requires_rebuild === true },
+    effectiveOrder: list(r.effective_order).map(text),
+  }
+}
+/** 改口令：base_revision 走快照乐观锁；成功时后端可能回带新令牌（改自己的口令）。 */
+export async function changeConfigPassword(input: { baseRevision: number; currentPassword: string; newPassword: string; user?: string }): Promise<{ snapshot: ConfigSnapshot; token: string }> {
+  const raw = await request('/api/config/password', { method: 'POST', json: { base_revision: revision(input.baseRevision), current_password: input.currentPassword, new_password: input.newPassword, ...(input.user ? { user: input.user } : {}) } })
+  const r = record(raw)
+  return { snapshot: normalizeConfigSnapshot(raw), token: text(r.token) }
+}

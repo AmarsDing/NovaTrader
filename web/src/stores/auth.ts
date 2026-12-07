@@ -19,14 +19,27 @@ export const useAuthStore = defineStore('auth', () => {
   const loading = ref(false)
   const error = ref('')
   const canLocal = ref(false)
+  const mustChangePassword = ref(false)
+  const PWD_FLAG_KEY = 'nt.auth.must_change_pwd'
 
-  async function applySession(data: { token: string; user: SessionUser }) {
+  function persistPwdFlag(v: boolean) {
+    try {
+      if (v) sessionStorage.setItem(PWD_FLAG_KEY, '1')
+      else sessionStorage.removeItem(PWD_FLAG_KEY)
+    } catch {
+      // ignore storage quota / private mode
+    }
+  }
+
+  async function applySession(data: { token: string; user: SessionUser; mustChangePassword?: boolean }) {
     if (!data.token) throw new Error('登录响应没有令牌')
     await writeToken(data.token)
     setMemoryToken(data.token)
     setStoredUser(data.user)
     token.value = data.token
     user.value = data.user
+    mustChangePassword.value = Boolean(data.mustChangePassword)
+    persistPwdFlag(mustChangePassword.value)
   }
 
   async function hydrate() {
@@ -61,6 +74,11 @@ export const useAuthStore = defineStore('auth', () => {
     } else {
       user.value = t ? getStoredUser() : null
     }
+    try {
+      mustChangePassword.value = Boolean(t && sessionStorage.getItem(PWD_FLAG_KEY) === '1')
+    } catch {
+      mustChangePassword.value = false
+    }
     // 刷新后令牌还在，但登录回调不会再走。这里把 2003 实时通道拉起来，否则顶栏一直停在「未连接」。
     if (t) startLink()
   }
@@ -70,6 +88,8 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     error.value = ''
     canLocal.value = false
+    mustChangePassword.value = false
+    persistPwdFlag(false)
     setMemoryToken('')
     setStoredUser(null)
     try {
@@ -119,7 +139,17 @@ export const useAuthStore = defineStore('auth', () => {
     return String(u?.role || '').toLowerCase() === 'viewer'
   }
 
+  /** 改口令成功后原地换令牌，避免当前窗口立即掉线（旧令牌已随版本号失效）。 */
+  async function replaceToken(t: string) {
+    if (!t) return
+    await writeToken(t)
+    setMemoryToken(t)
+    token.value = t
+    mustChangePassword.value = false
+    persistPwdFlag(false)
+  }
+
   const operatorName = computed(() => user.value?.displayName || user.value?.name || '')
 
-  return { token, user, loading, error, canLocal, hydrate, clear, login, enterLocal, isViewer, operatorName }
+  return { token, user, loading, error, canLocal, mustChangePassword, hydrate, clear, login, enterLocal, isViewer, operatorName, replaceToken }
 })

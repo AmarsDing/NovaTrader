@@ -20,16 +20,21 @@ window.addEventListener('nt:open-config', (event) => {
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
+  changeConfigPassword,
   getConfigSchema,
+  getConfigSecurity,
   getConfigSnapshot,
   saveConfig,
   previewConfig,
   rollbackConfig,
+  testConfigValue,
   type ConfigPreview,
   type ConfigSchema,
   type ConfigSchemaCategory,
   type ConfigSchemaField,
+  type ConfigSecurity,
   type ConfigSnapshot,
+  type ConfigTestResult,
 } from '@/api/config'
 import NtSchemaForm, { type SchemaFormRow } from '@/display/NtSchemaForm.vue'
 import NtSourceTable from '@/display/NtSourceTable.vue'
@@ -41,6 +46,7 @@ import { useRiskStore } from '@/stores/risk'
 import { useSettingsStore, type ColorVisionName, type DensityName, type ThemeName } from '@/stores/settings'
 import type { VisualQuality } from '@/theme/visual-quality'
 import NtButton from '@/ui/NtButton.vue'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSegmented from '@/ui/NtSegmented.vue'
@@ -122,7 +128,43 @@ const nav = computed(() => [
   { id: 'look', title: '外观' },
   { id: 'link', title: '连接与桌面' },
   ...configCategories.value.map((item) => ({ id: item.id, title: item.title })),
+  { id: 'security', title: '运维只读' },
   { id: 'files', title: '启动项' },
+])
+
+const GROUP_MAP: Record<string, string> = {
+  datasource: '数据与大模型', models: '数据与大模型', intel: '数据与大模型', kb: '数据与大模型',
+  risk: '交易与风控', mode: '交易与风控', trade: '交易与风控', execution: '交易与风控', broker: '交易与风控',
+  select: '选股与情绪', score: '选股与情绪', strategy: '选股与情绪', sentiment: '选股与情绪', sector: '选股与情绪', emotion: '选股与情绪',
+  look: '外观与运维', link: '外观与运维', security: '外观与运维', files: '外观与运维',
+}
+
+const navGroups = computed(() => {
+  const order = ['数据与大模型', '交易与风控', '选股与情绪', '外观与运维']
+  const buckets = new Map<string, { id: string; title: string }[]>(order.map((g) => [g, []]))
+  for (const item of nav.value) {
+    const key = GROUP_MAP[item.id] ?? (item.id.includes('risk') || item.id.includes('trade')
+      ? '交易与风控'
+      : item.id.includes('ds') || item.id.includes('data') || item.id.includes('model') || item.id.includes('brain')
+        ? '数据与大模型'
+        : item.id.includes('look') || item.id.includes('link') || item.id.includes('sec') || item.id.includes('file') || item.id.includes('notify') || item.id.includes('auth')
+          ? '外观与运维'
+          : '选股与情绪')
+    buckets.get(key)!.push(item)
+  }
+  return order.map((label) => ({ label, items: buckets.get(label) ?? [] })).filter((g) => g.items.length > 0)
+})
+
+/** 可在界面上当场验证的键（P3）：令牌/模型地址/来源白名单/指标令牌。 */
+const TESTABLE_KEYS = new Set([
+  'app.ds.tushare.token',
+  'app.ds.tavily.token',
+  'app.brain.large.url',
+  'app.brain.small.url',
+  'app.brain.large.key',
+  'app.brain.small.key',
+  'app.auth.allowed_origins',
+  'app.auth.metrics_token',
 ])
 
 const instanceId = Math.random().toString(36).slice(2)
@@ -136,6 +178,14 @@ const wsPort = ref(String(getWsPort()))
 const sources = ref<OpsNode[]>([])
 /** W0-3b/FE-D1：链路段数据源清单归一行（状态点/状态词在 NtSourceTable 收口），本页只喂 opsStatus 数据。 */
 const opsRows = computed(() => sources.value.map(toOpsSourceRow))
+/** 当前登录账号在运维区里的口令来源/默认标记（与后端 security.users 同源）。 */
+const currentUser = computed(() => {
+  // 登录接口把 display_name 映射进了 auth.user.name（= 管理员），账号名要优先用 id 匹配。
+  const keys = [auth.user?.id, auth.user?.name].filter(Boolean)
+  return security.value?.users.find(u => keys.includes(u.name)) || null
+})
+const SOURCE_TEXT: Record<string, string> = { ui: '界面', env: '环境变量', file: '配置文件', none: '未配置' }
+function sourceLabel(source?: string) { return SOURCE_TEXT[source || ''] || source || '未知' }
 const auto = ref(false)
 const desktop = ref(false)
 const error = ref('')
@@ -148,6 +198,14 @@ const impact = ref<ConfigPreview | null>(null)
 const prepared = ref<Record<string, string>>({})
 const rollbackTarget = ref<number | null>(null)
 const clearSecrets = ref<string[]>([])
+/** 访问与安全（P3/P5）：测试结果、运维只读快照、改密表单。 */
+const testResults = ref<Record<string, ConfigTestResult>>({})
+const security = ref<ConfigSecurity | null>(null)
+const securityError = ref('')
+const pwdCurrent = ref('')
+const pwdNew = ref('')
+const pwdConfirm = ref('')
+const pwdBusy = ref(false)
 let configGeneration = 0
 
 const current = computed(() => configCategories.value.find((item) => item.id === currentId.value))
@@ -188,7 +246,11 @@ const schemaRows = computed<SchemaFormRow[]>(() => {
     },
     value: draft.value[fieldId(category.blobKey, field)] ?? '',
     secretState: field.kind === 'secret' ? secretStateOf(field) : undefined,
+    secretTail: configSnapshot.value?.secretTail?.[field.key] || undefined,
+    secretSource: configSnapshot.value?.secretSource?.[field.key] || undefined,
     effective: effectiveScopeOf(field.key),
+    testable: TESTABLE_KEYS.has(field.key),
+    testResult: testResults.value[field.key],
   }))
 })
 
@@ -246,6 +308,7 @@ function select(id: string) {
   impact.value = null
   rollbackTarget.value = null
   currentId.value = id
+  if (id === 'security') void loadSecurity()
   if (!configLoaded.value && !ready.value) void load()
   error.value = ''
   hint.value = ''
@@ -256,6 +319,7 @@ function setDraft(id: string, value: string) {
   impact.value = null
   rollbackTarget.value = null
   clearSecrets.value = clearSecrets.value.filter(key => key !== id)
+  dropTest(id)
   draft.value = { ...draft.value, [id]: value }
 }
 
@@ -336,7 +400,63 @@ function payloadOf(field: ConfigField, raw: string): string {
 async function refreshReceipts() {
   try { const next = await getConfigSnapshot(); if (configSnapshot.value?.revision !== next.revision) { hint.value = '保存版本已改变，请重新读取并核对草稿'; return }; configSnapshot.value = next } catch (err) { error.value = messageOf(err) }
 }
-function clearSecret(key: string) { configGeneration++; impact.value = null; rollbackTarget.value = null; clearSecrets.value = [...new Set([...clearSecrets.value, key])]; draft.value[key] = '' }
+function clearSecret(key: string) { configGeneration++; impact.value = null; rollbackTarget.value = null; clearSecrets.value = [...new Set([...clearSecrets.value, key])]; draft.value[key] = ''; dropTest(key) }
+
+/** 测试连接（P3）：只验当前输入或已存值，结果不写库。 */
+async function runTest(key: string, value: string) {
+  if (auth.isViewer()) return
+  error.value = ''
+  try {
+    const result = await testConfigValue(key, value.trim() || undefined)
+    testResults.value = { ...testResults.value, [key]: result }
+  } catch (err) {
+    error.value = messageOf(err)
+  }
+}
+
+function dropTest(key: string) {
+  const next = { ...testResults.value }
+  delete next[key]
+  testResults.value = next
+}
+
+async function loadSecurity() {
+  securityError.value = ''
+  try {
+    security.value = await getConfigSecurity()
+  } catch (err) {
+    securityError.value = messageOf(err)
+  }
+}
+
+/** 改口令（P2）：校验当前口令，成功后旧令牌全部失效，本窗口换用新令牌。 */
+async function submitPassword() {
+  if (auth.isViewer() || pwdBusy.value) return
+  error.value = ''
+  hint.value = ''
+  if (pwdNew.value !== pwdConfirm.value) { error.value = '两次输入的新口令不一致'; return }
+  if (!configSnapshot.value) { error.value = '还没读到版本化配置，无法改口令'; return }
+  pwdBusy.value = true
+  try {
+    const { snapshot, token } = await changeConfigPassword({
+      baseRevision: configSnapshot.value.revision,
+      currentPassword: pwdCurrent.value,
+      newPassword: pwdNew.value,
+    })
+    configSnapshot.value = snapshot
+    stored.value = snapshot.values
+    if (token) await auth.replaceToken(token)
+    pwdCurrent.value = ''
+    pwdNew.value = ''
+    pwdConfirm.value = ''
+    hint.value = '口令已更新；该账号在其它设备上的登录已失效'
+    void loadSecurity()
+  } catch (err) {
+    error.value = messageOf(err)
+  } finally {
+    pwdBusy.value = false
+  }
+}
 function currentValues(): Record<string, string> {
   const category = current.value
   if (!category) return {}
@@ -377,10 +497,12 @@ async function saveCurrent() {
     const saved = rollbackTarget.value == null ? await saveConfig(prepared.value, impact.value.baseRevision) : await rollbackConfig(impact.value.baseRevision, rollbackTarget.value)
     if (generation !== configGeneration) { hint.value = `版本 #${saved.revision} 已保存，当前新草稿已保留，请重新读取核对`; return }
     configSnapshot.value = saved; stored.value = saved.values; impact.value = null; rollbackTarget.value = null; clearSecrets.value = []
+    testResults.value = {}
     fill()
-    hint.value = `已保存版本 #${saved.revision}，请查看目标服务加载回执`
+    hint.value = saved.sourceReload?.message || `已保存版本 #${saved.revision}，请查看目标服务加载回执`
     window.dispatchEvent(new CustomEvent('nt:config-saved', { detail: instanceId }))
     void risk.refresh()
+    void loadSecurity()
   } catch (err) { error.value = err instanceof SyntaxError ? 'JSON 格式不对' : messageOf(err) }
   finally { saving.value = false }
 }
@@ -412,6 +534,7 @@ onMounted(async () => {
     jumpToCategory(category)
   }
   void load()
+  void loadSecurity()
   try {
     const data = await opsStatus()
     sources.value = data.sources
@@ -445,15 +568,18 @@ onBeforeUnmount(() => {
 
     <div class="cfg__body">
       <nav class="cfg__nav" aria-label="配置分类">
-        <button
-          v-for="item in nav"
-          :key="item.id"
-          type="button"
-          :class="{ on: currentId === item.id }"
-          @click="select(item.id)"
-        >
-          {{ item.title }}
-        </button>
+        <div v-for="group in navGroups" :key="group.label" class="cfg__group">
+          <span class="cfg__group-title">{{ group.label }}</span>
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            type="button"
+            :class="{ on: currentId === item.id }"
+            @click="select(item.id)"
+          >
+            {{ item.title }}
+          </button>
+        </div>
       </nav>
 
       <div class="cfg__main">
@@ -547,6 +673,61 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
+        <section v-else-if="currentId === 'security'" class="block">
+          <p class="nt-note">只读观察区：启动密钥、加密密钥指纹、配置来源与 ntmcp 状态。这里不提供编辑。</p>
+          <p v-if="securityError" class="cfg-schema-error" role="alert">{{ securityError }}</p>
+          <template v-if="security">
+            <article class="ops-card">
+              <header>
+                <strong>令牌签名密钥 NT_AUTH_KEY</strong>
+                <NtBadge :tone="security.authKey.ok ? 'success' : 'danger'">{{ security.authKey.ok ? '可用' : '不达标' }}</NtBadge>
+              </header>
+              <p>来源：{{ sourceLabel(security.authKey.source) }} · 长度 {{ security.authKey.length }} · 不可在界面修改</p>
+              <p class="nt-note">{{ security.authKey.hint }}</p>
+            </article>
+            <article class="ops-card">
+              <header>
+                <strong>配置加密密钥</strong>
+                <NtBadge :tone="security.configKey.ok ? 'success' : 'danger'">{{ security.configKey.ok ? '可用' : '不可用' }}</NtBadge>
+              </header>
+              <p>指纹：<code>{{ security.configKey.fingerprint || '—' }}</code>（来源：{{ sourceLabel(security.configKey.source) }}）</p>
+              <p v-if="security.configKey.error" class="access-card__warn">{{ security.configKey.error }}</p>
+              <p>明文密钥数：{{ security.configKey.plaintextSecrets }} · 解密失败：{{ security.configKey.decryptFailures }}</p>
+              <p class="nt-note">{{ security.configKey.hint }}</p>
+            </article>
+            <article class="ops-card">
+              <header><strong>账号来源</strong></header>
+              <ul class="ops-list">
+                <li v-for="u in security.users" :key="u.name">
+                  <span>{{ u.name }}（{{ u.role }}）</span>
+                  <span>口令来源：{{ sourceLabel(u.passwordSource) }} · 版本 {{ u.pwdEpoch }}<template v-if="u.passwordDefault"> · <b>仍为默认</b></template></span>
+                </li>
+              </ul>
+            </article>
+            <article class="ops-card">
+              <header><strong>指标抓取令牌</strong><NtBadge :tone="security.metricsToken.set ? 'success' : 'neutral'">{{ security.metricsToken.set ? '已配置' : '未配置' }}</NtBadge></header>
+              <p>来源：{{ sourceLabel(security.metricsToken.source) }}；留空时回落到 NT_METRICS_TOKEN。</p>
+            </article>
+            <article class="ops-card">
+              <header><strong>允许来源</strong><NtBadge tone="neutral">来源：{{ sourceLabel(security.allowedOrigins.source) }}</NtBadge></header>
+              <p v-if="!security.allowedOrigins.values.length" class="nt-note">白名单为空：只放行同源与回环地址。</p>
+              <ul v-else class="ops-list">
+                <li v-for="origin in security.allowedOrigins.values" :key="origin">{{ origin }}</li>
+              </ul>
+            </article>
+            <article class="ops-card">
+              <header>
+                <strong>nt-mcp</strong>
+                <NtBadge :tone="security.ntmcp.enabled ? 'accent' : 'neutral'">{{ security.ntmcp.enabled ? '已启用' : '未启用' }}</NtBadge>
+                <NtBadge tone="warn">改它需要重建容器</NtBadge>
+              </header>
+              <p>静态令牌：{{ security.ntmcp.tokenConfigured ? '已配置' : '未配置' }}；本期不在界面编辑，避免半生效。</p>
+            </article>
+            <p class="nt-note">生效顺序固定为：{{ security.effectiveOrder.map(sourceLabel).join(' → ') }}。</p>
+          </template>
+          <p v-else-if="!securityError" class="nt-empty">正在读取运维状态。</p>
+        </section>
+
         <section v-else-if="current" class="block">
           <p class="nt-note">{{ current.note }}</p>
           <NtSchemaForm
@@ -557,8 +738,29 @@ onBeforeUnmount(() => {
             :schema-error="schemaError"
             @update:value="onSchemaValue"
             @clear="clearSecret"
+            @test="runTest"
           />
           <p v-else class="nt-empty">正在读取当前值。</p>
+          <!-- 访问与安全：口令是独立写口（需当前口令），不混在普通字段里。 -->
+          <article v-if="current.id === 'access'" class="access-card">
+            <header class="access-card__head">
+              <strong>登录口令</strong>
+              <span class="nt-note">改完本账号在所有设备上的旧登录立即失效；本窗口会自动换用新令牌。</span>
+            </header>
+            <p v-if="currentUser?.passwordDefault" class="access-card__warn">当前仍在用内置默认口令，建议立即修改。</p>
+            <p v-if="currentUser?.passwordSource === 'env'" class="nt-note">
+              当前口令由环境变量注入（admin 是 NT_ADMIN_PASSWORD）：长期改法是改 deploy/env/.env 后重启 nt-app；本页修改会立即生效并写入配置版本，此后重启也以配置值为准。
+            </p>
+            <div class="access-card__grid">
+              <label><span>当前口令</span><NtInput v-model="pwdCurrent" type="password" autocomplete="current-password" /></label>
+              <label><span>新口令（至少 8 位）</span><NtInput v-model="pwdNew" type="password" autocomplete="new-password" /></label>
+              <label><span>确认新口令</span><NtInput v-model="pwdConfirm" type="password" autocomplete="new-password" /></label>
+            </div>
+            <div class="access-card__actions">
+              <NtButton variant="primary" :disabled="auth.isViewer() || pwdBusy || !pwdCurrent || !pwdNew" @click="submitPassword">修改口令</NtButton>
+              <span class="nt-note">当前来源：{{ sourceLabel(currentUser?.passwordSource) }}</span>
+            </div>
+          </article>
           <template v-if="!schemaError">
             <ConfigRevisionPanel :snapshot="configSnapshot" :preview="impact" :dirty="dirty" @refresh="refreshReceipts" @rollback="previewRollback" />
             <div class="savebar">
@@ -604,12 +806,12 @@ onBeforeUnmount(() => {
 .cfg.overlay {
   width: min(1080px, 100%);
   height: min(860px, calc(100vh - 48px));
-  padding: 16px 18px;
+  padding: 16px 20px;
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   backdrop-filter: var(--nt-glass-filter);
   border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-m);
-  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth), var(--nt-glow-soft);
+  border-radius: var(--nt-radius-l);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
 }
 
 .cfg__head {
@@ -621,7 +823,7 @@ onBeforeUnmount(() => {
 
 .cfg-schema-error {
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 12px;
   color: var(--nt-warn);
   background: color-mix(in srgb, var(--nt-warn) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--nt-warn) 35%, transparent);
@@ -640,21 +842,36 @@ onBeforeUnmount(() => {
 .cfg__nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 8px;
   align-self: start;
   position: sticky;
   top: 0;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.cfg__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cfg__group-title {
+  padding: 4px 12px;
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-3);
 }
 
 .cfg__nav button {
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 12px;
   text-align: left;
   color: var(--nt-text-2);
   background: transparent;
   border: none;
   border-radius: var(--nt-radius-s);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .cfg__nav button.on,
@@ -689,7 +906,7 @@ onBeforeUnmount(() => {
 .pref > span {
   width: 60px;
   color: var(--nt-text-2);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .quality-note {
@@ -718,12 +935,12 @@ onBeforeUnmount(() => {
 .material-preview b,
 .material-preview small {
   display: block;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
 }
 
 .material-preview small {
-  margin-top: 5px;
+  margin-top: 4px;
   color: var(--nt-text-2);
   font-weight: 400;
 }
@@ -737,7 +954,7 @@ onBeforeUnmount(() => {
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px 14px;
+  gap: 12px 16px;
 }
 
 .src-cards {
@@ -749,11 +966,10 @@ onBeforeUnmount(() => {
 .src-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   padding: 12px;
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-bg-0);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-data-inset);
 }
 
 .src-card__head {
@@ -765,7 +981,7 @@ onBeforeUnmount(() => {
 
 .src-card__head h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
@@ -773,7 +989,7 @@ onBeforeUnmount(() => {
 .src-card__body {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px 14px;
+  gap: 12px 16px;
 }
 
 .src-card__body .field.wide {
@@ -783,7 +999,7 @@ onBeforeUnmount(() => {
 .sec {
   grid-column: 1 / -1;
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-2);
 }
@@ -802,7 +1018,7 @@ onBeforeUnmount(() => {
 .savebar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 /* W0-3b：数据源清单改走 NtSourceTable(ops)，.src 列表样式随 ul 一并退役；.files 保留。 */
@@ -812,26 +1028,104 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .files li {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-bottom: 6px;
+  gap: 4px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--nt-border-1);
 }
 
 .files strong {
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .files span {
   color: var(--nt-text-2);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
+}
+
+/* 访问与安全：口令独立写口 + 运维只读卡片（同心圆角 radius-m 嵌套在 overlay radius-l 内，去双框化）。 */
+.access-card,
+.ops-card {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-2);
+}
+
+.access-card__head,
+.ops-card header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--nt-text-1);
+}
+
+.access-card__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.access-card__grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.access-card__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.access-card__warn {
+  margin: 8px 0;
+  color: var(--nt-warn);
+  font-size: var(--nt-fs-caption);
+}
+
+.ops-card p {
+  margin: 4px 0;
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-body);
+  line-height: 1.6;
+}
+
+.ops-card code {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--nt-text-1);
+}
+
+.ops-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ops-list li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--nt-fs-body);
+  color: var(--nt-text-2);
 }
 
 @media (max-width: 720px) {

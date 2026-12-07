@@ -36,7 +36,14 @@ export interface SchemaFormRow {
   field: SchemaFormField
   value: string
   secretState?: SecretState
+  /** 仅回末 4 位，用于「已配置 ····a1b2」；口令哈希不会下发。 */
+  secretTail?: string
+  /** ui / env / file——回答「现在生效的是哪一层」。 */
+  secretSource?: string
   effective?: EffectiveScope
+  /** 支持「测试连接」的键（Tushare/Tavily/模型地址与来源白名单）。 */
+  testable?: boolean
+  testResult?: { ok: boolean; message: string }
 }
 
 const props = withDefaults(
@@ -53,7 +60,10 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:value', id: string, value: unknown, field: SchemaFormField): void
   (e: 'clear', key: string): void
+  (e: 'test', key: string, value: string): void
 }>()
+
+const SOURCE_LABEL: Record<string, string> = { ui: '界面', env: '环境变量', file: '配置文件' }
 
 const blocks = computed(() => {
   if (props.layout !== 'cards') return null
@@ -120,13 +130,24 @@ function wideOf(row: SchemaFormRow): boolean {
               <div class="nt-schema-form__secret-row">
                 <NtSecretText
                   v-if="row.secretState === 'set' || row.secretState === 'clearing'"
-                  :text="row.secretState === 'clearing' ? '清除待保存' : '已保存的密钥'"
+                  :text="row.secretState === 'clearing' ? '清除待保存' : (row.secretTail ? '已配置 ····' + row.secretTail : '已保存的密钥')"
                   :copyable="false"
                 />
                 <NtBadge v-else tone="neutral" dot>未设置</NtBadge>
                 <NtBadge v-if="row.secretState === 'clearing'" tone="warn">清除待保存</NtBadge>
                 <NtBadge v-else-if="row.secretState === 'set'" tone="accent" dot>已设置</NtBadge>
+                <NtBadge v-if="row.secretSource" tone="neutral">来源：{{ SOURCE_LABEL[row.secretSource] || row.secretSource }}</NtBadge>
                 <NtBadge v-if="row.effective" :tone="EFFECTIVE_META[row.effective].tone">{{ EFFECTIVE_META[row.effective].text }}</NtBadge>
+                <NtButton
+                  v-if="row.testable"
+                  class="nt-schema-form__clear"
+                  size="sm"
+                  variant="quiet"
+                  :disabled="disabled"
+                  @click="emit('test', row.field.key, row.value)"
+                >
+                  测试连接
+                </NtButton>
                 <NtButton
                   class="nt-schema-form__clear"
                   size="sm"
@@ -137,6 +158,9 @@ function wideOf(row: SchemaFormRow): boolean {
                   清除
                 </NtButton>
               </div>
+              <p v-if="row.testResult" class="nt-schema-form__test" :class="row.testResult.ok ? 'ok' : 'bad'">
+                {{ row.testResult.ok ? '测试通过：' : '测试失败：' }}{{ row.testResult.message }}
+              </p>
               <NtInput
                 type="password"
                 :model-value="row.value"
@@ -154,6 +178,12 @@ function wideOf(row: SchemaFormRow): boolean {
               :effective="row.effective"
               @update:model-value="onFieldValue(row, $event)"
             />
+            <div v-if="row.testable" class="nt-schema-form__test-row">
+              <NtButton size="sm" variant="quiet" :disabled="disabled" @click="emit('test', row.field.key, row.value)">测试连接</NtButton>
+              <span v-if="row.testResult" class="nt-schema-form__test" :class="row.testResult.ok ? 'ok' : 'bad'">
+                {{ row.testResult.ok ? '测试通过：' : '测试失败：' }}{{ row.testResult.message }}
+              </span>
+            </div>
           </div>
         </div>
       </article>
@@ -170,13 +200,24 @@ function wideOf(row: SchemaFormRow): boolean {
             <div class="nt-schema-form__secret-row">
               <NtSecretText
                 v-if="row.secretState === 'set' || row.secretState === 'clearing'"
-                :text="row.secretState === 'clearing' ? '清除待保存' : '已保存的密钥'"
+                :text="row.secretState === 'clearing' ? '清除待保存' : (row.secretTail ? '已配置 ····' + row.secretTail : '已保存的密钥')"
                 :copyable="false"
               />
               <NtBadge v-else tone="neutral" dot>未设置</NtBadge>
               <NtBadge v-if="row.secretState === 'clearing'" tone="warn">清除待保存</NtBadge>
               <NtBadge v-else-if="row.secretState === 'set'" tone="accent" dot>已设置</NtBadge>
+              <NtBadge v-if="row.secretSource" tone="neutral">来源：{{ SOURCE_LABEL[row.secretSource] || row.secretSource }}</NtBadge>
               <NtBadge v-if="row.effective" :tone="EFFECTIVE_META[row.effective].tone">{{ EFFECTIVE_META[row.effective].text }}</NtBadge>
+              <NtButton
+                v-if="row.testable"
+                class="nt-schema-form__clear"
+                size="sm"
+                variant="quiet"
+                :disabled="disabled"
+                @click="emit('test', row.field.key, row.value)"
+              >
+                测试连接
+              </NtButton>
               <NtButton
                 class="nt-schema-form__clear"
                 size="sm"
@@ -187,6 +228,9 @@ function wideOf(row: SchemaFormRow): boolean {
                 清除
               </NtButton>
             </div>
+            <p v-if="row.testResult" class="nt-schema-form__test" :class="row.testResult.ok ? 'ok' : 'bad'">
+              {{ row.testResult.ok ? '测试通过：' : '测试失败：' }}{{ row.testResult.message }}
+            </p>
             <NtInput
               type="password"
               :model-value="row.value"
@@ -204,6 +248,12 @@ function wideOf(row: SchemaFormRow): boolean {
             :effective="row.effective"
             @update:model-value="onFieldValue(row, $event)"
           />
+          <div v-if="row.testable" class="nt-schema-form__test-row">
+            <NtButton size="sm" variant="quiet" :disabled="disabled" @click="emit('test', row.field.key, row.value)">测试连接</NtButton>
+            <span v-if="row.testResult" class="nt-schema-form__test" :class="row.testResult.ok ? 'ok' : 'bad'">
+              {{ row.testResult.ok ? '测试通过：' : '测试失败：' }}{{ row.testResult.message }}
+            </span>
+          </div>
         </div>
       </template>
     </div>
@@ -220,7 +270,7 @@ function wideOf(row: SchemaFormRow): boolean {
 
 .nt-schema-form__error {
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 12px;
   color: var(--nt-warn);
   background: color-mix(in srgb, var(--nt-warn) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--nt-warn) 35%, transparent);
@@ -246,7 +296,7 @@ function wideOf(row: SchemaFormRow): boolean {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .nt-schema-form__field.wide {
@@ -302,5 +352,27 @@ function wideOf(row: SchemaFormRow): boolean {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.nt-schema-form__test-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.nt-schema-form__test {
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-caption);
+  line-height: 1.5;
+}
+
+.nt-schema-form__test.ok {
+  color: var(--nt-success);
+}
+
+.nt-schema-form__test.bad {
+  color: var(--nt-danger);
 }
 </style>

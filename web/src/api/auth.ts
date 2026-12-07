@@ -18,6 +18,7 @@ export async function loginApi(payload: LoginPayload): Promise<LoginResult> {
   const roleRaw = pick<string>(user, 'role', 'Role') || ''
   return {
     token: pick<string>(data, 'token') || '',
+    mustChangePassword: Boolean(data?.must_change_password),
     user: {
       id: pick<string>(user, 'id', 'userId', 'user_id') || '',
       name,

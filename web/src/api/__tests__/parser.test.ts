@@ -87,6 +87,8 @@ describe('audit.normalizeRow', () => {
       target: 'LIVE',
       detail: '急停',
       ok: true,
+      phase: 'result',
+      outcome: '',
       createdAt: '2026-10-09T10:00:00Z',
     })
   })

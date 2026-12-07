@@ -9,6 +9,9 @@ export interface AuditRow {
   target: string
   detail: string
   ok: boolean
+  // phase: attempt（已受理、结果未知）/ result（真实结论）；outcome: pending/success/failure。
+  phase: string
+  outcome: string
   createdAt: string
 }
 
@@ -21,6 +24,8 @@ export function normalizeRow(raw: RawRecord): AuditRow {
     target: pick<string>(raw, 'target') || '',
     detail: pick<string>(raw, 'detail') || '',
     ok: !!(raw.ok ?? raw.OK),
+    phase: pick<string>(raw, 'phase') || 'result',
+    outcome: pick<string>(raw, 'outcome') || '',
     createdAt: pick<string>(raw, 'created_at', 'createdAt') || '',
   }
 }
