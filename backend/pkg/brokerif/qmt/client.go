@@ -1,0 +1,429 @@
+// Package qmt 是面向迅投 MiniQMT（xtquant）边车网关的实盘通道适配器。
+//
+// 设计原则：
+//   - 实现 brokerif.Adapter，直接复用 M08（R01–R16 风控链）与 M09（20 日准入闸门/幂等账本）；
+//   - 支持沪深京（.SH/.SZ/.BJ）全市场与限价/对手方最优/五档即成剩撤/市价四种委托方式；
+//   - 所有网络不确定错误一律归入 ErrTransportUnknown，禁止自动重发，必须按 client_order_id 只读查询；
+//   - 接入 brokerif.Tracker 观测状态机，实时向运维与风控面回报通道健康与延迟。
+package qmt
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"server/pkg/brokerif"
+	"server/pkg/symbol"
+)
+
+const Protocol = "novatrader-qmt-v1"
+
+// ErrTransportUnknown 表示委托请求已发出但传输结局未知：必须按原 ClientID 只读查询，禁止重发。
+var ErrTransportUnknown = errors.New("broker qmt: transport unknown; query original client_id, do not resubmit")
+
+// IsTransportUnknown 判断错误是否属于“发单结果未知”族。
+func IsTransportUnknown(err error) bool { return errors.Is(err, ErrTransportUnknown) }
+
+var safeAccount = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+var safeClientID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,95}$`)
+
+// Config 配置 MiniQMT 边车连接。生产环境强制 HTTPS/mTLS；仅本地回环开发允许 Bearertoken+HTTP。
+type Config struct {
+	URL            string
+	AccountID      string
+	Token          string // Bearer 鉴权令牌（可选，与 mTLS 可叠加）
+	CAPEM          []byte
+	CertificatePEM []byte
+	PrivateKeyPEM  []byte
+	AllowLoopback  bool // 仅允许 127.0.0.1/localhost HTTP 联调，非回环地址强制 HTTPS
+	Timeout        time.Duration
+	Track          *brokerif.Tracker
+	Transport      http.RoundTripper // 可选注入（便于单测零端口运行）
+}
+
+type Client struct {
+	base    string
+	account string
+	token   string
+	http    *http.Client
+	obs     *brokerif.Observer
+}
+
+// Health 描述 MiniQMT 边车与极速柜台连接状态。
+type Health struct {
+	Protocol        string  `json:"protocol"`
+	Mode            string  `json:"mode"` // LIVE / SIM / DRYRUN
+	AccountID       string  `json:"account_id"`
+	Connected       bool    `json:"connected"`
+	TerminalReady   bool    `json:"terminal_ready"`
+	CanOpenLive     bool    `json:"can_open_live"`
+	LatencyMS       float64 `json:"latency_ms"`
+	Reason          string  `json:"reason,omitempty"`
+}
+
+// OrderReceipt 是 MiniQMT 网关返回的委托受理回执。
+type OrderReceipt struct {
+	ClientID     string `json:"client_id"`
+	BrokerOrder  string `json:"broker_order_id"`
+	State        string `json:"state"` // PENDING/ACKNOWLEDGED/PARTIAL/FILLED/CANCELLED/REJECTED/UNKNOWN
+	Duplicate    bool   `json:"duplicate"`
+	BrokerACK    bool   `json:"broker_ack"`
+	FilledVolume int    `json:"filled_volume"`
+	FilledAmount float64 `json:"filled_amount"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// AccountSnapshot 描述 MiniQMT 实时资金与持仓快照。
+type AccountSnapshot struct {
+	AccountID string              `json:"account_id"`
+	Balance   float64             `json:"balance"`
+	Available float64             `json:"available"`
+	Frozen    float64             `json:"frozen"`
+	Positions []brokerif.Position `json:"positions"`
+	Orders    []OrderReceipt      `json:"orders"`
+	ObservedAt float64            `json:"observed_at"`
+}
+
+// New 构造 MiniQMT 通道客户端。
+func New(cfg Config) (*Client, error) {
+	rawURL := strings.TrimSpace(cfg.URL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("broker qmt: invalid endpoint url")
+	}
+	if !safeAccount.MatchString(strings.TrimSpace(cfg.AccountID)) {
+		return nil, errors.New("broker qmt: invalid account_id")
+	}
+	isLoopback := u.Hostname() == "127.0.0.1" || strings.EqualFold(u.Hostname(), "localhost") || u.Hostname() == "::1"
+	switch u.Scheme {
+	case "https":
+		// ok
+	case "http":
+		if !cfg.AllowLoopback || !isLoopback {
+			return nil, errors.New("broker qmt: https required for non-loopback endpoints")
+		}
+	default:
+		return nil, errors.New("broker qmt: unsupported scheme")
+	}
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = 5 * time.Second
+	}
+	if timeout < 500*time.Millisecond || timeout > 30*time.Second {
+		return nil, errors.New("broker qmt: timeout out of range [500ms, 30s]")
+	}
+	transport := &http.Transport{
+		TLSHandshakeTimeout:   3 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		MaxConnsPerHost:       16,
+		MaxIdleConnsPerHost:   4,
+	}
+	if u.Scheme == "https" && (len(cfg.CAPEM) > 0 || len(cfg.CertificatePEM) > 0 || len(cfg.PrivateKeyPEM) > 0) {
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if len(cfg.CAPEM) > 0 {
+			roots := x509.NewCertPool()
+			if !roots.AppendCertsFromPEM(cfg.CAPEM) {
+				return nil, errors.New("broker qmt: invalid CA PEM")
+			}
+			tlsCfg.RootCAs = roots
+		}
+		if (len(cfg.CertificatePEM) > 0) != (len(cfg.PrivateKeyPEM) > 0) {
+			return nil, errors.New("broker qmt: client cert and key must both be provided")
+		}
+		if len(cfg.CertificatePEM) > 0 {
+			cert, err := tls.X509KeyPair(cfg.CertificatePEM, cfg.PrivateKeyPEM)
+			if err != nil {
+				return nil, errors.New("broker qmt: invalid client cert/key")
+			}
+			tlsCfg.Certificates = []tls.Certificate{cert}
+		}
+		transport.TLSClientConfig = tlsCfg
+	}
+	var rt http.RoundTripper = transport
+	if cfg.Transport != nil {
+		rt = cfg.Transport
+	}
+	c := &Client{
+		base:    strings.TrimRight(rawURL, "/"),
+		account: strings.TrimSpace(cfg.AccountID),
+		token:   strings.TrimSpace(cfg.Token),
+		http: &http.Client{
+			Transport: rt,
+			Timeout:   timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("broker qmt: redirects forbidden")
+			},
+		},
+	}
+	if cfg.Track != nil {
+		c.obs = brokerif.NewObserver(cfg.Track, time.Now)
+	}
+	return c, nil
+}
+
+func (c *Client) Account() string { return c.account }
+func (c *Client) Close()          { c.http.CloseIdleConnections() }
+
+// Submit 实现 brokerif.Adapter：提交委托并返回柜台委托编号。
+func (c *Client) Submit(ctx context.Context, order brokerif.Order) (string, error) {
+	rcpt, err := c.SubmitOrder(ctx, order)
+	if err != nil {
+		return "", err
+	}
+	if rcpt.BrokerOrder != "" {
+		return rcpt.BrokerOrder, nil
+	}
+	return rcpt.ClientID, nil
+}
+
+// SubmitOrder 提交委托并返回完整回执（含重复幂等标志与柜台 ACK 状态）。
+func (c *Client) SubmitOrder(ctx context.Context, order brokerif.Order) (OrderReceipt, error) {
+	if !safeClientID.MatchString(order.ClientID) {
+		return OrderReceipt{}, errors.New("broker qmt: invalid client_id")
+	}
+	sym, err := symbol.Parse(order.Symbol)
+	if err != nil {
+		return OrderReceipt{}, fmt.Errorf("broker qmt: invalid symbol: %w", err)
+	}
+	if order.Side != brokerif.Buy && order.Side != brokerif.Sell {
+		return OrderReceipt{}, fmt.Errorf("broker qmt: invalid side %q", order.Side)
+	}
+	if order.Volume <= 0 {
+		return OrderReceipt{}, errors.New("broker qmt: volume must be positive")
+	}
+	pt := order.PriceType
+	if pt == "" {
+		pt = brokerif.PriceLimit
+	}
+	switch pt {
+	case brokerif.PriceLimit, brokerif.PriceOpponent, brokerif.PriceBest5Cancel, brokerif.PriceMarket:
+	default:
+		return OrderReceipt{}, fmt.Errorf("broker qmt: unsupported price_type %q", pt)
+	}
+	if math.IsNaN(order.Price) || math.IsInf(order.Price, 0) || order.Price < 0 {
+		return OrderReceipt{}, errors.New("broker qmt: invalid price")
+	}
+	if pt == brokerif.PriceLimit {
+		if order.Price <= 0 {
+			return OrderReceipt{}, errors.New("broker qmt: limit order requires positive price")
+		}
+		if math.Abs(order.Price*100-math.Round(order.Price*100)) > 1e-6 {
+			return OrderReceipt{}, errors.New("broker qmt: limit price must align to 0.01 tick")
+		}
+	}
+	payload := map[string]any{
+		"order": map[string]any{
+			"client_id":  order.ClientID,
+			"symbol":     sym.Tongdaxin(),
+			"side":       string(order.Side),
+			"price":      fmt.Sprintf("%.2f", order.Price),
+			"volume":     order.Volume,
+			"price_type": string(pt),
+		},
+	}
+	var out OrderReceipt
+	if err := c.call(ctx, http.MethodPost, "/v1/qmt/orders", payload, &out, true); err != nil {
+		return OrderReceipt{}, err
+	}
+	if out.ClientID != order.ClientID {
+		c.noteFail()
+		return OrderReceipt{}, fmt.Errorf("%w: client_id echo mismatch", ErrTransportUnknown)
+	}
+	c.noteOK()
+	return out, nil
+}
+
+// Cancel 实现 brokerif.Adapter：按 client_id 撤单。
+func (c *Client) Cancel(ctx context.Context, clientID string) error {
+	if !safeClientID.MatchString(clientID) {
+		return errors.New("broker qmt: invalid client_id")
+	}
+	var out struct {
+		Cancelled bool   `json:"cancelled"`
+		State     string `json:"state"`
+		Reason    string `json:"reason"`
+	}
+	if err := c.call(ctx, http.MethodPost, "/v1/qmt/cancels", map[string]any{"client_id": clientID}, &out, true); err != nil {
+		return err
+	}
+	if !out.Cancelled {
+		return fmt.Errorf("broker qmt: cancel not executed (state=%s %s)", out.State, out.Reason)
+	}
+	c.noteOK()
+	return nil
+}
+
+// Positions 实现 brokerif.Adapter：读取最新实时持仓。
+func (c *Client) Positions(ctx context.Context) ([]brokerif.Position, error) {
+	snap, err := c.Snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return snap.Positions, nil
+}
+
+// Snapshot 拉取资金、持仓、当日委托实时快照。
+func (c *Client) Snapshot(ctx context.Context) (AccountSnapshot, error) {
+	var out AccountSnapshot
+	if err := c.call(ctx, http.MethodGet, "/v1/qmt/snapshot", nil, &out, false); err != nil {
+		return AccountSnapshot{}, err
+	}
+	if out.AccountID != c.account {
+		c.noteFail()
+		return AccountSnapshot{}, errors.New("broker qmt: snapshot account mismatch")
+	}
+	c.noteOK()
+	return out, nil
+}
+
+// QueryOrder 只读查询单笔委托当前状态（用于 ErrTransportUnknown 后对账）。
+func (c *Client) QueryOrder(ctx context.Context, clientID string) (OrderReceipt, error) {
+	if !safeClientID.MatchString(clientID) {
+		return OrderReceipt{}, errors.New("broker qmt: invalid client_id")
+	}
+	var out OrderReceipt
+	if err := c.call(ctx, http.MethodGet, "/v1/qmt/orders/"+url.PathEscape(clientID), nil, &out, false); err != nil {
+		return OrderReceipt{}, err
+	}
+	if out.ClientID != clientID {
+		c.noteFail()
+		return OrderReceipt{}, errors.New("broker qmt: query client_id mismatch")
+	}
+	c.noteOK()
+	return out, nil
+}
+
+// Health 探测 MiniQMT 边车与柜台连通性。
+func (c *Client) Health(ctx context.Context) (Health, error) {
+	var out Health
+	if err := c.call(ctx, http.MethodGet, "/v1/qmt/health", nil, &out, false); err != nil {
+		return Health{}, err
+	}
+	if out.AccountID != c.account || !out.Connected {
+		c.noteFail()
+		return out, errors.New("broker qmt: terminal not connected or account mismatch")
+	}
+	c.noteOK()
+	return out, nil
+}
+
+type envelope struct {
+	Protocol  string          `json:"protocol"`
+	AccountID string          `json:"account_id"`
+	Payload   json.RawMessage `json:"payload"`
+	Error     string          `json:"error"`
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body any, dst any, writeOp bool) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-NT-Protocol", Protocol)
+	req.Header.Set("X-NT-Account", c.account)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.noteFail()
+		if writeOp {
+			return fmt.Errorf("%w: %v", ErrTransportUnknown, err)
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		c.noteFail()
+		if writeOp {
+			return fmt.Errorf("%w: read body: %v", ErrTransportUnknown, err)
+		}
+		return err
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		c.noteFail()
+		if writeOp {
+			return fmt.Errorf("%w: bad json response", ErrTransportUnknown)
+		}
+		return fmt.Errorf("broker qmt: bad json response (status %d)", resp.StatusCode)
+	}
+	if resp.StatusCode >= 500 {
+		c.noteFail()
+		if writeOp {
+			return fmt.Errorf("%w: gateway %d %s", ErrTransportUnknown, resp.StatusCode, env.Error)
+		}
+		return fmt.Errorf("broker qmt: gateway %d %s", resp.StatusCode, env.Error)
+	}
+	if resp.StatusCode >= 400 {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || env.Error == "TRANSPORT_UNAVAILABLE_QUERY_ONLY" {
+			c.noteFail()
+		}
+		if env.Error == "IDENTITY_CONFLICT" || env.Error == "TRANSPORT_UNAVAILABLE_QUERY_ONLY" {
+			return fmt.Errorf("%w: %s", ErrTransportUnknown, env.Error)
+		}
+		return fmt.Errorf("broker qmt: rejected (%d): %s", resp.StatusCode, env.Error)
+	}
+	if env.Protocol != Protocol || env.AccountID != c.account {
+		c.noteFail()
+		if writeOp {
+			return fmt.Errorf("%w: protocol or account mismatch", ErrTransportUnknown)
+		}
+		return errors.New("broker qmt: protocol or account mismatch")
+	}
+	if dst != nil {
+		if len(bytes.TrimSpace(env.Payload)) == 0 || string(bytes.TrimSpace(env.Payload)) == "null" {
+			c.noteFail()
+			if writeOp {
+				return fmt.Errorf("%w: empty payload", ErrTransportUnknown)
+			}
+			return errors.New("broker qmt: empty payload")
+		}
+		if err := json.Unmarshal(env.Payload, dst); err != nil {
+			c.noteFail()
+			if writeOp {
+				return fmt.Errorf("%w: decode payload: %v", ErrTransportUnknown, err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Client) noteOK() {
+	if c.obs != nil {
+		c.obs.Ok()
+	}
+}
+
+func (c *Client) noteFail() {
+	if c.obs != nil {
+		c.obs.Fail()
+	}
+}
+
+// 编译期接口断言：确保 *Client 完整实现 brokerif.Adapter。
+var _ brokerif.Adapter = (*Client)(nil)

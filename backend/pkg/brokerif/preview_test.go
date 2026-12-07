@@ -40,8 +40,9 @@ func buyReq(price float64, vol int) PreviewRequest {
 
 func TestPreviewApprovedBuy(t *testing.T) {
 	p := PreviewOrder(previewBase(), risk.Defaults(), buyReq(10.00, 1000), ashare.DefaultFee())
-	if !p.Approved || len(p.Results) != 15 {
-		t.Fatalf("want approved with 15 rule rows, got %+v", p)
+	// R01–R16：2026-11-08 追加声明式保护规则 R16（保护锁定），用例行数随之由 15 变 16。
+	if !p.Approved || len(p.Results) != 16 {
+		t.Fatalf("want approved with 16 rule rows, got %+v", p)
 	}
 	if p.Volume != 1000 || p.Adjusted {
 		t.Fatalf("no shrink expected: %+v", p)

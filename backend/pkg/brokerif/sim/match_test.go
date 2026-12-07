@@ -209,3 +209,12 @@ func TestMatchReasonsAreDistinct(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchBSEFullOddLotSellAllowed(t *testing.T) {
+	// 北交所整仓余股一次卖完（n==want==available）合法：205 股全清。
+	bseQ := q(10, 10.5, 9.8, 100_000, 13, 7)
+	f := Match("830799.BJ", brokerif.Sell, 205, 205, 0, bseQ, DefaultMatchRule())
+	if f.Qty != 205 || f.Reason != "" {
+		t.Fatalf("BSE full exit should fill all 205 shares, got %+v", f)
+	}
+}
