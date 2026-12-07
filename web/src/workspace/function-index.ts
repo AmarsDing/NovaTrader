@@ -101,19 +101,20 @@ export interface HotkeyRow {
  * 改任一处热键必须同步本表——快照测试盯着这份清单漂移。
  */
 export const HOTKEY_ROWS: readonly HotkeyRow[] = [
-  { keys: 'B / S', action: '开交易面板并预填买 / 卖' },
+  { keys: 'B / S', action: '驾驶舱内聚焦买/卖执行舱（多屏模式开交易面板）' },
   { keys: 'Shift+T', action: '开交易面板' },
   { keys: 'Shift+K', action: '开 Kill Switch 对话框（需二次确认）' },
   { keys: 'Shift+M', action: '开涨停梯队' },
   { keys: 'Shift+R', action: '开风控链' },
   { keys: 'Shift+1..4', action: '切换交易时段桌（盘前/竞价/打板/复盘）' },
   { keys: 'Shift+5..9', action: '套用已保存的布局预设（保存时自动分配空位）' },
-  { keys: '1..9', action: '聚焦组内第 N 个面板' },
+  { keys: '1..5 / 1..9', action: '驾驶舱切 5 大航道（多屏模式聚焦第 N 面板）' },
+  { keys: 'F10', action: '打开当前标的 F10 基本面与公告抽屉' },
   { keys: 'Ctrl+K', action: '命令面板（面板态）' },
   { keys: 'Ctrl+Shift+P / Ctrl+Shift+K', action: '命令面板（命令态）' },
   { keys: 'Ctrl+Z / Ctrl+Shift+Z', action: '布局撤销 / 重做' },
   { keys: 'F1', action: '本帮助浮层' },
-  { keys: 'F9 / F10', action: '下单条：按表单方向直接提交买 / 卖（仅下单页，与提交钮同闸）' },
+  { keys: 'Alt+B / Alt+S', action: '下单条：按表单方向直接提交买 / 卖（仅下单页，与提交钮同闸）' },
 ]
 
 /* ---------- 「设置 <关键词>」直达（§9.3，S2 批） ----------

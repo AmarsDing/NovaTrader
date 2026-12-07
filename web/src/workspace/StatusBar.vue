@@ -3,12 +3,13 @@
  * 底栏 chrome（不进 dock）：链路健康、账本、交易模式、Kill Switch、未读通知、WS 主题、上海时段钟。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getIndexSnapshot, type IndexQuoteView } from '@/api/indexSnapshot'
 import NtStatusDot, { type DotStatus } from '@/ui/NtStatusDot.vue'
 import { linkStatus, statusOf } from '@/ui/status-map'
 import { useAccountStore } from '@/stores/account'
 import { useNotifyStore } from '@/stores/notify'
 import { useRiskStore } from '@/stores/risk'
-import { clock } from '@/utils/format'
+import { clock, pnlClass, ppText, price } from '@/utils/format'
 import { serverDate } from '@/utils/server-clock'
 import { formatClock, SESSION_TEXT, sessionOf } from '@/utils/time'
 import { getHttpPort, getWsPort } from '@/utils/endpoint'
@@ -21,7 +22,18 @@ const notify = useNotifyStore()
 
 /** 底栏时段钟走 P2-10 服务端钟（未校准回退本地）：时段文案与时钟同上海历。 */
 const now = ref(serverDate())
+const indices = ref<IndexQuoteView[]>([])
 let timer: ReturnType<typeof setInterval> | undefined
+let indexTimer: ReturnType<typeof setInterval> | undefined
+
+async function refreshIndices() {
+  try {
+    const snap = await getIndexSnapshot()
+    indices.value = snap.indices.filter((i) => i.found).slice(0, 3)
+  } catch {
+    /* 离线或测试环境静默忽略，不阻塞状态栏 */
+  }
+}
 
 const sessionText = computed(() => SESSION_TEXT[sessionOf(now.value)])
 const clockText = computed(() => formatClock(now.value))
@@ -77,11 +89,16 @@ onMounted(() => {
   timer = setInterval(() => {
     now.value = serverDate()
   }, 1000)
+  void refreshIndices()
+  indexTimer = setInterval(() => {
+    if (!document.hidden) void refreshIndices()
+  }, 30_000)
   notify.start()
 })
 
 onBeforeUnmount(() => {
   clearInterval(timer)
+  clearInterval(indexTimer)
   stopTitleWatch()
   if (baseTitle) document.title = baseTitle
 })
@@ -111,8 +128,16 @@ onBeforeUnmount(() => {
     <div class="cell" :class="{ pending: !riskCurrent }" :title="riskHint">模式 {{ riskCurrent ? risk.mode : '待核对' }}</div>
     <div class="cell" :class="{ warn: risk.killActive, pending: !riskCurrent }" :title="riskHint">Kill Switch {{ killText }}</div>
     <button type="button" class="cell bell" :class="{ has: notify.unread > 0 }" @click="openNotify">
-      通知<template v-if="notify.unread > 0"> {{ notify.unread > 99 ? '99+' : notify.unread }}</template>
+      通知<template v-if="notify.unread > 0"> {{ ' ' }}{{ notify.unread > 99 ? '99+' : notify.unread }}</template>
     </button>
+    <div v-if="indices.length" class="cell indices mono">
+      <span v-for="idx in indices" :key="idx.code" class="idx-item">
+        {{ idx.name }}
+        <strong :class="pnlClass(idx.pctChg)">
+          {{ price(idx.last) }} {{ idx.pctChg > 0 ? '+' : '' }}{{ ppText(idx.pctChg, 2) }}
+        </strong>
+      </span>
+    </div>
     <div class="cell dim">{{ isLive() ? '数据实时' : '不是实时' }}</div>
     <div class="cell topics" :title="topics">订阅 {{ topics }}</div>
     <div class="cell clock">{{ sessionText }} · {{ clockText }}</div>
@@ -124,10 +149,10 @@ onBeforeUnmount(() => {
 .bar {
   display: flex;
   align-items: center;
-  gap: 8px 18px;
-  padding: 6px 14px;
+  gap: 4px 12px;
+  padding: 4px 12px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   border-top: 1px solid var(--nt-glass-border);
@@ -137,7 +162,7 @@ onBeforeUnmount(() => {
 .cell {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   white-space: nowrap;
 }
 
@@ -154,13 +179,13 @@ onBeforeUnmount(() => {
   flex-basis: 100%;
   overflow-wrap: anywhere;
   line-height: 1.5;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .book {
   font-weight: 600;
   color: var(--nt-text-1);
-  padding: 2px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-raised);
@@ -171,12 +196,12 @@ onBeforeUnmount(() => {
 }
 
 .authz {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-raised);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   cursor: pointer;
 }
 
@@ -218,7 +243,7 @@ onBeforeUnmount(() => {
 .topics {
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 40vw;
+  max-width: 16vw;
   color: var(--nt-text-3);
 }
 
@@ -226,5 +251,20 @@ onBeforeUnmount(() => {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--nt-text-2);
+}
+
+.indices {
+  display: flex;
+  gap: 12px;
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.idx-item strong.up {
+  color: var(--nt-up);
+}
+
+.idx-item strong.down {
+  color: var(--nt-down);
 }
 </style>

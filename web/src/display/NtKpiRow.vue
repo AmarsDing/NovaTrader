@@ -59,7 +59,12 @@ const scoreSub = () => {
     </article>
     <article class="kpi-cell">
       <p class="kpi-cell__k">最高连板</p>
-      <p class="kpi-cell__v accent">{{ sentiment?.maxHeight != null ? `${sentiment.maxHeight} 板` : '—' }}</p>
+      <p class="kpi-cell__v kpi-cell__v--unit accent">
+        <template v-if="sentiment?.maxHeight != null">
+          {{ sentiment.maxHeight }} <span class="kpi-cell__unit">板</span>
+        </template>
+        <template v-else>—</template>
+      </p>
       <p class="kpi-cell__s">梯队高度</p>
     </article>
     <article class="kpi-cell">
@@ -83,15 +88,15 @@ const scoreSub = () => {
 }
 
 .kpi-cell {
-  padding: 10px 12px;
-  background: var(--nt-bg-1);
+  padding: 12px 12px;
+  background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
 }
 
 .kpi-cell__k {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -101,7 +106,23 @@ const scoreSub = () => {
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-num-lg);
   font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   color: var(--nt-text-1);
+}
+
+.kpi-cell__v--unit {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.kpi-cell__unit {
+  font-family: var(--nt-font-sans);
+  font-size: var(--nt-fs-caption);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--nt-text-2);
 }
 
 /* 三色拼接格：涨红 / 平灰 / 跌绿，分隔符弱化。 */
@@ -138,10 +159,10 @@ const scoreSub = () => {
 }
 
 .kpi-cell__s {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 

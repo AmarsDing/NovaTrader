@@ -9,7 +9,7 @@ import NtInput from '@/ui/NtInput.vue'
 import IntelRow from '@/display/IntelRow.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import SymbolName from '@/display/SymbolName.vue'
-import { clock, compactAmount, intText, messageOf, pnlClass, ppText, ratioPct } from '@/utils/format'
+import { clock, compactAmount, hotWordLabel, intText, messageOf, pnlClass, ppText, ratioPct } from '@/utils/format'
 import { normalizeCode } from '@/utils/symbol'
 import { useSymbolStore } from '@/stores/symbol'
 import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
               <!-- §10-6：热词为结构化证券目标（type==='stock'）→ SymbolName inline；
                    保留本页「读该票时间线」联动，打开行情侧栏走组件自身合同；非个股热词纯文本不解析。 -->
               <SymbolName v-if="wordClickable(word)" :code="word.target" @click="loadNews(word.target)" />
-              <span v-else>{{ word.target }}</span>
+              <span v-else>{{ hotWordLabel(word.target, word.type) }}</span>
               <b>{{ word.score ?? word.count }}</b>
             </li>
           </ul>
@@ -247,19 +247,19 @@ onBeforeUnmount(() => {
 
 .list {
   list-style: none;
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 /* 批次 A9：消息流工具行（筛选 + 计数）。行级样式（item-head/imp/kind/ext/hit）已随 W0-3b 收进 IntelRow 组件。 */
 .news-tools {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 6px 0 0;
+  gap: 8px;
+  margin: 8px 0 0;
 }
 
 .news-tools :deep(.nt-select select) {

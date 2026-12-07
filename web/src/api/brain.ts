@@ -1,5 +1,6 @@
 import { request } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
+import { formatDate } from '@/utils/time'
 import { useSecurityStore } from '@/stores/security'
 import type {
   Analysis,
@@ -99,9 +100,10 @@ function normalizeBriefing(raw: RawRecord): Briefing {
   }
 }
 
-/** 读晨报；date 为空串 = 今天（后端口径）。 */
+/** 读晨报；date 为空串 = 今天（上海日期）。后端按 YYYY-MM-DD 严格解析，不接受 latest 之类哨兵。 */
 export async function getBriefing(date: string): Promise<Briefing> {
-  const data = await request(`/api/brain/briefing/${encodeURIComponent(date || 'latest')}`)
+  const day = date.trim() || formatDate(new Date())
+  const data = await request(`/api/brain/briefing/${encodeURIComponent(day)}`)
   return normalizeBriefing((data && typeof data === 'object' ? data : {}) as RawRecord)
 }
 
@@ -113,6 +115,23 @@ export async function runBriefing(body: Record<string, unknown> = {}): Promise<B
 
 /* ---------- 分析 / 追问 ---------- */
 
+function dimReasonText(raw: RawRecord): string {
+  const direct = pick<string>(raw, 'comment', 'reason', 'text')
+  if (direct) return direct
+  if (Array.isArray(raw.reasons) && raw.reasons.length) {
+    return (raw.reasons as unknown[])
+      .map((item) => {
+        if (typeof item === 'string') return item
+        if (item && typeof item === 'object') return pick<string>(item as RawRecord, 'text', 'reason', 'comment') || ''
+        return ''
+      })
+      .filter(Boolean)
+      .join('；')
+  }
+  const src = pick<string>(raw, 'source')
+  return src === 'failed' ? '模型未调用' : ''
+}
+
 function normalizeDims(raw: unknown): DimensionScore[] {
   if (!Array.isArray(raw)) {
     // 部分后端把四维写成对象 {技术面: 88, 消息面: {...}}；这里兼容两种。
@@ -121,7 +140,7 @@ function normalizeDims(raw: unknown): DimensionScore[] {
         const score = num(value)
         const comment =
           score === null && value && typeof value === 'object'
-            ? pick<string>(value, 'comment', 'reason', 'text') || ''
+            ? dimReasonText(value as RawRecord)
             : ''
         return { name, score, comment }
       })
@@ -131,22 +150,30 @@ function normalizeDims(raw: unknown): DimensionScore[] {
   return (raw as RawRecord[]).map((row) => ({
     name: pick<string>(row, 'name', 'dimension', 'dim') || '',
     score: num(pick(row, 'score')),
-    comment: pick<string>(row, 'comment', 'reason', 'text') || '',
+    comment: dimReasonText(row),
   }))
 }
 
 function normalizeAnalysis(raw: RawRecord): Analysis {
   const symbol = pick<string>(raw, 'symbol', 'code') || ''
   const name = pick<string>(raw, 'name', 'stockName', 'stock_name') || ''
+  const decisionRaw = pick(raw, 'decisionId', 'decision_id')
+  const decisionId = decisionRaw != null && String(decisionRaw).trim() ? String(decisionRaw).trim() : ''
+  const aiDegraded = !!(raw.aiDegraded || raw.ai_degraded)
+  const reason = pick<string>(raw, 'reason', 'summary') || ''
   // 附录 B-5 回填：分析结果的 symbol/name 顺手进名称字典（put 判空码、null 名不覆盖旧名）。
   useSecurityStore().put([{ code: symbol, name: name || null }])
   return {
+    decisionId,
     symbol,
     name,
-    score: num(pick(raw, 'score', 'totalScore', 'total_score')),
-    verdict: pick<string>(raw, 'verdict', 'advice', 'action') || '',
+    score: num(pick(raw, 'score', 'compositeScore', 'composite_score', 'totalScore', 'total_score')),
+    ruleScore: num(pick(raw, 'ruleScore', 'rule_score')),
+    aiDegraded,
+    reason,
+    verdict: pick<string>(raw, 'verdict', 'advice', 'action', 'phase') || '',
     dimensions: normalizeDims(raw.dimensions ?? raw.dims),
-    reasons: Array.isArray(raw.reasons) ? raw.reasons.map(String) : [],
+    reasons: Array.isArray(raw.reasons) ? raw.reasons.map(String) : reason ? [reason] : [],
     risks: Array.isArray(raw.risks) ? raw.risks.map(String) : [],
     generatedAt: pick<string>(raw, 'generatedAt', 'generated_at', 'asOf', 'as_of') || '',
     model: pick<string>(raw, 'model', 'modelName', 'model_name') || '',
@@ -166,9 +193,14 @@ export async function analyzeBatch(symbols: string[], body: Record<string, unkno
 export async function askBrain(body: Record<string, unknown>): Promise<AskReply> {
   const data = await request('/api/brain/ask', { method: 'POST', json: body })
   const raw = (data && typeof data === 'object' ? data : {}) as RawRecord
+  const citesRaw = Array.isArray(raw.citations) ? raw.citations : Array.isArray(raw.evidence) ? raw.evidence : []
+  const decisionRaw = pick(raw, 'decisionId', 'decision_id')
   return {
+    decisionId: decisionRaw != null && String(decisionRaw).trim() ? String(decisionRaw).trim() : '',
     answer: pick<string>(raw, 'answer', 'text', 'reply') || '',
-    citations: Array.isArray(raw.citations) ? raw.citations.map(String) : [],
+    citations: citesRaw.map(String).filter(Boolean),
+    aiDegraded: !!(raw.aiDegraded || raw.ai_degraded),
+    reason: pick<string>(raw, 'reason') || '',
     generatedAt: pick<string>(raw, 'generatedAt', 'generated_at', 'asOf', 'as_of') || '',
     model: pick<string>(raw, 'model', 'modelName', 'model_name') || '',
   }

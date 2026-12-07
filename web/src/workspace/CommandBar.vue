@@ -8,10 +8,12 @@ import { useRouter } from 'vue-router'
 import NovaStatusPulse from '@/component/NovaStatusPulse.vue'
 import KillSwitchBar from '@/widgets/KillSwitchBar.vue'
 import NtButton from '@/ui/NtButton.vue'
+import NtIcon from '@/ui/NtIcon.vue'
 import { useAccountStore } from '@/stores/account'
 import { useAlertsStore } from '@/stores/alerts'
 import { useAuthStore } from '@/stores/auth'
 import { useLayoutStore } from '@/stores/layout'
+import { useSettingsStore } from '@/stores/settings'
 import { useSignalsStore } from '@/stores/signals'
 import { amount, clock, pnlClass, signed } from '@/utils/format'
 import { isLive } from '@/ws/hub'
@@ -19,14 +21,33 @@ import { isPendingStatus } from '@/view/decision-desk'
 import { DESKS } from './desks'
 import { getWorkbench } from './inject'
 
-const emit = defineEmits<{ (e: 'palette'): void; (e: 'config'): void }>()
+const props = withDefaults(
+  defineProps<{
+    workspaceMode?: 'cockpit' | 'dock'
+    aiOpen?: boolean
+  }>(),
+  { workspaceMode: 'cockpit', aiOpen: false },
+)
+const emit = defineEmits<{
+  (e: 'palette'): void
+  (e: 'config'): void
+  (e: 'focus-command'): void
+  (e: 'toggle-mode'): void
+  (e: 'toggle-ai'): void
+}>()
 
 const router = useRouter()
 const auth = useAuthStore()
 const account = useAccountStore()
 const layout = useLayoutStore()
+const settings = useSettingsStore()
+
+function toggleTheme() {
+  settings.setTheme(settings.theme === 'dark' ? 'light' : 'dark')
+}
 
 const displayName = computed(() => auth.user?.displayName || auth.user?.name || '交易员')
+const bookLabel = computed(() => (account.book === 'LIVE' ? '实盘 (LIVE)' : '模拟盘 (SIM)'))
 const pnl = computed(() => account.accountOk ? (account.dayPnl != null ? account.dayPnl : account.unrealized) : null)
 const pnlLabel = computed(() => (account.dayPnl != null ? '当日盈亏' : '浮动盈亏'))
 const accountReadLabel = computed(() => !account.accountOk ? '待核对' :
@@ -39,6 +60,10 @@ const pendingCount = computed(() => signals.ready && isLive() ?
 let signalTimer: ReturnType<typeof setInterval> | null = null
 
 function focusDesk() {
+  if (props.workspaceMode === 'cockpit') {
+    emit('focus-command')
+    return
+  }
   getWorkbench()?.openPanel('overview')
 }
 
@@ -63,7 +88,11 @@ function onDocDown(event: MouseEvent) {
 }
 
 function onDocKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') menuOpen.value = false
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    menuOpen.value = false
+  }
 }
 
 watch(menuOpen, (open) => {
@@ -88,12 +117,6 @@ onBeforeUnmount(() => {
   if (hintTimer) clearTimeout(hintTimer)
   if (signalTimer) clearInterval(signalTimer)
 })
-
-function openSave() {
-  menuOpen.value = true
-  savedHint.value = ''
-  requestAnimationFrame(() => nameInput.value?.focus())
-}
 
 function savePreset() {
   const name = newName.value.trim()
@@ -202,14 +225,14 @@ function logout() {
 
     <div class="metrics">
       <div class="metric">
-        <span class="label">权益 · {{ account.book }} · {{ accountReadLabel }}</span>
+        <span class="label">权益 · {{ bookLabel }} · {{ accountReadLabel }}</span>
         <span class="value nt-holo-num">{{ amount(account.accountOk ? account.equity : null) }}</span>
       </div>
       <div class="metric" :class="account.accountOk && isLive() ? pnlClass(pnl) : ''">
         <span class="label">{{ pnlLabel }}</span>
         <span class="value nt-holo-num">{{ signed(pnl) }}</span>
       </div>
-      <button type="button" class="metric pending" :class="{ hot: pendingCount != null && pendingCount > 0 }" title="已同步的待执行信号，点击聚焦决策台" @click="focusDesk">
+      <button type="button" class="metric pending" :class="{ hot: pendingCount != null && pendingCount > 0 }" title="已同步的待执行信号，点击聚焦作战中枢" @click="focusDesk">
         <span class="label">待执行{{ pendingCount == null ? ' · 待同步' : '' }}</span>
         <span class="value nt-holo-num">{{ pendingCount ?? '—' }}</span>
       </button>
@@ -217,64 +240,101 @@ function logout() {
 
     <div class="actions">
       <KillSwitchBar />
-      <NtButton size="sm" title="打开三维监控驾驶舱" @click="router.push('/monitor')">监控</NtButton>
-      <NtButton size="sm" title="回到决策台默认排列，已保存的模板还在" @click="resetLayout">重置布局</NtButton>
-      <NtButton size="sm" title="给当前面板排列起名，存成可切换的模板" @click="openSave">保存布局</NtButton>
-      <NtButton size="sm" title="按分类配置选股、风控、情绪和外观" @click="emit('config')">配置</NtButton>
-      <NtButton size="sm" title="Ctrl+K" @click="emit('palette')">命令面板</NtButton>
+      <button
+        type="button"
+        class="ai-pill"
+        :class="{ active: props.aiOpen }"
+        title="展开随行 AI 智脑研判抽屉"
+        @click="emit('toggle-ai')"
+      >
+        ✦ 智脑
+      </button>
+      <NtButton size="sm" title="按分类配置数据源、模型、风控与安全口令" @click="emit('config')">配置</NtButton>
+      <NtButton size="sm" title="快速搜索标的/面板/命令 (Ctrl+K)" @click="emit('palette')">命令 Ctrl+K</NtButton>
       <div class="preset-wrap">
-        <NtButton size="sm" :aria-expanded="menuOpen" @click="toggleMenu">布局预设</NtButton>
-        <div v-if="menuOpen" class="preset-menu" role="dialog" aria-label="布局预设">
-          <p class="preset-menu__label">交易时段桌（Shift+1~4 切换 · Ctrl+Z 撤销）· 预设自动占 Shift+5~9</p>
-          <div v-for="desk in DESKS" :key="desk.id" class="preset-menu__row">
-            <button type="button" class="preset-menu__name" :title="desk.description" @click="applyDesk(desk.id)">
-              Shift+{{ desk.hotkey }} · {{ desk.title }}
+        <NtButton size="sm" :aria-expanded="menuOpen" @click="toggleMenu">
+          {{ displayName }} ▾
+        </NtButton>
+        <div v-if="menuOpen" class="preset-menu" role="dialog" aria-label="工作区与视图菜单">
+          <p class="preset-menu__label">视图与外观</p>
+          <div class="preset-menu__row">
+            <button
+              type="button"
+              class="preset-menu__name"
+              @click="menuOpen = false; emit('toggle-mode')"
+            >
+              {{ props.workspaceMode === 'cockpit' ? '切换至专家多屏（27 面板）' : '返回五航道智脑驾驶舱（推荐）' }}
             </button>
           </div>
-          <p class="preset-menu__label preset-menu__gap">已保存</p>
-          <p v-if="!presetNames.length" class="preset-menu__empty">还没有保存的预设</p>
-          <div v-for="name in presetNames" :key="name" class="preset-menu__row">
-            <template v-if="renaming === name">
-              <input
-                v-model="renameText"
-                class="preset-menu__input"
-                @keydown.enter="commitRename(name)"
-                @keydown.esc="cancelRename"
-                @blur="commitRename(name)"
-              />
-            </template>
-            <template v-else>
-              <button type="button" class="preset-menu__name" @click="applyPreset(name)">
-                <template v-if="layout.hotkeyOfPreset(name) != null">Shift+{{ layout.hotkeyOfPreset(name) }} · </template>{{ name }}
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="toggleTheme">
+              外观主题：{{ settings.theme === 'dark' ? '深海暗色（点击切月白）' : '月白亮色（点击切深海）' }}
+            </button>
+          </div>
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="menuOpen = false; router.push('/monitor')">
+              全链路实时拓扑画布（运维监控）
+            </button>
+          </div>
+
+          <template v-if="props.workspaceMode === 'dock'">
+            <p class="preset-menu__label preset-menu__gap">专家多屏 · 交易时段桌（Shift+1~4 · Ctrl+Z 撤销）</p>
+            <div v-for="desk in DESKS" :key="desk.id" class="preset-menu__row">
+              <button type="button" class="preset-menu__name" :title="desk.description" @click="applyDesk(desk.id)">
+                Shift+{{ desk.hotkey }} · {{ desk.title }}
               </button>
-              <button type="button" class="preset-menu__icon" title="重命名" @click="startRename(name)">✎</button>
-              <button type="button" class="preset-menu__icon" title="删除预设" @click="dropPreset(name)">×</button>
-            </template>
+            </div>
+            <p class="preset-menu__label preset-menu__gap">已保存布局模板（Shift+5~9）</p>
+            <p v-if="!presetNames.length" class="preset-menu__empty">还没有保存的模板</p>
+            <div v-for="name in presetNames" :key="name" class="preset-menu__row">
+              <template v-if="renaming === name">
+                <input
+                  v-model="renameText"
+                  class="preset-menu__input"
+                  @keydown.enter="commitRename(name)"
+                  @keydown.esc.stop="cancelRename"
+                  @blur="commitRename(name)"
+                />
+              </template>
+              <template v-else>
+                <button type="button" class="preset-menu__name" @click="applyPreset(name)">
+                  <template v-if="layout.hotkeyOfPreset(name) != null">Shift+{{ layout.hotkeyOfPreset(name) }} · </template>{{ name }}
+                </button>
+                <button type="button" class="preset-menu__icon" title="重命名" aria-label="重命名" @click="startRename(name)">
+                  <NtIcon name="edit" :size="14" />
+                </button>
+                <button type="button" class="preset-menu__icon" title="删除预设" aria-label="删除预设" @click="dropPreset(name)">
+                  <NtIcon name="close" :size="14" />
+                </button>
+              </template>
+            </div>
+            <p v-if="savedHint" class="preset-menu__hint">{{ savedHint }}</p>
+            <div class="preset-menu__save">
+              <input
+                ref="nameInput"
+                v-model="newName"
+                class="preset-menu__input"
+                placeholder="保存当前布局为模板"
+                @keydown.enter="savePreset"
+              />
+              <button type="button" class="preset-menu__savebtn" :disabled="!newName.trim()" @click="savePreset">
+                保存
+              </button>
+            </div>
+            <div class="preset-menu__foot">
+              <button type="button" @click="resetLayout">重置默认</button>
+              <button type="button" @click="exportPresets">导出</button>
+              <button type="button" @click="pickImport">导入</button>
+            </div>
+            <input ref="fileEl" type="file" accept="application/json" hidden @change="onImport" />
+          </template>
+
+          <div class="preset-menu__foot preset-menu__gap">
+            <span class="who">当前：{{ displayName }}</span>
+            <button type="button" @click="menuOpen = false; logout()">退出登录</button>
           </div>
-          <p class="preset-menu__empty">拖好面板后起个名字。没起名的当前排列会自动记住；起名后才是可切换的模板。</p>
-          <p v-if="savedHint" class="preset-menu__hint">{{ savedHint }}</p>
-          <div class="preset-menu__save">
-            <input
-              ref="nameInput"
-              v-model="newName"
-              class="preset-menu__input"
-              placeholder="模板名称"
-              @keydown.enter="savePreset"
-            />
-            <button type="button" class="preset-menu__savebtn" :disabled="!newName.trim()" @click="savePreset">
-              保存为模板
-            </button>
-          </div>
-          <div class="preset-menu__foot">
-            <button type="button" @click="resetLayout">重置布局</button>
-            <button type="button" @click="exportPresets">导出</button>
-            <button type="button" @click="pickImport">导入</button>
-          </div>
-          <input ref="fileEl" type="file" accept="application/json" hidden @change="onImport" />
         </div>
       </div>
-      <span class="who">{{ displayName }}</span>
-      <NtButton size="sm" @click="logout">退出</NtButton>
     </div>
   </header>
 </template>
@@ -286,7 +346,7 @@ function logout() {
   display: flex;
   align-items: center;
   gap: 12px 20px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   flex-wrap: wrap;
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   backdrop-filter: var(--nt-glass-filter);
@@ -304,6 +364,39 @@ function logout() {
   flex-wrap: wrap;
 }
 
+.mode-pill,
+.theme-pill,
+.ai-pill {
+  padding: 4px 12px;
+  border-radius: var(--nt-radius-pill);
+  border: 1px solid var(--nt-border-2);
+  background: var(--nt-data-raised);
+  color: var(--nt-text-1);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  cursor: pointer;
+  transition: border-color var(--nt-transition), color var(--nt-transition), background var(--nt-transition);
+}
+
+.mode-pill:hover,
+.theme-pill:hover {
+  border-color: var(--nt-accent);
+  color: var(--nt-accent);
+}
+
+.ai-pill {
+  border-color: var(--nt-ai-border);
+  background: var(--nt-ai-soft);
+  color: var(--nt-ai);
+  font-weight: 600;
+}
+
+.ai-pill.active,
+.ai-pill:hover {
+  border-color: var(--nt-ai);
+  box-shadow: var(--nt-glow-ai);
+}
+
 .logo {
   font-weight: 700;
   color: var(--nt-text-1);
@@ -315,16 +408,16 @@ function logout() {
   display: inline-block;
   width: 10px;
   height: 10px;
-  margin-right: 9px;
+  margin-right: 8px;
   border: 2px solid var(--nt-accent);
   background: var(--nt-accent-soft);
   transform: rotate(45deg);
 }
 
 .sub {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
-  padding: 2px 6px;
+  padding: 2px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-2);
 }
@@ -343,7 +436,7 @@ function logout() {
 }
 
 .metric .label {
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -389,7 +482,7 @@ button.metric {
 
 .who {
   color: var(--nt-text-2);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .preset-wrap {
@@ -402,7 +495,7 @@ button.metric {
   left: auto;
   top: calc(100% + 8px);
   width: 280px;
-  padding: 10px;
+  padding: 12px;
   z-index: 80;
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   backdrop-filter: var(--nt-glass-filter);
@@ -415,7 +508,7 @@ button.metric {
   min-height: 28px;
   height: 28px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
   letter-spacing: 0;
   line-height: 28px;
@@ -429,7 +522,7 @@ button.metric {
 .preset-menu__label,
 .preset-menu__empty {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.4;
 }
 
@@ -438,7 +531,7 @@ button.metric {
 }
 
 .preset-menu__gap {
-  margin-top: 10px;
+  margin-top: 12px;
   padding-top: 8px;
   border-top: 1px solid var(--nt-border-1);
 }
@@ -465,26 +558,28 @@ button.metric {
   margin-top: 4px;
 }
 
-.preset-menu__name {
+.preset-menu button.preset-menu__name {
   flex: 1;
   justify-content: flex-start;
   text-align: left;
   color: var(--nt-text-1);
 }
 
-.preset-menu__name:hover,
+.preset-menu button.preset-menu__name:hover,
 .preset-menu__foot button:hover {
   color: var(--nt-accent);
   background: var(--nt-accent-soft);
 }
 
-.preset-menu__icon {
-  width: 28px;
+.preset-menu button.preset-menu__icon {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
   padding: 0;
   color: var(--nt-text-3);
 }
 
-.preset-menu__icon:hover {
+.preset-menu button.preset-menu__icon:hover {
   color: var(--nt-danger);
 }
 
@@ -501,16 +596,16 @@ button.metric {
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-0);
   color: var(--nt-text-1);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   outline: none;
 }
 
-.preset-menu__savebtn {
+.preset-menu button.preset-menu__savebtn {
   color: var(--nt-bg-0);
   background: var(--nt-accent);
 }
 
-.preset-menu__savebtn:disabled {
+.preset-menu button.preset-menu__savebtn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }

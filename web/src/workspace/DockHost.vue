@@ -25,6 +25,8 @@ const ntTheme: DockviewTheme = {
   colorScheme: 'dark',
 }
 
+const emit = defineEmits<{ (e: 'panel-activated', id: string): void }>()
+
 const host = ref<HTMLElement | null>(null)
 const auth = useAuthStore()
 const layout = useLayoutStore()
@@ -65,6 +67,7 @@ function openPanel(id: string, params?: Record<string, unknown>) {
   const existing = api.getPanel(id)
   if (existing) {
     existing.api.setActive()
+    emit('panel-activated', id)
     return
   }
   const reference = api.activePanel?.id ?? api.panels[api.panels.length - 1]?.id
@@ -74,6 +77,7 @@ function openPanel(id: string, params?: Record<string, unknown>) {
     title: def.title,
     position: reference ? { referencePanel: reference, direction: 'within' } : undefined,
   })
+  emit('panel-activated', id)
 }
 
 function persist() {
@@ -135,6 +139,7 @@ function applyDesk(id: string): boolean {
   if (!api.panels.length) buildDefault(api)
   api.getPanel(desk.focus)?.api.setActive()
   persist()
+  emit('panel-activated', desk.focus)
   return true
 }
 
@@ -180,12 +185,26 @@ async function popoutPanel(id: string): Promise<boolean> {
   }
 }
 
+/** 从隐藏态（v-show=false）切显后重算 dockview 尺寸，并防止首列被 0px 初始化压扁。 */
+function relayout() {
+  if (!api || !host.value) return
+  const w = host.value.clientWidth
+  const h = host.value.clientHeight
+  if (w <= 0 || h <= 0) return
+  api.layout(w, h, true)
+  const overview = api.getPanel('overview')
+  if (overview && w >= 900 && overview.group.api.width < 280) {
+    overview.group.api.setSize({ width: Math.round(w * 0.5) })
+  }
+}
+
 // 模块级注册：须在 setup 同步完成，供同页先挂载的 CommandBar 等懒取。
 registerWorkbench(workbench)
 defineExpose({
   openPanel,
   applyLayout,
   resetToDefault,
+  relayout,
   captureLayout: workbench.captureLayout,
   /** 热键等宿主逻辑用：拿 dockview 实例（可能还没建好）。 */
   getApi: () => api,
