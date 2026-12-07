@@ -9,6 +9,18 @@ func (p *Pullback) BuyLevels(s Snapshot, ref float64) (limit, stop, take float64
 	return buyLevels(p.Price, s, ref)
 }
 
+func (l *LeaderRelay) BuyLevels(s Snapshot, ref float64) (limit, stop, take float64, err error) {
+	return buyLevels(l.Price, s, ref)
+}
+
+func (a *AuctionStrong) BuyLevels(s Snapshot, ref float64) (limit, stop, take float64, err error) {
+	return buyLevels(a.Price, s, ref)
+}
+
+func (v *VolumeBreakout) BuyLevels(s Snapshot, ref float64) (limit, stop, take float64, err error) {
+	return buyLevels(v.Price, s, ref)
+}
+
 func buyLevels(p PriceParams, s Snapshot, ref float64) (float64, float64, float64, error) {
 	lv, err := p.Buy(s, ref)
 	if err != nil {

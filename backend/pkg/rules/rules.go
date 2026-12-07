@@ -37,6 +37,27 @@ type Snapshot struct {
 	Today        *Bar  // 当日到 AsOf 为止；盘前为 nil
 	Stage        Stage
 	NegativeNews bool
+	// Factors 可选扩展因子字典（换手率/量比/板块涨幅/龙虎榜/筹码/主力净流入/竞价等）。
+	// 严格遵守「没取到≠0」：键缺失表示未取到，严禁用 0 填充。
+	Factors map[string]float64
+}
+
+// StageNum 把情绪阶段映射为有序数值（ICE=1, FADE=2, RECOVER=3, WARM=4, HOT=5）；未知或缺失返回 false。
+func (s Snapshot) StageNum() (float64, bool) {
+	switch s.Stage {
+	case StageIce:
+		return 1, true
+	case StageFade:
+		return 2, true
+	case StageRecover:
+		return 3, true
+	case StageWarm:
+		return 4, true
+	case StageHot:
+		return 5, true
+	default:
+		return 0, false
+	}
 }
 
 // PrevClose 是最后一根已收盘日线的收盘价。

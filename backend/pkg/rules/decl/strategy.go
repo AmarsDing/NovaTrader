@@ -63,7 +63,7 @@ func (st *strategy) Score(ctx context.Context, s rules.Snapshot) float64 {
 		}
 		score += v
 	}
-	if score < 0 {
+	if math.IsNaN(score) || math.IsInf(score, 0) || score < 0 {
 		return 0
 	}
 	if score > 100 {
@@ -114,23 +114,28 @@ func (d *Definition) evalNum(e *Expr, s rules.Snapshot) (float64, bool) {
 		if !ok {
 			return 0, false
 		}
+		var res float64
 		switch e.Op {
 		case "add":
-			return a + b, true
+			res = a + b
 		case "sub":
-			return a - b, true
+			res = a - b
 		case "mul":
-			return a * b, true
+			res = a * b
 		case "div":
 			if b == 0 {
 				return 0, false // 除零=该路径取不出数，缺失而非 0
 			}
-			return a / b, true
+			res = a / b
 		case "min":
-			return math.Min(a, b), true
+			res = math.Min(a, b)
 		default:
-			return math.Max(a, b), true
+			res = math.Max(a, b)
 		}
+		if math.IsNaN(res) || math.IsInf(res, 0) {
+			return 0, false
+		}
+		return res, true
 	case "clamp":
 		x, ok := d.evalNum(e.Args[0], s)
 		if !ok {
@@ -159,6 +164,18 @@ func (d *Definition) evalNum(e *Expr, s rules.Snapshot) (float64, bool) {
 		return highOf(s.Bars, int(*e.Args[0].Num))
 	case "low_n":
 		return lowOf(s.Bars, int(*e.Args[0].Num))
+	case "ema_close":
+		return rules.EMA(s.Bars, int(*e.Args[0].Num))
+	case "rsi_n":
+		return rules.RSI(s.Bars, int(*e.Args[0].Num))
+	case "atr_n":
+		return rules.ATR(s.Bars, int(*e.Args[0].Num))
+	case "limit_up_count_n":
+		cnt, ok := rules.LimitUpCount(s, int(*e.Args[0].Num))
+		if !ok {
+			return 0, false
+		}
+		return float64(cnt), true
 	}
 	return 0, false
 }
@@ -245,6 +262,41 @@ func evalField(name string, s rules.Snapshot) (float64, bool) {
 			return v/ma - 1, true
 		}
 		return 0, false
+	case "stage_num":
+		return s.StageNum()
+	case "limit_streak":
+		st, ok := rules.LimitStreak(s)
+		if !ok {
+			return 0, false
+		}
+		return float64(st), true
+	case "prev_pct_chg":
+		n := len(s.Bars)
+		if n < 2 || s.Bars[n-2].Close <= 0 || s.Bars[n-1].Close <= 0 {
+			return 0, false
+		}
+		return s.Bars[n-1].Close/s.Bars[n-2].Close - 1, true
+	case "prev_amount":
+		if n := len(s.Bars); n > 0 {
+			return positive(s.Bars[n-1].Amount)
+		}
+		return 0, false
+	case "prev_volume":
+		if n := len(s.Bars); n > 0 && s.Bars[n-1].Volume > 0 {
+			return float64(s.Bars[n-1].Volume), true
+		}
+		return 0, false
+	case "turnover_rate", "vol_ratio", "sector_pct", "sector_rank",
+		"lhb_net_buy", "chip_profit_ratio", "main_net_inflow",
+		"seal_amount", "emotion_score", "auction_pct", "auction_vol_ratio":
+		if s.Factors == nil {
+			return 0, false
+		}
+		v, ok := s.Factors[name]
+		if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return v, true
 	default:
 		if s.Today == nil {
 			return 0, false
@@ -265,6 +317,30 @@ func evalField(name string, s rules.Snapshot) (float64, bool) {
 				return float64(s.Today.Volume), true
 			}
 			return 0, false
+		case "pct_chg":
+			prev := s.PrevClose()
+			if prev <= 0 || s.Today.Close <= 0 {
+				return 0, false
+			}
+			return s.Today.Close/prev - 1, true
+		case "gap_pct":
+			prev := s.PrevClose()
+			if prev <= 0 || s.Today.Open <= 0 {
+				return 0, false
+			}
+			return s.Today.Open/prev - 1, true
+		case "amp_pct":
+			prev := s.PrevClose()
+			if prev <= 0 || s.Today.High <= 0 || s.Today.Low <= 0 {
+				return 0, false
+			}
+			return (s.Today.High - s.Today.Low) / prev, true
+		case "intraday_gain":
+			prev := s.PrevClose()
+			if prev <= 0 || s.Today.Open <= 0 || s.Today.Close <= 0 {
+				return 0, false
+			}
+			return (s.Today.Close - s.Today.Open) / prev, true
 		}
 	}
 	return 0, false
