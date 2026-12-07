@@ -273,7 +273,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .research {
-  margin-top: 18px;
+  margin-top: 16px;
   padding: var(--nt-pad-panel);
   border: 1px solid var(--nt-accent-border);
   border-radius: var(--nt-radius-m);
@@ -287,29 +287,29 @@ header {
   gap: 12px;
 }
 .eyebrow {
-  font: 10px var(--nt-font-mono);
-  letter-spacing: 0.16em;
+  font: var(--nt-fs-micro) var(--nt-font-mono);
+  letter-spacing: 0.08em;
   color: var(--nt-accent);
 }
 h2 {
-  font-size: 15px;
+  font-size: var(--nt-fs-title);
   margin: 4px 0;
 }
 .research-grid {
   display: grid;
   grid-template-columns: minmax(180px, 250px) 1fr;
-  gap: 14px;
+  gap: 16px;
 }
 .job-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .job-list > button {
   display: grid;
   text-align: left;
-  gap: 5px;
-  padding: 10px;
+  gap: 4px;
+  padding: 12px;
   background: var(--nt-bg-1);
   color: var(--nt-text-1);
   border: 1px solid var(--nt-border-1);
@@ -321,7 +321,7 @@ h2 {
 }
 .job-list span,
 .job-list small {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 .result {
@@ -332,7 +332,7 @@ h2 {
   border-radius: var(--nt-radius-s);
 }
 h3 {
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
 }
 .metrics {
   display: grid;
@@ -341,7 +341,7 @@ h3 {
 }
 details {
   margin-top: 12px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 summary {
   cursor: pointer;
@@ -349,7 +349,8 @@ summary {
 }
 code,
 pre {
-  font: 11px var(--nt-font-mono);
+  font: var(--nt-fs-caption) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -360,14 +361,14 @@ pre {
 form {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
   margin-top: 12px;
 }
 label {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 11px;
+  gap: 4px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 input,
@@ -380,7 +381,7 @@ textarea {
   border-radius: var(--nt-radius-s);
 }
 textarea {
-  font: 11px var(--nt-font-mono);
+  font: var(--nt-fs-caption) var(--nt-font-mono);
   resize: vertical;
 }
 .wide {
@@ -396,9 +397,9 @@ table {
 }
 td,
 th {
-  padding: 7px;
+  padding: 8px;
   border-bottom: 1px solid var(--nt-border-1);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 @media (max-width: 700px) {
   .research-grid {

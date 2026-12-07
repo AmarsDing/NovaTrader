@@ -7,6 +7,7 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import { router } from './router'
 import { setUnauthorizedHandler } from '@/api/http'
+import { fetchSecurityBasics } from '@/api/market'
 import { useAuthStore } from '@/stores/auth'
 import { useSecurityStore } from '@/stores/security'
 import { useSettingsStore } from '@/stores/settings'
@@ -23,8 +24,10 @@ app.use(pinia)
 app.use(router)
 
 useSettingsStore().init()
-// §6.2 名称字典：启动即恢复本地缓存，fetcher 未注册前 ensure 静默 noop。
-useSecurityStore().hydrate()
+// §6.2 名称字典：启动即恢复本地缓存并注册批量取数器，彻底消除冷启动驾驶舱「名称未返回」。
+const securityStore = useSecurityStore()
+securityStore.hydrate()
+securityStore.registerBasicsFetcher(fetchSecurityBasics)
 
 const auth = useAuthStore()
 

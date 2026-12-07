@@ -107,7 +107,7 @@ function slotTitle(def: SlotDef): string | undefined {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -121,27 +121,27 @@ function slotTitle(def: SlotDef): string | undefined {
 
 .nt-trust__title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-trust__legend {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-trust__grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .nt-trust__slot {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 7px 9px;
+  gap: 4px;
+  padding: 8px 8px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
@@ -149,14 +149,14 @@ function slotTitle(def: SlotDef): string | undefined {
 }
 
 .nt-trust__label {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
 }
 
 .nt-trust__value {
   font-family: var(--nt-font-mono);
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
   font-variant-numeric: tabular-nums;
@@ -165,7 +165,7 @@ function slotTitle(def: SlotDef): string | undefined {
 
 .nt-trust__value--text {
   font-family: var(--nt-font-sans);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 400;
   line-height: 1.5;
   color: var(--nt-text-2);
@@ -176,17 +176,17 @@ function slotTitle(def: SlotDef): string | undefined {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 400;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .nt-trust__pass {
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-success);
 }
 
 .nt-trust__unit {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 </style>

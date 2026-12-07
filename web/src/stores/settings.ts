@@ -55,7 +55,8 @@ export const useSettingsStore = defineStore('settings', () => {
     const root = target.documentElement
     root.dataset.theme = theme.value
     root.dataset.density = density.value
-    root.dataset.colorVision = colorVision.value
+    // 属性名必须是 data-colorvision（tokens.css 与 tokens.ts 都按这个名字匹配；驼峰写法会变成 data-color-vision）。
+    root.dataset.colorvision = colorVision.value
     root.dataset.visualQuality = visualQuality.value
     root.dataset.motion = reducedMotion.value ? 'reduced' : 'full'
     root.dataset.pageVisibility = target.visibilityState !== 'hidden' ? 'visible' : 'hidden'
@@ -87,9 +88,19 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function setTheme(value: ThemeName) {
+    if (theme.value === value) return
+    const docs = [document, ...visualDocuments.keys()]
+    for (const doc of docs) doc.documentElement.dataset.themeSwitching = '1'
     theme.value = value
     persist()
     applyAll()
+    // 强制同步样式重算后于下一帧恢复常规交互过渡，消除暗→亮切换瞬间按钮背景残影
+    void document.documentElement.offsetHeight
+    const clear = () => {
+      for (const doc of docs) delete doc.documentElement.dataset.themeSwitching
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(clear)
+    else clear()
   }
 
   function setDensity(value: DensityName) {

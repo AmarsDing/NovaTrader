@@ -31,28 +31,20 @@ bash scripts/render_config.sh
 echo "== [2/6] 拉取基础镜像 =="
 bash scripts/pull-images.sh
 
-echo "== [3/6] 基础设施 up =="
-$DC "${COMPOSE_BASE[@]}" up -d
-
-NEED_RECREATE=0
-for c in nt-postgres nt-redis nt-nats; do
-  docker inspect "$c" >/dev/null 2>&1 || continue
-  docker inspect "$c" --format '{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}' \
-    | grep -qx 'nt-net' || { NEED_RECREATE=1; echo "[deploy] ⚠ $c 未挂 nt-net"; }
+echo "== [3/6] 共享中间件校验 =="
+# 中间件已上收为工作区共享栈（E:\teamwork\infra），本项目不再编排 postgres/redis/nats
+for c in teamwork-postgres teamwork-redis teamwork-nats; do
+  docker inspect "$c" >/dev/null 2>&1 || {
+    echo "[deploy] ✗ 缺少共享中间件容器 $c"
+    echo "[deploy]   先执行: cd E:/teamwork/infra && docker compose --env-file .env -f compose.yml up -d"
+    exit 1
+  }
 done
-if [[ "$NEED_RECREATE" == 1 ]]; then
-  echo "[deploy] 强制重建 base 以对齐网络"
-  $DC "${COMPOSE_BASE[@]}" up -d --force-recreate
-fi
+docker network inspect teamwork >/dev/null 2>&1 || { echo "[deploy] ✗ 缺少 docker 网络 teamwork"; exit 1; }
+docker network inspect nt-net >/dev/null 2>&1 || docker network create --subnet 10.181.0.0/24 nt-net >/dev/null
 
-echo "== [4/6] 等待 base 健康 =="
-for i in $(seq 1 40); do
-  curl -sf -m 3 "http://127.0.0.1:${NATS_HTTP_PORT:-28222}/healthz" >/dev/null && break
-  [[ $i == 40 ]] && { echo "[deploy] ✗ nt-nats 未就绪"; docker logs --tail 40 nt-nats; exit 1; }
-  sleep 3
-done
-echo "[deploy] nt-nats ready ✓"
-for c in nt-postgres nt-redis; do
+echo "== [4/6] 等待共享中间件健康 =="
+for c in teamwork-postgres teamwork-redis; do
   for i in $(seq 1 60); do
     st=$(docker inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)
     [[ "$st" == healthy ]] && break
@@ -61,6 +53,12 @@ for c in nt-postgres nt-redis; do
   done
   echo "[deploy] $c healthy ✓"
 done
+for i in $(seq 1 40); do
+  curl -sf -m 3 "http://127.0.0.1:${NATS_HTTP_PORT:-8222}/healthz" >/dev/null && break
+  [[ $i == 40 ]] && { echo "[deploy] ✗ teamwork-nats 未就绪"; docker logs --tail 40 teamwork-nats; exit 1; }
+  sleep 3
+done
+echo "[deploy] teamwork-nats ready ✓"
 
 echo "== [5/6] 构建应用镜像并 up =="
 bash scripts/build_image.sh

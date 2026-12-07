@@ -235,10 +235,10 @@ watch(
 
 <style scoped>
 .nt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.chips { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--nt-border-1); border-radius: var(--nt-radius-m); background: var(--nt-data-raised); }
-.chips button { padding: 4px 10px; border: 0; border-radius: var(--nt-radius-s); background: transparent; color: var(--nt-text-2); font-size: 12px; cursor: pointer; }
+.chips { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--nt-border-1); border-radius: var(--nt-radius-m); background: var(--nt-data-raised); }
+.chips button { padding: 4px 12px; border: 0; border-radius: var(--nt-radius-s); background: transparent; color: var(--nt-text-2); font-size: var(--nt-fs-caption); cursor: pointer; }
 .chips button.on { background: var(--nt-accent-soft); color: var(--nt-accent); }
-.watch { padding: 5px 12px; border: 1px solid var(--nt-border-1); border-radius: var(--nt-radius-m); background: transparent; color: var(--nt-text-2); font-size: 12px; cursor: pointer; }
+.watch { padding: 4px 12px; border: 1px solid var(--nt-border-1); border-radius: var(--nt-radius-m); background: transparent; color: var(--nt-text-2); font-size: var(--nt-fs-caption); cursor: pointer; }
 .watch.on { border-color: var(--nt-accent); color: var(--nt-accent); }
 .up { color: var(--nt-up); }
 .down { color: var(--nt-down); }

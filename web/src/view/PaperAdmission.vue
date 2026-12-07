@@ -323,7 +323,7 @@ table {
 }
 th,
 td {
-  padding: 7px;
+  padding: 8px;
   text-align: left;
   border-bottom: 1px solid var(--nt-border-1);
   vertical-align: top;

@@ -15,13 +15,14 @@ withDefaults(defineProps<{ tone?: BadgeTone; dot?: boolean }>(), { tone: 'neutra
 .nt-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 1px 8px;
+  gap: 4px;
+  padding: 2px 8px;
   font-size: var(--nt-fs-caption);
-  font-weight: 600;
+  font-weight: var(--nt-badge-weight, 600);
   line-height: 18px;
-  border-radius: 999px;
-  border: 1px solid var(--nt-border-2);
+  /* 形状与柔底浓度走组件令牌：Aether 是胶囊 + 描边，曜石是小方角、无描边、12% 柔底 */
+  border-radius: var(--nt-badge-radius, var(--nt-radius-pill));
+  border: var(--nt-badge-border-w, 1px) solid var(--nt-border-2);
   color: var(--nt-text-2);
   background: var(--nt-bg-2);
   white-space: nowrap;
@@ -36,19 +37,19 @@ withDefaults(defineProps<{ tone?: BadgeTone; dot?: boolean }>(), { tone: 'neutra
 .nt-badge--success {
   color: color-mix(in srgb, var(--nt-success) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-success) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-success) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-success) var(--nt-badge-tint, 8%), transparent);
 }
 
 .nt-badge--warn {
   color: color-mix(in srgb, var(--nt-warn) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-warn) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-warn) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-warn) var(--nt-badge-tint, 8%), transparent);
 }
 
 .nt-badge--danger {
   color: color-mix(in srgb, var(--nt-danger) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-danger) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-danger) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-danger) var(--nt-badge-tint, 8%), transparent);
 }
 
 /* B1.5 留账：info 蓝词已全站收编（产物面零调用），本档只为走查页 golden 定格帧续命——
@@ -56,27 +57,27 @@ withDefaults(defineProps<{ tone?: BadgeTone; dot?: boolean }>(), { tone: 'neutra
 .nt-badge--info {
   color: color-mix(in srgb, var(--nt-info) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-info) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-info) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-info) var(--nt-badge-tint, 8%), transparent);
 }
 
 /* AI 紫章（直觉2 第五个词）：AI 产物/研判语义专用，不再借 info 蓝或 accent 顶替。 */
 .nt-badge--ai {
   color: color-mix(in srgb, var(--nt-ai) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-ai) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-ai) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-ai) var(--nt-badge-tint, 8%), transparent);
 }
 
 /* 涨跌方向章（红涨绿跌 §0.3 冻结）：封板等市场语义不再借 danger/success。 */
 .nt-badge--up {
   color: color-mix(in srgb, var(--nt-up) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-up) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-up) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-up) var(--nt-badge-tint, 8%), transparent);
 }
 
 .nt-badge--down {
   color: color-mix(in srgb, var(--nt-down) 75%, var(--nt-text-1));
   border-color: color-mix(in srgb, var(--nt-down) 40%, transparent);
-  background: color-mix(in srgb, var(--nt-down) 8%, transparent);
+  background: color-mix(in srgb, var(--nt-down) var(--nt-badge-tint, 8%), transparent);
 }
 
 .nt-badge__dot {

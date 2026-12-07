@@ -38,7 +38,7 @@ const cardClass = computed(() => (props.heading === 'h3' ? 'action-plan--card' :
 
 <style scoped>
 .action-plan {
-  padding: 10px 12px;
+  padding: 12px 12px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-1);
@@ -58,25 +58,25 @@ const cardClass = computed(() => (props.heading === 'h3' ? 'action-plan--card' :
 .action-plan h4 {
   margin: 0 0 8px;
   color: var(--nt-text-1);
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
 }
 
 .action-plan h3 {
-  margin: 0 0 6px;
-  font-size: 12.5px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
 }
 
 .action-plan p {
-  margin: 5px 0;
+  margin: 4px 0;
   color: var(--nt-text-2);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.6;
 }
 
 .action-plan--card.action-plan p {
   margin: 4px 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.5;
 }
 
@@ -87,7 +87,7 @@ const cardClass = computed(() => (props.heading === 'h3' ? 'action-plan--card' :
 }
 
 .action-plan--card.action-plan strong {
-  margin-right: 6px;
+  margin-right: 8px;
 }
 
 .action-plan .action-plan__blocker,

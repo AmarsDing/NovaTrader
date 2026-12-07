@@ -58,7 +58,7 @@ async function submit() {
 <template>
   <NtButton
     :variant="risk.killActive ? 'danger' : 'ghost'"
-    :class="{ 'kill--hot': risk.killActive }"
+    :class="risk.killActive ? 'kill--hot' : 'kill--idle'"
     @click="open = true"
   >
     {{ risk.killActive ? 'Kill Switch 已触发' : 'Kill Switch' }}
@@ -91,6 +91,18 @@ async function submit() {
 </template>
 
 <style scoped>
+/* 未触发：危险语义的次操作，玫红文字 + 玫红细描边，常驻可见但不抢主操作 */
+.kill--idle {
+  color: var(--nt-danger);
+  border-color: color-mix(in srgb, var(--nt-danger) 44%, transparent);
+}
+
+.kill--idle:hover:not(:disabled) {
+  color: var(--nt-danger);
+  background: var(--nt-danger-soft, color-mix(in srgb, var(--nt-danger) 12%, transparent));
+  border-color: color-mix(in srgb, var(--nt-danger) 60%, transparent);
+}
+
 /* Kill Switch hot 态发光：发光预算允许的一处。 */
 .kill--hot {
   box-shadow: var(--nt-glow-danger);

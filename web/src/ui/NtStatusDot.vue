@@ -15,7 +15,7 @@ withDefaults(defineProps<{ status?: DotStatus; label?: string }>(), { status: 'o
 .nt-dot {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .nt-dot__core {
@@ -26,7 +26,7 @@ withDefaults(defineProps<{ status?: DotStatus; label?: string }>(), { status: 'o
 }
 
 .nt-dot__label {
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 

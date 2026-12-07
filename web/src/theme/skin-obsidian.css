@@ -1,0 +1,319 @@
+/* 「曜石 Obsidian」皮肤覆盖层（2026-12-07 采纳，AGENTS.md §6 第 1 条登记的 NovaTrader 试点）。
+   - 只覆盖 --nt-* 的取值，不改共享源 tokens.css；<html data-skin="obsidian"> 生效，去掉该属性即回到 Aether V2。
+   - 颜色由 OKLCH 推导后换算 sRGB，取值经 theme/__tests__/skin-obsidian.test.ts 的对比度与色觉门禁核对。
+   - 第一段是不带开关的增量令牌（tokens.css 里没有的名字），由既有令牌派生，换皮肤也成立。
+   方案：docs/NovaTrader/design/2026-12-07-界面重设计方案-曜石.md */
+
+/* ── 增量令牌（不带皮肤开关） ─────────────────────────────────────────────── */
+:root {
+  --nt-border-0: color-mix(in srgb, var(--nt-border-1) 60%, transparent);
+  --nt-up-soft: color-mix(in srgb, var(--nt-up) 12%, transparent);
+  --nt-down-soft: color-mix(in srgb, var(--nt-down) 12%, transparent);
+  --nt-warn-soft: color-mix(in srgb, var(--nt-warn) 12%, transparent);
+  --nt-danger-soft: color-mix(in srgb, var(--nt-danger) 12%, transparent);
+  --nt-success-soft: color-mix(in srgb, var(--nt-success) 12%, transparent);
+
+  --nt-sp-1: 4px;
+  --nt-sp-2: 8px;
+  --nt-sp-3: 12px;
+  --nt-sp-4: 16px;
+  --nt-sp-5: 20px;
+  --nt-sp-6: 24px;
+  --nt-sp-8: 32px;
+  --nt-sp-12: 48px;
+
+  --nt-gutter: 20px; /* 舱面左右统一边距 = 唯一左对齐轴 */
+  --nt-ctl-h: 32px; /* 工具栏控件 */
+  --nt-ctl-h-lg: 44px; /* 主操作、触控目标 */
+  --nt-row-h-lg: 40px; /* 决策台宽松行；盯盘密表仍用 --nt-row-h */
+  --nt-row-h-2: 48px; /* 双行标的行 */
+  --nt-rail-w: 64px;
+  --nt-topbar-h: 52px;
+
+  --nt-font-display: var(--nt-font-sans);
+  --nt-fs-display: 40px; /* 每屏最多一处主指标 */
+
+  --nt-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --nt-dur-1: 120ms;
+  --nt-dur-2: 200ms;
+  --nt-dur-3: 320ms;
+
+  --nt-stage-light: none; /* 舱面顶部的单一上方光源 */
+
+  /* 浮层（弹窗、命令面板、抽屉、菜单、提示）统一配方。默认值 = Aether 现状的分层玻璃；
+     曜石在下方 html[data-skin='obsidian'] 与暗 / 亮块里换值。节能档跟随 --nt-glass-filter 自动关模糊。 */
+  --nt-overlay-bg: var(--nt-glass-sheen), var(--nt-glass-bg);
+  --nt-overlay-border: var(--nt-glass-border);
+  --nt-overlay-filter: var(--nt-glass-filter);
+
+  /* 组件级令牌（B5）：默认值 = Aether 现状，保证去掉皮肤时控件外观不变 */
+  --nt-ctl-radius: var(--nt-radius-s);
+  --nt-btn-fg: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
+  --nt-btn-bg: var(--nt-accent-soft);
+  --nt-btn-border: var(--nt-accent-border);
+  --nt-btn-bg-hover: var(--nt-accent-hover);
+  --nt-btn-border-hover: var(--nt-accent);
+  --nt-btn-weight: 600;
+  --nt-field-bg: var(--nt-bg-0);
+  --nt-field-border: var(--nt-border-2);
+  --nt-field-chevron: var(--nt-accent);
+  --nt-choice-on-fg: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
+  --nt-choice-on-bg: var(--nt-accent-soft);
+  --nt-tab-on-fg: var(--nt-accent);
+  --nt-th-bg: var(--nt-bg-2);
+  --nt-th-border: var(--nt-border-2);
+  --nt-row-hover: var(--nt-accent-soft);
+  --nt-row-border: var(--nt-border-1);
+  --nt-table-border: var(--nt-border-1);
+  --nt-badge-radius: var(--nt-radius-pill);
+  --nt-badge-border-w: 1px;
+  --nt-badge-tint: 8%;
+  --nt-badge-weight: 600;
+}
+
+:root[data-density='compact'] {
+  --nt-gutter: 16px;
+  --nt-ctl-h: 28px;
+  --nt-row-h-lg: 32px;
+  --nt-row-h-2: 40px;
+}
+
+/* ── 曜石的组件取值（与明暗无关，引用的语义令牌各自随主题变） ────────────────── */
+html[data-skin='obsidian'] {
+  --nt-ctl-radius: var(--nt-radius-m);
+  /* 默认按钮是中性次操作，颜色留给主操作和状态 */
+  --nt-btn-fg: var(--nt-text-1);
+  --nt-btn-bg: var(--nt-bg-2);
+  --nt-btn-border: var(--nt-border-2);
+  --nt-btn-bg-hover: var(--nt-bg-3);
+  --nt-btn-border-hover: var(--nt-border-2);
+  --nt-btn-weight: 500;
+  --nt-field-bg: var(--nt-bg-0);
+  --nt-field-border: var(--nt-border-1);
+  --nt-field-chevron: var(--nt-text-3);
+  /* 分段、页签选中：靠明度和下划线区分，不再整块铺冰青 */
+  --nt-choice-on-fg: var(--nt-text-1);
+  --nt-choice-on-bg: var(--nt-bg-2);
+  --nt-tab-on-fg: var(--nt-text-1);
+  --nt-th-bg: var(--nt-bg-1);
+  --nt-th-border: var(--nt-border-1);
+  --nt-row-hover: var(--nt-bg-2);
+  --nt-row-border: var(--nt-border-0);
+  --nt-table-border: var(--nt-border-1);
+  /* 标签：小方角、无描边、12% 柔底 */
+  --nt-badge-radius: var(--nt-radius-s);
+  --nt-badge-border-w: 0;
+  --nt-badge-tint: 12%;
+  --nt-badge-weight: 500;
+}
+
+/* ── 暗色（默认） ─────────────────────────────────────────────────────────── */
+:root[data-skin='obsidian'] {
+  /* 结构面四层：夜航墨蓝（2026-12-07 第二版）。初版近黑石墨被反馈「沉闷」，整体提亮约 0.05 个明度、
+     色度加到 0.026–0.032（252° 冷蓝），层间收紧，保证选中层 bg-3 上的语义小字仍 ≥ 4.5。 */
+  --nt-bg-0: #111a25; /* 0.215 0.026 252 · 画布 */
+  --nt-bg-1: #17212e; /* 0.245 0.028 252 · 舱面 */
+  --nt-bg-2: #1c2735; /* 0.270 0.030 252 · 悬停 / 抬升 */
+  --nt-bg-3: #202d3b; /* 0.292 0.032 252 · 选中 */
+  --nt-bg-glass: rgba(23, 33, 46, 0.94);
+  --nt-chrome: #111a25;
+
+  /* 线：带一点冷蓝的白透明度，在墨蓝底上比纯白更干净。 */
+  --nt-border-0: rgba(170, 200, 240, 0.07);
+  --nt-border-1: rgba(170, 200, 240, 0.11);
+  --nt-border-2: rgba(170, 200, 240, 0.2);
+
+  --nt-text-0: #f5f8fc;
+  --nt-text-1: #dfe5ec;
+  --nt-text-2: #aeb5bf; /* 0.770 0.016 255 */
+  --nt-text-3: #9199a4; /* 0.680 0.018 255 */
+
+  --nt-accent: #5cc3ff; /* 0.780 0.130 238 · 极光蓝，唯一操作色 */
+  --nt-accent-2: #6a9cfb; /* 0.700 0.150 262 · 只作图表第二序列 */
+  --nt-warn: #f9e77b; /* 0.920 0.130 100 · 淡金；色盲下与涨红、风险玫都隔开 ≥ 0.085 */
+  --nt-danger: #f855a2; /* 0.690 0.210 355 · 风险玫，不再和涨红同色 */
+  --nt-success: #4bdbc7; /* 0.810 0.125 182 */
+  --nt-info: #77c1f0;
+  --nt-ai: #bc9dfb; /* 0.760 0.135 298 */
+  --nt-ai-soft: rgba(188, 157, 251, 0.13);
+  --nt-ai-border: rgba(188, 157, 251, 0.4);
+  --nt-glow-ai: 0 0 14px rgba(188, 157, 251, 0.24);
+  --nt-on-accent: #04121c;
+  --nt-on-danger: #1f0512;
+  --nt-on-success: #04201c;
+  --nt-accent-soft: rgba(92, 195, 255, 0.12);
+  --nt-accent-hover: rgba(92, 195, 255, 0.19);
+  --nt-accent-border: rgba(92, 195, 255, 0.44);
+  --nt-focus-ring: rgba(92, 195, 255, 0.45);
+  --nt-pulse-glow: #a8ddff;
+
+  /* 红涨绿跌。感知亮度比 1.13，三类二色觉下 OKLab 距离 ≥ 0.25。 */
+  --nt-up: #ff6561; /* 0.705 0.190 25 */
+  --nt-down: #37b671; /* 0.690 0.150 155 */
+
+  /* 材质：卡片实底 + 顶部 1px 冷光 + 极淡上方光，模糊只留给浮层令牌 --nt-overlay-*。 */
+  --nt-glass-bg: #17212e;
+  --nt-glass-raised: #1c2735;
+  --nt-glass-border: rgba(170, 200, 240, 0.12);
+  --nt-glass-highlight: rgba(200, 228, 255, 0.1);
+  --nt-glass-sheen-color: rgba(200, 228, 255, 0.03);
+  --nt-glass-blur: 0px;
+  --nt-glass-filter: none;
+  --nt-glass-sheen: linear-gradient(180deg, rgba(200, 228, 255, 0.03), transparent 120px);
+  --nt-data-bg: #17212e;
+  --nt-data-raised: #1c2735;
+  --nt-data-inset: #131c28;
+  --nt-scrim: rgba(6, 10, 16, 0.6);
+  --nt-scrim-light: rgba(6, 10, 16, 0.44);
+  --nt-shadow-depth: 0 16px 40px rgba(3, 8, 16, 0.45), 0 2px 6px rgba(3, 8, 16, 0.3);
+  --nt-glow-soft: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-glow-active: 0 0 0 1px rgba(92, 195, 255, 0.36), 0 0 16px rgba(92, 195, 255, 0.14);
+  --nt-space-cyan: rgba(92, 195, 255, 0.07);
+  --nt-space-blue: rgba(124, 110, 255, 0.06);
+  --nt-space-grid: rgba(170, 200, 240, 0.035);
+  --nt-grid-opacity: 0.16;
+  /* 画布：左上冰蓝、右下靛紫两团极淡环境光，加一层上方光，避免整面死黑 */
+  --nt-space-bg: radial-gradient(70% 55% at 0% 0%, rgba(92, 195, 255, 0.075), transparent 70%),
+    radial-gradient(60% 60% at 100% 100%, rgba(124, 110, 255, 0.06), transparent 70%),
+    radial-gradient(120% 60% at 50% -10%, rgba(200, 228, 255, 0.04), transparent 60%), var(--nt-bg-0);
+  --nt-stage-light: radial-gradient(120% 60% at 50% -10%, rgba(200, 228, 255, 0.05), transparent 60%);
+  --nt-overlay-bg: rgba(28, 39, 53, 0.84);
+  --nt-overlay-border: rgba(170, 200, 240, 0.16);
+  --nt-overlay-filter: blur(20px) saturate(140%);
+
+  --nt-glow-accent: 0 0 14px rgba(92, 195, 255, 0.32);
+  --nt-glow-danger: 0 0 12px rgba(248, 85, 162, 0.3);
+  --nt-glow-warn: 0 0 12px rgba(249, 231, 123, 0.22);
+
+  /* 字体：西文 Inter，中文思源黑体，数值 IBM Plex Mono。本机未装时逐级回退到系统字体；随安装包分发另立项。
+     中文把 Noto Sans SC（思源黑体的可变字重版）排在前面：它有真正的 500 / 600，
+     静态版思源黑体没有 600，会跳到 700；微软雅黑更是只有常规和粗体两档。 */
+  --nt-font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans SC', 'Source Han Sans SC', '思源黑体',
+    'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --nt-font-mono: 'IBM Plex Mono', 'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', Consolas, 'Noto Sans SC',
+    'Source Han Sans SC', '思源黑体', 'Microsoft YaHei UI', monospace;
+  --nt-font-display: 'Inter', 'Segoe UI Variable Display', 'Segoe UI', 'Noto Sans SC', 'Source Han Sans SC', '思源黑体',
+    'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+
+  /* 字号阶梯：全部整数像素。 */
+  --nt-fs-hero: 28px;
+  --nt-fs-num-lg: 20px;
+  --nt-fs-title: 16px;
+  --nt-fs-panel: 14px;
+  --nt-fs-body: 13px;
+  --nt-fs-caption: 12px;
+  --nt-fs-micro: 11px;
+
+  --nt-scroll: rgba(255, 255, 255, 0.14);
+  --nt-scroll-hover: rgba(255, 255, 255, 0.28);
+}
+
+/* ── 亮色「晨雾」：独立校准 ───────────────────────────────────────────────── */
+:root[data-skin='obsidian'][data-theme='light'] {
+  --nt-bg-0: #f1f3f5;
+  --nt-bg-1: #fdfdfe;
+  --nt-bg-2: #ebeef2;
+  --nt-bg-3: #dfe3ea;
+  --nt-bg-glass: rgba(253, 253, 254, 0.94);
+  --nt-chrome: #f1f3f5;
+
+  --nt-border-0: rgba(14, 18, 23, 0.06);
+  --nt-border-1: rgba(14, 18, 23, 0.1);
+  --nt-border-2: rgba(14, 18, 23, 0.18);
+
+  --nt-text-0: #0e1217;
+  --nt-text-1: #22272d;
+  --nt-text-2: #4d535b;
+  --nt-text-3: #5d646c;
+
+  --nt-accent: #005fbc; /* 0.490 0.170 252 */
+  --nt-accent-2: #314ec7;
+  --nt-warn: #735f00; /* 0.490 0.105 95 */
+  --nt-danger: #be006f; /* 0.520 0.220 355 */
+  --nt-success: #006f65; /* 0.480 0.100 185 */
+  --nt-info: #0068a7;
+  --nt-ai: #733fbf;
+  --nt-ai-soft: rgba(115, 63, 191, 0.08);
+  --nt-ai-border: rgba(115, 63, 191, 0.32);
+  --nt-glow-ai: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-on-accent: #ffffff;
+  --nt-on-danger: #ffffff;
+  --nt-on-success: #ffffff;
+  --nt-accent-soft: rgba(0, 95, 188, 0.08);
+  --nt-accent-hover: rgba(0, 95, 188, 0.14);
+  --nt-accent-border: rgba(0, 95, 188, 0.36);
+  --nt-focus-ring: rgba(0, 95, 188, 0.32);
+  --nt-pulse-glow: #2f8fe0;
+
+  --nt-up: #c70018; /* 0.520 0.215 26 */
+  --nt-down: #006f49; /* 0.470 0.120 165 */
+
+  --nt-glass-bg: #fdfdfe;
+  --nt-glass-raised: #ebeef2;
+  --nt-glass-border: rgba(14, 18, 23, 0.1);
+  --nt-glass-highlight: rgba(255, 255, 255, 0.9);
+  --nt-glass-sheen-color: rgba(255, 255, 255, 0);
+  --nt-glass-sheen: none;
+  --nt-data-bg: #fdfdfe;
+  --nt-data-raised: #ebeef2;
+  --nt-data-inset: #f1f3f5;
+  --nt-scrim: rgba(14, 18, 23, 0.32);
+  --nt-scrim-light: rgba(14, 18, 23, 0.22);
+  --nt-shadow-depth: 0 16px 40px rgba(14, 18, 23, 0.14), 0 2px 6px rgba(14, 18, 23, 0.08);
+  --nt-glow-active: 0 0 0 1px rgba(0, 95, 188, 0.28);
+  --nt-space-cyan: rgba(255, 255, 255, 0);
+  --nt-space-blue: rgba(255, 255, 255, 0);
+  --nt-space-grid: rgba(14, 18, 23, 0.04);
+  --nt-space-bg: var(--nt-bg-0);
+  --nt-stage-light: none;
+  --nt-overlay-bg: rgba(253, 253, 254, 0.8);
+  --nt-overlay-border: rgba(14, 18, 23, 0.12);
+
+  --nt-glow-accent: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-glow-danger: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-glow-warn: 0 0 0 0 rgba(115, 95, 0, 0);
+
+  --nt-scroll: rgba(14, 18, 23, 0.18);
+  --nt-scroll-hover: rgba(14, 18, 23, 0.34);
+}
+
+/* ── 色觉安全：暖涨冷跌（朱红 / 钴蓝），风险与正常归并到同一暖 / 冷族 ───── */
+:root[data-skin='obsidian'][data-colorvision='safe'] {
+  --nt-up: #f87e64;
+  --nt-down: #429bfc;
+  --nt-danger: #f87e64;
+  --nt-success: #429bfc;
+  --nt-glow-danger: 0 0 12px rgba(248, 126, 100, 0.3);
+}
+
+:root[data-skin='obsidian'][data-theme='light'][data-colorvision='safe'] {
+  --nt-up: #c21919;
+  --nt-down: #0d45ff;
+  --nt-danger: #c21919;
+  --nt-success: #0d45ff;
+  --nt-glow-danger: 0 0 0 0 rgba(0, 0, 0, 0);
+}
+
+/* ── 紧凑密度：字号各降一档，仍是整数 ─────────────────────────────────────── */
+:root[data-skin='obsidian'][data-density='compact'] {
+  --nt-fs-hero: 24px;
+  --nt-fs-num-lg: 18px;
+  --nt-fs-title: 15px;
+  --nt-fs-panel: 13px;
+  --nt-fs-body: 12px;
+  --nt-fs-caption: 11px;
+  --nt-fs-micro: 11px;
+}
+
+/* ── 节能：去掉全部光晕与浮层模糊，结构、文字、告警不变 ───────────────────── */
+:root[data-skin='obsidian'][data-visual-quality='eco'] {
+  --nt-glow-active: 0 0 0 1px var(--nt-accent-border);
+  --nt-glow-accent: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-glow-ai: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-glow-danger: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-glow-warn: 0 0 0 0 rgba(0, 0, 0, 0);
+  --nt-space-bg: var(--nt-bg-0);
+  --nt-stage-light: none;
+  --nt-overlay-bg: var(--nt-bg-2);
+  --nt-overlay-filter: none;
+}

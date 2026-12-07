@@ -34,7 +34,7 @@ const lines = computed(() => Array.from({ length: Math.max(1, Math.min(props.row
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 2px;
+  padding: 8px 4px;
 }
 
 .nt-skel__row {

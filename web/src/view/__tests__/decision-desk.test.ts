@@ -681,7 +681,7 @@ describe('决策台票卡与竞价条（集成）', () => {
         result = { upCount: 2100, downCount: 1800, asOf: new Date(clockCtl.now).toISOString() }
       if (path === '/api/strategy/candidates') result = { items: init?.candidates ?? [] }
       if (path === '/api/intel/hotwords') result = { items: [] }
-      if (path === '/api/brain/briefing/latest') result = { summary: '', items: [] }
+      if (path.startsWith('/api/brain/briefing/')) result = { summary: '', items: [] }
       if (path === '/api/datahub/sources') result = { items: [{ source: 'test', state: 'closed', enabled: true }] }
       if (path === '/api/market/auction') {
         if (init?.auction === 'fail') throw new Error('竞价服务未应答')

@@ -64,7 +64,7 @@ function onKey(e: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .intel-row.hit {
@@ -98,12 +98,12 @@ function onKey(e: KeyboardEvent) {
 }
 
 .kind {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .imp {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-family: var(--nt-font-mono);
   color: var(--nt-text-3);
 }
@@ -114,7 +114,7 @@ function onKey(e: KeyboardEvent) {
   border: none;
   background: none;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-accent);
   cursor: pointer;
 }

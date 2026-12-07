@@ -106,7 +106,7 @@ async function toggle() {
   border: 1px solid var(--nt-border-1);
   background: transparent;
   color: var(--nt-text-2);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   padding: 2px 8px;
   border-radius: var(--nt-radius-s);
   cursor: pointer;
@@ -119,7 +119,7 @@ async function toggle() {
 
 .tl-body {
   margin-top: 8px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: 6px;
   background: var(--nt-bg-1);
@@ -135,7 +135,7 @@ async function toggle() {
   display: flex;
   gap: 8px;
   position: relative;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
 }
 
 .tl-node:last-child {
@@ -168,9 +168,9 @@ async function toggle() {
 .tl-content {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 4px 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .tl-label {
@@ -190,8 +190,8 @@ async function toggle() {
 }
 
 .tl-note {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--nt-text-3);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 </style>

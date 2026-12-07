@@ -50,6 +50,9 @@ func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger
 		_ = metrics.Write(w)
 	})
 	v1.RegisterMarketHTTPServer(srv, svc)
+	// 交易时段数据安全回补（指定交易日 + 交易日校验 + 当日已有数据防污染 + dry-run）：
+	// 经 gateway 反代出网为 POST /api/market/replay。
+	srv.HandleFunc("/v1/market/replay", svc.ReplayHTTP())
 	observe.RegisterHTTP(srv, observe.ForService("market"))
 	return srv
 }

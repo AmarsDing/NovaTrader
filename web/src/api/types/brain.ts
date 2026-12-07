@@ -9,9 +9,13 @@ export interface DimensionScore {
 
 /** POST /api/brain/analyze 结果。 */
 export interface Analysis {
+  decisionId?: string
   symbol: string
   name: string
   score: number | null
+  ruleScore?: number | null
+  aiDegraded?: boolean
+  reason?: string
   verdict: string
   dimensions: DimensionScore[]
   reasons: string[]
@@ -31,8 +35,11 @@ export interface Explanation {
 
 /** POST /api/brain/ask 结果。 */
 export interface AskReply {
+  decisionId?: string
   answer: string
   citations: string[]
+  aiDegraded?: boolean
+  reason?: string
   generatedAt: string
   model: string
 }

@@ -264,7 +264,17 @@ type LadderDay struct {
 // Ladder 统计最近 days 个交易日（默认 5，上限 20）的连板晋级率：1进2、2进3、3进4。
 // 每个交易日 t：取 t-1 收盘连板表（SealedOn），其中连板数=k 的股票，若 t 日仍封板且连板数=k+1，记晋级。
 // 样本为 0 的档 Rate=0，由前端写「无样本」。3 板以上合并进 3进4（连板数≥3 且次日≥4 算晋级）。
+//
+// 回溯有界（D-01）：days 只约束「统计出的天数」，不能约束回溯深度。
+// 连板池整段为空时循环会一路退到日历覆盖范围之外（2024 年无放假表）并让接口 500，
+// 因此这里额外限制最多尝试 maxLadderLookback 个交易日、连续 maxLadderIdle 个缺数据日就停，
+// 返回已收集结果；日历越界视为「无法继续回溯」而终止，不作为接口错误。
+// 缺数据日 = 基准日连板池为空，或基准日有、次日连板池为空（后者若按失败计入会把缺数据误报成 0%）。
 func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderDay, []LadderStep, error) {
+	const (
+		maxLadderLookback = 40 // 最多尝试回溯的交易日数（5 天窗口 + 长假期冗余）
+		maxLadderIdle     = 5  // 连续缺数据日上限（视为连板池未采集）
+	)
 	if days <= 0 {
 		days = 5
 	}
@@ -274,10 +284,12 @@ func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderD
 	out := make([]LadderDay, 0, days)
 	total := map[int]*LadderStep{1: {From: 1}, 2: {From: 2}, 3: {From: 3}}
 	cur := to
-	for len(out) < days {
+	attempts, idle := 0, 0
+	for len(out) < days && attempts < maxLadderLookback {
 		prev, err := u.cal.PrevOpen(cur)
 		if err != nil {
-			return nil, nil, err
+			// 日历没有该年份的放假表（回溯越界）或已无更早交易日：停止回溯，不报错。
+			break
 		}
 		prevSealed, err := u.repo.SealedOn(ctx, prev)
 		if err != nil {
@@ -287,12 +299,27 @@ func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderD
 		if err != nil {
 			return nil, nil, err
 		}
+		attempts++
 		if len(prevSealed) == 0 {
 			// 基准日没有连板数据（没采集/没收盘）：这一天不纳入统计，继续往前。
-			// 基准日有、次日没有视为次日全部未晋级（采集缺失按失败计，样本口径在 Steps 里可见）。
 			cur = prev
+			idle++
+			if idle >= maxLadderIdle {
+				break
+			}
 			continue
 		}
+		if len(curSealed) == 0 {
+			// 基准日有连板、次日连板池却为空：A 股正常交易日不可能一只封板都没有，
+			// 按采集缺失处理，整日剔除。若计入「全部未晋级」，会把数据缺失误报成 0% 晋级率。
+			cur = prev
+			idle++
+			if idle >= maxLadderIdle {
+				break
+			}
+			continue
+		}
+		idle = 0
 		steps := map[int]*LadderStep{1: {From: 1}, 2: {From: 2}, 3: {From: 3}}
 		for sym, h := range prevSealed {
 			bucket := h

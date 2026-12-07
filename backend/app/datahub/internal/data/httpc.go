@@ -39,6 +39,9 @@ type httpc struct {
 	// JitterGap 用并发上限前的最后间隔估计；Retries 仅对可退避错误生效。
 	jitter  time.Duration
 	retries int
+	// reqTimeout 是单次 HTTP 请求的超时上限（D-05）。整包域用 RunOptions.Budget 放宽的是
+	// 「整批 fetch」的 ctx 期限，不能同时把单请求也放宽：一个卡住的连接会吃掉整包预算。
+	reqTimeout time.Duration
 	// backoff 是退避基准时长（默认 1s，实际序列 1s/2s/4s，throttled 再乘 4）。
 	// 测试里可调小避免真睡。
 	backoff time.Duration
@@ -54,6 +57,8 @@ type HTTPOptions struct {
 	Raw         RawSink
 	JitterGap   time.Duration
 	Retries     int
+	// RequestTimeout 为单次请求（含读 body）的超时上限，0 表示不额外限制（沿用调用方 ctx）。
+	RequestTimeout time.Duration
 }
 
 func newHTTPC(source string, opt HTTPOptions, headers map[string]string) *httpc {
@@ -64,15 +69,16 @@ func newHTTPC(source string, opt HTTPOptions, headers map[string]string) *httpc 
 		opt.Retries = 0
 	}
 	return &httpc{
-		source:  source,
-		hc:      &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConnsPerHost: opt.Concurrency * 2, IdleConnTimeout: 90 * time.Second}},
-		headers: headers,
-		sem:     make(chan struct{}, opt.Concurrency),
-		limit:   biz.NewLimiter(opt.QPS),
-		raw:     opt.Raw,
-		jitter:  opt.JitterGap,
-		retries: opt.Retries,
-		backoff: time.Second,
+		source:     source,
+		hc:         &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConnsPerHost: opt.Concurrency * 2, IdleConnTimeout: 90 * time.Second}},
+		headers:    headers,
+		sem:        make(chan struct{}, opt.Concurrency),
+		limit:      biz.NewLimiter(opt.QPS),
+		raw:        opt.Raw,
+		jitter:     opt.JitterGap,
+		retries:    opt.Retries,
+		reqTimeout: opt.RequestTimeout,
+		backoff:    time.Second,
 	}
 }
 
@@ -153,10 +159,21 @@ func (c *httpc) attempt(ctx context.Context, req *http.Request) ([]byte, error) 
 		}
 	}
 	where := truncate(req.URL.Host+req.URL.Path, 80)
-	resp, err := c.hc.Do(req)
+	// 单请求超时（D-05）：只包住本次 HTTP 往返 + 读 body，不影响整批 fetch 的预算。
+	// 触发时按普通错误返回（可退避重试），不能伪装成调用方 ctx 超时（那样会被判定不可重试）。
+	reqCtx := ctx
+	if c.reqTimeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, c.reqTimeout)
+		defer cancel()
+	}
+	resp, err := c.hc.Do(req.WithContext(reqCtx))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("%s %s: %w", c.source, where, ctx.Err())
+		}
+		if reqCtx.Err() != nil {
+			return nil, fmt.Errorf("%s %s: request timeout after %s", c.source, where, c.reqTimeout)
 		}
 		return nil, fmt.Errorf("%s %s: %s", c.source, where, stripURL(err))
 	}

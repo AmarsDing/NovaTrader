@@ -67,7 +67,12 @@ func (w *Worker) jobs() []scheduler.Job {
 	return []scheduler.Job{
 		{Name: "datahub.macro", Spec: "50 7 * * *", Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainMacro)},
 		{Name: "datahub.security", Spec: "0 8 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainSecurity)},
-		{Name: "datahub.sector", Spec: "10 8 * * *", TradingDayOnly: true, Timeout: 5 * time.Minute, Retry: 2, Run: day(biz.DomainSector)},
+		// 板块成分逐板块抓（~500 个 × 3 类榜单）且东财客户端 QPS=2，5 分钟会稳定超时（D-05）；
+		// 实测一轮约 15 分钟，域预算 25 分钟、作业上限 30 分钟留出失败定性余量。
+		// 放 03:20 而不是 08:10：成分是 T-1 口径，早跑不影响正确性；3 次尝试即使全耗时也在
+		// 05:00 前结束，不会与 08:00–08:20 的早间作业抢串行调度器（调度器已改为单作业失败
+		// 不阻断同轮其它作业，并为失败 slot 加冷却）。
+		{Name: "datahub.sector", Spec: "20 3 * * *", TradingDayOnly: true, Timeout: 30 * time.Minute, Retry: 2, Run: day(biz.DomainSector)},
 		// 报表轮换烟雾探测赶在 08:10 两融采集前；网页系报表名会轮换（两融汇总旧表 9501 是活例），当日可见。
 		// 每日都跑（不限交易日）：周末轮换周一 08:05 首轮即报，日期过滤用 LastOpenDay 保证非交易日也有数据基线。
 		{Name: "datahub.probe_report", Spec: "5 8 * * *", Timeout: 3 * time.Minute, Retry: 1, Run: w.probeReports},

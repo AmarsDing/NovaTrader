@@ -179,9 +179,13 @@ export function canCancelOrder(status: unknown): boolean {
   return key === 'new' || key === 'pending' || key === 'accepted' || key === 'submitted' || key === 'pending_confirm' || key === 'partial'
 }
 
+/* 与 backend/pkg/rules 五套内置模板的 Name 常量一一对应；新增模板要同步补这里，否则界面会露出英文代码。 */
 const STRATEGY_LABEL: Record<string, string> = {
   first_board_weak2strong: '首板弱转强',
   pullback_dip: '强势回踩',
+  leader_relay: '龙头连板接力',
+  auction_strong: '竞价抢筹弱转强',
+  volume_breakout: '放量突破平台',
 }
 
 /** 策略模板代码 → 中文。 */
@@ -202,6 +206,7 @@ const MISS_LABEL: Record<string, string> = {
   killswitch: '急停中',
   after_cutoff: '已过 14:50',
   no_quote: '没有行情',
+  miss_shape: '形态未命中',
 }
 
 /** 漏斗漏选原因代码 → 中文。 */
@@ -296,4 +301,97 @@ export function pnlSign(value: unknown): '+' | '-' | '' {
   const n = num(value)
   if (n === null || n === 0) return ''
   return n > 0 ? '+' : '-'
+}
+
+const HOTWORD_LABEL: Record<string, string> = {
+  earnings: '业绩公告 / 预告',
+  buyback: '股份回购',
+  holding_increase: '股东增持',
+  holding_decrease: '股东减持',
+  dividend: '分红派息',
+  contract: '重大合同 / 中标',
+  policy: '政策催化',
+  ma: '并购重组',
+  restructuring: '资产重组',
+  research: '机构调研',
+  rating: '评级上调',
+  guidance: '业绩指引',
+  unlock: '限售解禁',
+  pledge: '股权质押',
+  litigation: '涉诉 / 风险',
+  suspension: '停复牌',
+  limit_up: '涨停异动',
+  capital: '主力资金',
+  overseas: '外围联动',
+  macro: '宏观数据',
+}
+
+/** 情报热词英文枚举 → 中文业务标签（避免页面裸显 earnings / holding_increase 等后端 raw key）。 */
+export function hotWordLabel(target: unknown, type?: string): string {
+  const raw = String(target || '').trim()
+  if (!raw) return '—'
+  if (type === 'stock') return raw
+  const key = raw.toLowerCase()
+  return HOTWORD_LABEL[key] || raw
+}
+
+const INTEL_KIND_LABEL: Record<string, string> = {
+  announcement: '权威公告',
+  news: '资讯快讯',
+  flash: '实时电报',
+  report: '机构研报',
+  macro: '宏观外围',
+  rumor: '市场传闻',
+  social: '社区舆情',
+  alert: '盘中异动',
+  earnings: '业绩催化',
+  policy: '政策催化',
+  buyback: '回购增持',
+}
+
+/** 情报类型代码 → 中文聚类名。 */
+export function intelKindLabel(kind: unknown): string {
+  const raw = String(kind || '').trim()
+  if (!raw) return '综合情报'
+  const key = raw.toLowerCase()
+  return INTEL_KIND_LABEL[key] || HOTWORD_LABEL[key] || raw
+}
+
+const DATAHUB_DOMAIN_LABEL: Record<string, string> = {
+  security: '证券基础字典',
+  daily_bar: '日线与复权',
+  adj_factor: '复权因子',
+  minute_bar: '分钟K线',
+  snapshot: '实时盘口快照',
+  quote: '实时行情盘口',
+  limit_pool: '涨停梯队池',
+  limit: '涨停池',
+  money_flow: '资金流向',
+  lhb: '龙虎榜',
+  unlock: '限售解禁',
+  block_trade: '大宗交易',
+  margin: '融资融券',
+  margin_mkt: '两融大盘',
+  hsgt_top10: '北向十大成交',
+  sector: '板块与成分',
+  sector_quote: '板块行情',
+  finance: '财务数据',
+  fundamental: '财务研报',
+  flash: '7×24 快讯',
+  news: '新闻资讯',
+  announcement: '公司公告',
+  report: '卖方研报',
+  guba: '股吧舆情',
+  overseas: '外围市场',
+  macro: '宏观经济',
+  hot_rank: '人气热榜',
+  index: '指数快照',
+}
+
+/** DataHub 数据域枚举 → 中文业务名（覆盖全 24 域，避免源卡与工单裸显 announcement / block_trade / finance 等英文键）。 */
+export function datahubDomainLabel(domain: unknown): string {
+  const raw = String(domain || '').trim()
+  if (!raw) return '—'
+  const key = raw.toLowerCase()
+  return DATAHUB_DOMAIN_LABEL[key] || raw
 }

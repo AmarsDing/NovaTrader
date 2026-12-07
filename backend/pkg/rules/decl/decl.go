@@ -97,11 +97,23 @@ type Expr struct {
 	Name string   `json:"name,omitempty"`
 }
 
-// numFields 是 field 算子可取的白名单字段（今日/昨日截面）。
+// numFields 是 field 算子可取的白名单字段（今日/昨日量价 + 短线情绪/连板 + 79 表因子映射）。
+// 所有扩展因子取不到时一律返回 ok=false（「没取到≠0」），绝不以 0 冒充。
 var numFields = map[string]bool{
+	// 基础量价
 	"last": true, "prev_close": true,
 	"open": true, "high": true, "low": true, "close": true,
 	"amount": true, "volume": true, "dev_ma10": true,
+	// 派生短线量价与情绪特征
+	"pct_chg": true, "gap_pct": true, "amp_pct": true, "intraday_gain": true,
+	"prev_pct_chg": true, "prev_amount": true, "prev_volume": true,
+	"stage_num": true, "limit_streak": true,
+	// Snapshot.Factors 扩展因子白名单（换手/量比/板块/龙虎榜/筹码/资金/竞价/封单/情绪）
+	"turnover_rate": true, "vol_ratio": true,
+	"sector_pct": true, "sector_rank": true,
+	"lhb_net_buy": true, "chip_profit_ratio": true,
+	"main_net_inflow": true, "seal_amount": true,
+	"emotion_score": true, "auction_pct": true, "auction_vol_ratio": true,
 }
 
 var errSyntax = func(path, format string, args ...any) error {
@@ -245,7 +257,7 @@ func (d *Definition) checkExpr(e *Expr, path string, want exprType, depth int, b
 			return err
 		}
 		return d.checkChildren(e, path, 1, 1, wantNum, depth, b)
-	case "ma_close", "ma_amount", "high_n", "low_n":
+	case "ma_close", "ma_amount", "high_n", "low_n", "ema_close", "rsi_n", "atr_n", "limit_up_count_n":
 		if err := d.wantType(path, want, wantNum, e.Op); err != nil {
 			return err
 		}
@@ -253,7 +265,7 @@ func (d *Definition) checkExpr(e *Expr, path string, want exprType, depth int, b
 			return errSyntax(path, "%s takes exactly 1 arg (period), got %d", e.Op, len(e.Args))
 		}
 		p := e.Args[0]
-		if p.Op != "num" || p.Num == nil {
+		if p == nil || p.Op != "num" || p.Num == nil {
 			return errSyntax(path+".args[0]", "period must be a num literal")
 		}
 		n := *p.Num

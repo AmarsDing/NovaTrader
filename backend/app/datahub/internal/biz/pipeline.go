@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,6 +37,9 @@ type Config struct {
 	Domains         map[string]DomainConfig
 	BreakerFailures int
 	BreakerCooldown time.Duration
+	// DisabledReasons 是启动即禁用的源及原因（如 tushare 未配令牌）。
+	// 这类源不参与调用、不累计失败，健康状态里直接展示原因；运行时可显式再启用。
+	DisabledReasons map[string]string
 }
 
 // Alerter 发切源、回切、过期等告警。实现方发 notify.request。
@@ -86,17 +90,27 @@ type Pipeline struct {
 	alert           Alerter
 	now             func() time.Time
 	get             func(context.Context, string) string // 运行时键读取缝：生产为 appcfg.Get，单测注入
+	// disabledReasons 记录启动即禁用的源原因，健康状态直接展示，避免持续失败刷日志。
+	disabledReasons map[string]string
+	reasonsMu       sync.Mutex
+}
+
+func (p *Pipeline) disabledReason(name string) string {
+	p.reasonsMu.Lock()
+	defer p.reasonsMu.Unlock()
+	return p.disabledReasons[name]
 }
 
 // NewPipeline 注册源。配置里写了但没注册、或不支持该域的源会被跳过，并在 warnings 里说明。
 func NewPipeline(cfg Config, srcs []Source, alert Alerter) (*Pipeline, []string) {
 	p := &Pipeline{
-		sources: map[string]*sourceState{},
-		domains: map[string]*domainState{},
-		health:  newHealthBook(),
-		alert:   alert,
-		now:     time.Now,
-		get:     appcfg.Get,
+		sources:         map[string]*sourceState{},
+		domains:         map[string]*domainState{},
+		health:          newHealthBook(),
+		alert:           alert,
+		now:             time.Now,
+		get:             appcfg.Get,
+		disabledReasons: map[string]string{},
 	}
 	p.allowUnofficial.Store(cfg.AllowUnofficial)
 	for _, s := range srcs {
@@ -106,6 +120,12 @@ func NewPipeline(cfg Config, srcs []Source, alert Alerter) (*Pipeline, []string)
 		}
 		st := &sourceState{src: s, cfg: sc, quota: NewQuota(sc.DailyQuota)}
 		st.enabled.Store(sc.Enabled)
+		if reason := cfg.DisabledReasons[s.Name()]; reason != "" {
+			sc.Enabled = false
+			st.cfg = sc
+			st.enabled.Store(false)
+			p.disabledReasons[s.Name()] = reason
+		}
 		p.sources[s.Name()] = st
 	}
 	var warnings []string
@@ -148,10 +168,26 @@ func NewPipeline(cfg Config, srcs []Source, alert Alerter) (*Pipeline, []string)
 	return p, warnings
 }
 
-// DomainEnabled 判断数据域是否开启且至少有一个源。
+// DomainEnabled 判断数据域是否开启且链上至少有一个当前可用的源。
+// 「可用」= 源未被禁用（含缺凭据启动即禁用）且（官方或已允许非官方）。
+// 链上全部源都不可用时返回 false，让调度直接跳过该域，而不是每天跑出一次 NoSourceError
+// 失败（如 margin_mkt 只配了 tushare，未配令牌时应当安静跳过）。
 func (p *Pipeline) DomainEnabled(domain string) bool {
 	ds := p.domains[domain]
-	return ds != nil && ds.enabled && len(ds.activeChain()) > 0
+	if ds == nil || !ds.enabled {
+		return false
+	}
+	for _, e := range ds.activeChain() {
+		st := e.state
+		if !st.enabled.Load() {
+			continue
+		}
+		if !st.cfg.Official && !p.allowUnofficial.Load() {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // DomainConfig 返回数据域配置。
@@ -164,12 +200,18 @@ func (p *Pipeline) DomainConfig(domain string) (DomainConfig, bool) {
 }
 
 // SetSourceEnabled 运行时开关一个源。返回 false 表示没有这个源。
+// 显式启用会清掉「启动即禁用」的原因（例如补配令牌后从监控页重新打开）。
 func (p *Pipeline) SetSourceEnabled(name string, on bool) bool {
 	st, ok := p.sources[name]
 	if !ok {
 		return false
 	}
 	st.enabled.Store(on)
+	if on {
+		p.reasonsMu.Lock()
+		delete(p.disabledReasons, name)
+		p.reasonsMu.Unlock()
+	}
 	return true
 }
 
@@ -202,6 +244,11 @@ func (p *Pipeline) Health() []Health {
 		if !h.Enabled || (!st.cfg.Official && !p.allowUnofficial.Load()) {
 			h.State = StateDisabled
 		}
+		// 启动即禁用的源（如缺凭据）直接展示原因，并清掉历史失败计数口径的误导信息。
+		if reason := p.disabledReason(h.Source); reason != "" && !st.enabled.Load() {
+			h.State = StateDisabled
+			h.LastError = "disabled: " + reason
+		}
 	})
 }
 
@@ -230,6 +277,10 @@ func DomainOf(ctx context.Context) string {
 type RunOptions struct {
 	Only    string
 	Timeout time.Duration
+	// Budget 覆盖源默认超时（可放宽），只给「一次 fetch 要打几百个分页/成分请求」的整包域用
+	// （如 sector 逐板块抓成分）。Timeout 只能收紧不能放宽，否则这类域永远撞在源的
+	// 默认超时（东财 60s）上：D-05 实测 board BK1605 context deadline exceeded。
+	Budget time.Duration
 }
 
 // Run 按优先级依次调用源，直到有一个成功并通过校验。返回结果和实际使用的源名。
@@ -274,7 +325,7 @@ func Run[T any](ctx context.Context, p *Pipeline, domain string, opt RunOptions,
 			failed[name] = "当日配额已用完"
 			continue
 		}
-		v, err := call(ctx, st, opt.Timeout, fetch)
+		v, err := call(ctx, st, opt, fetch)
 		if errors.Is(err, ErrUnsupported) {
 			e.breaker.Release()
 			continue
@@ -422,17 +473,21 @@ func (p *Pipeline) EachSource(fn func(name string, src Source, enabled bool, cfg
 	}
 }
 
-func call[T any](ctx context.Context, st *sourceState, limit time.Duration,
+func call[T any](ctx context.Context, st *sourceState, opt RunOptions,
 	fetch func(ctx context.Context, s Source) (T, error)) (v T, err error) {
 	timeout := st.cfg.Timeout
 	if ns := st.timeout.Load(); ns > 0 {
 		timeout = time.Duration(ns)
 	}
+	// Budget 先覆盖源默认超时（整包抓取域需要更长预算），Timeout 再把它收紧回单次上限。
+	if opt.Budget > 0 {
+		timeout = opt.Budget
+	}
+	if opt.Timeout > 0 && opt.Timeout < timeout {
+		timeout = opt.Timeout
+	}
 	if timeout <= 0 {
 		timeout = 10 * time.Second
-	}
-	if limit > 0 && limit < timeout {
-		timeout = limit
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

@@ -1,17 +1,19 @@
 <script setup lang="ts">
 /**
- * 顶栏 chrome（不进 dock）：品牌 + 权益/盈亏 + Kill Switch + 命令面板入口 + 布局预设 + 用户。
- * 分层玻璃 chrome；数字保留等宽和稳定对比，不使用文字光晕。
+ * 顶栏 chrome（不进 dock）：我在哪 + 权益/盈亏/待执行 + 搜索与命令 + Kill Switch + 用户与布局菜单。
+ * 曜石外壳（2026-12-07）：品牌、智脑、配置入口移到左导航；顶栏实底、只留一条底线。数字保留等宽和稳定对比。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import NovaStatusPulse from '@/component/NovaStatusPulse.vue'
 import KillSwitchBar from '@/widgets/KillSwitchBar.vue'
 import NtButton from '@/ui/NtButton.vue'
+import NtIcon from '@/ui/NtIcon.vue'
 import { useAccountStore } from '@/stores/account'
 import { useAlertsStore } from '@/stores/alerts'
 import { useAuthStore } from '@/stores/auth'
 import { useLayoutStore } from '@/stores/layout'
+import { useSettingsStore } from '@/stores/settings'
 import { useSignalsStore } from '@/stores/signals'
 import { amount, clock, pnlClass, signed } from '@/utils/format'
 import { isLive } from '@/ws/hub'
@@ -19,14 +21,34 @@ import { isPendingStatus } from '@/view/decision-desk'
 import { DESKS } from './desks'
 import { getWorkbench } from './inject'
 
-const emit = defineEmits<{ (e: 'palette'): void; (e: 'config'): void }>()
+const props = withDefaults(
+  defineProps<{
+    workspaceMode?: 'cockpit' | 'dock'
+    /** 当前所在：航道名或「专家多屏」，由工作台传入。 */
+    title?: string
+    titleEn?: string
+  }>(),
+  { workspaceMode: 'cockpit', title: 'NovaTrader', titleEn: '' },
+)
+const emit = defineEmits<{
+  (e: 'palette'): void
+  (e: 'config'): void
+  (e: 'focus-command'): void
+  (e: 'toggle-mode'): void
+}>()
 
 const router = useRouter()
 const auth = useAuthStore()
 const account = useAccountStore()
 const layout = useLayoutStore()
+const settings = useSettingsStore()
+
+function toggleTheme() {
+  settings.setTheme(settings.theme === 'dark' ? 'light' : 'dark')
+}
 
 const displayName = computed(() => auth.user?.displayName || auth.user?.name || '交易员')
+const bookLabel = computed(() => (account.book === 'LIVE' ? '实盘 (LIVE)' : '模拟盘 (SIM)'))
 const pnl = computed(() => account.accountOk ? (account.dayPnl != null ? account.dayPnl : account.unrealized) : null)
 const pnlLabel = computed(() => (account.dayPnl != null ? '当日盈亏' : '浮动盈亏'))
 const accountReadLabel = computed(() => !account.accountOk ? '待核对' :
@@ -39,6 +61,10 @@ const pendingCount = computed(() => signals.ready && isLive() ?
 let signalTimer: ReturnType<typeof setInterval> | null = null
 
 function focusDesk() {
+  if (props.workspaceMode === 'cockpit') {
+    emit('focus-command')
+    return
+  }
   getWorkbench()?.openPanel('overview')
 }
 
@@ -63,7 +89,11 @@ function onDocDown(event: MouseEvent) {
 }
 
 function onDocKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') menuOpen.value = false
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    menuOpen.value = false
+  }
 }
 
 watch(menuOpen, (open) => {
@@ -88,12 +118,6 @@ onBeforeUnmount(() => {
   if (hintTimer) clearTimeout(hintTimer)
   if (signalTimer) clearInterval(signalTimer)
 })
-
-function openSave() {
-  menuOpen.value = true
-  savedHint.value = ''
-  requestAnimationFrame(() => nameInput.value?.focus())
-}
 
 function savePreset() {
   const name = newName.value.trim()
@@ -194,87 +218,125 @@ function logout() {
 
 <template>
   <header class="bar">
-    <div class="brand">
+    <div class="where">
+      <h1 class="where__title">{{ props.title }}</h1>
+      <span v-if="props.titleEn" class="where__en">{{ props.titleEn }}</span>
       <NovaStatusPulse :active="isLive()" />
-      <span class="logo">NovaTrader</span>
-      <span class="sub">智脑</span>
+      <!-- 外壳级提醒（不是实时、默认口令等）：紧凑告警按钮，说明放悬浮提示，不另占一行横幅 -->
+      <slot name="notices" />
     </div>
 
     <div class="metrics">
       <div class="metric">
-        <span class="label">权益 · {{ account.book }} · {{ accountReadLabel }}</span>
+        <span class="label">权益 · {{ bookLabel }} · {{ accountReadLabel }}</span>
         <span class="value nt-holo-num">{{ amount(account.accountOk ? account.equity : null) }}</span>
       </div>
       <div class="metric" :class="account.accountOk && isLive() ? pnlClass(pnl) : ''">
         <span class="label">{{ pnlLabel }}</span>
         <span class="value nt-holo-num">{{ signed(pnl) }}</span>
       </div>
-      <button type="button" class="metric pending" :class="{ hot: pendingCount != null && pendingCount > 0 }" title="已同步的待执行信号，点击聚焦决策台" @click="focusDesk">
+      <button type="button" class="metric pending" :class="{ hot: pendingCount != null && pendingCount > 0 }" title="已同步的待执行信号，点击聚焦作战中枢" @click="focusDesk">
         <span class="label">待执行{{ pendingCount == null ? ' · 待同步' : '' }}</span>
         <span class="value nt-holo-num">{{ pendingCount ?? '—' }}</span>
       </button>
     </div>
 
     <div class="actions">
+      <button type="button" class="search" title="搜索标的、面板或命令（Ctrl+K）" @click="emit('palette')">
+        <NtIcon name="search" :size="16" />
+        <span class="search__ph">搜索标的、面板或命令</span>
+        <kbd>Ctrl</kbd><kbd>K</kbd>
+      </button>
       <KillSwitchBar />
-      <NtButton size="sm" title="打开三维监控驾驶舱" @click="router.push('/monitor')">监控</NtButton>
-      <NtButton size="sm" title="回到决策台默认排列，已保存的模板还在" @click="resetLayout">重置布局</NtButton>
-      <NtButton size="sm" title="给当前面板排列起名，存成可切换的模板" @click="openSave">保存布局</NtButton>
-      <NtButton size="sm" title="按分类配置选股、风控、情绪和外观" @click="emit('config')">配置</NtButton>
-      <NtButton size="sm" title="Ctrl+K" @click="emit('palette')">命令面板</NtButton>
       <div class="preset-wrap">
-        <NtButton size="sm" :aria-expanded="menuOpen" @click="toggleMenu">布局预设</NtButton>
-        <div v-if="menuOpen" class="preset-menu" role="dialog" aria-label="布局预设">
-          <p class="preset-menu__label">交易时段桌（Shift+1~4 切换 · Ctrl+Z 撤销）· 预设自动占 Shift+5~9</p>
-          <div v-for="desk in DESKS" :key="desk.id" class="preset-menu__row">
-            <button type="button" class="preset-menu__name" :title="desk.description" @click="applyDesk(desk.id)">
-              Shift+{{ desk.hotkey }} · {{ desk.title }}
+        <NtButton size="sm" :aria-expanded="menuOpen" @click="toggleMenu">
+          {{ displayName }} ▾
+        </NtButton>
+        <div v-if="menuOpen" class="preset-menu" role="dialog" aria-label="工作区与视图菜单">
+          <p class="preset-menu__label">视图与外观</p>
+          <div class="preset-menu__row">
+            <button
+              type="button"
+              class="preset-menu__name"
+              @click="menuOpen = false; emit('toggle-mode')"
+            >
+              {{ props.workspaceMode === 'cockpit' ? '切换至专家多屏（27 面板）' : '返回五航道驾驶舱' }}
             </button>
           </div>
-          <p class="preset-menu__label preset-menu__gap">已保存</p>
-          <p v-if="!presetNames.length" class="preset-menu__empty">还没有保存的预设</p>
-          <div v-for="name in presetNames" :key="name" class="preset-menu__row">
-            <template v-if="renaming === name">
-              <input
-                v-model="renameText"
-                class="preset-menu__input"
-                @keydown.enter="commitRename(name)"
-                @keydown.esc="cancelRename"
-                @blur="commitRename(name)"
-              />
-            </template>
-            <template v-else>
-              <button type="button" class="preset-menu__name" @click="applyPreset(name)">
-                <template v-if="layout.hotkeyOfPreset(name) != null">Shift+{{ layout.hotkeyOfPreset(name) }} · </template>{{ name }}
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="toggleTheme">
+              外观主题：{{ settings.theme === 'dark' ? '曜石暗色（点击切晨雾）' : '晨雾亮色（点击切曜石）' }}
+            </button>
+          </div>
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="menuOpen = false; emit('config')">
+              配置中心（数据源、模型、风控、口令）
+            </button>
+          </div>
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="menuOpen = false; router.push('/monitor')">
+              全链路实时拓扑画布（运维监控）
+            </button>
+          </div>
+
+          <template v-if="props.workspaceMode === 'dock'">
+            <p class="preset-menu__label preset-menu__gap">专家多屏 · 交易时段桌（Shift+1~4 · Ctrl+Z 撤销）</p>
+            <div v-for="desk in DESKS" :key="desk.id" class="preset-menu__row">
+              <button type="button" class="preset-menu__name" :title="desk.description" @click="applyDesk(desk.id)">
+                Shift+{{ desk.hotkey }} · {{ desk.title }}
               </button>
-              <button type="button" class="preset-menu__icon" title="重命名" @click="startRename(name)">✎</button>
-              <button type="button" class="preset-menu__icon" title="删除预设" @click="dropPreset(name)">×</button>
-            </template>
+            </div>
+            <p class="preset-menu__label preset-menu__gap">已保存布局模板（Shift+5~9）</p>
+            <p v-if="!presetNames.length" class="preset-menu__empty">还没有保存的模板</p>
+            <div v-for="name in presetNames" :key="name" class="preset-menu__row">
+              <template v-if="renaming === name">
+                <input
+                  v-model="renameText"
+                  class="preset-menu__input"
+                  @keydown.enter="commitRename(name)"
+                  @keydown.esc.stop="cancelRename"
+                  @blur="commitRename(name)"
+                />
+              </template>
+              <template v-else>
+                <button type="button" class="preset-menu__name" @click="applyPreset(name)">
+                  <template v-if="layout.hotkeyOfPreset(name) != null">Shift+{{ layout.hotkeyOfPreset(name) }} · </template>{{ name }}
+                </button>
+                <button type="button" class="preset-menu__icon" title="重命名" aria-label="重命名" @click="startRename(name)">
+                  <NtIcon name="edit" :size="14" />
+                </button>
+                <button type="button" class="preset-menu__icon" title="删除预设" aria-label="删除预设" @click="dropPreset(name)">
+                  <NtIcon name="close" :size="14" />
+                </button>
+              </template>
+            </div>
+            <p v-if="savedHint" class="preset-menu__hint">{{ savedHint }}</p>
+            <div class="preset-menu__save">
+              <input
+                ref="nameInput"
+                v-model="newName"
+                class="preset-menu__input"
+                placeholder="保存当前布局为模板"
+                @keydown.enter="savePreset"
+              />
+              <button type="button" class="preset-menu__savebtn" :disabled="!newName.trim()" @click="savePreset">
+                保存
+              </button>
+            </div>
+            <div class="preset-menu__foot">
+              <button type="button" @click="resetLayout">重置默认</button>
+              <button type="button" @click="exportPresets">导出</button>
+              <button type="button" @click="pickImport">导入</button>
+            </div>
+            <input ref="fileEl" type="file" accept="application/json" hidden @change="onImport" />
+          </template>
+
+          <div class="preset-menu__foot preset-menu__gap">
+            <span class="who">当前：{{ displayName }}</span>
+            <button type="button" @click="menuOpen = false; logout()">退出登录</button>
           </div>
-          <p class="preset-menu__empty">拖好面板后起个名字。没起名的当前排列会自动记住；起名后才是可切换的模板。</p>
-          <p v-if="savedHint" class="preset-menu__hint">{{ savedHint }}</p>
-          <div class="preset-menu__save">
-            <input
-              ref="nameInput"
-              v-model="newName"
-              class="preset-menu__input"
-              placeholder="模板名称"
-              @keydown.enter="savePreset"
-            />
-            <button type="button" class="preset-menu__savebtn" :disabled="!newName.trim()" @click="savePreset">
-              保存为模板
-            </button>
-          </div>
-          <div class="preset-menu__foot">
-            <button type="button" @click="resetLayout">重置布局</button>
-            <button type="button" @click="exportPresets">导出</button>
-            <button type="button" @click="pickImport">导入</button>
-          </div>
-          <input ref="fileEl" type="file" accept="application/json" hidden @change="onImport" />
         </div>
       </div>
-      <span class="who">{{ displayName }}</span>
-      <NtButton size="sm" @click="logout">退出</NtButton>
     </div>
   </header>
 </template>
@@ -285,71 +347,140 @@ function logout() {
   z-index: 40;
   display: flex;
   align-items: center;
-  gap: 12px 20px;
-  padding: 8px 14px;
-  flex-wrap: wrap;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
-  border-top: 1px solid var(--nt-glass-highlight);
-  border-bottom: 1px solid var(--nt-glass-border);
-  box-shadow: var(--nt-edge-light); /* §7 glow 白名单：顶栏非常驻发光件，glow-soft 删、栏底光轨删 */
+  gap: 8px 24px;
+  min-height: var(--nt-topbar-h, 52px);
+  padding: 4px 16px 4px 4px;
+  /* 常规桌面宽度下单行：标题与操作不收缩，中间的指标区让位 */
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--nt-border-1);
 }
 
-.brand,
+
+.where,
 .actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
+  flex: none;
 }
 
-.logo {
-  font-weight: 700;
-  color: var(--nt-text-1);
-  letter-spacing: 0.035em;
+.where {
+  gap: 8px 12px;
 }
 
-.logo::before {
-  content: '';
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 9px;
-  border: 2px solid var(--nt-accent);
-  background: var(--nt-accent-soft);
-  transform: rotate(45deg);
+/* 顶栏按钮图文不折行、不被挤扁（AGENTS §6 第 19 条） */
+.actions :deep(.nt-btn) {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
-.sub {
-  font-size: 11px;
+.where__title,
+.where__en {
+  align-self: baseline;
+}
+
+.where__title {
+  margin: 0;
+  font-size: var(--nt-fs-title);
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--nt-text-0);
+  white-space: nowrap;
+}
+
+.where__en {
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.where :deep(.pulse) {
+  align-self: center;
+}
+
+/* 搜索入口：长得像输入框，点开的是命令面板。 */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 280px;
+  min-width: 44px;
+  flex-shrink: 1;
+  height: var(--nt-ctl-h, 32px);
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-1);
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-body);
+  cursor: pointer;
+  transition: border-color var(--nt-transition), color var(--nt-transition);
+}
+
+.search:hover {
+  border-color: var(--nt-border-2);
   color: var(--nt-text-2);
-  padding: 2px 6px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-2);
+}
+
+.search:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.search__ph {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search kbd {
+  min-width: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: 4px;
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  line-height: 16px;
+  text-align: center;
 }
 
 .metrics {
   display: flex;
-  flex: 1;
-  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  justify-content: flex-start;
   gap: 32px;
+  padding-left: 24px;
+  border-left: 1px solid var(--nt-border-1);
 }
 
 .metric {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
+  white-space: nowrap;
 }
 
 .metric .label {
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .metric .value {
-  font-size: var(--nt-fs-num-lg); /* 收编自 16px 裸值 */
-  font-weight: 600; /* 650→600：字重台阶 400/500/600/700 */
+  font-size: var(--nt-fs-title);
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--nt-text-1);
 }
 
 .metric.up .value {
@@ -389,7 +520,7 @@ button.metric {
 
 .who {
   color: var(--nt-text-2);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .preset-wrap {
@@ -402,11 +533,12 @@ button.metric {
   left: auto;
   top: calc(100% + 8px);
   width: 280px;
-  padding: 10px;
+  padding: 12px;
   z-index: 80;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
-  border: 1px solid var(--nt-glass-border);
+  background: var(--nt-overlay-bg, var(--nt-glass-bg));
+  -webkit-backdrop-filter: var(--nt-overlay-filter, none);
+  backdrop-filter: var(--nt-overlay-filter, none);
+  border: 1px solid var(--nt-overlay-border, var(--nt-glass-border));
   border-radius: var(--nt-radius-m);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
 }
@@ -415,7 +547,7 @@ button.metric {
   min-height: 28px;
   height: 28px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
   letter-spacing: 0;
   line-height: 28px;
@@ -429,7 +561,7 @@ button.metric {
 .preset-menu__label,
 .preset-menu__empty {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.4;
 }
 
@@ -438,7 +570,7 @@ button.metric {
 }
 
 .preset-menu__gap {
-  margin-top: 10px;
+  margin-top: 12px;
   padding-top: 8px;
   border-top: 1px solid var(--nt-border-1);
 }
@@ -465,26 +597,28 @@ button.metric {
   margin-top: 4px;
 }
 
-.preset-menu__name {
+.preset-menu button.preset-menu__name {
   flex: 1;
   justify-content: flex-start;
   text-align: left;
   color: var(--nt-text-1);
 }
 
-.preset-menu__name:hover,
+.preset-menu button.preset-menu__name:hover,
 .preset-menu__foot button:hover {
   color: var(--nt-accent);
   background: var(--nt-accent-soft);
 }
 
-.preset-menu__icon {
-  width: 28px;
+.preset-menu button.preset-menu__icon {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
   padding: 0;
   color: var(--nt-text-3);
 }
 
-.preset-menu__icon:hover {
+.preset-menu button.preset-menu__icon:hover {
   color: var(--nt-danger);
 }
 
@@ -501,16 +635,16 @@ button.metric {
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-0);
   color: var(--nt-text-1);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   outline: none;
 }
 
-.preset-menu__savebtn {
+.preset-menu button.preset-menu__savebtn {
   color: var(--nt-bg-0);
   background: var(--nt-accent);
 }
 
-.preset-menu__savebtn:disabled {
+.preset-menu button.preset-menu__savebtn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -523,5 +657,36 @@ button.metric {
 
 .preset-menu__foot button:first-child {
   margin-right: auto;
+}
+
+/* 窄屏：标题一行、搜索与急停一行、账户指标一行。放在样式末尾，保证盖过上面的桌面规则。 */
+@media (max-width: 879px) {
+  .bar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .where {
+    flex: 1 1 100%;
+  }
+
+  .actions {
+    order: 2;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .search {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  .metrics {
+    order: 3;
+    flex: 1 1 100%;
+    gap: 24px;
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 </style>

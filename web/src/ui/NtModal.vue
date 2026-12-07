@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
+import { createModalFocus } from './modal-focus'
 import { useOverlay } from './useOverlay'
 import NtButton from './NtButton.vue'
 import NtIcon from './NtIcon.vue'
@@ -16,9 +17,16 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'update:open', value: boolean): void }>()
 
+const titleId = `nt-modal-title-${Math.random().toString(36).slice(2, 9)}`
+
 const overlay = useOverlay(() => {
   if (props.closable) emit('update:open', false)
 })
+
+/* 焦点（AGENTS §6 第 11 条）：打开时记住触发按钮、焦点送进层内首个输入或操作，
+   Tab 在层内循环；关闭（含 Esc）后焦点回到触发按钮。 */
+const sheet = ref<HTMLElement | null>(null)
+const focus = createModalFocus()
 
 watch(
   () => props.open,
@@ -26,9 +34,15 @@ watch(
     if (value) {
       overlay.open()
       await nextTick()
-      document.querySelector<HTMLElement>('.nt-modal__sheet')?.focus()
+      const el = sheet.value
+      const initial =
+        el?.querySelector<HTMLElement>(
+          '.nt-modal__body input:not([disabled]), .nt-modal__body select:not([disabled]), .nt-modal__body textarea:not([disabled]), .nt-modal__body button:not([disabled]), .nt-modal__foot button:not([disabled])',
+        ) ?? el
+      focus.activate(el, () => props.closable && emit('update:open', false), { initial, esc: props.closable })
     } else {
       overlay.close()
+      focus.deactivate(true)
     }
   },
   { immediate: true },
@@ -43,16 +57,18 @@ function close() {
   <Teleport to="body">
     <div v-if="open" class="nt-modal" :style="{ zIndex: overlay.zIndex.value }" @mousedown.self="closable && close()">
       <section
+        ref="sheet"
         class="nt-modal__sheet"
         :style="{ width: `min(${width}, 100%)` }"
         role="dialog"
         aria-modal="true"
+        :aria-labelledby="title ? titleId : undefined"
         tabindex="-1"
       >
         <header v-if="title || closable" class="nt-modal__head">
-          <h2 class="nt-modal__title">{{ title }}</h2>
-          <NtButton v-if="closable" variant="quiet" size="sm" @click="close">
-            <NtIcon name="close" :size="13" />
+          <h2 :id="titleId" class="nt-modal__title">{{ title }}</h2>
+          <NtButton v-if="closable" variant="quiet" size="sm" aria-label="关闭" @click="close">
+            <NtIcon name="close" :size="16" />
           </NtButton>
         </header>
         <div class="nt-modal__body"><slot /></div>
@@ -71,19 +87,29 @@ function close() {
   place-items: center;
   padding: 24px;
   background: var(--nt-scrim);
-  backdrop-filter: var(--nt-glass-filter); /* 收编自 blur(6px) 裸值（§6 玻璃统一令牌，同 AlertCenter/CommandPalette 先例） */
 }
 
 .nt-modal__sheet {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 18px 20px;
-  background: var(--nt-bg-glass);
-  border: 1px solid var(--nt-border-2);
+  padding: 16px 20px;
+  /* 浮层统一配方（theme/skin-obsidian.css 的 --nt-overlay-*） */
+  background: var(--nt-overlay-bg);
+  border: 1px solid var(--nt-overlay-border);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
   border-radius: var(--nt-radius-l);
+}
+
+.nt-modal__sheet:focus {
   outline: none;
-  box-shadow: var(--nt-shadow-depth);
+}
+
+.nt-modal__sheet:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .nt-modal__head {

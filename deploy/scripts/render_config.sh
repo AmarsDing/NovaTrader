@@ -6,6 +6,14 @@ SRC_DIR="${SRC_DIR:-$(cd "$DEPLOY_DIR/.." && pwd)}"
 [[ -f "$DEPLOY_DIR/env/.env" ]] || { echo "[render] 缺少 env/.env"; exit 1; }
 set -a; source "$DEPLOY_DIR/env/.env"; set +a
 
+# D-04a 预检：配置文件里的 auth.key 已留空，密钥只从 NT_AUTH_KEY 注入；
+# admin 启动时会拒绝空/短密钥，这里提前失败并给出可执行指引（避免部署卡在健康检查超时）。
+if [[ -z "${NT_AUTH_KEY:-}" || ${#NT_AUTH_KEY} -lt 32 ]]; then
+  echo "[render] ✗ NT_AUTH_KEY 未设置或短于 32 字节（admin 会拒绝启动）" >&2
+  echo "[render]   生成：openssl rand -hex 32，写入 env/.env 的 NT_AUTH_KEY=" >&2
+  exit 1
+fi
+
 OUT="$DEPLOY_DIR/runtime/configs"
 rm -rf "$OUT"
 mkdir -p "$OUT"

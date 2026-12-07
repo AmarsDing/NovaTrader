@@ -58,7 +58,7 @@ async function copy() {
 .nt-secret {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 .nt-secret-text {
   font-family: var(--nt-font-mono);
@@ -70,12 +70,12 @@ async function copy() {
   color: var(--nt-text-3);
 }
 .nt-secret-btn {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
   background: transparent;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
-  padding: 1px 6px;
+  padding: 2px 8px;
   cursor: pointer;
 }
 .nt-secret-btn:hover {

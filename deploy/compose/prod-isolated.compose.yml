@@ -1,0 +1,151 @@
+# NovaTrader 生产级故障隔离编排（三平面独立容器：nt-market / nt-core / nt-ai）
+#
+# 相比单容器 app.compose.yml 的核心改进：
+#   1) 核心交易风控网关（nt-core: risk + trade + admin）与后台重负载（nt-ai: brain/backtest/notify）物理隔离，
+#      回测 OOM 或通知异常绝不会级联拉挂交易与风控引擎；
+#   2) 显式 CPU / 内存资源限额，防止单域吃满宿主机资源；
+#   3) 所有服务日志直出 stdout 交由 Docker json-file 驱动自动轮转，杜绝磁盘打满。
+#
+# 启动示例：
+#   docker compose -f compose/prod-isolated.compose.yml --env-file env/.env up -d
+name: novatrader-prod
+
+networks:
+  nt-net:
+    external: true
+    name: nt-net
+  teamwork:
+    external: true
+    name: teamwork
+
+x-common-env: &common-env
+  TZ: Asia/Shanghai
+  TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+  NT_CONFIG_KEY: ${NT_CONFIG_KEY:-}
+  NT_CONFIG_KEY_FILE: ${NT_CONFIG_KEY_FILE:-}
+
+x-core-auth-env: &core-auth-env
+  NT_AUTH_KEY: ${NT_AUTH_KEY:?NT_AUTH_KEY must be set (>=32 bytes)}
+  NT_ADMIN_PASSWORD: ${NT_ADMIN_PASSWORD:-}
+  NT_VIEWER_PASSWORD: ${NT_VIEWER_PASSWORD:-}
+  NT_ALLOWED_ORIGINS: ${NT_ALLOWED_ORIGINS:-}
+  NT_METRICS_TOKEN: ${NT_METRICS_TOKEN:-}
+  NT_TOKEN_TTL_HOURS: ${NT_TOKEN_TTL_HOURS:-24}
+
+x-common-logging: &common-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  nt-market:
+    image: ${NT_APP_IMAGE:-novatrader-app:runtime}
+    container_name: nt-market
+    restart: unless-stopped
+    networks: [nt-net, teamwork]
+    mem_limit: 2g
+    cpus: "2.0"
+    environment:
+      <<: *common-env
+      NT_SERVICE_GROUP: market
+    volumes:
+      - ../runtime/configs:/app/configs:ro
+      - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets:ro
+    depends_on:
+      pyworker: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2011/healthz >/dev/null && wget -qO- http://127.0.0.1:2021/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    logging: *common-logging
+
+  nt-ai:
+    image: ${NT_APP_IMAGE:-novatrader-app:runtime}
+    container_name: nt-ai
+    restart: unless-stopped
+    networks: [nt-net, teamwork]
+    mem_limit: 4g
+    cpus: "4.0"
+    environment:
+      <<: *common-env
+      NT_SERVICE_GROUP: ai
+      NT_STRATEGY_MARKET_ADDR: http://nt-market:2021
+    volumes:
+      - ../runtime/configs:/app/configs:ro
+      - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets:ro
+    depends_on:
+      nt-market: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2061/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    logging: *common-logging
+
+  nt-core:
+    image: ${NT_APP_IMAGE:-novatrader-app:runtime}
+    container_name: nt-core
+    restart: unless-stopped
+    networks: [nt-net, teamwork]
+    mem_limit: 2g
+    cpus: "2.0"
+    ports:
+      - "${ADMIN_HTTP_PORT:-22001}:2001"
+      - "${ADMIN_WS_PORT:-22003}:2003"
+    environment:
+      <<: [*common-env, *core-auth-env]
+      NT_SERVICE_GROUP: core
+      NT_UPSTREAM_DATAHUB: http://nt-market:2011
+      NT_UPSTREAM_MARKET: http://nt-market:2021
+      NT_UPSTREAM_INTEL: http://nt-ai:2031
+      NT_UPSTREAM_BRAIN: http://nt-ai:2051
+      NT_UPSTREAM_STRATEGY: http://nt-ai:2061
+      NT_UPSTREAM_BACKTEST: http://nt-ai:2071
+      NT_UPSTREAM_NOTIFY: http://nt-ai:2101
+    volumes:
+      - ../runtime/configs:/app/configs:ro
+      - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets
+    depends_on:
+      nt-market: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2001/healthz >/dev/null && wget -qO- http://127.0.0.1:2081/healthz >/dev/null && wget -qO- http://127.0.0.1:2091/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    logging: *common-logging
+
+  pyworker:
+    image: ${NT_PYWORKER_IMAGE:-novatrader-pyworker:runtime}
+    container_name: nt-pyworker
+    restart: unless-stopped
+    networks: [nt-net]
+    mem_limit: 1g
+    cpus: "1.5"
+    environment:
+      TZ: Asia/Shanghai
+      PYWORKER_LISTEN: "0.0.0.0:18080"
+      PYWORKER_ROLES: ${PYWORKER_ROLES:-akshare,baostock}
+    logging: *common-logging
+
+  web:
+    image: ${NT_WEB_IMAGE:-novatrader-web:runtime}
+    container_name: nt-web
+    restart: unless-stopped
+    networks: [nt-net]
+    mem_limit: 256m
+    cpus: "0.5"
+    ports:
+      - "${WEB_PORT:-9302}:80"
+    environment:
+      TZ: Asia/Shanghai
+      NT_DEFAULT_HOST: ${NT_DEFAULT_HOST:-127.0.0.1}
+      NT_DEFAULT_HTTP_PORT: ${ADMIN_HTTP_PORT:-22001}
+      NT_DEFAULT_WS_PORT: ${ADMIN_WS_PORT:-22003}
+    depends_on:
+      nt-core: { condition: service_healthy }
+    logging: *common-logging

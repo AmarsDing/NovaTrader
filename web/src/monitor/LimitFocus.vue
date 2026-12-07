@@ -218,32 +218,32 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
 }
 
 .limit-summary > div {
   min-width: 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
 }
 
 .limit-summary dt {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .limit-summary dd {
   margin: 4px 0 0;
   font-family: var(--nt-font-mono);
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .limit-state {
-  margin: 6px 0;
-  font-size: 12px;
+  margin: 8px 0;
+  font-size: var(--nt-fs-caption);
   line-height: 1.6;
   color: var(--nt-text-2);
   overflow-wrap: anywhere;
@@ -266,19 +266,19 @@ onBeforeUnmount(() => {
   width: max-content;
   min-width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   white-space: nowrap;
 }
 
 .limit-table th,
 .limit-table td {
-  padding: 6px 8px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--nt-border-1);
   text-align: left;
 }
 
 .limit-table th {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -301,8 +301,8 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 11.5px;
-  padding: 2px 10px;
+  font-size: var(--nt-fs-caption);
+  padding: 2px 12px;
   cursor: pointer;
 }
 
@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
 
 .limit-foot {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
   color: var(--nt-text-3);
   overflow-wrap: anywhere;

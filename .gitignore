@@ -72,3 +72,6 @@ deploy/build-ctx/
 deploy/build-ctx-py/
 deploy/build-ctx-web/
 backend/bin_deploy/runs/
+
+# graphify 知识图谱产物（应落 E:/teamwork/temp/<project>/generated，见工作区 AGENTS.md 第 9 节）
+graphify-out/

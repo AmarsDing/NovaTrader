@@ -27,6 +27,8 @@ for (const theme of THEMES) {
       for (const item of GRAPHICS_CASES) {
         test(`${item.id}（${item.title}）`, async ({ page }) => {
           await page.goto(`/dev/gallery?case=${item.id}`, { waitUntil: 'networkidle' })
+          // 防止历史「22/23 截图误拍成设计令牌」假绿回归：必须确认目标用例已真正激活且只渲染 1 个 section
+          await expect(page.locator('.gallery')).toHaveAttribute('data-case-active', item.id)
           /* 画布组件经 rAF 首帧上画（定格态同样是 rAF 驱动一帧），抢帧截屏会得到空白 canvas。
            * 统一等两帧；DOM/ECharts 组件此等待成本为毫秒级，换画布用例不是空白 baseline。 */
           await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))))
@@ -36,7 +38,9 @@ for (const theme of THEMES) {
             await expect(page).toHaveScreenshot(name)
             return
           }
-          const frame = page.locator('.g-sec').first()
+          const sections = page.locator('.g-sec')
+          await expect(sections).toHaveCount(1)
+          const frame = sections.first()
           await expect(frame).toBeVisible()
           await expect(frame).toHaveScreenshot(name)
         })

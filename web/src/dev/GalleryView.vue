@@ -8,7 +8,7 @@
  * 关掉全部动态源（S6 脉冲定时器、画布脉冲与环境流向点、Modal 自动打开），
  * 供 web/graphics/gallery.spec.ts 固定视口截图做主题×密度 golden 比对。
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
@@ -72,21 +72,30 @@ const toast = useToast()
 
 /* ---------- P2-12 用例定格态 ---------- */
 const route = useRoute()
-const graphicsCase = graphicsCaseOf(route.query.case)
-const caseId = graphicsCase ? graphicsCase.id : ''
+const graphicsCase = computed(() => {
+  const fromRoute = route.query.case
+  if (fromRoute !== undefined) return graphicsCaseOf(fromRoute)
+  // 兜底：首帧 router.isReady 尚未完成时直接从 URL query 读取 ?case=，防止 22/23 用例退化为 tokens 截图
+  const fromUrl = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('case') : null
+  return graphicsCaseOf(fromUrl)
+})
+const caseId = computed(() => (graphicsCase.value ? graphicsCase.value.id : ''))
 /** 无参 = 全走查页；带登记用例则只显示该 section（组用例见每处 ids 列表）。 */
 function show(...ids: string[]): boolean {
-  return !caseId || ids.includes(caseId)
+  return !caseId.value || ids.includes(caseId.value)
 }
 /** S3/S6 两块画布定格：剥脉冲（否则亮度随采样时刻漂）、停环境流向点。 */
-const caseCalm = caseId !== ''
-if (graphicsCase) {
-  /* P2-12 定格态钉死等宽字形：产品令牌前两顺位（JetBrains Mono/IBM Plex Mono）是没钉死的机器依赖——
-   * 装了这两款字体的机器跑 test:graphics:update 会污染全部 golden（mono 含 canvas fillText 在内约百处）。
-   * :root 级覆盖（不放进 .g-casemode CSS）：同时要罩住 teleport 出树的 modal 与画布的运行时取字。
-   * 取舍：golden 永远落 Cascadia Code（Windows Terminal 自带，本机与 CI 同有），不再检验产品的 JetBrains 优先回退。 */
-  document.documentElement.style.setProperty('--nt-font-mono', "'Cascadia Code', Consolas, monospace")
-}
+const caseCalm = computed(() => caseId.value !== '')
+watchEffect((onCleanup) => {
+  if (graphicsCase.value) {
+    const prev = document.documentElement.style.getPropertyValue('--nt-font-mono')
+    document.documentElement.style.setProperty('--nt-font-mono', "'Cascadia Code', Consolas, monospace")
+    onCleanup(() => {
+      if (prev) document.documentElement.style.setProperty('--nt-font-mono', prev)
+      else document.documentElement.style.removeProperty('--nt-font-mono')
+    })
+  }
+})
 
 const iconNames = Object.keys(ICONS) as IconName[]
 
@@ -220,13 +229,13 @@ const tiers: LadderTier[] = [
 ]
 
 /* ---------- 令牌色板 ---------- */
-const tokenGroups: Array<{ title: string; tokens: string[]; note?: string }> = [
+const tokenGroups = computed<Array<{ title: string; tokens: string[]; note?: string }>>(() => [
   { title: '背景阶梯', tokens: ['--nt-bg-0', '--nt-bg-1', '--nt-bg-2', '--nt-bg-3', '--nt-bg-glass'] },
   /* gallery-batch：文本阶梯补 hero 档一行（token --nt-text-0 / 用途 hero 焦点大数字 / 预算 单面板 ≤1 组，§5.1）。
    * 'tokens' 是已定帧 golden 用例（P2-12），新增档只进全走查页，定格用例保持原三档，不改 golden。 */
   {
     title: '文本阶梯',
-    tokens: caseId ? ['--nt-text-1', '--nt-text-2', '--nt-text-3'] : ['--nt-text-0', '--nt-text-1', '--nt-text-2', '--nt-text-3'],
+    tokens: caseId.value ? ['--nt-text-1', '--nt-text-2', '--nt-text-3'] : ['--nt-text-0', '--nt-text-1', '--nt-text-2', '--nt-text-3'],
     note: '--nt-text-0 = hero 焦点大数字档（现价/权益/评分，§5.1）；预算 单面板 ≤1 组大数字，禁用于段落/表格正文。',
   },
   { title: '边框', tokens: ['--nt-border-1', '--nt-border-2'] },
@@ -235,7 +244,7 @@ const tokenGroups: Array<{ title: string; tokens: string[]; note?: string }> = [
     tokens: ['--nt-accent', '--nt-accent-2', '--nt-warn', '--nt-danger', '--nt-success', '--nt-info'],
   },
   { title: '涨跌（红涨绿跌）', tokens: ['--nt-up', '--nt-down'] },
-]
+])
 
 /* ---------- SymbolName 走查（方案 §6.1，gallery-batch 新增卡） ---------- */
 /* 有名样例：往名称字典注入一条真名（600519.SH 贵州茅台，与本页表格/梯队既有示例同码同名）；
@@ -387,8 +396,8 @@ let s6Flip = false
 
 onMounted(() => {
   /* P2-12：用例定格态不起脉冲定时器（动态源零残留，截图确定性）；Modal 用例自动打开。 */
-  if (caseId === 'modal') modalOpen.value = true
-  if (caseId) return
+  if (caseId.value === 'modal') modalOpen.value = true
+  if (caseId.value) return
   s6Timer = window.setInterval(() => {
     const at = Date.now()
     s6Flip = !s6Flip
@@ -752,7 +761,12 @@ const demoTapeRows = demoTapeSession.absorb(
 </script>
 
 <template>
-  <div class="gallery" :class="{ 'g-casemode': caseId }" :style="graphicsCase ? { '--case-w': graphicsCase.w + 'px' } : undefined">
+  <div
+    class="gallery"
+    :class="{ 'g-casemode': caseId }"
+    :data-case-active="caseId"
+    :style="graphicsCase ? { '--case-w': graphicsCase.w + 'px' } : undefined"
+  >
     <header v-if="!caseId" class="g-head">
       <div>
         <h1>组件矩阵</h1>
@@ -1284,14 +1298,14 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-monitor__bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 8px 0;
 }
 
 .g-monitor__pop {
   position: static;
   width: 380px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   background: var(--nt-bg-2);
   backdrop-filter: none;
 }
@@ -1308,22 +1322,22 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-deep {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 
 .g-deep__card {
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-l);
   background: var(--nt-bg-1);
-  padding: 14px;
+  padding: 16px;
   overflow: auto;
   max-height: 560px;
   scrollbar-width: thin;
 }
 
 .g-deep__card > h3 {
-  margin: 0 0 10px;
-  font-size: 13px;
+  margin: 0 0 12px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-2);
 }
 
@@ -1339,34 +1353,34 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-head h1 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--nt-fs-num-lg);
 }
 
 .g-note {
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .g-prefs {
   display: flex;
-  gap: 10px;
+  gap: 8px;
 }
 
 .g-sec {
-  margin-top: 22px;
+  margin-top: 24px;
 }
 
 .g-sec h2 {
-  margin: 0 0 10px;
-  font-size: 13.5px;
+  margin: 0 0 12px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-2);
   font-weight: 600;
 }
 
 .g-sec h3 {
-  margin: 14px 0 8px;
-  font-size: 12.5px;
+  margin: 16px 0 8px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-3);
   font-weight: 600;
 }
@@ -1374,10 +1388,10 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
-  font-size: 13px;
+  margin-bottom: 12px;
+  font-size: var(--nt-fs-panel);
 }
 
 .g-form {
@@ -1388,12 +1402,12 @@ const demoTapeRows = demoTapeSession.absorb(
 }
 
 .g-tokens {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .g-tokens__title {
   display: block;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
   margin-bottom: 4px;
 }
@@ -1407,7 +1421,7 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-swatch {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 4px 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
@@ -1423,7 +1437,7 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-swatch code {
   font-family: var(--nt-font-mono);
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
@@ -1438,13 +1452,13 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-symname {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .g-symname__row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -1455,7 +1469,7 @@ const demoTapeRows = demoTapeSession.absorb(
 }
 
 .g-symname__note {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   font-size: 0.85em;
   color: var(--nt-text-3);
 }
@@ -1463,14 +1477,14 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-icons {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .g-icon {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 8px;
+  padding: 4px 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-1);
@@ -1479,7 +1493,7 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-icon code {
   font-family: var(--nt-font-mono);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
 }
 
 .g-viz {
@@ -1502,7 +1516,7 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-card h3 {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
   font-weight: 600;
 }
@@ -1510,7 +1524,7 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .g-stage {
@@ -1525,7 +1539,7 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-activity {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   padding: 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -1540,7 +1554,7 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-activity__label {
   flex: 0 0 170px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -1554,7 +1568,7 @@ const demoTapeRows = demoTapeSession.absorb(
 .g-activity__bar i {
   width: 3px;
   height: 8px;
-  border-radius: 1px;
+  border-radius: 0;
   background: transparent;
 }
 
@@ -1568,7 +1582,7 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-activity__badge {
   font-family: var(--nt-font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -1582,13 +1596,13 @@ const demoTapeRows = demoTapeSession.absorb(
 
 .g-activity__note {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .g-modal-body {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-2);
   line-height: 1.7;
 }

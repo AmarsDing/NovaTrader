@@ -29,9 +29,21 @@ const props = withDefaults(
     /** B3：卖5..卖1/买1..买5 档位侧标（真实盘面阅读锚）。默认 off——走查页 fixture 不携带，
      *  定格帧 DOM 零变化（golden 纪律）；业务接入点（行情侧栏）显式开启。 */
     sideLabels?: boolean
+    /** 点击五档盘口行快速取价（盘口点价下单）；默认 off 保 golden 定格零变化。 */
+    pickable?: boolean
   }>(),
-  { asks: () => [], bids: () => [], lastPrice: null, symbol: '', preClose: null, tick: 0.01, sideLabels: false },
+  { asks: () => [], bids: () => [], lastPrice: null, symbol: '', preClose: null, tick: 0.01, sideLabels: false, pickable: false },
 )
+
+const emit = defineEmits<{
+  (e: 'pick-price', price: number, side: 'buy' | 'sell'): void
+}>()
+
+function onRowClick(level: DepthLevel, bookSide: 'ask' | 'bid') {
+  if (!props.pickable || synthetic.value || level.price == null || level.price <= 0) return
+  // 点卖盘通常为扫单买入，点买盘通常为砸盘卖出
+  emit('pick-price', level.price, bookSide === 'ask' ? 'buy' : 'sell')
+}
 
 /** 任何一侧已有真实档位就不合成——不混真/合，免得半真半假误读。 */
 const synth = computed<SynthDepth | null>(() => {
@@ -65,7 +77,13 @@ function widthOf(levels: DepthLevel[], index: number): number {
         v-for="(level, index) in [...viewAsks].reverse()"
         :key="`a${index}`"
         class="nt-depth__row"
-        :class="{ 'nt-depth__row--syn': synthetic }"
+        :class="{ 'nt-depth__row--syn': synthetic, 'nt-depth__row--pick': pickable && !synthetic && level.price != null }"
+        :role="pickable && !synthetic && level.price != null ? 'button' : undefined"
+        :tabindex="pickable && !synthetic && level.price != null ? 0 : undefined"
+        :title="pickable && !synthetic && level.price != null ? `点击以卖价 ${priceOf(level)} 预填买单` : undefined"
+        @click="onRowClick(level, 'ask')"
+        @keydown.enter.prevent="onRowClick(level, 'ask')"
+        @keydown.space.prevent="onRowClick(level, 'ask')"
       >
         <span v-if="sideLabels" class="nt-depth__side-tag">卖{{ viewAsks.length - index }}</span>
         <span
@@ -90,7 +108,13 @@ function widthOf(levels: DepthLevel[], index: number): number {
         v-for="(level, index) in viewBids"
         :key="`b${index}`"
         class="nt-depth__row"
-        :class="{ 'nt-depth__row--syn': synthetic }"
+        :class="{ 'nt-depth__row--syn': synthetic, 'nt-depth__row--pick': pickable && !synthetic && level.price != null }"
+        :role="pickable && !synthetic && level.price != null ? 'button' : undefined"
+        :tabindex="pickable && !synthetic && level.price != null ? 0 : undefined"
+        :title="pickable && !synthetic && level.price != null ? `点击以买价 ${priceOf(level)} 预填卖单` : undefined"
+        @click="onRowClick(level, 'bid')"
+        @keydown.enter.prevent="onRowClick(level, 'bid')"
+        @keydown.space.prevent="onRowClick(level, 'bid')"
       >
         <span v-if="sideLabels" class="nt-depth__side-tag">买{{ index + 1 }}</span>
         <span
@@ -110,7 +134,7 @@ function widthOf(levels: DepthLevel[], index: number): number {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-family: var(--nt-font-mono);
   /* R-UI-41 成对纪律（B3 走查销号）：等宽字体声明必配等宽数字，价量列纵向对齐不因字体回退漂移。 */
   font-variant-numeric: tabular-nums;
@@ -120,7 +144,18 @@ function widthOf(levels: DepthLevel[], index: number): number {
   position: relative;
   display: flex;
   justify-content: space-between;
-  padding: 1px 6px;
+  padding: 1px 8px;
+}
+
+.nt-depth__row--pick {
+  cursor: pointer;
+}
+
+.nt-depth__row--pick:hover,
+.nt-depth__row--pick:focus-visible {
+  background: var(--nt-accent-soft);
+  outline: 1px solid var(--nt-accent);
+  outline-offset: -1px;
 }
 
 .nt-depth__bar {
@@ -154,21 +189,21 @@ function widthOf(levels: DepthLevel[], index: number): number {
   flex: none;
   position: relative;
   font-family: var(--nt-font-sans);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-depth__mid {
   text-align: center;
   color: var(--nt-text-3);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   line-height: 8px;
 }
 
 .nt-depth__last {
   color: var(--nt-text-1);
   font-weight: 600;
-  margin-right: 6px;
+  margin-right: 8px;
 }
 
 /* 占位口径用警示色标注，一眼可辨非真实五档；与册 depth.synth tone=warn 对齐。 */

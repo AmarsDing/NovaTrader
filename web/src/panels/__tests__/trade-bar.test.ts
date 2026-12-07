@@ -48,6 +48,7 @@ const mock = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/api/risk', () => ({ previewOrder: mock.preview }))
+vi.mock('@/api/market', () => ({ getQuote: vi.fn().mockResolvedValue({ found: false }) }))
 vi.mock('@/api/ops', () => ({ getOpsReadiness: mock.readiness }))
 vi.mock('@/api/alert-rules', () => ({ createAlertRule: mock.createRule }))
 vi.mock('@/stores/confirm', () => ({ askConfirm: mock.confirm }))
@@ -350,71 +351,108 @@ describe('trade bar（视频落地 P0）', () => {
   })
 })
 
-/** 派发一个 F9/F10（target=window，非可编辑控件——登记表 isEditableTarget 守卫不拦）。
- *  注意 KeyboardEventInit 没有 target 字段，dispatchEvent 的 target 恒为派发对象（此处 window）。 */
-function pressHotkey(key: string) {
-  window.dispatchEvent(new KeyboardEvent('keydown', { key }))
+/** 派发安全组合热键（Alt+B / Alt+S）或测试 F10 不触发卖出。 */
+function pressHotkey(key: string, opts: KeyboardEventInit = {}) {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key, ...opts }))
 }
 
-describe('trade bar W5c（F9/F10 热键 · R 倍数联动 · 反手 · 止盈止损联动）', () => {
-  it('F9 热键：表单合法即提交买单（side 切买 + 走完整试算门闩），LIVE 恒禁热键不落单', async () => {
+describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R 倍数 · 反手 · 止盈止损 · 一键全撤）', () => {
+  it('Alt+B 热键：表单合法即提交买单（side 切买 + 走完整试算门闩）', async () => {
     await mountPanel()
     await fillForm()
     await flushPromises()
-    pressHotkey('F9')
+    pressHotkey('b', { altKey: true })
     await flushPromises()
-    // 走完整提交链：place 落单 + 受理后跳「当前委托」。
     expect(mock.place).toHaveBeenCalledTimes(1)
     const draft = mock.place.mock.calls[0]![0] as { side: string; symbol: string; price: number; volume: number }
     expect(draft).toMatchObject({ side: 'buy', symbol: '600519.SH', price: 110, volume: 100 })
     expect(wrapper!.findComponent(NtTabs).props('modelValue')).toBe('open')
   })
 
-  it('F9 热键在 LIVE 账本恒禁（热键与提交钮同 submitBlock 闸，不落单）', async () => {
+  it('Alt+B 热键在 LIVE 账本恒禁（热键与提交钮同 submitBlock 闸，不落单）', async () => {
     mock.accountStore.book = 'LIVE'
     await mountPanel()
     await fillForm()
     await flushPromises()
-    pressHotkey('F9')
+    pressHotkey('b', { altKey: true })
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
   })
 
-  it('F9/F10 仅下单页生效：受理跳「当前委托」后再按热键不落单（表单不可见不后台提交）', async () => {
+  it('Alt+B / Alt+S 仅下单页生效：受理跳「当前委托」后再按热键不落单', async () => {
     await mountPanel()
     await fillForm()
     await flushPromises()
-    pressHotkey('F9')
+    pressHotkey('b', { altKey: true })
     await flushPromises()
     expect(mock.place).toHaveBeenCalledTimes(1)
     expect(wrapper!.findComponent(NtTabs).props('modelValue')).toBe('open')
-    // 表单状态仍在但页签已切走——热键不得用不可见表单后台落单。
-    pressHotkey('F9')
-    pressHotkey('F10')
+    pressHotkey('b', { altKey: true })
+    pressHotkey('s', { altKey: true })
     await flushPromises()
     expect(mock.place).toHaveBeenCalledTimes(1)
   })
 
-  it('F10 热键：方向切卖 + 提交卖单；viewer 角色按 F9/F10 不触发', async () => {
+  it('Alt+S 热键提交卖单；F10 绝不触发卖出（归还给 A 股 F10 基本面习惯）', async () => {
     await mountPanel()
     await fillForm()
     await flushPromises()
+    // F10 按下绝不能误触发卖单！
     pressHotkey('F10')
+    await flushPromises()
+    expect(mock.place).not.toHaveBeenCalled()
+    // Alt+S 正常提交卖单
+    pressHotkey('s', { altKey: true })
     await flushPromises()
     expect(mock.place).toHaveBeenCalledTimes(1)
     const draft = mock.place.mock.calls[0]![0] as { side: string }
     expect(draft.side).toBe('sell')
   })
 
-  it('viewer 角色按 F9/F10 不触发落单（热键与提交钮同闸）', async () => {
+  it('viewer 角色按 Alt+B / Alt+S 不触发落单（热键与提交钮同闸）', async () => {
     mock.viewer = true
     await mountPanel()
     await fillForm()
     await flushPromises()
-    pressHotkey('F9')
-    pressHotkey('F10')
+    pressHotkey('b', { altKey: true })
+    pressHotkey('s', { altKey: true })
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
+  })
+
+  it('板块手数与余股校验：科创板 201 股买单与主板 50 股余股全清均合法放行', async () => {
+    await mountPanel()
+    // 科创板 201 股买入
+    await setInput(0, '688981.SH')
+    await setInput(1, '50')
+    await setInput(2, '201')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(buttonWith('提交委托')!.props('disabled')).toBe(false)
+    // 主板余股 50 股全清卖出
+    mock.accountStore.positions = [{ symbol: '600519.SH', quantity: 50, available: 50, avgCost: 100, lastPrice: 110 }]
+    await wrapper!.findAll('.tb-side')[1]!.trigger('click')
+    await setInput(0, '600519.SH')
+    await setInput(1, '110')
+    await setInput(2, '50')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(buttonWith('提交委托')!.props('disabled')).toBe(false)
+  })
+
+  it('一键全撤：批量撤销当前所有未终态委托', async () => {
+    mock.tradeStore.orders = [
+      { id: 'o-1', account: 'SIM', symbol: '600519.SH', side: 'buy', status: 'submitted', price: 110, volume: 100, filled: 0, reason: '' },
+      { id: 'o-2', account: 'SIM', symbol: '000001.SZ', side: 'buy', status: 'partial', price: 12, volume: 200, filled: 100, reason: '' },
+    ]
+    await mountPanel()
+    wrapper!.findComponent(NtTabs).vm.$emit('update:modelValue', 'open')
+    await wrapper!.vm.$nextTick()
+    const btn = buttonWith('一键全撤')
+    expect(btn).toBeDefined()
+    btn!.vm.$emit('click')
+    await flushPromises()
+    expect(mock.tradeStore.cancel).toHaveBeenCalledTimes(2)
   })
 
   it('R 倍数：勾选止盈/止损后按百分比联动，R<1 落警告类（赔率倒挂）', async () => {

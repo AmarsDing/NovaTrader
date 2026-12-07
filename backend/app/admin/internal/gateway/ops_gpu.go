@@ -30,12 +30,12 @@ func (g *Gate) opsGPU(w http.ResponseWriter, r *http.Request) {
 	gpuRows := make([]map[string]any, 0, len(gpus))
 	for _, info := range gpus {
 		gpuRows = append(gpuRows, map[string]any{
-			"name":           info.Name,
-			"mem_used_mib":   info.MemUsedMiB,
-			"mem_total_mib":  info.MemTotalMiB,
-			"util_pct":       info.UtilPct, // -1 = nvidia-smi 返回 N/A
-			"temp_c":         info.TempC,
-			"power_w":        info.PowerW,
+			"name":          info.Name,
+			"mem_used_mib":  info.MemUsedMiB,
+			"mem_total_mib": info.MemTotalMiB,
+			"util_pct":      info.UtilPct, // -1 = nvidia-smi 返回 N/A
+			"temp_c":        info.TempC,
+			"power_w":       info.PowerW,
 		})
 	}
 	reply["gpus"] = gpuRows

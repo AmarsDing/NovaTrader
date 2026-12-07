@@ -24,7 +24,7 @@ withDefaults(
 
 <style scoped>
 .nt-stat {
-  padding: 10px 12px;
+  padding: 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -32,7 +32,7 @@ withDefaults(
 
 .nt-stat__k {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -73,8 +73,8 @@ withDefaults(
 }
 
 .nt-stat__s {
-  margin: 3px 0 0;
-  font-size: 11px;
+  margin: 4px 0 0;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 </style>

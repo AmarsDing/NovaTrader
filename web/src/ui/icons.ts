@@ -31,6 +31,7 @@ export type IconName =
   | 'down'
   | 'menu'
   | 'terminal'
+  | 'edit'
 
 export const ICONS: Record<IconName, string> = {
   dashboard:
@@ -68,4 +69,5 @@ export const ICONS: Record<IconName, string> = {
   down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 4 3-4 3"/><path d="M13 15h4"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>',
 }

@@ -33,6 +33,7 @@ import {
   amount,
   clock,
   compactAmount,
+  hotWordLabel,
   messageOf,
   phaseName,
   pnlClass,
@@ -716,7 +717,7 @@ watch(
         <ul v-else class="words">
           <li v-for="word in words" :key="word.type + word.target">
             <SymbolName v-if="wordClickable(word)" :code="word.target" @click="loadFocus(word.target)" />
-            <span v-else>{{ word.target }}</span>
+            <span v-else>{{ hotWordLabel(word.target, word.type) }}</span>
             <b>{{ word.score ?? word.count ?? '—' }}</b>
           </li>
         </ul>
@@ -791,19 +792,19 @@ watch(
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 14px;
+  gap: 8px 16px;
   margin: 0;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-1);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .auction-strip__label {
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 
 .auction-strip b {
@@ -837,7 +838,7 @@ watch(
 
 /* FE-O3 漏选分组滚动区：完整列表不再截断，长列表栏内滚动，不撑高整列与整页。 */
 .miss-groups {
-  margin-top: 6px;
+  margin-top: 8px;
   max-height: 320px;
   overflow-y: auto;
   display: flex;
@@ -848,7 +849,7 @@ watch(
 /* FE-O3 漏选分组计数头：原因中文口径左置、聚合计数右置（与 lane h3 计数同档）。 */
 .miss-group h4 {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   color: var(--nt-text-3);
   display: flex;
@@ -875,19 +876,19 @@ watch(
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .gaps button {
   width: 100%;
   text-align: left;
-  padding: 6px 8px;
+  padding: 8px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-1);
   background: transparent;
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   cursor: pointer;
 }
 
@@ -905,7 +906,7 @@ watch(
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .brief-items li span {
@@ -914,7 +915,7 @@ watch(
 
 .tm {
   color: var(--nt-text-3);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-family: var(--nt-font-mono);
   min-width: 42px;
 }
@@ -938,7 +939,7 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   overflow-x: auto;
 }
 
@@ -955,7 +956,7 @@ watch(
 
 .pos-row--head {
   color: var(--nt-text-3);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .pos-row b,
@@ -988,7 +989,7 @@ watch(
 
 .brief {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   line-height: 1.5;
   color: var(--nt-text-1);
 }
@@ -1001,8 +1002,8 @@ watch(
 }
 
 .sub {
-  margin: 14px 0 0;
-  font-size: 13px;
+  margin: 16px 0 0;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
 }
 
@@ -1011,7 +1012,7 @@ watch(
 .desk {
   display: grid;
   grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
-  gap: 14px;
+  gap: 16px;
   align-items: start;
 }
 
@@ -1024,7 +1025,7 @@ watch(
 
 .lane h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-2);
   display: flex;
@@ -1040,7 +1041,7 @@ watch(
 
 .lane ul {
   list-style: none;
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -1052,10 +1053,10 @@ watch(
 .lane li {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   align-items: stretch;
-  font-size: 12px;
-  padding: 5px 6px 5px 8px;
+  font-size: var(--nt-fs-caption);
+  padding: 4px 8px 4px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid transparent;
   cursor: pointer;
@@ -1076,7 +1077,7 @@ watch(
 
 .lane li .row {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: baseline;
 }
 
@@ -1085,7 +1086,7 @@ watch(
   gap: 8px;
   align-items: baseline;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
@@ -1109,7 +1110,7 @@ watch(
 
 /* 已执行票头行的了结注（closedNote 单源）：弱档右置。 */
 .lane li .row-note {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
 }
@@ -1118,14 +1119,14 @@ watch(
 .lane li .miss-row {
   width: 100%;
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: baseline;
   padding: 0;
   border: none;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   cursor: pointer;
   text-align: left;
 }
@@ -1157,7 +1158,7 @@ watch(
   min-width: 0;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  padding: 12px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;

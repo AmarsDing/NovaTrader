@@ -36,8 +36,8 @@ const emit = defineEmits<{ (e: 'action'): void }>()
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding: 12px 2px;
+  gap: 8px;
+  padding: 12px 4px;
   font-size: var(--nt-fs-body);
   color: var(--nt-text-3);
 }

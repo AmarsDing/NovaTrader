@@ -326,6 +326,11 @@ onBeforeUnmount(() => {
   offParams?.()
   offFlash()
 })
+function onDepthPick(px: number, side: 'buy' | 'sell') {
+  const sym = quote.value?.symbol || code.value
+  if (!sym) return
+  window.dispatchEvent(new CustomEvent('nt:quick-price', { detail: { symbol: sym, price: px, side } }))
+}
 </script>
 
 <template>
@@ -388,6 +393,8 @@ onBeforeUnmount(() => {
           :symbol="quote.symbol"
           :pre-close="depthSource.preClose"
           side-labels
+          pickable
+          @pick-price="onDepthPick"
         />
         <!-- 合成输入也不可得（last=0=「没取到」）：组件不画假盘，落纯文字空态。 -->
         <!-- found=false 时 source 空=无回退来源，先说「行情未取到」——冒充「按日线回退」是虚构（B3 走查销号）。 -->
@@ -522,12 +529,12 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: flex-end;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  background: var(--nt-bg-1);
+  gap: 8px;
+  padding: 12px 12px;
+  margin-bottom: 12px;
+  background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
+  border-radius: var(--nt-radius-l);
 }
 
 .head__id {
@@ -541,7 +548,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .head__ind {
@@ -566,7 +573,8 @@ onBeforeUnmount(() => {
   font-weight: 700;
   /* hero 档（方案 §5.1）：单面板唯一 text-0 大数字；± 颜色由 .chg 继承 tone 承担。 */
   color: var(--nt-text-0);
-  line-height: 1.05;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   padding: 0 4px;
   margin: 0 -4px;
   border-radius: var(--nt-radius-s);
@@ -601,7 +609,7 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   min-width: 0;
-  gap: 6px;
+  gap: 8px;
 }
 
 .asof {
@@ -614,13 +622,13 @@ onBeforeUnmount(() => {
 
 .book,
 .grid {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .pairs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 18px;
+  gap: 4px 16px;
   margin: 0;
   font-size: var(--nt-fs-body);
 }
@@ -646,7 +654,7 @@ onBeforeUnmount(() => {
 
 /* FE-M4/W1：筹码/席位卡注脚（口径与窗口一行说清，不塞进 dl 冒充字段）。 */
 .chip-note {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   font-size: var(--nt-fs-micro);
 }
 
@@ -656,7 +664,7 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .seats li {
@@ -708,13 +716,14 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   max-height: 220px;
   overflow: auto;
 }
 
 .news li {
   display: flex;
+  align-items: flex-start;
   gap: 8px;
   font-size: var(--nt-fs-body);
   cursor: pointer;

@@ -22,11 +22,12 @@
 - 向量用 PostgreSQL 扩展 **pgvector**，不单独部署 ChromaDB。不引入 TDengine、Neo4j、SQLite 业务库。
 - `CREATE DATABASE`、迁移锁、`CREATE EXTENSION vector` 只允许写在 `backend/pkg/dbinit`。业务代码不写裸 SQL。
 
-### 决策 3：行情用通达信，实盘用东方财富文件单
-- 通达信（口头常被说成「通信达」）是行情数据源，接法见 `doc/开发文档/M01-数据采集/设计文档.md`。
-- 自动下单只走 Windows 上的**东方财富量化终端 CSV 文件单**，由 `broker-gw` 写文件。不点击客户端，不逆向交易接口，不使用 QMT。
+### 决策 3：多通道插件化执行 + 稳定多源行情（已升级）
+- **行情采集**：支持稳定主源（Tushare / MiniQMT `xtdata` / 商业接口）叠加多源合规降级（AkShare / Baostock / 东财 / 新浪 / 腾讯），严守「没取到≠0」数据纪律。
+- **实盘执行**：`backend/pkg/brokerif/` 统一抽象，**开放多券商通道插件**：支持 **MiniQMT（`xtquant`，`pkg/brokerif/qmt/` + `broker-gw/novatrader_broker/qmt_gateway.py`，沪深京全市场 + 限价/对手方最优/五档即成剩撤/市价）** 以及 **东方财富量化终端 CSV 文件单（`pkg/brokerif/remote/`）**。所有实盘通道必须经过 M08（R01–R16 风控链）与 20 个连续真实交易日模拟盘准入闸门。
+- **策略引擎**：采用**双层架构**——一层为 Go 原生 5 套内置超短线模板 + 25 因子/8 算子扩展声明式 DSL（`pkg/rules/`、`pkg/rules/decl/`），二层为受控 Python 策略插件 SDK（`pkg/rules/pybridge/` + `research-worker/nt_research/strategy_sdk.py`），回测与实盘共享同一套风控与撮合底座。
+- **前端体验收敛**：以 **Aether V2 五航道驾驶舱** 为唯一主体验，27 面板 Dockview 与 `/monitor` 拓扑画布收敛为专家扩展视图；`F10` 专供 A 股个股基本面抽屉，下单条热键采用安全的 `Alt+B` / `Alt+S`。
 - 大模型只产出评分和理由，不直接下单。价格和仓位由规则计算，订单必须先过风控。
-- 模拟盘连续满 20 个交易日并通过准入后，才允许半自动实盘。
 
 ### 决策 4：文档按模块目录维护
 - 入口：`doc/开发文档/README.md`。
@@ -45,7 +46,7 @@ NovaTrader：部署在 NVIDIA DGX Spark 上的**私有化 A 股超短线量化�
 需求与设计（改对应模块前必读该目录下三份文件）：
 - `doc/开发文档/README.md` — 模块索引和已确认决策。
 - `doc/开发文档/M00` 至 `M12` — 每个模块的需求、设计、开发进度。
-- `doc/开发文档/design/README.md` — 前端样式与UI控件唯一指导文件，以Aether V2星舰主题演示为开发基准；旧稿已合并归档。
+- 前端任务从[工作区前端手册](../docs/_shared/design/FRONTEND-DEV-GUIDE.md)开始，排版布局、材质分寸与迭代美学遵循 [09-UI排版布局与艺术美学规范](../docs/_shared/design/09-UI排版布局与艺术美学规范.md)（重点落实桌面端壳层分层玻璃 + 数据区近不透明、离散尺寸与同心圆角、数据列对齐与多档验光），视觉和组件版本见 [NovaTrader 设计规范](../docs/NovaTrader/design/README.md)。
 - `doc/NovaTrader智脑方案.md`、`doc/RAG.md` — 早期材料，与开发文档冲突时以开发文档为准。
 
 ## 2. 技术栈总览
@@ -137,8 +138,9 @@ backend/ent/
   - `npm run tauri dev` 联调，`npm run tauri build` 出安装包；本机 Rust 构建配方：`RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc CARGO_TARGET_DIR=C:\nt-target`（F:\股票 非 ASCII 路径会损坏 in-tree 产物）；
   - 后端地址运行时可配（设置面板），拼接集中在 `web/src/utils/endpoint.ts`，HTTP 只走 `web/src/api/http.ts`；
   - popout 多屏：`core:webview:allow-create-webview-window` capability + `popout.html` 宿主页 + `POPOUT_ALLOWED` 白名单（trade/settings/ops 禁弹）。
-- UI开发统一阅读 `doc/开发文档/design/README.md`，并以同目录 `assets/aether-v2-2026-10-30/index.html` 为样式和交互基准：星舰配色、毛玻璃、淡边光、对象配置工作区和统一控件。R-UI编号规则继续作为验收条件；测试、来源许可与W1–W8任务集中在 `doc/开发文档/design/archive/验证与来源-2026-11-02.md`。后续只维护这套入口，不再并列建立版本设计稿。
-- **红涨绿跌**、主题/密度、统一token、数据真实性和业务授权保持；样稿通过不等于生产已接线。监控画布/HUD/终端带及dockview工作台按原业务合同保留；禁止引入UI组件库破坏统一风格（element-plus/naive-ui等默认不要装）。K线用lightweight-charts，其余图用ECharts（`echarts/core`按需引入）。
+- 前端样式、组件与验收见 [NovaTrader 设计规范](../docs/NovaTrader/design/README.md)，开发和走查范围按[工作区前端手册](../docs/_shared/design/FRONTEND-DEV-GUIDE.md)。
+- **视觉皮肤（2026-12-07 起）**：NovaTrader 的正式界面是「曜石 Obsidian」（2026-12-07 用户确认并合并入 main），取值在 `web/src/theme/skin-obsidian.css`，由 `<html data-skin="obsidian">` 生效（`index.html`、`popout.html`）。要改颜色、字体、字号，改皮肤文件并跑 `src/theme/__tests__/skin-obsidian.test.ts`；`tokens.css` 是全工作区共享源，不在这里改。外壳是「左导航栏 + 单行顶栏 + 状态栏」，航道导航在 `workspace/WorkbenchView.vue`。方案与进度见 [曜石方案](../docs/NovaTrader/design/2026-12-07-界面重设计方案-曜石.md) §11。
+- 样稿验收和真业务接线分别验证。监控画布、HUD、终端带和 dockview 工作台按现有业务合同接入，K 线用 lightweight-charts，其余图用 ECharts（`echarts/core` 按需引入）。
 - CI 五道门（`.github/workflows/ci.yml`）：web（typecheck/lint/test/build+产物校验）、graphics（viz 图形回归 golden 比对，windows，P2-12）、tauri-smoke（windows `tauri build --no-bundle`）、backend（go build/vet/test 全服务，带隔离 PG+JetStream NATS 集成）、sidecars（pyworker/source-worker/broker-gw 的 pytest）。
 
 ## 7. 配置与端口

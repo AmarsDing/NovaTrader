@@ -421,17 +421,17 @@ onMounted(loadAll)
 
 <style scoped>
 .sub {
-  margin: 14px 0 0;
-  font-size: 12.5px;
+  margin: 16px 0 0;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
 }
 
 /* 批次 A7：待审提案卡——diff 两栏栅格 + 理由必填行。 */
 .pending__card {
-  margin-top: 10px;
+  margin-top: 12px;
   display: grid;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
@@ -440,25 +440,25 @@ onMounted(loadAll)
 .pending__head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .pending__title {
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
 }
 
 .pending__meta {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .pending__body {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.6;
   color: var(--nt-text-2);
   white-space: pre-wrap;
@@ -467,7 +467,7 @@ onMounted(loadAll)
 .pending__grids {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .pending__grid {
@@ -475,8 +475,8 @@ onMounted(loadAll)
 }
 
 .pending__sub {
-  margin: 0 0 6px;
-  font-size: 11.5px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-2);
 }
@@ -507,18 +507,18 @@ onMounted(loadAll)
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 
 .checks__item {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: baseline;
   padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .checks__item.fail {
@@ -541,6 +541,6 @@ onMounted(loadAll)
 
 .checks__detail {
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 </style>

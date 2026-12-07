@@ -34,6 +34,7 @@ require (
 	golang.org/x/sys v0.37.0
 	golang.org/x/text v0.30.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20251022142026-3a174f9686a8
+	trpc.group/trpc-go/trpc-mcp-go v0.0.10
 )
 
 require (
@@ -89,5 +90,4 @@ require (
 	golang.org/x/mod v0.28.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20251022142026-3a174f9686a8 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
-	trpc.group/trpc-go/trpc-mcp-go v0.0.10 // indirect
 )

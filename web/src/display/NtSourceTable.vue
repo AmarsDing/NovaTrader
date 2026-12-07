@@ -139,6 +139,6 @@ function onRow(row: Row) {
 .cell-name {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 </style>

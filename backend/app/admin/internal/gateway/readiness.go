@@ -18,10 +18,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"server/pkg/appcfg"
 )
 
 // readinessGate 是一道闸门的当前判定；state∈{ok,warn,down,unknown}。
@@ -44,7 +47,7 @@ type readinessProgress struct {
 // config_ready=false 时出现，不固定占位。
 var readinessOrder = []string{
 	"risk_engine", "risk_config", "risk_killswitch",
-	"sim_admission", "broker_gw", "datahub_sources", "llm_config",
+	"sim_admission", "broker_gw", "datahub_sources", "llm_config", "config",
 }
 
 func (g *Gate) readiness(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +82,9 @@ func (g *Gate) readiness(w http.ResponseWriter, r *http.Request) {
 	for gt := range results {
 		byName[gt.Gate] = gt
 	}
+	for _, gt := range g.readinessConfig(ctx) {
+		byName[gt.Gate] = gt
+	}
 	gates := make([]readinessGate, 0, len(byName))
 	blockers := make([]readinessGate, 0, len(byName))
 	for _, name := range readinessOrder {
@@ -97,6 +103,29 @@ func (g *Gate) readiness(w http.ResponseWriter, r *http.Request) {
 		"gates":    gates,
 		"blockers": blockers,
 	})
+}
+
+// readinessConfig 是配置中心的必填项提醒（不阻塞交易）：Tushare 令牌缺失、账号仍用
+// 内置默认口令。config 闸与配置页顶部状态条同源，避免「页面说好了、闸口还红」。
+func (g *Gate) readinessConfig(ctx context.Context) []readinessGate {
+	missing := []string{}
+	if strings.TrimSpace(appcfg.Get(ctx, "app.ds.tushare.token")) == "" && strings.TrimSpace(os.Getenv("TUSHARE_TOKEN")) == "" {
+		missing = append(missing, "Tushare 令牌未配置（官方日线/资金/龙虎榜/两融按缺数处理）")
+	}
+	for _, u := range g.effectiveUsers(ctx) {
+		if IsDefaultPasswordHash(u.PasswordHash) {
+			missing = append(missing, fmt.Sprintf("账号 %s 仍在使用内置默认口令", u.Name))
+		}
+	}
+	gate := readinessGate{Gate: "config", Deeplink: "/config#access"}
+	if len(missing) == 0 {
+		gate.State = "ok"
+		return []readinessGate{gate}
+	}
+	gate.State = "warn"
+	gate.Severity = "warn"
+	gate.Why = strings.Join(missing, "；")
+	return []readinessGate{gate}
 }
 
 // readinessRisk 风险引擎就绪 + 配置加载 + Kill Switch 三闸；fail-closed：状态取不到按不可交易处理。
@@ -212,29 +241,60 @@ func (g *Gate) readinessSources(ctx context.Context, client *http.Client) []read
 		row.State, row.Severity, row.Why = "warn", "warn", "没有登记任何数据源"
 		return []readinessGate{row}
 	}
-	var downNames, warnNames []string
+	// disabled 是「按配置未启用」，不是故障：tdx_local 结构性死源默认关、未配令牌的 tushare、
+	// 未装依赖的 baostock 都会以 disabled 出现。把它计入 danger 会让就绪闸长期红灯
+	// （运维对红灯脱敏，真故障反而不被看见），故单列并只在「全部源都未启用」时降级为 warn。
+	var downNames, warnNames, disabledNames []string
+	healthy := 0
+	seen := map[string]bool{}
+	addUnique := func(dst *[]string, name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		*dst = append(*dst, name)
+	}
 	for _, src := range parsed.Sources {
 		name := firstString(src, "source", "domain")
 		if name == "" {
 			name = "未命名源"
 		}
-		switch sourceNodeStatus(firstString(src, "state", "status")) {
+		state := firstString(src, "state", "status")
+		switch sourceNodeStatus(state) {
 		case "down":
-			downNames = append(downNames, name)
+			if state == "disabled" {
+				addUnique(&disabledNames, name)
+				continue
+			}
+			addUnique(&downNames, name)
 		case "warn":
-			warnNames = append(warnNames, name)
+			addUnique(&warnNames, name)
+		case "ok":
+			healthy++
 		}
 	}
 	switch {
 	case len(downNames) > 0:
 		row.State, row.Severity, row.Why = "down", "danger", "数据源不可用："+joinNames(downNames)
 		if len(warnNames) > 0 {
-			row.Why += "；恢复中："+joinNames(warnNames)
+			row.Why += "；恢复中：" + joinNames(warnNames)
+		}
+		if len(disabledNames) > 0 {
+			row.Why += "；未启用：" + joinNames(disabledNames)
 		}
 	case len(warnNames) > 0:
 		row.State, row.Severity, row.Why = "warn", "warn", "数据源恢复中/覆盖率未证实："+joinNames(warnNames)
+		if len(disabledNames) > 0 {
+			row.Why += "；未启用：" + joinNames(disabledNames)
+		}
+	case healthy == 0:
+		// 一个可运行的源都没有：不是绿也不是故障，采集/复盘按缺数处理。
+		row.State, row.Severity, row.Why = "warn", "warn", "所有数据源均未启用："+joinNames(disabledNames)
 	default:
 		row.State = "ok"
+		if len(disabledNames) > 0 {
+			row.Why = "未启用（按配置）：" + joinNames(disabledNames)
+		}
 	}
 	return []readinessGate{row}
 }

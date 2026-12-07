@@ -296,7 +296,8 @@ func (s *MarketService) GetFactorsCross(ctx context.Context, req *v1.GetFactorsC
 }
 
 func (s *MarketService) GetSentiment(ctx context.Context, req *v1.GetSentimentRequest) (*v1.Sentiment, error) {
-	day, err := parseDay(req.GetTradeDate())
+	rawDate := strings.TrimSpace(req.GetTradeDate())
+	day, err := parseDay(rawDate)
 	if err != nil {
 		return nil, err
 	}
@@ -307,6 +308,46 @@ func (s *MarketService) GetSentiment(ctx context.Context, req *v1.GetSentimentRe
 	st, riskLevel, ok, err := s.uc.Sentiment(ctx, day, asOf)
 	if err != nil {
 		return nil, internal(err)
+	}
+	// D-06：未显式指定交易日时，盘前/竞价/非交易日的当日截面经常还没落库或仍是空快照，
+	// 回退到最近已收盘交易日（最多向前 5 个交易日）并置 stale，让前端展示「快照过期」，
+	// 而不是整块空白或 404。显式 trade_date 仍严格遵守。
+	//
+	// 盘中、午休与 15:00–15:30 收盘整理期不回退：那段时间的截面就是当日数据，短暂 stale
+	// 也比上一交易日准确，替换成历史快照反而误导决策。15:30 之后 LastClosedDay 已是今天，
+	// 用显式 asOf 从库里读今天的收盘快照（不能传零值，否则 day=今天 会命中引擎实时截面）。
+	if rawDate == "" && asOf.IsZero() && (!ok || st.Stale) {
+		live, liveRisk, liveOK := st, riskLevel, ok
+		now := time.Now()
+		sess, serr := tradecal.Default.SessionAt(now)
+		inSession := serr == nil && sess.Phase != tradecal.Closed &&
+			sess.Phase != tradecal.PreOpen && sess.Phase != tradecal.CallAuction
+		if !inSession || !ok {
+			found := false
+			if last, e := tradecal.Default.LastClosedDay(now); e == nil {
+				day = last
+				for i := 0; i <= 5; i++ {
+					cand, candRisk, candOK, ce := s.uc.Sentiment(ctx, day, now)
+					if ce != nil {
+						return nil, internal(ce)
+					}
+					if candOK {
+						cand.Stale = true
+						st, riskLevel, ok, found = cand, candRisk, true, true
+						break
+					}
+					prev, pe := tradecal.Default.PrevOpen(day)
+					if pe != nil {
+						break
+					}
+					day = prev
+				}
+			}
+			if !found && liveOK {
+				// 没有任何历史快照时保留实时结果（至少带 stale 标记），不要退化成 404。
+				st, riskLevel, ok = live, liveRisk, true
+			}
+		}
 	}
 	if !ok {
 		return nil, kerrors.NotFound("MARKET_NOT_FOUND", "no sentiment for "+fmtDay(day))
@@ -513,12 +554,14 @@ func (s *MarketService) GetLadder(ctx context.Context, req *v1.GetLadderRequest)
 			return nil, err
 		}
 	} else {
-		// 默认最近一个已收盘交易日：今天 15:30 前看昨天
+		// 默认最近一个已收盘交易日：今天 15:30 前看昨天。
+		// 日历覆盖范围外（跨年未更新放假表）退回自然日，由 Ladder 的有界回溯兜底，避免接口 500。
 		last, err := tradecal.Default.LastClosedDay(time.Now())
 		if err != nil {
-			return nil, internal(err)
+			to = time.Now()
+		} else {
+			to = last
 		}
-		to = last
 	}
 	days, totals, err := s.uc.Ladder(ctx, to, int(req.GetDays()))
 	if err != nil {

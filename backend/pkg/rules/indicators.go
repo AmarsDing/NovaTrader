@@ -100,3 +100,82 @@ func sealedCount(s Snapshot, from, to int) int {
 	}
 	return n
 }
+
+// EMA 返回最近收盘序列的 n 周期指数移动平均。根数不足 n 时 ok 为假。
+func EMA(bars []Bar, n int) (float64, bool) {
+	if n <= 0 || len(bars) < n {
+		return 0, false
+	}
+	k := 2.0 / float64(n+1)
+	ema := 0.0
+	for i := 0; i < n; i++ {
+		ema += bars[i].Close
+	}
+	ema /= float64(n)
+	for i := n; i < len(bars); i++ {
+		ema = bars[i].Close*k + ema*(1-k)
+	}
+	return ema, true
+}
+
+// RSI 返回 Wilder 平滑口径的 n 周期相对强弱指标（0..100）。至少需要 n+1 根日线。
+func RSI(bars []Bar, n int) (float64, bool) {
+	if n <= 0 || len(bars) < n+1 {
+		return 0, false
+	}
+	avgGain, avgLoss := 0.0, 0.0
+	for i := 1; i <= n; i++ {
+		diff := bars[i].Close - bars[i-1].Close
+		if diff > 0 {
+			avgGain += diff
+		} else if diff < 0 {
+			avgLoss -= diff
+		}
+	}
+	avgGain /= float64(n)
+	avgLoss /= float64(n)
+	for i := n + 1; i < len(bars); i++ {
+		diff := bars[i].Close - bars[i-1].Close
+		var g, l float64
+		if diff > 0 {
+			g = diff
+		} else if diff < 0 {
+			l = -diff
+		}
+		avgGain = (avgGain*float64(n-1) + g) / float64(n)
+		avgLoss = (avgLoss*float64(n-1) + l) / float64(n)
+	}
+	if avgGain == 0 && avgLoss == 0 {
+		return 50, true
+	}
+	if avgLoss == 0 {
+		return 100, true
+	}
+	rs := avgGain / avgLoss
+	return 100 - 100/(1+rs), true
+}
+
+// LimitUpCount 返回最近 n 根已收盘日线中收盘涨停的次数。数据不足 n+1 根时返回 false（「没取到≠0」）。
+func LimitUpCount(s Snapshot, n int) (int, bool) {
+	if n <= 0 || len(s.Bars) < n+1 {
+		return 0, false
+	}
+	from := len(s.Bars) - n
+	return sealedCount(s, from, len(s.Bars)), true
+}
+
+// LimitStreak 返回截至昨日的连续收盘涨停天数（0 表示昨日未封涨停）。数据不足 2 根返回 false。
+func LimitStreak(s Snapshot) (int, bool) {
+	if len(s.Bars) < 2 {
+		return 0, false
+	}
+	streak := 0
+	for i := len(s.Bars) - 1; i >= 1; i-- {
+		_, sealed := dayLimit(s.Symbol, s.ST, s.Bars, i, s.AsOf)
+		if !sealed {
+			break
+		}
+		streak++
+	}
+	return streak, true
+}

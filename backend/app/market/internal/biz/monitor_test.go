@@ -114,11 +114,12 @@ func TestLadder(t *testing.T) {
 }
 
 func TestLadderNoSample(t *testing.T) {
-	// to=10-12：prev=10-09 无数据（基准日没采集）→ 跳过 10-12；
-	// cur=10-09、prev=10-08 有 A 一板、10-09 无数据 → 考察日落在 10-09，A 记 1进2 失败。
+	// to=10-12：prev=10-09 有数据，但 10-12 连板池为空（采集中断）→ 整日剔除，不能算 0% 晋级；
+	// 再往前 10-09/10-08 都有数据 → 考察日落在 10-09，样本照常统计为「全部未晋级」。
 	repo := &ladderRepo{byDay: map[string]map[string]int{
-		"2026-10-08": {"A": 1},
-		// 2026-10-09、2026-10-12 无连板数据
+		"2026-10-08": {"A": 1, "B": 1},
+		"2026-10-09": {"A": 1, "B": 1},
+		// 2026-10-12 无连板数据
 	}}
 	uc := NewUsecase(repo, nil, nil, NewConfig(nil), log.DefaultLogger)
 	days, _, err := uc.Ladder(context.Background(), time.Date(2026, 10, 12, 0, 0, 0, 0, tradecal.Shanghai()), 1)
@@ -128,8 +129,9 @@ func TestLadderNoSample(t *testing.T) {
 	if len(days) != 1 || days[0].Day.Format("2006-01-02") != "2026-10-09" {
 		t.Fatalf("days = %+v", days)
 	}
-	if days[0].Steps[0].Sample != 1 || days[0].Steps[0].Succeeded != 0 {
-		t.Fatalf("1进2 = %+v（样本 1 晋级 0）", days[0].Steps[0])
+	// 1进2：A、B 10-09 都还是 1 板（真实全部未晋级，与「缺数据」不同）
+	if days[0].Steps[0].Sample != 2 || days[0].Steps[0].Succeeded != 0 {
+		t.Fatalf("1进2 = %+v（样本 2 晋级 0）", days[0].Steps[0])
 	}
 }
 

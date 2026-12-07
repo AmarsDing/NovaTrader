@@ -76,6 +76,34 @@ func (_c *AuditLogCreate) SetNillableDetail(v *string) *AuditLogCreate {
 	return _c
 }
 
+// SetPhase sets the "phase" field.
+func (_c *AuditLogCreate) SetPhase(v string) *AuditLogCreate {
+	_c.mutation.SetPhase(v)
+	return _c
+}
+
+// SetNillablePhase sets the "phase" field if the given value is not nil.
+func (_c *AuditLogCreate) SetNillablePhase(v *string) *AuditLogCreate {
+	if v != nil {
+		_c.SetPhase(*v)
+	}
+	return _c
+}
+
+// SetOutcome sets the "outcome" field.
+func (_c *AuditLogCreate) SetOutcome(v string) *AuditLogCreate {
+	_c.mutation.SetOutcome(v)
+	return _c
+}
+
+// SetNillableOutcome sets the "outcome" field if the given value is not nil.
+func (_c *AuditLogCreate) SetNillableOutcome(v *string) *AuditLogCreate {
+	if v != nil {
+		_c.SetOutcome(*v)
+	}
+	return _c
+}
+
 // SetOk sets the "ok" field.
 func (_c *AuditLogCreate) SetOk(v bool) *AuditLogCreate {
 	_c.mutation.SetOk(v)
@@ -151,6 +179,14 @@ func (_c *AuditLogCreate) defaults() {
 		v := auditlog.DefaultDetail
 		_c.mutation.SetDetail(v)
 	}
+	if _, ok := _c.mutation.Phase(); !ok {
+		v := auditlog.DefaultPhase
+		_c.mutation.SetPhase(v)
+	}
+	if _, ok := _c.mutation.Outcome(); !ok {
+		v := auditlog.DefaultOutcome
+		_c.mutation.SetOutcome(v)
+	}
 	if _, ok := _c.mutation.Ok(); !ok {
 		v := auditlog.DefaultOk
 		_c.mutation.SetOk(v)
@@ -197,6 +233,22 @@ func (_c *AuditLogCreate) check() error {
 	}
 	if _, ok := _c.mutation.Detail(); !ok {
 		return &ValidationError{Name: "detail", err: errors.New(`ent: missing required field "AuditLog.detail"`)}
+	}
+	if _, ok := _c.mutation.Phase(); !ok {
+		return &ValidationError{Name: "phase", err: errors.New(`ent: missing required field "AuditLog.phase"`)}
+	}
+	if v, ok := _c.mutation.Phase(); ok {
+		if err := auditlog.PhaseValidator(v); err != nil {
+			return &ValidationError{Name: "phase", err: fmt.Errorf(`ent: validator failed for field "AuditLog.phase": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.Outcome(); !ok {
+		return &ValidationError{Name: "outcome", err: errors.New(`ent: missing required field "AuditLog.outcome"`)}
+	}
+	if v, ok := _c.mutation.Outcome(); ok {
+		if err := auditlog.OutcomeValidator(v); err != nil {
+			return &ValidationError{Name: "outcome", err: fmt.Errorf(`ent: validator failed for field "AuditLog.outcome": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.Ok(); !ok {
 		return &ValidationError{Name: "ok", err: errors.New(`ent: missing required field "AuditLog.ok"`)}
@@ -250,6 +302,14 @@ func (_c *AuditLogCreate) createSpec() (*AuditLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Detail(); ok {
 		_spec.SetField(auditlog.FieldDetail, field.TypeString, value)
 		_node.Detail = value
+	}
+	if value, ok := _c.mutation.Phase(); ok {
+		_spec.SetField(auditlog.FieldPhase, field.TypeString, value)
+		_node.Phase = value
+	}
+	if value, ok := _c.mutation.Outcome(); ok {
+		_spec.SetField(auditlog.FieldOutcome, field.TypeString, value)
+		_node.Outcome = value
 	}
 	if value, ok := _c.mutation.Ok(); ok {
 		_spec.SetField(auditlog.FieldOk, field.TypeBool, value)
@@ -368,6 +428,30 @@ func (u *AuditLogUpsert) SetDetail(v string) *AuditLogUpsert {
 // UpdateDetail sets the "detail" field to the value that was provided on create.
 func (u *AuditLogUpsert) UpdateDetail() *AuditLogUpsert {
 	u.SetExcluded(auditlog.FieldDetail)
+	return u
+}
+
+// SetPhase sets the "phase" field.
+func (u *AuditLogUpsert) SetPhase(v string) *AuditLogUpsert {
+	u.Set(auditlog.FieldPhase, v)
+	return u
+}
+
+// UpdatePhase sets the "phase" field to the value that was provided on create.
+func (u *AuditLogUpsert) UpdatePhase() *AuditLogUpsert {
+	u.SetExcluded(auditlog.FieldPhase)
+	return u
+}
+
+// SetOutcome sets the "outcome" field.
+func (u *AuditLogUpsert) SetOutcome(v string) *AuditLogUpsert {
+	u.Set(auditlog.FieldOutcome, v)
+	return u
+}
+
+// UpdateOutcome sets the "outcome" field to the value that was provided on create.
+func (u *AuditLogUpsert) UpdateOutcome() *AuditLogUpsert {
+	u.SetExcluded(auditlog.FieldOutcome)
 	return u
 }
 
@@ -502,6 +586,34 @@ func (u *AuditLogUpsertOne) SetDetail(v string) *AuditLogUpsertOne {
 func (u *AuditLogUpsertOne) UpdateDetail() *AuditLogUpsertOne {
 	return u.Update(func(s *AuditLogUpsert) {
 		s.UpdateDetail()
+	})
+}
+
+// SetPhase sets the "phase" field.
+func (u *AuditLogUpsertOne) SetPhase(v string) *AuditLogUpsertOne {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.SetPhase(v)
+	})
+}
+
+// UpdatePhase sets the "phase" field to the value that was provided on create.
+func (u *AuditLogUpsertOne) UpdatePhase() *AuditLogUpsertOne {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.UpdatePhase()
+	})
+}
+
+// SetOutcome sets the "outcome" field.
+func (u *AuditLogUpsertOne) SetOutcome(v string) *AuditLogUpsertOne {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.SetOutcome(v)
+	})
+}
+
+// UpdateOutcome sets the "outcome" field to the value that was provided on create.
+func (u *AuditLogUpsertOne) UpdateOutcome() *AuditLogUpsertOne {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.UpdateOutcome()
 	})
 }
 
@@ -804,6 +916,34 @@ func (u *AuditLogUpsertBulk) SetDetail(v string) *AuditLogUpsertBulk {
 func (u *AuditLogUpsertBulk) UpdateDetail() *AuditLogUpsertBulk {
 	return u.Update(func(s *AuditLogUpsert) {
 		s.UpdateDetail()
+	})
+}
+
+// SetPhase sets the "phase" field.
+func (u *AuditLogUpsertBulk) SetPhase(v string) *AuditLogUpsertBulk {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.SetPhase(v)
+	})
+}
+
+// UpdatePhase sets the "phase" field to the value that was provided on create.
+func (u *AuditLogUpsertBulk) UpdatePhase() *AuditLogUpsertBulk {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.UpdatePhase()
+	})
+}
+
+// SetOutcome sets the "outcome" field.
+func (u *AuditLogUpsertBulk) SetOutcome(v string) *AuditLogUpsertBulk {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.SetOutcome(v)
+	})
+}
+
+// UpdateOutcome sets the "outcome" field to the value that was provided on create.
+func (u *AuditLogUpsertBulk) UpdateOutcome() *AuditLogUpsertBulk {
+	return u.Update(func(s *AuditLogUpsert) {
+		s.UpdateOutcome()
 	})
 }
 

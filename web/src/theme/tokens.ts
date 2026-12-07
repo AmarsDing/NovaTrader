@@ -18,6 +18,7 @@ const TOKEN_NAMES = {
   danger: '--nt-danger',
   success: '--nt-success',
   info: '--nt-info',
+  ai: '--nt-ai',
   up: '--nt-up',
   down: '--nt-down',
 } as const
@@ -52,7 +53,7 @@ export function useChartPalette(): Readonly<ShallowRef<Palette>> {
   subscribers += 1
   if (!observer && typeof document !== 'undefined') {
     observer = new MutationObserver(refreshPalette)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-colorvision', 'data-skin', 'style', 'class'] })
   }
   onScopeDispose(() => {
     subscribers -= 1
@@ -97,6 +98,11 @@ export function colorWithAlpha(color: string, alpha: number): string {
 
 export const CHART_TEXT_STYLE = {
   get color() { return PALETTE.text2 },
-  fontFamily: "'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+  /* 图表文字跟随界面字体令牌（皮肤可换字体）；样式未加载时回退系统字体。 */
+  get fontFamily() {
+    const fallback = "'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+    if (typeof document === 'undefined') return fallback
+    return getComputedStyle(document.documentElement).getPropertyValue('--nt-font-sans').trim() || fallback
+  },
   fontSize: 11,
 } as const

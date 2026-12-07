@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
+	"strings"
+	"time"
 
 	"server/app/admin/internal/data"
 	"server/app/admin/internal/gateway"
@@ -15,6 +18,9 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	khttp "github.com/go-kratos/kratos/v2/transport/http"
 )
+
+// EnvMetricsToken 是 Prometheus 抓取 /metrics 用的专用令牌；未设置时改用登录令牌。
+const EnvMetricsToken = "NT_METRICS_TOKEN"
 
 func NewHTTPServer(c *conf.Admin, settings gateway.Settings, audit *data.AuditStore, hub *gateway.Hub, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
@@ -33,13 +39,19 @@ func NewHTTPServer(c *conf.Admin, settings gateway.Settings, audit *data.AuditSt
 	if c.Http.Timeout != nil {
 		opts = append(opts, khttp.Timeout(c.Http.Timeout.AsDuration()))
 	}
-	opts = append(opts, khttp.Filter(withCORS))
+	opts = append(opts, khttp.Filter(withCORS(settings), metricsFilter))
 	srv := khttp.NewServer(opts...)
 	srv.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	srv.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		// D-04d：/metrics 暴露内部指标，必须带凭证（专用令牌或登录令牌）。
+		if !metricsAuthorized(settings, r) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_ = metrics.Write(w)
 	})
@@ -66,4 +78,24 @@ func NewHTTPServer(c *conf.Admin, settings gateway.Settings, audit *data.AuditSt
 	}
 	srv.HandlePrefix("/api/", gate)
 	return srv
+}
+
+// metricsAuthorized 接受两种凭证：NT_METRICS_TOKEN 专用令牌，或任意有效登录令牌。
+func metricsAuthorized(settings gateway.Settings, r *http.Request) bool {
+	header := r.Header.Get("Authorization")
+	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	if token == "" || token == header {
+		return false
+	}
+	if expected := gateway.MetricsToken(); expected != "" {
+		// 定长比较，避免按字节提前返回泄漏令牌前缀。
+		if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
+			return true
+		}
+	}
+	if settings.Secret == "" {
+		return false
+	}
+	p, err := gateway.Parse(settings.Secret, token, time.Now())
+	return err == nil && gateway.EpochValid(r.Context(), p)
 }

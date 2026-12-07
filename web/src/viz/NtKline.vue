@@ -54,7 +54,11 @@ const props = defineProps({
   /** 证券代码：推断涨跌幅档做「封板」高亮；空串不推断。与 watermark 各自独立传参。 */
   symbol: { type: String, default: '' },
   freq: { type: String, default: '1d' },
-  /** 框选测量开关：true 时图上拖拽画测量框（measure-box primitive）。 */
+  /** 图表模式：kline（默认 K 线）或 timeshare（A 股分时走势 + VWAP 均价线）。 */
+  mode: { type: String as PropType<'kline' | 'timeshare'>, default: 'kline' },
+  /** 分时均价线（VWAP）点列，仅 mode='timeshare' 时渲染。 */
+  vwap: { type: Array as PropType<{ time: string | number; value: number }[]>, default: () => [] },
+  /** 框选测量开关：true 时图上拖拽画框（measure-box primitive）。 */
   measure: { type: Boolean, default: false },
   height: { type: String, default: '420px' },
 })
@@ -71,6 +75,8 @@ let volume: ISeriesApi<'Histogram'> | null = null
 let ma5: ISeriesApi<'Line'> | null = null
 let ma10: ISeriesApi<'Line'> | null = null
 let ma20: ISeriesApi<'Line'> | null = null
+let tsLine: ISeriesApi<'Line'> | null = null
+let vwapLine: ISeriesApi<'Line'> | null = null
 /** v5：标记层是挂在 series 上的插件，不再是 series.setMarkers。 */
 let markersApi: ISeriesMarkersPluginApi<Time> | null = null
 /** 法式水印（pane 级 primitive）与价格参考线，随 apply()/主题切换整体重建。 */
@@ -183,6 +189,8 @@ let closes: number[] = []
 let lastTimeNum: number | null = null
 /** fitContent 只跑一次 + 换 freq 再跑；用户缩放不再被数据回流重置。 */
 let fittedFreq: string | null = null
+/** 记录上一次渲染模式，仅在 kline/timeshare 切换时改序列可见性，避免主题切换覆盖 candle 配置。 */
+let lastIsTs = false
 
 function timeNum(time: string | number): number {
   if (typeof time === 'number') return time
@@ -302,6 +310,42 @@ function apply(fitViewport = true) {
   if (!candle || !volume || !ma5 || !ma10 || !ma20) return
   const data = seriesRows()
   lastRows = data
+  const isTs = props.mode === 'timeshare'
+  if (isTs !== lastIsTs) {
+    lastIsTs = isTs
+    candle.applyOptions({ visible: !isTs })
+    ma5.applyOptions({ visible: !isTs })
+    ma10.applyOptions({ visible: !isTs })
+    ma20.applyOptions({ visible: !isTs })
+    tsLine?.applyOptions({ visible: isTs })
+    vwapLine?.applyOptions({ visible: isTs })
+  }
+  if (isTs) {
+    tsLine?.setData(
+      data
+        .filter((row) => row.close != null)
+        .map((row) => ({ time: row.time as Time, value: row.close! })),
+    )
+    const rawVwap = props.vwap
+      .map((pt) => {
+        const t = chartTime(pt.time, '1m')
+        return t == null || !Number.isFinite(pt.value) ? null : { time: t as Time, value: pt.value }
+      })
+      .filter((pt): pt is { time: Time; value: number } => pt !== null)
+      .sort((a, b) => (a.time > b.time ? 1 : a.time < b.time ? -1 : 0))
+    const uniqueVwap: { time: Time; value: number }[] = []
+    for (const pt of rawVwap) {
+      if (uniqueVwap.length && uniqueVwap[uniqueVwap.length - 1].time === pt.time) {
+        uniqueVwap[uniqueVwap.length - 1] = pt
+      } else {
+        uniqueVwap.push(pt)
+      }
+    }
+    vwapLine?.setData(uniqueVwap)
+  } else {
+    tsLine?.setData([])
+    vwapLine?.setData([])
+  }
   candle.setData(
     data.map((row, index) => ({
       time: row.time as Time,
@@ -312,8 +356,8 @@ function apply(fitViewport = true) {
       ...limitFrame(row.close, row.high, row.low, index > 0 ? data[index - 1].close : null),
     })),
   )
-  // 分钟图才铺集合竞价色带；切回日线立即清空，不残留。
-  bandSeries?.setData(props.freq === '1m' ? sessionBandData(data.map((row) => row.time)) : [])
+  // 分钟图与分时图铺集合竞价色带；切回日/周线立即清空，不残留。
+  bandSeries?.setData(props.freq === '1m' || props.mode === 'timeshare' ? sessionBandData(data.map((row) => row.time)) : [])
   volume.setData(
     data.map((row) => ({
       time: row.time as Time,
@@ -414,6 +458,9 @@ function updateLast(bar: Bar): boolean {
     close: bar.close,
     ...limitFrame(bar.close, bar.high, bar.low, prevClose),
   })
+  if (props.mode === 'timeshare') {
+    tsLine?.update({ time: time as Time, value: bar.close })
+  }
   volume.update({
     time: time as Time,
     value: bar.volume || 0,
@@ -459,6 +506,8 @@ function applyTheme() {
   ma5?.applyOptions({ color: p.accent })
   ma10?.applyOptions({ color: p.accent2 })
   ma20?.applyOptions({ color: p.warn })
+  tsLine?.applyOptions({ color: p.accent })
+  vwapLine?.applyOptions({ color: p.warn })
 }
 
 onMounted(() => {
@@ -502,9 +551,13 @@ onMounted(() => {
   ma5 = chart.addSeries(LineSeries, { ...lineOpts, color: palette.value.accent })
   ma10 = chart.addSeries(LineSeries, { ...lineOpts, color: palette.value.accent2 })
   ma20 = chart.addSeries(LineSeries, { ...lineOpts, color: palette.value.warn })
+  tsLine = chart.addSeries(LineSeries, { lineWidth: 2, color: palette.value.accent, priceLineVisible: true, lastValueVisible: true, visible: false })
+  vwapLine = chart.addSeries(LineSeries, { lineWidth: 1, color: palette.value.warn, priceLineVisible: false, lastValueVisible: true, visible: false })
   chart.subscribeCrosshairMove((param) => {
-    const data = candle ? (param.seriesData.get(candle) as { close?: number } | undefined) : undefined
-    emit('crosshair', (param.time as number) ?? null, data?.close ?? null)
+    const candleData = candle ? (param.seriesData.get(candle) as { close?: number } | undefined) : undefined
+    const tsData = tsLine ? (param.seriesData.get(tsLine) as { value?: number } | undefined) : undefined
+    const val = props.mode === 'timeshare' ? (tsData?.value ?? candleData?.close ?? null) : (candleData?.close ?? null)
+    emit('crosshair', (param.time as number) ?? null, val)
   })
   applyTheme()
   apply()
@@ -518,7 +571,7 @@ onMounted(() => {
 // 非 deep 监听：数组整体替换（首载/重载/切 symbol/freq）才全量套用；
 // 盘中 tick 在同一个引用上原地改，由父级走 updateLast 增量通道。
 watch(
-  () => [props.bars, props.indicators, props.markers, props.levels, props.cost, props.watermark, props.symbol, props.freq] as const,
+  () => [props.bars, props.indicators, props.markers, props.levels, props.cost, props.watermark, props.symbol, props.freq, props.mode, props.vwap] as const,
   () => apply(),
 )
 
@@ -586,15 +639,15 @@ onBeforeUnmount(() => {
   left: 8px;
   z-index: 5;
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: baseline;
-  padding: 4px 10px;
+  padding: 4px 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-m);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -614,7 +667,7 @@ onBeforeUnmount(() => {
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   line-height: 1;
 }
 

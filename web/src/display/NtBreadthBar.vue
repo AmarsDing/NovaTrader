@@ -79,7 +79,7 @@ function segWidth(part: number): string {
 
 .breadth__counts {
   display: flex;
-  gap: 14px;
+  gap: 16px;
   margin-top: 8px;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);

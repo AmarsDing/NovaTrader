@@ -38,19 +38,20 @@ function pick(value: string | number) {
 </template>
 
 <style scoped>
+/* 外 8px、内边距 2px、内 6px：同心圆角 */
 .nt-seg {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
-  background: var(--nt-bg-0);
+  background: var(--nt-field-bg, var(--nt-bg-0));
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s);
+  border-radius: var(--nt-radius-m);
 }
 
 .nt-seg__item {
   min-height: 26px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-weight: 500;
   color: var(--nt-text-2);
   background: transparent;
@@ -64,8 +65,8 @@ function pick(value: string | number) {
 
 .nt-seg--sm .nt-seg__item {
   min-height: 22px;
-  padding: 0 9px;
-  font-size: 12px;
+  padding: 0 8px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nt-seg__item:hover {
@@ -73,7 +74,12 @@ function pick(value: string | number) {
 }
 
 .nt-seg__item.on {
-  color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
-  background: var(--nt-accent-soft);
+  color: var(--nt-choice-on-fg);
+  background: var(--nt-choice-on-bg);
+}
+
+.nt-seg__item:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 </style>

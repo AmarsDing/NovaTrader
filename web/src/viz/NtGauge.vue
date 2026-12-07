@@ -97,7 +97,7 @@ const color = computed(() => TONE_COLOR[props.tone])
 }
 
 .nt-gauge__label {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 </style>

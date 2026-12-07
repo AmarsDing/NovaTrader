@@ -78,7 +78,7 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
   gap: 8px;
   width: 100%;
   min-height: 32px;
-  padding: 4px 6px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--nt-radius-s);
   background: transparent;
@@ -97,7 +97,7 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
   width: 16px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 

@@ -72,7 +72,7 @@ const sparkValues = computed<(number | null)[]>(() => {
 
 .trend__k {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -88,7 +88,7 @@ const sparkValues = computed<(number | null)[]>(() => {
 .trend__s {
   display: flex;
   gap: 12px;
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }

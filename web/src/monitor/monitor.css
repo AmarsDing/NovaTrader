@@ -19,7 +19,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--nt-glass-border);
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   box-shadow: var(--nt-edge-light), var(--nt-glow-soft);
@@ -27,10 +27,10 @@
 
 .nt-monitor__bar h1 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
   font-weight: 600;
   letter-spacing: 0.04em;
-  padding-left: 10px;
+  padding-left: 8px;
   border-left: 3px solid var(--nt-accent);
 }
 
@@ -40,8 +40,8 @@
   background: var(--nt-bg-2);
   color: var(--nt-text-2);
   font: inherit;
-  font-size: 12px;
-  padding: 3px 10px;
+  font-size: var(--nt-fs-caption);
+  padding: 4px 12px;
   cursor: pointer;
   transition: color var(--nt-transition), border-color var(--nt-transition);
 }
@@ -55,15 +55,15 @@
   margin-left: auto;
   color: var(--nt-text-2);
   font-family: var(--nt-font-mono);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nt-live {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--nt-text-3);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   letter-spacing: 0.08em;
 }
 
@@ -80,14 +80,14 @@
 .nt-health__badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
   color: var(--nt-text-2);
   font: inherit;
-  font-size: 12px;
-  padding: 3px 10px;
+  font-size: var(--nt-fs-caption);
+  padding: 4px 12px;
   cursor: pointer;
   transition: color var(--nt-transition), border-color var(--nt-transition);
 }
@@ -120,7 +120,7 @@
   width: min(420px, calc(100vw - 32px));
   max-height: 65vh;
   overflow: auto;
-  padding: 12px 14px;
+  padding: 12px 16px;
   border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-m);
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
@@ -130,7 +130,7 @@
 
 .nt-health__pop h3 {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-1);
 }
@@ -148,7 +148,7 @@
   grid-template-columns: 72px 48px 1fr;
   align-items: baseline;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nt-health__pop li span {
@@ -170,7 +170,7 @@
 
 .nt-health__pop li small {
   color: var(--nt-text-2);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.5;
 }
 
@@ -180,10 +180,10 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .nt-band__seg {
@@ -204,7 +204,7 @@
 }
 
 .nt-band__focus {
-  margin-left: 10px;
+  margin-left: 12px;
   color: var(--nt-text-2);
   letter-spacing: 0.04em;
 }
@@ -223,7 +223,7 @@
   gap: 0;
   /* 3 行标准行高 - 2px = 标准 76px / 紧凑 64px；紧凑模式副行与 sparkline 隐藏（文末密度块） */
   height: calc(var(--nt-row-h) * 3 - 2px);
-  padding: 0 6px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--nt-glass-border);
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   backdrop-filter: var(--nt-glass-filter);
@@ -234,13 +234,13 @@
 }
 
 .nt-hud button {
-  flex: 0 0 auto;
-  min-width: 104px;
+  flex: 0 1 auto;
+  min-width: 88px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 2px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 0;
   border-left: 1px solid var(--nt-border-1);
   background: transparent;
@@ -263,19 +263,19 @@
 
 .nt-hud button.is-hero {
   margin-left: auto;
-  min-width: 190px;
+  min-width: 148px;
   border-left: 1px solid var(--nt-border-2);
 }
 
 .nt-hud span {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   letter-spacing: 0.16em;
   color: var(--nt-text-2);
 }
 
 .nt-hud strong {
   font-family: var(--nt-font-mono);
-  font-size: 17px;
+  font-size: var(--nt-fs-num-lg);
   font-weight: 600;
   color: var(--nt-text-1);
   max-width: 168px;
@@ -293,12 +293,12 @@
 }
 
 .nt-hud .is-hero strong {
-  font-size: 26px;
+  font-size: var(--nt-fs-hero);
 }
 
 .nt-hud small {
   color: var(--nt-text-2);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   max-width: 168px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -319,17 +319,17 @@
 
 .nt-monitor__offday {
   position: absolute;
-  top: 14px;
+  top: 16px;
   left: 50%;
   transform: translateX(-50%);
   margin: 0;
-  padding: 6px 16px;
+  padding: 8px 16px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-m);
   background: var(--nt-glass-bg);
   box-shadow: var(--nt-edge-light);
   color: var(--nt-text-2);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   letter-spacing: 0.08em;
   pointer-events: none;
 }
@@ -377,27 +377,27 @@
   width: 292px;
   max-height: 180px;
   overflow: hidden;
-  padding: 8px 10px;
-  border: 1px solid var(--nt-border-2);
+  padding: 8px 12px;
+  border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-m);
-  background: var(--nt-bg-glass, var(--nt-bg-1));
+  background: var(--nt-glass-sheen), var(--nt-glass-bg);
   color: var(--nt-text-1);
-  box-shadow: var(--nt-shadow-depth);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   pointer-events: none;
 }
 
 .nt-stage__hint-title {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 8px;
   margin: 0 0 4px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   line-height: 18px;
   font-weight: 600;
 }
 
 .nt-stage__hint-title span {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 400;
   color: var(--nt-text-3);
   overflow-wrap: anywhere;
@@ -418,7 +418,7 @@
 .nt-stage__hint-rows dt {
   flex: none;
   width: 56px;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -426,7 +426,7 @@
   margin: 0;
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   line-height: 16px;
   font-family: var(--nt-font-mono);
   overflow-wrap: anywhere;
@@ -439,7 +439,7 @@
   place-items: center;
   padding: 24px;
   color: var(--nt-text-2);
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   text-align: center;
 }
 
@@ -483,32 +483,32 @@
 
 .nt-terms__label {
   flex: 0 0 auto;
-  margin-right: 6px;
-  font-size: 10px;
+  margin-right: 8px;
+  font-size: var(--nt-fs-micro);
   letter-spacing: 0.16em;
   color: var(--nt-text-2);
 }
 
 .nt-terms__gap {
   color: var(--nt-warn);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .nt-duty {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   /* 全局按钮皮肤 min-height:34px 会溢出 30px 的 rail，监控页微按钮一律归零（controls.css 裸 button 不动） */
   min-height: 0;
-  padding: 3px 8px;
+  padding: 4px 8px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--nt-text-3);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .nt-duty:hover {
@@ -565,7 +565,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 7px 10px;
+  padding: 8px 12px;
   background: var(--nt-bg-1);
   overflow: hidden auto;
   scrollbar-width: thin;
@@ -576,13 +576,13 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 6px;
-  padding-bottom: 5px;
+  margin-bottom: 8px;
+  padding-bottom: 4px;
   border-bottom: 1px solid var(--nt-border-1);
 }
 
 .nt-term header b {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   letter-spacing: 0.1em;
   color: var(--nt-text-1);
@@ -590,7 +590,7 @@
 
 .nt-term header span {
   font-family: var(--nt-font-mono);
-  font-size: 9px;
+  font-size: var(--nt-fs-micro);
   letter-spacing: 0.14em;
   color: var(--nt-text-3);
 }
@@ -601,13 +601,13 @@
   margin-left: auto;
   /* 同上：裸 button 的 34px 最小高度会把格头行撑高，这里本地归零 */
   min-height: 0;
-  padding: 1px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--nt-border-2);
   border-radius: 999px;
   background: transparent;
   color: var(--nt-text-2);
   font: inherit;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
   cursor: pointer;
 }
@@ -625,7 +625,7 @@
 .nt-term__count {
   flex: none;
   font-family: var(--nt-font-mono);
-  font-size: 9px;
+  font-size: var(--nt-fs-micro);
   font-style: normal;
   color: var(--nt-text-3);
 }
@@ -660,14 +660,14 @@
 .nt-tape__row {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr) auto;
-  gap: 0 6px;
+  gap: 0 8px;
   align-items: baseline;
   width: 100%;
-  padding: 1px 4px 1px 2px;
+  padding: 2px 4px;
   border: 0;
   background: transparent;
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.4;
   text-align: left;
   color: var(--nt-text-2);
@@ -677,7 +677,7 @@ button.nt-tape__row {
   min-height: 0; /* 行高由内容定——34px 全局皮肤会让 168px 终端格只容 4 行 */
   font: inherit;
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   cursor: pointer;
 }
 
@@ -695,16 +695,16 @@ button.nt-tape__row:disabled:hover {
 
 .nt-tape__row em {
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 /* 域标签色：信号 accent、成交 up/down、风控 danger、告警 warn、数据 info、模型 accent-2 */
 .nt-tape__row i {
   font-style: normal;
-  font-size: 9px;
+  font-size: var(--nt-fs-micro);
   letter-spacing: 0.08em;
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--tape-tag) 45%, transparent);
   color: var(--tape-tag);
@@ -722,7 +722,7 @@ button.nt-tape__row:disabled:hover {
   max-width: 92px;
   overflow: hidden;
   font-weight: 400;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--nt-text-3);
@@ -765,7 +765,7 @@ button.nt-tape__row:disabled:hover {
 .nt-term__gapline {
   margin: 0 0 4px;
   color: var(--nt-warn);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.45;
 }
 
@@ -784,16 +784,16 @@ button.nt-tape__row:disabled:hover {
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .nt-term li {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 2px 6px;
+  gap: 2px 8px;
   align-items: baseline;
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.35;
   color: var(--nt-text-2);
 }
@@ -802,7 +802,7 @@ button.nt-tape__row:disabled:hover {
   grid-column: 1 / -1;
   font-style: normal;
   color: var(--nt-text-3);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -821,9 +821,9 @@ button.nt-tape__row:disabled:hover {
 
 .nt-term li i {
   font-style: normal;
-  font-size: 9px;
+  font-size: var(--nt-fs-micro);
   letter-spacing: 0.08em;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 999px;
   border: 1px solid var(--nt-border-2);
   color: var(--nt-text-3);
@@ -863,21 +863,21 @@ button.nt-tape__row:disabled:hover {
 .nt-term__note {
   margin: 0;
   color: var(--nt-text-2);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
 }
 
 .nt-term__note {
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: 8px;
 }
 
 .nt-term__meter {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 10px;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -913,9 +913,9 @@ button.nt-tape__row:disabled:hover {
 }
 
 .nt-term--ledger .nt-term__pnl {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font-family: var(--nt-font-mono);
-  font-size: 26px;
+  font-size: var(--nt-fs-hero);
   font-weight: 600;
   line-height: 1.1;
   color: var(--nt-text-1);
@@ -1002,12 +1002,12 @@ button.nt-tape__row:disabled:hover {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  padding: 18px;
+  padding: 16px;
   border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-l);
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   backdrop-filter: var(--nt-glass-filter);
-  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth), var(--nt-glow-soft);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   color: var(--nt-text-1);
 }
 
@@ -1060,20 +1060,20 @@ button.nt-tape__row:disabled:hover {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
 .nt-pop__focus-link {
   align-self: flex-start;
-  margin: 2px 0 10px;
+  margin: 4px 0 12px;
   padding: 4px 12px;
   border: 1px solid var(--nt-border-2);
   border-radius: 999px;
   background: transparent;
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   cursor: pointer;
 }
 
@@ -1109,7 +1109,7 @@ button.nt-tape__row:disabled:hover {
 .nt-pop__sheet header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .nt-pop__sheet header > div {
@@ -1122,7 +1122,7 @@ button.nt-tape__row:disabled:hover {
 }
 
 .nt-pop__sheet h2 {
-  font-size: 17px;
+  font-size: var(--nt-fs-num-lg);
 }
 
 .nt-pop__sheet header p,
@@ -1131,7 +1131,7 @@ button.nt-tape__row:disabled:hover {
 .nt-pop__log li {
   margin: 2px 0 0;
   color: var(--nt-text-2);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.5;
 }
 
@@ -1147,7 +1147,7 @@ button.nt-tape__row:disabled:hover {
   color: var(--nt-text-1);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   padding: 4px 12px;
 }
 
@@ -1166,7 +1166,7 @@ button.nt-tape__row:disabled:hover {
 .nt-pop__face {
   margin: 12px 0;
   font-family: var(--nt-font-mono);
-  font-size: 28px;
+  font-size: var(--nt-fs-hero);
   line-height: 1.2;
 }
 
@@ -1193,7 +1193,7 @@ button.nt-tape__row:disabled:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
   background: var(--nt-data-raised);
@@ -1201,14 +1201,14 @@ button.nt-tape__row:disabled:hover {
 
 .nt-pop__grid span,
 .nt-pop__form span {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   letter-spacing: 0.08em;
   color: var(--nt-text-3);
 }
 
 .nt-pop__grid strong {
   font-family: var(--nt-font-mono);
-  font-size: 15px;
+  font-size: var(--nt-fs-title);
   font-weight: 600;
 }
 

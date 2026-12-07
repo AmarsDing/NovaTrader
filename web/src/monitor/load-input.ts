@@ -53,7 +53,7 @@ export async function loadMonitorInput(focusSymbol: string, pulses: Pulse[]): Pr
       quiet(() => brainUsage('today')),
       quiet(() => brainLatencyHistogram(60)),
       quiet(() => listTasks()),
-      quiet(() => getAdmission()),
+      quiet(() => getAdmission('first_board_weak2strong')),
       quiet(() => getShadowStats()),
       quiet(() => listMessages({ limit: 8 })),
       quiet(() => listAudit({ limit: 8 })),

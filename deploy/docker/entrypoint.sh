@@ -1,10 +1,17 @@
 #!/bin/sh
-# 同容器拉起全部 Go 业务进程；保留 127.0.0.1:20xx 互访。
-# 先起 datahub 完成 ent/pgvector 迁移，再拉其余，避免 CREATE EXTENSION 竞态。
+# NovaTrader 统一运行入口：支持按故障域拆组运行（NT_SERVICE_GROUP=all|market|core|ai）。
+# 生产加固：
+#   1) 故障隔离：通过 prod-isolated.compose.yml 将核心交易风控（core）、行情采集（market）、
+#      投研回测通知（ai）分容器部署，非核心进程异常绝不拖挂 trade/risk；
+#   2) 日志轮转：全部服务直出 stdout/stderr（各 Kratos 进程已自带 service.name 字段），
+#      由 Docker json-file 驱动（max-size/max-file）统一轮转，消除日志文件无限膨胀风险；
+#   3) 迁移门闩：datahub 建库/pgvector 迁移未就绪直接 fail-fast 退出，不再静默忽略；
+#   4) 真实 PID 追踪：直接后台拉起二进制（不经管道包装），SIGTERM 精准送达每个子进程，
+#      任一子进程异常退出以非零状态码（1）退出，交由编排层感知重启。
 set -eu
 CONF="${NT_CONF:-/app/configs}"
-LOG_DIR="${NT_LOG_DIR:-/app/logs}"
-mkdir -p "$LOG_DIR" /app/secrets
+GROUP="${NT_SERVICE_GROUP:-all}"
+[ -d /app/secrets ] || mkdir -p /app/secrets
 
 PIDS=""
 start() {
@@ -14,9 +21,20 @@ start() {
     echo "[entrypoint] missing $bin" >&2
     exit 1
   fi
-  echo "[entrypoint] start $name"
-  "$bin" -conf "$CONF" >>"$LOG_DIR/$name.log" 2>&1 &
+  echo "[entrypoint] start $name (group=$GROUP)"
+  "$bin" -conf "$CONF" &
   PIDS="$PIDS $!"
+}
+
+shutdown_all() {
+  trap - INT TERM
+  code="${1:-0}"
+  echo "[entrypoint] stop group=$GROUP (exit=$code)" >&2
+  for p in $PIDS; do
+    kill "$p" 2>/dev/null || true
+  done
+  wait || true
+  exit "$code"
 }
 
 wait_http() {
@@ -30,42 +48,74 @@ wait_http() {
     sleep 2
   done
   echo "[entrypoint] timeout waiting :${port}/healthz" >&2
-  return 1
+  shutdown_all 1
 }
 
-# 1) datahub 独占迁移窗口
-start datahub
-wait_http 2011 || true
-sleep 3
+trap 'shutdown_all 0' INT TERM
 
-# 2) 其余业务
-start market
-start intel
-start brain
-start strategy
-start risk
-start backtest
-start trade
-start notify
-sleep 2
-start admin
-wait_http 2001 || true
+case "$GROUP" in
+  market)
+    start datahub
+    wait_http 2011
+    sleep 2
+    start market
+    ;;
+  core)
+    start risk
+    start trade
+    sleep 2
+    start admin
+    wait_http 2001
+    ;;
+  ai)
+    start intel
+    start brain
+    start strategy
+    start backtest
+    start notify
+    ;;
+  all)
+    start datahub
+    wait_http 2011
+    sleep 3
+    start market
+    start intel
+    start brain
+    start strategy
+    start risk
+    start backtest
+    start trade
+    start notify
+    sleep 2
+    start admin
+    wait_http 2001
+    ;;
+  *)
+    echo "[entrypoint] unknown NT_SERVICE_GROUP=$GROUP (expected all|market|core|ai)" >&2
+    exit 1
+    ;;
+esac
 
-term() {
-  echo "[entrypoint] signal → stop"
-  for p in $PIDS; do
-    kill "$p" 2>/dev/null || true
-  done
-  wait || true
-  exit 0
+is_alive() {
+  pid="$1"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    return 1
+  fi
+  # PID 1 未 wait 时已退出子进程会呈僵尸态（Z），kill -0 仍返回 0；必须检查 /proc/$pid/stat
+  if [ -r "/proc/$pid/stat" ]; then
+    state="$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null || echo "")"
+    if [ "$state" = "Z" ] || [ "$state" = "X" ]; then
+      return 1
+    fi
+  fi
+  return 0
 }
-trap term INT TERM
 
 while true; do
   for p in $PIDS; do
-    if ! kill -0 "$p" 2>/dev/null; then
-      echo "[entrypoint] pid $p exited" >&2
-      term
+    if ! is_alive "$p"; then
+      echo "[entrypoint] pid $p exited unexpectedly (group=$GROUP)" >&2
+      shutdown_all 1
     fi
   done
   sleep 3

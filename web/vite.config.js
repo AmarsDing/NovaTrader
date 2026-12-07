@@ -27,16 +27,18 @@ export default defineConfig({
         popout: path.resolve(__dirname, 'popout.html'),
       },
       output: {
-        // 重依赖各自独立块：echarts/dockview/lightweight-charts，便于缓存与体积审计
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('echarts') || id.includes('zrender')) return 'echarts'
-          if (id.includes('dockview-core')) return 'dockview'
-          if (id.includes('lightweight-charts')) return 'lwc'
-          if (id.includes('/vue/') || id.includes('vue-router') || id.includes('pinia') || id.includes('@vue')) {
-            return 'vue-vendor'
-          }
-          return 'vendor'
+        // 重依赖各自独立块，便于缓存与体积审计（D-11）。
+        // 用 rolldown 的 advancedChunks（该构建器下 manualChunks 会被整体覆盖），
+        // zrender 单独成块，避免与 echarts 合并后单块 579 kB 超过 500 kB 告警线。
+        advancedChunks: {
+          groups: [
+            { name: 'zrender', test: /[\\/]node_modules[\\/]zrender[\\/]/ },
+            { name: 'echarts', test: /[\\/]node_modules[\\/]echarts[\\/]/ },
+            { name: 'dockview', test: /[\\/]node_modules[\\/]dockview/ },
+            { name: 'lwc', test: /[\\/]node_modules[\\/]lightweight-charts[\\/]/ },
+            { name: 'vue-vendor', test: /[\\/]node_modules[\\/](@vue|vue|vue-router|pinia)[\\/]/ },
+            { name: 'vendor', test: /[\\/]node_modules[\\/]/ },
+          ],
         },
       },
     },

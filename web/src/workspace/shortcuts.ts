@@ -1,15 +1,11 @@
 /**
  * 工作台热键表（输入态保护：焦点在输入框/下拉/文本域/富文本时不触发）：
- * - B / S：打开交易面板并预填买/卖（order-ticket 入口）；
- * - Shift+T：打开交易面板；
- * - Shift+K：打开 Kill Switch 对话框（只读焦点，触发仍要二次确认）；
- * - Shift+M：打开涨停梯队；Shift+R：打开风控链；
- * - Shift+1..4：切换 G6 交易时段桌（event.code 判定，与键盘布局无关）；
- * - Shift+5..9：套用已保存的布局预设（保存预设时自动分配空位，FE-C5）；
- * - 1..9：切换 dock 内第 N 个面板（按当前激活组标签顺序）；
+ * - B / S：驾驶舱内直接聚焦买/卖执行舱；多屏模式下打开交易面板并预填买/卖；
+ * - 1..5：驾驶舱内切换 5 大主航道；1..9 多屏模式下切换组内第 N 个面板；
+ * - F10：打开当前标的 F10 基本面与公告抽屉（严格遵守 A 股行业肌肉记忆）；
+ * - Shift+T：打开交易面板；Shift+K：Kill Switch；Shift+M：涨停梯队；Shift+R：风控链；
+ * - Shift+1..4：切换 G6 交易时段桌；Shift+5..9：套用已保存的布局预设；
  * - F1：打开 G2 帮助浮层（preventDefault 拦浏览器帮助）。
- * Ctrl 组合键在 WorkbenchView（Ctrl+K / Ctrl+Shift+P / Ctrl+Shift+K / Ctrl+Z），这里只管裸键与 Shift 组合。
- * ⚠ 本表与 `function-index.ts` 的 HOTKEY_ROWS 是同一清单的两份——改热键两边同步，快照测试守护。
  */
 import { matchDeskHotkey } from './desks'
 import { getWorkbench } from './inject'
@@ -22,6 +18,14 @@ export interface HotkeyOptions {
   openKillSwitch: () => void
   /** F1：打开功能卡帮助浮层（G2）。 */
   openHelp: () => void
+  /** 当前工作模式（默认 dock 兼容旧调用方）。 */
+  getMode?: () => 'cockpit' | 'dock'
+  /** 驾驶舱模式 1..5 切换主航道。 */
+  selectMissionIndex?: (index: number) => void
+  /** 驾驶舱模式 B/S 聚焦内嵌买/卖执行舱，不再粗暴踢出驾驶舱。 */
+  openCockpitOrder?: (side: 'buy' | 'sell') => void
+  /** F10：打开当前证券 F10 基本面抽屉。 */
+  openF10?: () => void
 }
 
 export function isEditable(target: EventTarget | null): boolean {
@@ -35,6 +39,10 @@ export function isEditable(target: EventTarget | null): boolean {
 
 export function startHotkeys(opts: HotkeyOptions): () => void {
   function activateNth(index: number) {
+    if (opts.getMode?.() === 'cockpit' && opts.selectMissionIndex) {
+      if (index >= 0 && index < 5) opts.selectMissionIndex(index)
+      return
+    }
     const api = opts.dock()
     const group = api?.activeGroup
     const panel = group?.panels[index]
@@ -42,18 +50,31 @@ export function startHotkeys(opts: HotkeyOptions): () => void {
   }
 
   function orderTicket(side: 'buy' | 'sell') {
+    if (opts.getMode?.() === 'cockpit' && opts.openCockpitOrder) {
+      opts.openCockpitOrder(side)
+      return
+    }
     if (!getPanel('trade')) return
     getWorkbench()?.openPanel('trade', side === 'buy' ? { side: 'buy' } : { side: 'sell' })
   }
 
+  function hasBlockingModal(): boolean {
+    return typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]')
+  }
+
   function onKeydown(event: KeyboardEvent) {
     if (event.ctrlKey || event.metaKey || event.altKey) return
-    if (isEditable(event.target)) return
+    if (isEditable(event.target) || hasBlockingModal()) return
     const key = event.key
 
     if (!event.shiftKey && key === 'F1') {
       event.preventDefault()
       opts.openHelp()
+      return
+    }
+    if (!event.shiftKey && key === 'F10' && opts.openF10) {
+      event.preventDefault()
+      opts.openF10()
       return
     }
     if (!event.shiftKey && (key === 'b' || key === 'B')) {
@@ -78,7 +99,6 @@ export function startHotkeys(opts: HotkeyOptions): () => void {
         getWorkbench()?.applyDesk(desk.id)
         return
       }
-      // FE-C5：命名桌热键——内置桌占 1..4，用户预设占 5..9（命中后按布局快照套用）
       if (!event.ctrlKey && !event.metaKey && !event.altKey) {
         const m = /^Digit([5-9])$/.exec(event.code)
         if (m) {

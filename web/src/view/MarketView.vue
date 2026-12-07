@@ -28,11 +28,12 @@ import { createPageRefresh } from './page-refresh'
 import { mergeGapRows } from './market-backfill'
 import { computeKeyLevels } from './market-levels'
 import { fillSideTone, aggregateKlineMarkers, withFillsCostLine } from './market-markers'
+import { apiFreqOf, barFetchLimit, CHART_FREQ_OPTIONS, resampleBars, type ChartFreq } from '@/utils/bar-resample'
 import type { LevelLike } from '@/utils/kline-transform'
 
 // W3-2 面板偏好持久化：键版勿改，旧档自然失效。
 const PREFS_KEY = 'nt.prefs.view.market.v1'
-const PREFS_ALLOW = { freq: ['1d', '1m'], account: ['SIM', 'LIVE'], lvHL: ['0', '1'], lvPivot: ['0', '1'], lvGap: ['0', '1'], lvRound: ['0', '1'] } as const
+const PREFS_ALLOW = { freq: ['ts', '1m', '5m', '15m', '30m', '60m', '1d', '1w'], account: ['SIM', 'LIVE'], lvHL: ['0', '1'], lvPivot: ['0', '1'], lvGap: ['0', '1'], lvRound: ['0', '1'] } as const
 // 读档须在首次订阅/拉数前完成（freq 直接进 resubMarket 与 getBars）。
 const savedPrefs = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW)
 
@@ -41,9 +42,14 @@ const panelParams = consumePanelParams('market')
 const symbol = ref(normalizeCode(String(panelParams?.symbol ?? router.currentRoute.value.query.symbol ?? '')))
 /** 全局当前证券（§8 恒随）：本图写入时记 source=market；外部切换时换图，布局不动。 */
 const symbolStore = useSymbolStore()
-const freq = ref(savedPrefs.freq ?? '1d')
+const freq = ref<ChartFreq>((savedPrefs.freq as ChartFreq | undefined) ?? '1d')
+const baseFreq = computed(() => apiFreqOf(freq.value))
+const chartMode = computed<'kline' | 'timeshare'>(() => (freq.value === 'ts' ? 'timeshare' : 'kline'))
 const account = ref(savedPrefs.account ?? 'SIM')
 const bars = ref<Bar[]>([])
+const resampled = computed(() => resampleBars(bars.value, freq.value))
+const viewBars = computed(() => resampled.value.bars)
+const vwapSeries = computed(() => resampled.value.vwap)
 const indicators = ref<MarketIndicator[]>([])
 const news = ref<IntelItem[]>([])
 const fills = ref<Fill[]>([])
@@ -64,10 +70,7 @@ const lvGap = ref(savedPrefs.lvGap !== '0')
 const lvRound = ref(savedPrefs.lvRound === '1')
 const levelsEnabled = computed(() => freq.value === '1d')
 
-const freqOptions = [
-  { value: '1d', label: '日线' },
-  { value: '1m', label: '1 分钟' },
-]
+const freqOptions = CHART_FREQ_OPTIONS
 const accountOptions = [
   { value: 'SIM', label: 'SIM' },
   { value: 'LIVE', label: 'LIVE' },
@@ -75,9 +78,10 @@ const accountOptions = [
 
 /** 最近一根 K 线；前一根收盘只用于同周期比较，不冒充交易所昨收或实时快照。 */
 const quote = computed(() => {
-  if (!bars.value.length) return null
-  const last = bars.value[bars.value.length - 1]
-  const prev = bars.value.length > 1 ? bars.value[bars.value.length - 2] : null
+  const list = viewBars.value
+  if (!list.length) return null
+  const last = list[list.length - 1]
+  const prev = list.length > 1 ? list[list.length - 2] : null
   const lastClose = last.close
   const preClose = prev?.close ?? null
   const change = lastClose != null && preClose ? lastClose - preClose : null
@@ -203,7 +207,7 @@ async function backfillGap(): Promise<boolean> {
   const tail = bars.value.length ? bars.value[bars.value.length - 1] : null
   if (!code || !tail?.time) return false
   const epoch = frameEpoch
-  const freqAt = freq.value
+  const freqAt = baseFreq.value
   // 1d 末根可能被（待用 bar 管线）分钟帧写成 RFC3339；截到上海日历日，避免 start 把当日日线行排除出窗口。
   const tailTime = String(tail.time)
   const tailDay = chartTime(tailTime, '1d')
@@ -217,10 +221,12 @@ async function backfillGap(): Promise<boolean> {
   }
   if (disposed) return true
   if (epoch !== frameEpoch) return load()
-  if (code !== symbol.value.trim() || freqAt !== freq.value) return false
+  if (code !== symbol.value.trim() || freqAt !== baseFreq.value) return false
   const merged = mergeGapRows(bars.value, fetched, LIVE_CAP, freqAt === '1d' ? 'day' : 'ms')
   if (!merged.covered || merged.overflow) return false
-  for (const bar of merged.applied) klineRef.value?.updateLast(bar)
+  if (freq.value === '1d' || freq.value === '1m') {
+    for (const bar of merged.applied) klineRef.value?.updateLast(bar)
+  }
   return true
 }
 
@@ -280,7 +286,12 @@ function applyLiveBar(bar: Bar) {
     void load()
     return
   }
-  klineRef.value?.updateLast(bar)
+  // 1m/1d 与基础序列 1:1 对应，直接走轻量增量 updateLast；重采样周期（分时/5m/15m/30m/60m/周线）靠 viewBars/vwap 响应式更新。
+  if (freq.value === '1m' || freq.value === '1d') {
+    klineRef.value?.updateLast(bar)
+  } else {
+    bars.value = [...rows]
+  }
   // 现价跳变闪烁：方向取相对最后展示价（同根=tick 方向，新根首 tick=相对前根收）。
   if (prevClose != null && bar.close != null && bar.close !== prevClose) {
     quoteFlash.mark(symbol.value.trim(), bar.close > prevClose ? 'up' : 'down')
@@ -320,7 +331,7 @@ async function readPage(key: string): Promise<boolean> {
   loaded.value = true
   error.value = ''
   const [barRes, indRes, newsRes, fillRes] = await Promise.allSettled([
-    getBars(code, freqAt),
+    getBars(code, apiFreqOf(freqAt), { limit: barFetchLimit(freqAt) }),
     freqAt === '1d' ? getIndicators(code) : Promise.resolve([]),
     timeline(code),
     listFills(accountAt),
@@ -394,7 +405,7 @@ let offResync: (() => void) | undefined
 function resubMarket() {
   unsubscribe?.()
   const code = symbol.value.trim()
-  unsubscribe = code ? subscribe('market', { symbol: code, freq: freq.value }) : subscribe('market')
+  unsubscribe = code ? subscribe('market', { symbol: code, freq: baseFreq.value }) : subscribe('market')
 }
 /** 已挂载时 openPanel('market', {symbol}) 直接推过来。 */
 const offPanelParams = onPanelParams('market', (params) => {
@@ -445,8 +456,8 @@ const freshAt = computed<number | null>(() => {
 })
 /** 链路断（健康/推送/同步任一未就绪）显「断 · 最后 HH:mm:ss」，优先于年龄分支。 */
 const freshCut = computed(() => !isLive())
-/** 分钟线推送节拍约一根一分钟（宽限 2 分钟）；日线一根一天（宽限 30h）。 */
-const freshStaleMs = computed(() => (freq.value === '1d' ? 30 * 3600 * 1000 : 120 * 1000))
+/** 分钟线推送节拍约一根一分钟（宽限 2 分钟）；日线/周线一根一天（宽限 30h）。 */
+const freshStaleMs = computed(() => (baseFreq.value === '1d' ? 30 * 3600 * 1000 : 120 * 1000))
 
 const snapshotLine = computed(() => {
   const meta = snapshot.value
@@ -482,7 +493,7 @@ function onPushMessage(msg: WsPushMessage) {
     const rowSymbol = row.symbol ?? pick<string>(data, 'symbol', 'stockCode', 'stock_code', 'code')
     const rowFreq = row.freq ?? pick<string>(data, 'freq')
     if (rowSymbol != null && rowSymbol !== code) return
-    if (rowFreq != null && rowFreq !== freq.value) return
+    if (rowFreq != null && rowFreq !== baseFreq.value) return
     queueLiveBar(row, rowSymbol, rowFreq)
   })
 }
@@ -578,7 +589,7 @@ onBeforeUnmount(() => {
 
     <div v-if="quote" class="quote-strip">
       <SymbolName :code="symbol.trim()" mode="stacked" />
-      <span class="q-item">最近一根{{ freq === '1d' ? '日 K' : '1 分钟 K' }} · 收</span>
+      <span class="q-item">最近一根{{ freqOptions.find((o) => o.value === freq)?.label ?? freq }} · 收</span>
       <span class="q-last" :class="[pnlClass(quote.change), qFlashClass]">{{ price(quote.last) }}</span>
       <span class="q-chg" :class="pnlClass(quote.change)">
         较前根
@@ -607,20 +618,26 @@ onBeforeUnmount(() => {
         <div class="kline-frame">
           <NtKline
             ref="klineRef"
-            :bars="bars"
+            :bars="viewBars"
             :indicators="indicators"
             :markers="markers"
             :levels="klineLevels"
             :cost="klineCost"
             :watermark="symbol.trim()"
             :symbol="symbol.trim()"
-            :freq="freq"
+            :freq="baseFreq"
+            :mode="chartMode"
+            :vwap="vwapSeries"
             :measure="measuring"
             height="100%"
           />
         </div>
-        <p v-if="measuring && bars.length" class="nt-note">测量模式：在图上按住拖动画框，统计区间涨跌/振幅；Esc 或再次点按钮退出。</p>
-        <p class="legend">冰青 MA5 · 电蓝 MA10 · 琥珀 MA20 · 柱为成交量<template v-if="symbolFills.length"> · 红↑=买 · 绿↓=卖</template><template v-if="freq === '1m'"> · 底色=集合竞价时段</template><template v-if="symbol.trim() && bars.length"> · 琥珀描边=涨/跌停封板（板块推断）</template><template v-if="klineCost"> · 冰青实线为摊薄成本（成本与 MA5 同冰青色族，实线恒横，MA5 为折线残影）</template><template v-if="hasSubIndicators"> · 副图 MACD 柱/电蓝 DIF/琥珀 DEA、冰青 RSI6（虚线 80/20）</template></p>
+        <p v-if="measuring && viewBars.length" class="nt-note">测量模式：在图上按住拖动画框，统计区间涨跌/振幅；Esc 或再次点按钮退出。</p>
+        <p class="legend">
+          <template v-if="chartMode === 'timeshare'">冰青 分时价格 · 琥珀 均价线（VWAP）· 柱为成交量 · 底色=集合竞价时段</template>
+          <template v-else>冰青 MA5 · 电蓝 MA10 · 琥珀 MA20 · 柱为成交量</template>
+          <template v-if="symbolFills.length"> · 红↑=买 · 绿↓=卖</template><template v-if="baseFreq === '1m' && chartMode !== 'timeshare'"> · 底色=集合竞价时段</template><template v-if="symbol.trim() && viewBars.length && chartMode !== 'timeshare'"> · 琥珀描边=涨/跌停封板（板块推断）</template><template v-if="klineCost"> · 冰青实线为摊薄成本</template><template v-if="hasSubIndicators"> · 副图 MACD / RSI6</template>
+        </p>
         <p v-if="loaded && !loading && !fillsReady" class="nt-note">成交明细未返回，图上的买卖标记尚不完整。</p>
         <p v-if="freq === '1d' && loaded && !loading && !indicatorsReady" class="nt-empty">指标未返回。</p>
         <p v-else-if="freq === '1d' && loaded && !loading && !hasSubIndicators" class="nt-empty">副图指标（MACD/RSI）未返回。</p>
@@ -631,32 +648,32 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .snap-line {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 
 .quote-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: 8px 16px;
   align-items: baseline;
   padding: 8px 12px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .q-last {
-  padding: 0 5px;
-  margin: 0 -5px;
+  padding: 0 4px;
+  margin: 0 -4px;
   border-radius: var(--nt-radius-s);
-  font-size: 20px;
+  font-size: var(--nt-fs-hero);
   font-weight: 700;
 }
 
@@ -691,17 +708,17 @@ onBeforeUnmount(() => {
 .lv-chips {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 
 .lv-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 32px;
-  padding: 0 10px;
-  font-size: 12px;
+  padding: 0 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
   color: var(--nt-text-3);
   background: transparent;
@@ -761,12 +778,12 @@ onBeforeUnmount(() => {
 .q-time {
   margin-left: auto;
   color: var(--nt-text-3);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .news ul {
   list-style: none;
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -788,7 +805,7 @@ onBeforeUnmount(() => {
 }
 
 .link {
-  margin-left: 6px;
+  margin-left: 8px;
   padding: 0;
   color: var(--nt-accent);
   background: none;
@@ -810,7 +827,7 @@ onBeforeUnmount(() => {
 .legend {
   margin: 8px 0 0;
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.4;
 }
 </style>

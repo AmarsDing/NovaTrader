@@ -10,6 +10,7 @@ import (
 
 	"server/app/datahub/internal/biz"
 	"server/conf"
+	"server/pkg/appcfg"
 	"server/pkg/secret"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -34,7 +35,18 @@ func NewCollector(cfg *conf.Datahub, repo *Repo, snap *SnapshotStore, bus biz.Pu
 	if err != nil {
 		return nil, err
 	}
-	p, warnings := biz.NewPipeline(toBizConfig(cfg), srcs, alert)
+	bizCfg := toBizConfig(cfg)
+	// D-09（数据源）：缺凭据的源启动即禁用并在健康状态标注原因，避免每次调度都失败刷日志。
+	// 令牌可来自 datahub.sources.tushare.token（env:/enc:/明文）或配置页 app.ds.tushare.token；
+	// 之后补配令牌可在监控页显式重新启用该源。
+	if strings.TrimSpace(opt.token(biz.SourceTushare)) == "" &&
+		strings.TrimSpace(appcfg.Get(context.Background(), "app.ds.tushare.token")) == "" {
+		if bizCfg.DisabledReasons == nil {
+			bizCfg.DisabledReasons = map[string]string{}
+		}
+		bizCfg.DisabledReasons[biz.SourceTushare] = "未配置 Tushare 令牌（配置页 app.ds.tushare.token / 环境变量 TUSHARE_TOKEN / datahub.sources.tushare.token）"
+	}
+	p, warnings := biz.NewPipeline(bizCfg, srcs, alert)
 	for _, w := range warnings {
 		opt.log.Warn(w)
 	}
@@ -69,6 +81,11 @@ func (o sourceOpts) httpOpt(name string) HTTPOptions {
 		opt.QPS = s.GetQps()
 		if s.GetConcurrency() > 0 {
 			opt.Concurrency = int(s.GetConcurrency())
+		}
+		// 源配置的 timeout 语义是「单次调用超时」，这里落到单个 HTTP 请求上；
+		// 整包域（如板块全量成分）用 RunOptions.Budget 放宽的是整批期限，不在这里放宽。
+		if t := s.GetTimeout().AsDuration(); t > 0 {
+			opt.RequestTimeout = t
 		}
 	}
 	return opt

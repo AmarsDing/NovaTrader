@@ -46,25 +46,25 @@ onUnmounted(() => {
   left: 50%;
   z-index: 60;
   max-width: 260px;
-  padding: 5px 9px;
-  font-size: 12px;
+  padding: 4px 8px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.45;
   color: var(--nt-text-1);
   white-space: normal;
   background: var(--nt-bg-3);
   border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
-  box-shadow: var(--nt-shadow-depth);
+  border-radius: var(--nt-radius-m);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   pointer-events: none;
 }
 
 .nt-tip__bubble--top {
-  bottom: calc(100% + 7px);
+  bottom: calc(100% + 8px);
   transform: translateX(-50%);
 }
 
 .nt-tip__bubble--bottom {
-  top: calc(100% + 7px);
+  top: calc(100% + 8px);
   transform: translateX(-50%);
 }
 </style>

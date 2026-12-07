@@ -46,6 +46,9 @@ func NewHTTPServer(c *conf.Datahub, svc *service.DatahubService, logger log.Logg
 	})
 	// 源目录（管理面只读直写，理由见 service/catalog.go）：经 gateway 反代出网为 /api/datahub/source-catalog
 	srv.HandleFunc("/v1/datahub/source-catalog", svc.CatalogHTTP(c))
+	// 交易时段数据安全回补（指定交易日 + 交易日校验 + 当日已有数据防污染 + dry-run）：
+	// 经 gateway 反代出网为 POST /api/datahub/replay。
+	srv.HandleFunc("/v1/datahub/replay", svc.ReplayHTTP())
 	v1.RegisterDatahubHTTPServer(srv, svc)
 	observe.RegisterHTTP(srv, observe.ForService("datahub"))
 	return srv

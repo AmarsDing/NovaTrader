@@ -3435,6 +3435,8 @@ type AuditLogMutation struct {
 	action        *string
 	target        *string
 	detail        *string
+	phase         *string
+	outcome       *string
 	ok            *bool
 	created_at    *time.Time
 	clearedFields map[string]struct{}
@@ -3721,6 +3723,78 @@ func (m *AuditLogMutation) ResetDetail() {
 	m.detail = nil
 }
 
+// SetPhase sets the "phase" field.
+func (m *AuditLogMutation) SetPhase(s string) {
+	m.phase = &s
+}
+
+// Phase returns the value of the "phase" field in the mutation.
+func (m *AuditLogMutation) Phase() (r string, exists bool) {
+	v := m.phase
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPhase returns the old "phase" field's value of the AuditLog entity.
+// If the AuditLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AuditLogMutation) OldPhase(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPhase is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPhase requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPhase: %w", err)
+	}
+	return oldValue.Phase, nil
+}
+
+// ResetPhase resets all changes to the "phase" field.
+func (m *AuditLogMutation) ResetPhase() {
+	m.phase = nil
+}
+
+// SetOutcome sets the "outcome" field.
+func (m *AuditLogMutation) SetOutcome(s string) {
+	m.outcome = &s
+}
+
+// Outcome returns the value of the "outcome" field in the mutation.
+func (m *AuditLogMutation) Outcome() (r string, exists bool) {
+	v := m.outcome
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutcome returns the old "outcome" field's value of the AuditLog entity.
+// If the AuditLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AuditLogMutation) OldOutcome(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutcome is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutcome requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutcome: %w", err)
+	}
+	return oldValue.Outcome, nil
+}
+
+// ResetOutcome resets all changes to the "outcome" field.
+func (m *AuditLogMutation) ResetOutcome() {
+	m.outcome = nil
+}
+
 // SetOk sets the "ok" field.
 func (m *AuditLogMutation) SetOk(b bool) {
 	m.ok = &b
@@ -3827,7 +3901,7 @@ func (m *AuditLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AuditLogMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 9)
 	if m.actor != nil {
 		fields = append(fields, auditlog.FieldActor)
 	}
@@ -3842,6 +3916,12 @@ func (m *AuditLogMutation) Fields() []string {
 	}
 	if m.detail != nil {
 		fields = append(fields, auditlog.FieldDetail)
+	}
+	if m.phase != nil {
+		fields = append(fields, auditlog.FieldPhase)
+	}
+	if m.outcome != nil {
+		fields = append(fields, auditlog.FieldOutcome)
 	}
 	if m.ok != nil {
 		fields = append(fields, auditlog.FieldOk)
@@ -3867,6 +3947,10 @@ func (m *AuditLogMutation) Field(name string) (ent.Value, bool) {
 		return m.Target()
 	case auditlog.FieldDetail:
 		return m.Detail()
+	case auditlog.FieldPhase:
+		return m.Phase()
+	case auditlog.FieldOutcome:
+		return m.Outcome()
 	case auditlog.FieldOk:
 		return m.Ok()
 	case auditlog.FieldCreatedAt:
@@ -3890,6 +3974,10 @@ func (m *AuditLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldTarget(ctx)
 	case auditlog.FieldDetail:
 		return m.OldDetail(ctx)
+	case auditlog.FieldPhase:
+		return m.OldPhase(ctx)
+	case auditlog.FieldOutcome:
+		return m.OldOutcome(ctx)
 	case auditlog.FieldOk:
 		return m.OldOk(ctx)
 	case auditlog.FieldCreatedAt:
@@ -3937,6 +4025,20 @@ func (m *AuditLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetDetail(v)
+		return nil
+	case auditlog.FieldPhase:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPhase(v)
+		return nil
+	case auditlog.FieldOutcome:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutcome(v)
 		return nil
 	case auditlog.FieldOk:
 		v, ok := value.(bool)
@@ -4015,6 +4117,12 @@ func (m *AuditLogMutation) ResetField(name string) error {
 		return nil
 	case auditlog.FieldDetail:
 		m.ResetDetail()
+		return nil
+	case auditlog.FieldPhase:
+		m.ResetPhase()
+		return nil
+	case auditlog.FieldOutcome:
+		m.ResetOutcome()
 		return nil
 	case auditlog.FieldOk:
 		m.ResetOk()

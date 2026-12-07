@@ -366,7 +366,7 @@ h3 {
   color: var(--nt-text-2);
 }
 .plan {
-  margin-top: 10px;
+  margin-top: 12px;
   padding: 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
@@ -377,30 +377,31 @@ h3 {
 }
 .plan-title span {
   color: var(--nt-accent);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 .summary {
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 dt {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 dd {
-  margin: 3px 0;
-  font: 13px var(--nt-font-mono);
+  margin: 4px 0;
+  font: var(--nt-fs-panel) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--nt-text-1);
 }
 details {
   margin: 8px 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 summary {
@@ -408,16 +409,16 @@ summary {
   color: var(--nt-text-1);
 }
 .actions {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 .unresolved,
 .warn {
-  color: var(--nt-warn); /* 删 !important：同色冲突交还级联，局部语义色不该压制全站 */
+  color: var(--nt-warn); /* 保持自然级联，局部语义色不压制全站 */
 }
 .unresolved {
   padding: 8px;
   border: 1px solid var(--nt-warn);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 code {
   overflow-wrap: anywhere;
@@ -427,6 +428,6 @@ code {
   border-bottom: 1px solid var(--nt-border-1);
 }
 .intent span {
-  margin-left: 10px;
+  margin-left: 12px;
 }
 </style>

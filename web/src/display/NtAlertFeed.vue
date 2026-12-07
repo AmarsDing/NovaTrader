@@ -83,7 +83,7 @@ function pctText(pct: number | null): string {
   gap: 8px;
   width: 100%;
   min-height: 32px;
-  padding: 3px 8px 3px 6px;
+  padding: 4px 8px 4px 8px;
   border: 0;
   border-left: 2px solid transparent;
   border-radius: var(--nt-radius-s);
@@ -115,7 +115,7 @@ function pctText(pct: number | null): string {
   width: 44px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 

@@ -1023,6 +1023,10 @@ func (r *Repo) DomainRows(ctx context.Context, domain string, from, to time.Time
 		return r.client.DatasetRecord.Query().
 			Where(datasetrecord.DomainEQ("block_trade"),
 				datasetrecord.EventTimeGTE(day(from)), datasetrecord.EventTimeLTE(day(to))).Count(ctx)
+	case biz.DomainLimitPool:
+		// trade_date 由 UpsertLimitPool 用 day()（上海零点）写入，读侧同口径。
+		return r.client.LimitPool.Query().
+			Where(limitpool.TradeDateGTE(day(from)), limitpool.TradeDateLTE(day(to))).Count(ctx)
 	}
 	return 0, fmt.Errorf("datahub: %s 没有 sunk 行数读口", domain)
 }

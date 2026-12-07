@@ -22,7 +22,7 @@
   --dv-paneview-active-outline-color: var(--nt-accent);
 
   /* tab 栏 */
-  --dv-tabs-and-actions-container-font-size: 12.5px;
+  --dv-tabs-and-actions-container-font-size: var(--nt-fs-body);
   --dv-tabs-and-actions-container-height: 34px;
   --dv-tab-font-size: inherit;
   --dv-tab-margin: 0;
@@ -91,12 +91,22 @@
   border-right: 1px solid var(--nt-border-1);
 }
 
+/* 覆盖 dockview-core 内置的裸 box-shadow 与 4px 圆角，运行时统一走 --nt-* 令牌。 */
+.dockview-theme-nt .dv-tab-tooltip {
+  border-radius: var(--nt-radius-s);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+}
+
+.dockview-theme-nt .dv-edge-peek {
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+}
+
 /* 面板宿主：内容区统一可滚动并留出与旧壳一致的内边距 */
 .dockview-theme-nt .nt-panel-host {
   height: 100%;
   width: 100%;
   overflow: auto;
-  padding: 10px 12px;
+  padding: 12px 12px;
   background: var(--nt-data-bg);
   container-type: inline-size;
 }
@@ -105,7 +115,7 @@
 .dockview-theme-nt .nt-tab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   max-width: 220px;
 }
 
@@ -127,7 +137,7 @@
   background: transparent;
   color: var(--nt-text-3);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   line-height: 1;
 }
 
@@ -143,18 +153,78 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 16px;
   color: var(--nt-text-3);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   user-select: none;
 }
 
 .dockview-theme-nt .nt-watermark kbd {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-1);
   font-family: var(--nt-font-mono);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
+}
+
+/* ── 曜石皮肤（2026-12-07 B6）：页签条是画布色细条，活动页签与面板同色、底边一条操作色；
+   去掉页签渐变、光晕和玻璃上沿，结构靠明度差和细线。只在 <html data-skin="obsidian"> 下生效。 ── */
+html[data-skin='obsidian'] .dockview-theme-nt {
+  --dv-tabs-and-actions-container-background-color: var(--nt-bg-0);
+  --dv-tabs-and-actions-container-height: 36px;
+  --dv-activegroup-visiblepanel-tab-background-color: var(--nt-bg-1);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--nt-bg-1);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-tab-divider-color: var(--nt-border-0);
+  --dv-activegroup-visiblepanel-tab-color: var(--nt-text-1);
+  --dv-activegroup-hiddenpanel-tab-color: var(--nt-text-3);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--nt-text-2);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--nt-text-3);
+  --dv-separator-border: var(--nt-border-1);
+  --dv-paneview-header-border-color: var(--nt-border-1);
+  --dv-icon-hover-background-color: var(--nt-bg-2);
+  --dv-floating-box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+  --dv-floating-border: 1px solid var(--nt-overlay-border);
+  --dv-dropdown-border-radius: var(--nt-radius-m);
+  --dv-context-menu-background-color: var(--nt-bg-2);
+}
+
+html[data-skin='obsidian'] .dockview-theme-nt .dv-tabs-and-actions-container {
+  background-image: none;
+  border-top: 0;
+  border-bottom: 1px solid var(--nt-border-1);
+  box-shadow: none;
+}
+
+html[data-skin='obsidian'] .dockview-theme-nt .dv-tabs-container .dv-tab {
+  border-right: 1px solid var(--nt-border-0);
+  padding: 0 12px;
+  transition: color var(--nt-transition);
+}
+
+html[data-skin='obsidian'] .dockview-theme-nt .dv-tabs-container .dv-tab:hover {
+  color: var(--nt-text-1);
+}
+
+/* 活动组的可见页签：底边 2px 操作色；非活动组的可见页签只提亮不画线，一眼分清焦点在哪组 */
+html[data-skin='obsidian'] .dockview-theme-nt .dv-groupview.dv-active-group .dv-tabs-container .dv-tab.dv-active-tab {
+  box-shadow: inset 0 -2px var(--nt-accent);
+  background-image: none;
+}
+
+html[data-skin='obsidian'] .dockview-theme-nt .dv-tabs-container .dv-tab.dv-active-tab {
+  box-shadow: none;
+  background-image: none;
+}
+
+html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host {
+  padding: 12px 16px;
+  background: var(--nt-bg-1);
+}
+
+html[data-skin='obsidian'] .dockview-theme-nt .nt-tab__close:hover {
+  background: var(--nt-bg-2);
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"os"
+	"strings"
 
 	"server/app/strategy/internal/core"
 	"server/conf"
@@ -54,6 +55,17 @@ func main() {
 	var bc conf.Bootstrap
 	if err := c.Scan(&bc); err != nil {
 		panic(err)
+	}
+	if s := bc.GetStrategy(); s != nil {
+		if v := strings.TrimSpace(os.Getenv("NT_STRATEGY_MARKET_ADDR")); v != "" {
+			s.MarketAddr = v
+		}
+		if v := strings.TrimSpace(os.Getenv("NT_STRATEGY_BRAIN_ADDR")); v != "" {
+			s.BrainAddr = v
+		}
+		if v := strings.TrimSpace(os.Getenv("NT_STRATEGY_INTEL_ADDR")); v != "" {
+			s.IntelAddr = v
+		}
 	}
 	app, cleanup, err := wireApp(bc.GetStrategy(), bc.GetPostgres(), bc.GetRedis(), bc.GetNats(), logger)
 	if err != nil {

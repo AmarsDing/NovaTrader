@@ -27,6 +27,10 @@ type AuditLog struct {
 	Target string `json:"target,omitempty"`
 	// Detail holds the value of the "detail" field.
 	Detail string `json:"detail,omitempty"`
+	// Phase holds the value of the "phase" field.
+	Phase string `json:"phase,omitempty"`
+	// Outcome holds the value of the "outcome" field.
+	Outcome string `json:"outcome,omitempty"`
 	// Ok holds the value of the "ok" field.
 	Ok bool `json:"ok,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
@@ -43,7 +47,7 @@ func (*AuditLog) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case auditlog.FieldID:
 			values[i] = new(sql.NullInt64)
-		case auditlog.FieldActor, auditlog.FieldRole, auditlog.FieldAction, auditlog.FieldTarget, auditlog.FieldDetail:
+		case auditlog.FieldActor, auditlog.FieldRole, auditlog.FieldAction, auditlog.FieldTarget, auditlog.FieldDetail, auditlog.FieldPhase, auditlog.FieldOutcome:
 			values[i] = new(sql.NullString)
 		case auditlog.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -97,6 +101,18 @@ func (_m *AuditLog) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field detail", values[i])
 			} else if value.Valid {
 				_m.Detail = value.String
+			}
+		case auditlog.FieldPhase:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field phase", values[i])
+			} else if value.Valid {
+				_m.Phase = value.String
+			}
+		case auditlog.FieldOutcome:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field outcome", values[i])
+			} else if value.Valid {
+				_m.Outcome = value.String
 			}
 		case auditlog.FieldOk:
 			if value, ok := values[i].(*sql.NullBool); !ok {
@@ -160,6 +176,12 @@ func (_m *AuditLog) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("detail=")
 	builder.WriteString(_m.Detail)
+	builder.WriteString(", ")
+	builder.WriteString("phase=")
+	builder.WriteString(_m.Phase)
+	builder.WriteString(", ")
+	builder.WriteString("outcome=")
+	builder.WriteString(_m.Outcome)
 	builder.WriteString(", ")
 	builder.WriteString("ok=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Ok))

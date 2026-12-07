@@ -187,6 +187,8 @@ func (s *AuditStore) Write(ctx context.Context, e gateway.Entry) error {
 		SetAction(clip(e.Action, 64)).
 		SetTarget(clip(e.Target, 256)).
 		SetDetail(e.Detail).
+		SetPhase(clip(defaultPhase(e.Phase), 16)).
+		SetOutcome(clip(e.Outcome, 16)).
 		SetOk(e.OK).
 		Save(ctx)
 	if err != nil {
@@ -196,7 +198,9 @@ func (s *AuditStore) Write(ctx context.Context, e gateway.Entry) error {
 }
 
 // List 按动作/时间倒序翻页读审计；action 为空 = 全部动作。
-func (s *AuditStore) List(ctx context.Context, action string, limit int) ([]gateway.Row, error) {
+// phase 为空只返回 result 行（兼容拆分前的「一次动作一条」读法）；
+// attempt 只看转发尝试；all 返回全部。
+func (s *AuditStore) List(ctx context.Context, action, phase string, limit int) ([]gateway.Row, error) {
 	if !s.Enabled() {
 		return nil, errors.New("audit disabled")
 	}
@@ -206,6 +210,15 @@ func (s *AuditStore) List(ctx context.Context, action string, limit int) ([]gate
 	q := s.client.AuditLog.Query()
 	if action != "" {
 		q = q.Where(auditlog.ActionEQ(action))
+	}
+	switch phase {
+	case gateway.PhaseAttempt:
+		q = q.Where(auditlog.PhaseEQ(gateway.PhaseAttempt))
+	case gateway.PhaseResult, "":
+		q = q.Where(auditlog.Or(
+			auditlog.PhaseEQ(gateway.PhaseResult),
+			auditlog.PhaseEQ(""),
+		))
 	}
 	rows, err := q.Order(ent.Desc(auditlog.FieldID)).Limit(limit).All(ctx)
 	if err != nil {
@@ -221,10 +234,20 @@ func (s *AuditStore) List(ctx context.Context, action string, limit int) ([]gate
 			Target:    r.Target,
 			Detail:    r.Detail,
 			OK:        r.Ok,
+			Phase:     defaultPhase(r.Phase),
+			Outcome:   r.Outcome,
 			CreatedAt: r.CreatedAt,
 		})
 	}
 	return out, nil
+}
+
+// defaultPhase 把历史空值归为 result：拆分前写入的行都是「已给出结论」的记录。
+func defaultPhase(phase string) string {
+	if phase == "" {
+		return gateway.PhaseResult
+	}
+	return phase
 }
 
 // LoadParams 读出 strategy_config 的当前值。配置页用它显示选股和行情阈值。

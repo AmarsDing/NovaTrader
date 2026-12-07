@@ -140,6 +140,14 @@ func NewCollector(p *Pipeline, repo Repo, snap SnapshotStore, bus Publisher, cal
 // Pipeline 返回底层流水线，供服务层查询健康和开关源。
 func (c *Collector) Pipeline() *Pipeline { return c.p }
 
+// Calendar 返回交易日历，供服务层校验「目标日期是否交易日」。
+func (c *Collector) Calendar() *tradecal.Calendar { return c.cal }
+
+// DomainRows 读某个数据域在 [from,to] 已落库的行数（回补前的污染检查用）。
+func (c *Collector) DomainRows(ctx context.Context, domain string, from, to time.Time) (int, error) {
+	return c.repo.DomainRows(ctx, domain, from, to)
+}
+
 // CollectSummary 是一次采集的结果。
 // （原 biz.Result，P3-10 改名：避免与 dataformat.Result[T]「没取到≠0」封装并存时的阅读歧义。）
 type CollectSummary struct {

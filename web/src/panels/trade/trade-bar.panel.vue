@@ -14,8 +14,10 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { askConfirm } from '@/stores/confirm'
 import { previewOrder, type PreviewBody, type PreviewReply } from '@/api/risk'
 import { createAlertRule, type AlertRuleDraft } from '@/api/alert-rules'
+import { getQuote, type QuoteView } from '@/api/market'
 import { getOpsReadiness, type OpsReadiness } from '@/api/ops'
 import type { OrderDraft } from '@/api/trade'
+import { calcLimitPrices, isValidOrderVolume, minBuyLot, roundBuyShares, volumeHint } from '@/utils/ashare-lot'
 import { useAccountStore } from '@/stores/account'
 import { useAdmissionStore } from '@/stores/admission'
 import { useAuthStore } from '@/stores/auth'
@@ -123,7 +125,10 @@ const symbolOk = computed(() => SYMBOL_RE.test(form.symbol.trim()))
 const priceNum = computed(() => Number(form.price))
 const volumeNum = computed(() => Number(form.volume))
 const priceOk = computed(() => Number.isFinite(priceNum.value) && priceNum.value > 0)
-const volumeOk = computed(() => Number.isInteger(volumeNum.value) && volumeNum.value >= 100 && volumeNum.value % 100 === 0)
+const volumeOk = computed(() =>
+  isValidOrderVolume(form.symbol, form.side, volumeNum.value, positionOf.value?.available ?? null),
+)
+const volumePlaceholder = computed(() => volumeHint(form.symbol, form.side))
 const formOk = computed(() => symbolOk.value && priceOk.value && volumeOk.value)
 
 /* ---------- G7 试算：停笔预览 + 提交前重算 ---------- */
@@ -199,29 +204,62 @@ async function refreshReadiness() {
 
 /* ---------- QD 攻心版 v1：双色买卖整块 + 仓位四键 + 持仓报价锚 ---------- */
 
-/** 持仓行（仓位卖出档与报价锚的唯一取数口）；非持仓票锚/卖档给明确原因，不凭空造。 */
+/** 持仓行（仓位卖出档与报价锚的唯一取数口）；非持仓票走 liveQuote 快照锚。 */
 const positionOf = computed(() => accountStore.positions.find((p) => p.symbol === form.symbol.trim().toUpperCase()) ?? null)
-/** 报价锚：仅持仓票有最现价证据时给锚（五档盘口锚随 viz 死件批，缺证据不虚构）。点按显式写入限价，不静默改价。 */
-const anchorPrice = computed(() => (positionOf.value?.lastPrice != null ? positionOf.value.lastPrice : null))
+const liveQuote = ref<QuoteView | null>(null)
+let quoteSeq = 0
+async function refreshLiveQuote(sym: string) {
+  const s = sym.trim().toUpperCase()
+  if (!SYMBOL_RE.test(s)) {
+    liveQuote.value = null
+    return
+  }
+  const seq = ++quoteSeq
+  try {
+    const q = await getQuote(s)
+    if (disposed || seq !== quoteSeq) return
+    liveQuote.value = q?.found ? q : null
+  } catch {
+    if (!disposed && seq === quoteSeq) liveQuote.value = null
+  }
+}
+watch(() => form.symbol, (s) => { void refreshLiveQuote(s) }, { immediate: true })
+
+/** 报价锚：优先持仓最新价，否则取该标的行情快照最新价（非持仓新开仓也能一键填价）。 */
+const anchorPrice = computed(() => {
+  if (positionOf.value?.lastPrice != null && positionOf.value.lastPrice > 0) return positionOf.value.lastPrice
+  if (liveQuote.value?.last != null && liveQuote.value.last > 0) return liveQuote.value.last
+  return null
+})
+const limitAnchor = computed(() => {
+  const q = liveQuote.value
+  if (q?.noLimit) return null
+  if (q && Number.isFinite(q.limitUp) && q.limitUp > 0 && Number.isFinite(q.limitDown) && q.limitDown > 0) {
+    return { up: q.limitUp, down: q.limitDown }
+  }
+  return calcLimitPrices(q?.prevClose, form.symbol)
+})
+function applyPriceValue(px: number | null) {
+  if (px == null || !Number.isFinite(px) || px <= 0) return
+  form.price = px.toFixed(2)
+}
 function applyAnchor() {
-  if (anchorPrice.value == null) return
-  form.price = anchorPrice.value.toFixed(2)
+  applyPriceValue(anchorPrice.value)
 }
 
 const FRACTIONS = [0.25, 0.5, 0.75, 1] as const
-/** 仓位档折算手数：买=可用现金与限价折算（整百取整）；卖=该票今日可卖（满仓档给精确可卖，含尾零）。
- *  缺腿或不足一手返回 0 + 中文原因，禁用档键——不拿 0 股伪装可点（数据纪律）。 */
+/** 仓位档折算手数：买=可用现金与限价按板块手数规则折算；卖=该票今日可卖（满仓档含余股全清）。 */
 function fractionShares(pct: number): { shares: number; reason: string } {
   if (form.side === 'buy') {
     if (accountStore.cash == null) return { shares: 0, reason: '可用现金未读到——点「刷新」重试' }
     if (!priceOk.value) return { shares: 0, reason: '先填正限价，才能按现金折算' }
-    const shares = Math.floor((accountStore.cash * pct) / priceNum.value / 100) * 100
-    return shares > 0 ? { shares, reason: '' } : { shares: 0, reason: '按此档折算不足一手（100 股）' }
+    const shares = roundBuyShares(form.symbol, (accountStore.cash * pct) / priceNum.value)
+    return shares > 0 ? { shares, reason: '' } : { shares: 0, reason: `按此档折算不足起买股数（${volumeHint(form.symbol, 'buy')}）` }
   }
   const available = positionOf.value?.available
   if (available == null) return { shares: 0, reason: '该票不在持仓或无可卖股数' }
-  const shares = pct === 1 ? available : Math.floor((available * pct) / 100) * 100
-  return shares > 0 ? { shares, reason: '' } : { shares: 0, reason: '按此档折算不足一手（100 股）' }
+  const shares = pct === 1 ? available : roundBuyShares(form.symbol, available * pct)
+  return shares > 0 ? { shares, reason: '' } : { shares: 0, reason: `按此档折算不足起卖股数（${volumeHint(form.symbol, 'sell')}）` }
 }
 function fractionTitle(pct: number): string {
   const r = fractionShares(pct)
@@ -276,19 +314,63 @@ async function linkAlertRules(snap: { symbol: string; price: number; tp: number;
   }
 }
 
-/** F9/F10 热键（W5b 登记表 scope=trade-bar）：买/卖方向直填 + 表单合法即提交。
- *  不劫持打字（shortcut-registry.isEditableTarget 门闸）；LIVE 账本恒禁。 */
+/** Alt+B / Alt+S 热键（W5b 登记表 scope=trade-bar）：买/卖方向直填 + 表单合法即提交。
+ *  安全改造：移除 F10 卖出绑定（F10 归还给 A 股通用的个股基本面 F10 抽屉，彻底消除误卖风险）。 */
 const shortcutRegistry = createShortcutRegistry()
-shortcutRegistry.register({ id: 'trade-bar.buy', combo: 'F9', desc: '买入（表单合法即提交）', scope: 'trade-bar' })
-shortcutRegistry.register({ id: 'trade-bar.sell', combo: 'F10', desc: '卖出（表单合法即提交）', scope: 'trade-bar' })
+shortcutRegistry.register({ id: 'trade-bar.buy', combo: 'alt+b', desc: '买入（表单合法即提交）', scope: 'trade-bar' })
+shortcutRegistry.register({ id: 'trade-bar.sell', combo: 'alt+s', desc: '卖出（表单合法即提交）', scope: 'trade-bar' })
 let offHotkeys: (() => void) | undefined
+let offQuickPrice: (() => void) | undefined
+
+const rootEl = ref<HTMLElement | null>(null)
+function isPanelVisible(): boolean {
+  let el: HTMLElement | null = rootEl.value
+  while (el) {
+    if (el.style?.display === 'none') return false
+    el = el.parentElement
+  }
+  return true
+}
+
+function onQuickPrice(ev: Event) {
+  const detail = (ev as CustomEvent<{ symbol?: string; price?: number; side?: 'buy' | 'sell' }>).detail
+  if (!detail) return
+  if (detail.symbol != null && detail.symbol !== '') {
+    const next = normalizeCode(detail.symbol)
+    if (!next || !SYMBOL_RE.test(next)) return
+    if (next !== form.symbol.trim().toUpperCase()) {
+      form.volume = String(minBuyLot(next))
+      tpEnabled.value = false
+      slEnabled.value = false
+      tpPct.value = ''
+      slPct.value = ''
+    }
+    lastSyncedCode = next
+    formEditedSinceSymbol = false
+    form.symbol = next
+  }
+  if (detail.side === 'buy' || detail.side === 'sell') form.side = detail.side
+  if (detail.price != null && Number.isFinite(detail.price) && detail.price > 0) {
+    form.price = detail.price.toFixed(2)
+    tab.value = 'order'
+  }
+}
 
 function hotkeySubmit(side: 'buy' | 'sell') {
   /* 热键与提交钮同闸（submitBlock 含 viewer/LIVE/急停/停止开仓/试算拦截），
-     且只在下单页生效——委托/持仓页表单不可见，后台静默落单违背「所见即所提」。 */
-  if (tab.value !== 'order') return
-  if (submitBlock.value || submitting.value) return
-  form.side = side
+     且仅在下单页且本面板真实可见时生效（驾驶舱模式下隐藏的 DockHost 绝不静默下单）。 */
+  if (tab.value !== 'order' || submitting.value || !isPanelVisible()) return
+  const prevSide = form.side
+  if (prevSide !== side) {
+    form.side = side
+    // 切换方向时清掉旧方向试算缓存（submit() 会立即重跑全新试算），避免旧买单拦截误堵 Alt+S 卖出
+    preview.value = null
+    previewError.value = ''
+  }
+  if (submitBlock.value) {
+    form.side = prevSide
+    return
+  }
   void submit()
 }
 
@@ -301,11 +383,14 @@ onMounted(() => {
   shortcutRegistry.bind('trade-bar.buy', () => hotkeySubmit('buy'))
   shortcutRegistry.bind('trade-bar.sell', () => hotkeySubmit('sell'))
   window.addEventListener('keydown', onHotkey)
+  window.addEventListener('nt:quick-price', onQuickPrice)
   offHotkeys = () => window.removeEventListener('keydown', onHotkey)
+  offQuickPrice = () => window.removeEventListener('nt:quick-price', onQuickPrice)
 })
 
 onBeforeUnmount(() => {
   offHotkeys?.()
+  offQuickPrice?.()
   /* unregisterScope 一并释放登记与 handler（单口清理，不做双写范式）。 */
   shortcutRegistry.unregisterScope('trade-bar')
 })
@@ -339,10 +424,27 @@ async function reverse() {
       source: 'manual',
       operator: auth.operatorName,
     }
-    /* 试算门闩（与 submit() 同口径）：拦截/不可用都不落单。 */
+    /* 试算门闩（与 submit() 同口径）：按真实 sellDraft 试算（非表单草稿），并检查风控/账本新鲜度与 LIVE 确认。 */
+    if (!risk.ready || !risk.checkedAt || serverNow() - risk.checkedAt > 30_000) {
+      submitError.value = '风控状态未读到最新结果，反手未提交'
+      return
+    }
+    if (!accountStore.accountOk || !accountStore.positionsOk || !accountStore.checkedAt || serverNow() - accountStore.checkedAt > 30_000) {
+      submitError.value = '账户或持仓读数过期，反手未提交'
+      return
+    }
     let pv: PreviewReply
     try {
-      pv = await previewOrder(previewBodyFor(sellDraft.clientOrderId))
+      pv = await previewOrder({
+        client_order_id: sellDraft.clientOrderId,
+        account_type: sellDraft.account,
+        symbol: sellDraft.symbol,
+        side: sellDraft.side,
+        price: sellDraft.price,
+        volume: sellDraft.volume,
+        source: 'manual',
+        operator: sellDraft.operator,
+      })
     } catch (err) {
       submitError.value = `反手风控试算未返回，未落单：${messageOf(err)}`
       return
@@ -350,6 +452,13 @@ async function reverse() {
     if (!pv.approved) {
       submitError.value = `反手风控试算未放行${pv.blockRule ? `（${pv.blockRule}）` : ''}：${pv.reason || '未给出原因'}`
       return
+    }
+    if (sellDraft.account === 'LIVE') {
+      const reply = await askConfirm({ ...sellDraft, previewAmount: pv.amount, previewFee: pv.fee, previewCashDelta: pv.cashDelta, previewAdjusted: pv.adjusted, previewVolume: pv.volume }, true)
+      if (reply !== 'ok') {
+        submitHint.value = '实盘反手确认已作废，委托未提交'
+        return
+      }
     }
     await trade.place(sellDraft)
     void toast.success('反手卖单已受理', `卖出 ${pos.symbol} ${pos.available} 股`)
@@ -373,7 +482,7 @@ const submitHint = ref('')
 
 const submitBlock = computed(() => {
   if (auth.isViewer()) return '当前是查看角色，不能下单'
-  if (!formOk.value) return '请填写 600519.SH 形态代码、正限价、100 股整数倍'
+  if (!formOk.value) return `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
   if (form.side === 'buy' && (risk.ready && risk.killActive)) return '急停已触发，不能新买入'
   if (form.side === 'buy' && accountStore.openHalted) return accountStore.haltReason || '账户已停止新开仓'
   if (book.value === 'LIVE' && !liveAllowed.value) return '实盘执行权限尚未开放，仅支持 SIM 委托'
@@ -395,8 +504,25 @@ async function submit() {
   if (submitting.value) return
   hintClear()
   touched.value = true
+  // 与 submitBlock 同闸：禁止在输入框直接按 Enter 绕过禁用提交钮（viewer / 急停 / 停止开仓 / 未授权 LIVE）
+  if (auth.isViewer()) {
+    submitError.value = '当前是查看角色，不能下单'
+    return
+  }
+  if (book.value === 'LIVE' && !liveAllowed.value) {
+    submitError.value = '实盘执行权限尚未开放，仅支持 SIM 委托'
+    return
+  }
+  if (form.side === 'buy' && risk.ready && risk.killActive) {
+    submitError.value = '急停已触发，不能新买入'
+    return
+  }
+  if (form.side === 'buy' && accountStore.openHalted) {
+    submitError.value = accountStore.haltReason || '账户已停止新开仓'
+    return
+  }
   if (!formOk.value) {
-    submitError.value = '请填写 600519.SH 形态代码、正限价，以及 100 股整数倍'
+    submitError.value = `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
     return
   }
   const draft: OrderDraft = {
@@ -474,7 +600,7 @@ async function submit() {
     const label = `${sideLabel(draft.side)} ${draft.symbol} ${draft.volume} 股`
     submitHint.value = `已受理 ${label}；编号 ${draft.clientOrderId}`
     void toast.success('委托已受理', label)
-    void deskNotify('模拟委托已受理', label, 'success')
+    void deskNotify(draft.account === 'LIVE' ? '实盘委托已受理' : '模拟委托已受理', label, 'success')
     /* W5c：止盈/止损勾选联动——买单受理后建告警规则（M08 引擎评估，M10 通知出站），
        失败不阻塞主单（告警是提示位不是下单闸）；快照取值（勾选态随即复位，异步段不回读 ref）。 */
     if (form.side === 'buy') {
@@ -506,6 +632,34 @@ function hintClear() {
 /* ---------- 列表 ---------- */
 
 const openOrders = computed(() => trade.orders.filter((o) => canCancelOrder(o.status)))
+const cancellingAll = ref(false)
+const cancelAllArmed = ref(false)
+let cancelArmTimer: ReturnType<typeof setTimeout> | undefined
+async function cancelAllOpen() {
+  if (auth.isViewer() || cancellingAll.value || !openOrders.value.length) return
+  if (book.value === 'LIVE' && !cancelAllArmed.value) {
+    cancelAllArmed.value = true
+    if (cancelArmTimer) clearTimeout(cancelArmTimer)
+    cancelArmTimer = setTimeout(() => { cancelAllArmed.value = false }, 8000)
+    void toast.warn('请再次点击确认实盘全撤', `将撤销当前 ${openOrders.value.length} 笔实盘未终态委托（8 秒内有效）`)
+    return
+  }
+  cancelAllArmed.value = false
+  if (cancelArmTimer) clearTimeout(cancelArmTimer)
+  cancellingAll.value = true
+  try {
+    const targets = [...openOrders.value]
+    const settled = await Promise.allSettled(targets.map((o) => trade.cancel(book.value, o.id)))
+    const ok = settled.filter((s) => s.status === 'fulfilled').length
+    const failed = settled.filter((s): s is PromiseRejectedResult => s.status === 'rejected')
+    void accountStore.refresh()
+    if (failed.length === 0) void toast.success('一键全撤已发出', `共撤销 ${ok} 笔未终态委托`)
+    else if (ok === 0) void toast.warn('一键全撤失败', messageOf(failed[0]?.reason))
+    else void toast.warn('部分撤单未成功', `成功 ${ok} 笔，失败 ${failed.length} 笔`)
+  } finally {
+    cancellingAll.value = false
+  }
+}
 
 /** R3 浮盈额：缺一输入显「—」，不拿 0 冒充（数据纪律）。 */
 function pnlAmount(p: { quantity: number | null; avgCost: number | null; lastPrice: number | null }): number | null {
@@ -595,11 +749,12 @@ onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
   if (refreshTimer) clearInterval(refreshTimer)
   if (readinessTimer) clearInterval(readinessTimer)
+  if (cancelArmTimer) clearTimeout(cancelArmTimer)
 })
 </script>
 
 <template>
-  <div class="nt-page tb">
+  <div ref="rootEl" class="nt-page tb">
     <header class="bar">
       <div class="bar__left">
         <NtTabs
@@ -643,20 +798,20 @@ onBeforeUnmount(() => {
             class="tb-side tb-side--buy"
             :class="{ active: form.side === 'buy' }"
             :aria-pressed="form.side === 'buy'"
-            title="B 唤起本票预填买；F9 在下单页表单合法即提交买单（与提交钮同闸）"
+            title="B 唤起本票预填买；Alt+B 在下单页表单合法即提交买单（与提交钮同闸）"
             @click="form.side = 'buy'"
           >
-            <b>买入</b><i class="kbd">B · F9</i>
+            <b>买入</b><i class="kbd">B · Alt+B</i>
           </button>
           <button
             type="button"
             class="tb-side tb-side--sell"
             :class="{ active: form.side === 'sell' }"
             :aria-pressed="form.side === 'sell'"
-            title="S 唤起本票预填卖；F10 在下单页表单合法即提交卖单（与提交钮同闸）"
+            title="S 唤起本票预填卖；Alt+S 在下单页表单合法即提交卖单（F10 专供个股基本面）"
             @click="form.side = 'sell'"
           >
-            <b>卖出</b><i class="kbd">S · F10</i>
+            <b>卖出</b><i class="kbd">S · Alt+S</i>
           </button>
         </div>
         <label class="ticket__field">
@@ -667,13 +822,19 @@ onBeforeUnmount(() => {
           <span>限价</span>
           <NtInput v-model="form.price" type="number" mono :invalid="touched && !priceOk" placeholder="0.00" />
         </label>
-        <!-- 报价锚：仅持仓票显锚，缺报价证据的票不凭空给 -->
+        <!-- 快速填价锚：支持任意标的最新价 + 涨/跌停价（盘口五档点击亦可直接填价） -->
         <NtButton v-if="anchorPrice != null" type="button" size="sm" variant="quiet" class="ticket__anchor" @click="applyAnchor">
-          锚现价 {{ price(anchorPrice) }}
+          现价 {{ price(anchorPrice) }}
+        </NtButton>
+        <NtButton v-if="limitAnchor != null" type="button" size="sm" variant="quiet" class="ticket__anchor" title="填入当日涨停价" @click="applyPriceValue(limitAnchor.up)">
+          涨停 {{ price(limitAnchor.up) }}
+        </NtButton>
+        <NtButton v-if="limitAnchor != null" type="button" size="sm" variant="quiet" class="ticket__anchor" title="填入当日跌停价" @click="applyPriceValue(limitAnchor.down)">
+          跌停 {{ price(limitAnchor.down) }}
         </NtButton>
         <label class="ticket__field">
           <span>数量</span>
-          <NtInput v-model="form.volume" type="number" mono :invalid="touched && !volumeOk" placeholder="100 的整数倍" />
+          <NtInput v-model="form.volume" type="number" mono :invalid="touched && !volumeOk" :placeholder="volumePlaceholder" />
         </label>
         <div class="ticket__frac" role="group" aria-label="仓位档位">
           <!-- 禁键原因可达性（B3 走查 P2 销号，直觉5）：disabled 按钮不派发指针事件也不可聚焦，
@@ -754,7 +915,20 @@ onBeforeUnmount(() => {
            状态章文案/tone 出自 order 册（§7.1，一字锁定），册外状态码原样回显（禁自封）。 -->
       <p v-if="!trade.ready && !trade.orders.length" class="nt-empty">委托未读到，点「刷新」重试。</p>
       <p v-else-if="!openOrders.length" class="nt-empty">当前没有未终态委托。</p>
-      <table v-else class="sheet">
+      <template v-else>
+        <div class="open-bar">
+          <span class="nt-note">共 {{ openOrders.length }} 笔未终态委托</span>
+          <NtButton
+            v-if="!auth.isViewer()"
+            size="sm"
+            variant="danger"
+            :loading="cancellingAll"
+            @click="cancelAllOpen"
+          >
+            {{ cancelAllArmed ? '确认全撤 LIVE?' : '一键全撤' }}
+          </NtButton>
+        </div>
+        <table class="sheet">
         <thead><tr><th>编号</th><th>证券</th><th>方向</th><th>限价</th><th>数量</th><th>已成</th><th>状态</th><th></th></tr></thead>
         <tbody>
           <tr v-for="o in openOrders" :key="o.id">
@@ -776,6 +950,7 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </table>
+      </template>
     </section>
 
     <section v-else-if="tab === 'all'">
@@ -851,7 +1026,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .bar {
@@ -865,22 +1040,22 @@ onBeforeUnmount(() => {
 .bar__right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   white-space: nowrap;
 }
 
 .auth {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
+  gap: 8px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .readout {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -893,15 +1068,15 @@ onBeforeUnmount(() => {
 .ticket {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .ticket__field {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
+  gap: 4px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -913,7 +1088,7 @@ onBeforeUnmount(() => {
    选中性底字色复用同族 on-danger/on-success 保证 colorvision=safe 下仍成立）。 */
 .ticket__side {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-self: flex-end;
 }
 
@@ -921,8 +1096,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 0 18px;
+  min-height: 44px;
+  padding: 0 16px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--nt-radius-s);
@@ -939,7 +1114,7 @@ onBeforeUnmount(() => {
   font-family: var(--nt-font-mono);
   font-size: var(--nt-fs-micro); /* B3 走查销号：归阶梯随密度联动 */
   line-height: 1;
-  padding: 2px 5px;
+  padding: 2px 4px;
   border: 1px solid currentColor;
   border-radius: var(--nt-radius-s);
   opacity: 0.7;
@@ -985,9 +1160,9 @@ onBeforeUnmount(() => {
 }
 
 .ticket__frac .frac {
-  min-width: 38px;
+  min-width: 40px;
   height: var(--nt-row-h);
-  padding: 0 6px;
+  padding: 0 8px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-caption); /* B3 走查销号：归阶梯随密度联动 */
@@ -1041,12 +1216,12 @@ onBeforeUnmount(() => {
 }
 
 .preview {
-  padding: 6px 10px;
+  padding: 8px 12px;
   border: 1px dashed var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -1056,7 +1231,7 @@ onBeforeUnmount(() => {
 }
 
 .pv {
-  margin-left: 10px;
+  margin-left: 12px;
   color: var(--nt-text-2);
 }
 
@@ -1072,7 +1247,7 @@ onBeforeUnmount(() => {
 .sheet {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .sheet th {
@@ -1109,10 +1284,18 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.open-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .hold {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 
 @media (max-width: 900px) {

@@ -65,7 +65,7 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 <style scoped>
 .nt-ladder__cols {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   overflow-x: auto;
   padding-bottom: 4px;
 }
@@ -88,34 +88,34 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--nt-border-1);
 }
 
 .nt-ladder__head b {
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-up);
 }
 
 .nt-ladder__head span {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-ladder__stocks {
   list-style: none;
   margin: 0;
-  padding: 6px 10px 6px 12px; /* 右列等宽：左 padding +2px 抵消轨道内缩，防名称贴轨 */
+  padding: 8px 12px 8px 12px; /* 右列等宽：左 padding +2px 抵消轨道内缩，防名称贴轨 */
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .nt-ladder__stock {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 
@@ -129,7 +129,7 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   flex-direction: column;
   align-items: flex-end;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   flex: none;
 }
 
@@ -144,14 +144,14 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 .nt-ladder__time {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-ladder__empty {
   margin: 0;
-  padding: 14px;
-  font-size: 12px;
+  padding: 16px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 </style>

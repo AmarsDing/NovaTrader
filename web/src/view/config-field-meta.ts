@@ -34,7 +34,8 @@ export function defaultOf(key: string): unknown {
  */
 export const DANGER_KEYS: string[] = []
 
-/** 生效范围章口径（§9.1）：默认「保存后生效」；immediate / on-restart 名单归 catalog 批次登记（留账）。 */
-export function effectiveScopeOf(_key: string): 'immediate' | 'on-save' | 'on-restart' {
+/** 生效范围章口径（§9.1）：访问与安全为即时读取（≤5s），其余按保存后生效。 */
+export function effectiveScopeOf(key: string): 'immediate' | 'on-save' | 'on-restart' {
+  if (key.startsWith('app.auth.')) return 'immediate'
   return 'on-save'
 }

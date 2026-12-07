@@ -370,10 +370,21 @@ func (e *Eastmoney) Sectors(ctx context.Context) ([]biz.Sector, error) {
 	}
 	errs := make([]error, len(boards))
 	var wg sync.WaitGroup
+	// 板块成分要逐板块请求（当前 ~500 个），并发必须有界：
+	// 无界 goroutine 全部挤在 QPS=2 的限流器后面，等待时间计入单请求超时，
+	// 结果就是 5 分钟任务预算耗尽、板块数据永远落不了库（D-05 实测 board BK1594 timeout）。
+	sem := make(chan struct{}, 8)
 	for i := range boards {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errs[i] = ctx.Err()
+				return
+			}
 			rows, err := e.clist(ctx, "b:"+boards[i].Code+"+f:!50", "f12,f13")
 			if err != nil {
 				errs[i] = err
@@ -383,6 +394,11 @@ func (e *Eastmoney) Sectors(ctx context.Context) ([]biz.Sector, error) {
 				if sym := emSymbol(r.str("f12"), r.f("f13")); sym != "" {
 					boards[i].Members = append(boards[i].Members, sym)
 				}
+			}
+			if len(boards[i].Members) == 0 {
+				// 正常板块一定有权重股：空成分若放行，SaveSectors 会把这批票整体写成
+				// out_date（退板），用一次空响应污染成分表。按失败处理，整轮不落库。
+				errs[i] = fmt.Errorf("empty member list")
 			}
 		}(i)
 	}

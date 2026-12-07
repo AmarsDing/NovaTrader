@@ -129,11 +129,12 @@ defineExpose({ open })
   width: min(680px, 92vw);
   max-height: 82vh;
   overflow: auto;
-  padding: 14px 16px 16px;
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
+  padding: 16px;
+  border: 1px solid var(--nt-overlay-border);
+  border-radius: var(--nt-radius-l);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth); /* §7 glow 白名单：阅读型浮层不发光，glow-soft 删 */
   display: flex;
   flex-direction: column;
@@ -142,33 +143,33 @@ defineExpose({ open })
 
 .help__nocard {
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px dashed var(--nt-border-2);
   border-radius: var(--nt-radius-s);
   color: var(--nt-text-3);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .help__head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 12px;
 }
 
 .help__meta {
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .help__label {
-  margin: 0 0 6px;
-  font-size: 11.5px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-3);
 }
 
 .card {
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--nt-accent-border);
   border-radius: var(--nt-radius-s);
   background: var(--nt-accent-soft);
@@ -183,10 +184,10 @@ defineExpose({ open })
 
 .prefix {
   font-family: var(--nt-font-mono);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 700;
   color: var(--nt-accent);
-  padding: 0 6px;
+  padding: 0 8px;
   border: 1px solid var(--nt-accent-border);
   border-radius: var(--nt-radius-s);
 }
@@ -197,20 +198,20 @@ defineExpose({ open })
 }
 
 .card__title {
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
 }
 
 .usage {
   margin-left: auto;
   font-family: var(--nt-font-mono);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .card__desc {
-  margin: 6px 0 0;
-  font-size: 12.5px;
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
   line-height: 1.6;
 }
@@ -221,14 +222,14 @@ defineExpose({ open })
   padding: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px 14px;
+  gap: 4px 16px;
 }
 
 .hotkeys li {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 
 .hotkeys .keys {
@@ -258,12 +259,12 @@ defineExpose({ open })
   gap: 8px;
   align-items: baseline;
   width: 100%;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border: none;
   border-bottom: 1px solid var(--nt-border-1);
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   text-align: left;
   cursor: pointer;
 }
@@ -282,7 +283,7 @@ defineExpose({ open })
 
 .index__usage {
   font-family: var(--nt-font-mono);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -294,8 +295,8 @@ defineExpose({ open })
 }
 
 .index__empty {
-  padding: 10px;
-  font-size: 12px;
+  padding: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 </style>

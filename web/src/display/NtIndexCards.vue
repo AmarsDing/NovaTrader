@@ -75,15 +75,15 @@ function lastText(ix: IndexQuoteView): string {
 }
 
 .ix-card {
-  padding: 10px 12px;
-  background: var(--nt-bg-1);
+  padding: 12px 12px;
+  background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
 }
 
 .ix-card__name {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -93,11 +93,14 @@ function lastText(ix: IndexQuoteView): string {
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-num-lg);
   font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   color: var(--nt-text-1);
 }
 
 .ix-card__chg {
   display: flex;
+  align-items: baseline;
   gap: 8px;
   margin: 2px 0 0;
   font-family: var(--nt-font-mono);
@@ -116,11 +119,11 @@ function lastText(ix: IndexQuoteView): string {
 .ix-card__sub {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 3px 0 0;
+  gap: 8px;
+  margin: 4px 0 0;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -128,7 +131,7 @@ function lastText(ix: IndexQuoteView): string {
   padding: 0 4px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-warn);
 }
 

@@ -66,7 +66,7 @@ function close() {
   margin-left: 2px;
   padding: 0 4px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-accent-border);
+  border: var(--nt-badge-border-w, 1px) solid var(--nt-accent-border);
   background: var(--nt-accent-soft);
   color: var(--nt-accent);
   font-size: var(--nt-fs-micro);
@@ -76,6 +76,7 @@ function close() {
 /* §8.6 L3 琥珀单次脉冲；L2 走上面的静态 accent 章。 */
 .nt-tab__badge[data-level='L3'] {
   border-color: var(--nt-warn);
+  background: var(--nt-warn-soft, transparent);
   color: var(--nt-warn);
   animation: nt-tab-badge-pulse 0.9s ease-out 1;
 }
@@ -83,15 +84,15 @@ function close() {
 @keyframes nt-tab-badge-pulse {
   0% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 var(--nt-accent-border);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--nt-warn) 55%, transparent);
   }
   45% {
     transform: scale(1.18);
-    box-shadow: 0 0 8px 1px var(--nt-accent-border);
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--nt-warn) 55%, transparent);
   }
   100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 transparent;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--nt-warn) 0%, transparent);
   }
 }
 
@@ -106,15 +107,21 @@ function close() {
   background: transparent;
   color: var(--nt-text-3);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1;
-  padding: 2px 3px;
+  padding: 2px 4px;
   border-radius: var(--nt-radius-s);
 }
 
 .nt-tab__pop:hover,
 .nt-tab__close:hover {
-  color: var(--nt-accent);
-  background: var(--nt-accent-soft);
+  color: var(--nt-tab-on-fg, var(--nt-accent));
+  background: var(--nt-row-hover, var(--nt-accent-soft));
+}
+
+.nt-tab__pop:focus-visible,
+.nt-tab__close:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
 }
 </style>

@@ -36,6 +36,8 @@ export interface Order {
   reason: string
   signalId?: string
   strategyVersion?: string
+  intentId?: string
+  referencePrice?: number
 }
 
 export interface Fill {
@@ -59,4 +61,6 @@ export interface OrderDraft {
   operator: string
   signalId?: string
   strategyVersion?: string
+  intentId?: string
+  referencePrice?: number
 }

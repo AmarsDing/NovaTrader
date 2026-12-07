@@ -113,12 +113,16 @@ func LoadParams(values map[string]string, version *int) Params {
 	minutes := func(key string, def float64) time.Duration {
 		return time.Duration(num(key, def) * float64(time.Minute))
 	}
+	strats := rules.Templates(get)
+	if num("m06.enable_extended_templates", 0) > 0 {
+		strats = rules.AllTemplates(get)
+	}
 	return Params{
 		Funnel:       rules.LoadFunnel(get),
 		Fuse:         rules.LoadFuse(get),
 		Price:        rules.LoadPrice(get),
 		Shape:        rules.LoadShape(get),
-		Strategies:   rules.Templates(get),
+		Strategies:   strats,
 		AITopN:       int(num("m06.ai_top_n", 30)),
 		MaxDaily:     int(num("m06.max_daily_signals", 5)),
 		TTL:          minutes("m06.signal_ttl_minutes", 30),

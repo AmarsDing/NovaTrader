@@ -10,6 +10,7 @@ export interface LoginRequest {
 
 export interface LoginReply {
   token?: string
+  must_change_password?: boolean
   user?: {
     id?: string
     name?: string
@@ -20,5 +21,6 @@ export interface LoginReply {
 
 export interface LoginResult {
   token: string
+  mustChangePassword?: boolean
   user: SessionUser
 }

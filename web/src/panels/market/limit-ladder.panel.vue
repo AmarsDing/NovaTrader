@@ -493,7 +493,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .nt-head__actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
 }
 
@@ -504,22 +504,22 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px 12px;
   margin: 0;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-1);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .tape-strip__label {
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 
 .tape-strip__track {
   display: inline-flex;
-  gap: 3px;
+  gap: 4px;
 }
 
 .tape-strip__seg {
@@ -558,9 +558,9 @@ onBeforeUnmount(() => {
 .premium-stats {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
-  margin: 0 0 10px;
-  font-size: 12px;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -591,7 +591,7 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -602,16 +602,16 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .timeline li {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 3px 6px;
+  gap: 8px;
+  padding: 4px 8px;
   border-radius: var(--nt-radius-s);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .timeline li:hover {
@@ -635,7 +635,7 @@ onBeforeUnmount(() => {
 .timeline__height {
   flex: none;
   width: 44px;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-up);
 }
 
@@ -674,7 +674,7 @@ onBeforeUnmount(() => {
 .timeline__flag {
   flex: none;
   width: 56px;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 

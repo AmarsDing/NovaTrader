@@ -1,12 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
-	"context"
 )
 
 // Disposition 是一条事件处置留痕（N2-02 处置回执）：对持久 outbox 事件的人工标注。
@@ -121,7 +121,7 @@ func (g *Gate) dispositions(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := g.audit(r.Context(), Entry{
 			Actor: principal.Name, Role: principal.Role, Action: "ops.disposition",
-			Target: clip(req.EventID, 128)+" "+req.Action, OK: true, Detail: clip(req.Note, 256),
+			Target: clip(req.EventID, 128) + " " + req.Action, OK: true, Detail: clip(req.Note, 256),
 		}); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, "审计写入失败")
 			return

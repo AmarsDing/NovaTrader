@@ -567,7 +567,6 @@ defineExpose({ open, close })
   align-items: flex-start;
   padding: 12vh 16px 16px;
   background: var(--nt-scrim-light);
-  backdrop-filter: var(--nt-glass-filter); /* 收编自 blur(3px) 裸值（§6 玻璃统一令牌） */
 }
 
 .sheet {
@@ -576,26 +575,28 @@ defineExpose({ open, close })
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--nt-bg-glass);
-  border: 1px solid var(--nt-border-2);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  border: 1px solid var(--nt-overlay-border);
   border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-shadow-depth);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
 }
 
 .bar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--nt-border-1);
 }
 
 .badge {
   flex: none;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
@@ -606,7 +607,7 @@ defineExpose({ open, close })
   outline: none;
   background: transparent;
   color: var(--nt-text-1);
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
   font-family: var(--nt-font-sans);
 }
 
@@ -616,7 +617,7 @@ defineExpose({ open, close })
 
 .list {
   margin: 0;
-  padding: 6px;
+  padding: 8px;
   list-style: none;
   overflow: auto;
 }
@@ -626,7 +627,7 @@ defineExpose({ open, close })
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: var(--nt-radius-s);
   cursor: pointer;
 }
@@ -650,7 +651,7 @@ defineExpose({ open, close })
 .askbox {
   max-height: 30vh;
   overflow: auto;
-  padding: 10px 14px;
+  padding: 12px 16px;
   border-top: 1px solid var(--nt-border-1);
   background: var(--nt-data-raised);
 }
@@ -658,32 +659,34 @@ defineExpose({ open, close })
 .askbox__q {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 4px 12px;
   align-items: baseline;
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .askbox__pane {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 400;
   color: var(--nt-text-3);
 }
 
 .askbox__body {
-  margin: 6px 0 0;
-  font-size: 12.5px;
+  margin: 8px 0 0;
+  max-width: 72ch;
+  font-size: var(--nt-fs-body);
   line-height: 1.6;
   color: var(--nt-text-1);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .askbox__cite {
-  margin: 6px 0 0;
-  font-size: 11.5px;
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-caption);
   line-height: 1.5;
   color: var(--nt-text-2);
   overflow-wrap: anywhere;
@@ -691,8 +694,8 @@ defineExpose({ open, close })
 
 .askbox__meta,
 .askbox__err {
-  margin: 6px 0 0;
-  font-size: 11.5px;
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-caption);
 }
 
 .askbox__meta {
@@ -704,14 +707,14 @@ defineExpose({ open, close })
 }
 
 .label {
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
 }
 
 .hint {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -721,14 +724,14 @@ defineExpose({ open, close })
 .none {
   margin: 0;
   padding: 16px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-3);
 }
 
 .foot {
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-top: 1px solid var(--nt-border-1);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.5;
   color: var(--nt-text-3);
   white-space: nowrap;

@@ -1,4 +1,4 @@
-import { amount, compactAmount, intText, missLabel, phaseName, ratioPct, signed, toneOf } from '@/utils/format'
+import { amount, compactAmount, datahubDomainLabel, intText, missLabel, phaseName, ratioPct, signed, toneOf } from '@/utils/format'
 import { buildFunnel, funnelCountText, funnelRate } from './funnel'
 import { runAuthorizationText } from './health'
 import type {
@@ -238,7 +238,12 @@ function buildSources(input: MonitorInput): { nodes: SceneNode[]; truncated: boo
 
 function sourceFromItem(item: { id: string; name: string; status: string; detail: string }): SceneNode {
   const key = slug(item.id || item.name)
-  return namedNode(`source:${key}`, 'source', item.name || item.id, item.status, item.detail)
+  const colonIdx = item.id.indexOf(':')
+  const domainTag = colonIdx > 0 ? datahubDomainLabel(item.id.slice(0, colonIdx)) : ''
+  return {
+    ...namedNode(`source:${key}`, 'source', item.name || item.id, item.status, item.detail),
+    sub: domainTag,
+  }
 }
 
 const LOUD_PHASE = new Set(['HOT', 'FADE', 'ICE'])
@@ -262,7 +267,7 @@ function present(node: SceneNode, input: MonitorInput, signals: MonitorSignal[])
   if (node.id === 'book:center') return { ...node, ...accountFace(input) }
   if (node.ring === 'post') return { ...node, ...postFace(node.id, input, signals) }
   if (node.id === 'source:quality') return { ...node, rank: 'ambient', face: '', sub: '' }
-  if (node.ring === 'source') return { ...node, rank: 'brief', face: sourceWord(node.status), sub: '', tone: 'flat' }
+  if (node.ring === 'source') return { ...node, rank: 'brief', face: sourceWord(node.status), sub: node.sub || '', tone: 'flat' }
   if (node.status === 'down') return { ...node, rank: 'brief', face: node.title, sub: '', tone: 'flat' }
   return { ...node, rank: 'ambient', face: '', sub: '', tone: 'flat' }
 }

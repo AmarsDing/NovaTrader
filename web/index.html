@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-skin="obsidian">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -14,7 +14,7 @@
           var root = document.documentElement
           root.dataset.theme = d.theme === 'light' ? 'light' : 'dark'
           root.dataset.density = d.density === 'compact' ? 'compact' : 'normal'
-          root.dataset.colorVision = d.colorVision === 'safe' ? 'safe' : 'default'
+          root.dataset.colorvision = d.colorVision === 'safe' ? 'safe' : 'default'
           root.dataset.visualQuality = typeof d.visualQuality === 'string' ? d.visualQuality : 'full'
         } catch (e) {
           /* 损坏偏好回默认（暗/标准/默认色觉/完整材质） */
@@ -24,8 +24,13 @@
     <style>
       html { background: #050d17 }
       html[data-theme='light'] { background: #e9f2f7 }
+      /* 曜石皮肤的画布底色，与 theme/skin-obsidian.css 的 --nt-bg-0 同值 */
+      html[data-skin='obsidian'] { background: #111a25 }
+      html[data-skin='obsidian'][data-theme='light'] { background: #f1f3f5 }
     </style>
     <title>NovaTrader 智脑</title>
+    <!-- 运行期端点注入（D-03）：部署容器启动时按环境变量重写该文件；缺失时前端回退构建期默认值。 -->
+    <script src="/config.js"></script>
   </head>
   <body>
     <div id="app"></div>

@@ -42,16 +42,18 @@ button,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45rem;
-  min-height: 34px;
-  padding: 0.4rem 0.9rem;
-  font-size: 0.85rem;
-  font-weight: 600;
+  gap: 8px;
+  min-height: 32px;
+  padding: 8px 16px;
+  font-size: var(--nt-fs-panel);
+  font-weight: var(--nt-btn-weight, 600);
   letter-spacing: 0.01em;
-  color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
-  background: var(--nt-accent-soft);
-  border: 1px solid var(--nt-accent-border);
-  border-radius: var(--nt-radius-s);
+  /* 默认（次操作）颜色走组件令牌：Aether 是冰青柔底，曜石是中性底（theme/skin-obsidian.css） */
+  color: var(--nt-btn-fg);
+  background: var(--nt-btn-bg);
+  border: 1px solid var(--nt-btn-border);
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--nt-transition),
@@ -62,8 +64,8 @@ button,
 
 button:hover,
 .nt-btn:hover {
-  background: var(--nt-accent-hover);
-  border-color: var(--nt-accent);
+  background: var(--nt-btn-bg-hover);
+  border-color: var(--nt-btn-border-hover);
 }
 
 button:active,
@@ -110,9 +112,9 @@ button.nt-btn-primary:hover {
 
 .nt-btn-ghost,
 button.nt-btn-ghost {
-  color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
-  background: var(--nt-accent-soft);
-  border: 1px solid var(--nt-accent-border);
+  color: var(--nt-btn-fg);
+  background: var(--nt-btn-bg);
+  border: 1px solid var(--nt-btn-border);
   box-shadow: none;
 }
 
@@ -158,12 +160,12 @@ select,
 textarea {
   width: 100%;
   min-height: 32px;
-  padding: 0 10px;
-  font-size: 13px;
+  padding: 0 12px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
-  background: var(--nt-bg-0);
-  border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
+  background: var(--nt-field-bg, var(--nt-bg-0));
+  border: 1px solid var(--nt-field-border, var(--nt-border-2));
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
   outline: none;
   transition: border-color var(--nt-transition);
 }
@@ -223,8 +225,8 @@ select {
   appearance: none;
   padding-right: 2rem;
   background-image:
-    linear-gradient(45deg, transparent 50%, var(--nt-accent) 50%),
-    linear-gradient(135deg, var(--nt-accent) 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, var(--nt-field-chevron, var(--nt-accent)) 50%),
+    linear-gradient(135deg, var(--nt-field-chevron, var(--nt-accent)) 50%, transparent 50%);
   background-position:
     calc(100% - 14px) 55%,
     calc(100% - 9px) 55%;
@@ -248,14 +250,14 @@ input[type='radio'] {
   width: 100%;
   overflow: auto;
   border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-1);
+  border: 1px solid var(--nt-table-border, var(--nt-border-1));
   background: var(--nt-data-bg);
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.82rem;
+  font-size: var(--nt-fs-body);
   font-variant-numeric: tabular-nums;
 }
 
@@ -265,17 +267,17 @@ thead th {
   z-index: 1;
   padding: var(--nt-cell-pad);
   text-align: left;
-  font-size: 0.75rem;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
   color: var(--nt-text-3);
-  background: var(--nt-bg-2);
-  border-bottom: 1px solid var(--nt-border-2);
+  background: var(--nt-th-bg, var(--nt-bg-2));
+  border-bottom: 1px solid var(--nt-th-border, var(--nt-border-2));
 }
 
 tbody td {
   padding: var(--nt-cell-pad);
   color: var(--nt-text-1);
-  border-bottom: 1px solid var(--nt-border-1);
+  border-bottom: 1px solid var(--nt-row-border, var(--nt-border-1));
 }
 
 tbody tr:last-child td {
@@ -283,7 +285,7 @@ tbody tr:last-child td {
 }
 
 tbody tr:hover td {
-  background: var(--nt-accent-soft);
+  background: var(--nt-row-hover, var(--nt-accent-soft));
 }
 
 td.num,
@@ -311,4 +313,11 @@ kbd {
   color: var(--nt-accent);
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-1);
+}
+
+@media (pointer: coarse) {
+  button,
+  .nt-btn {
+    min-height: 44px;
+  }
 }

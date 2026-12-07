@@ -207,7 +207,7 @@ function onLeaderSelect(symbol: string) {
   padding: var(--nt-pad-panel);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .board__session {
@@ -219,12 +219,12 @@ function onLeaderSelect(symbol: string) {
 
 .board__actions {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
 }
 
 .board__live {
-  margin-left: 6px;
+  margin-left: 8px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);

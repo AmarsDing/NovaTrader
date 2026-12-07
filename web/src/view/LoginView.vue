@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import NovaStatusPulse from '@/component/NovaStatusPulse.vue'
 import BlankLayout from '@/layout/BlankLayout.vue'
 import { healthz } from '@/api/system'
+import { classifyApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import NtButton from '@/ui/NtButton.vue'
 import NtInput from '@/ui/NtInput.vue'
@@ -27,6 +28,11 @@ const healthTone = computed(() =>
 )
 
 const portLabel = computed(() => `HTTP ${httpPort.value || getHttpPort()} · WebSocket ${wsPort.value || getWsPort()}`)
+
+/** 只有网络不可达才提示「先启动 admin」；账号密码错误等鉴权失败不能误导排查方向（D-08）。 */
+const showStartHint = computed(
+  () => Boolean(auth.error) && classifyApiError(auth.error).kind === 'network',
+)
 
 function goNext() {
   const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
@@ -90,7 +96,7 @@ onMounted(check)
         <NtInput v-model="username" label="账号" placeholder="用户名 / 邮箱" />
         <NtInput v-model="password" label="密码" type="password" placeholder="••••••••" />
 
-        <p v-if="auth.error" class="err">{{ auth.error }}<span v-if="healthTone === 'bad'">——先启动 admin 服务再登录</span></p>
+        <p v-if="auth.error" class="err">{{ auth.error }}<span v-if="showStartHint">——先启动 admin 服务再登录</span></p>
 
         <NtButton type="submit" variant="primary" block :loading="auth.loading">
           {{ auth.loading ? '验证中…' : '进入驾驶舱' }}
@@ -114,7 +120,7 @@ onMounted(check)
 
 .head {
   display: flex;
-  gap: 14px;
+  gap: 16px;
   align-items: flex-start;
   margin-bottom: 24px;
 }
@@ -165,8 +171,8 @@ onMounted(check)
 }
 
 .hint {
-  margin: 18px 0 0;
-  font-size: 11.5px;
+  margin: 16px 0 0;
+  font-size: var(--nt-fs-caption);
   line-height: 1.5;
   color: var(--nt-text-3);
 }

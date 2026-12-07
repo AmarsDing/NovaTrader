@@ -312,12 +312,24 @@ func init() {
 	auditlogDescDetail := auditlogFields[4].Descriptor()
 	// auditlog.DefaultDetail holds the default value on creation for the detail field.
 	auditlog.DefaultDetail = auditlogDescDetail.Default.(string)
+	// auditlogDescPhase is the schema descriptor for phase field.
+	auditlogDescPhase := auditlogFields[5].Descriptor()
+	// auditlog.DefaultPhase holds the default value on creation for the phase field.
+	auditlog.DefaultPhase = auditlogDescPhase.Default.(string)
+	// auditlog.PhaseValidator is a validator for the "phase" field. It is called by the builders before save.
+	auditlog.PhaseValidator = auditlogDescPhase.Validators[0].(func(string) error)
+	// auditlogDescOutcome is the schema descriptor for outcome field.
+	auditlogDescOutcome := auditlogFields[6].Descriptor()
+	// auditlog.DefaultOutcome holds the default value on creation for the outcome field.
+	auditlog.DefaultOutcome = auditlogDescOutcome.Default.(string)
+	// auditlog.OutcomeValidator is a validator for the "outcome" field. It is called by the builders before save.
+	auditlog.OutcomeValidator = auditlogDescOutcome.Validators[0].(func(string) error)
 	// auditlogDescOk is the schema descriptor for ok field.
-	auditlogDescOk := auditlogFields[5].Descriptor()
+	auditlogDescOk := auditlogFields[7].Descriptor()
 	// auditlog.DefaultOk holds the default value on creation for the ok field.
 	auditlog.DefaultOk = auditlogDescOk.Default.(bool)
 	// auditlogDescCreatedAt is the schema descriptor for created_at field.
-	auditlogDescCreatedAt := auditlogFields[6].Descriptor()
+	auditlogDescCreatedAt := auditlogFields[8].Descriptor()
 	// auditlog.DefaultCreatedAt holds the default value on creation for the created_at field.
 	auditlog.DefaultCreatedAt = auditlogDescCreatedAt.Default.(func() time.Time)
 	backfilljobFields := schema.BackfillJob{}.Fields()

@@ -78,15 +78,15 @@ function toggle(open: boolean) {
 
 .nt-admin__title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-admin__toggle {
   margin-left: auto;
-  padding: 2px 10px;
-  font-size: 11px;
+  padding: 2px 12px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
   background: transparent;
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
