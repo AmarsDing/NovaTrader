@@ -139,7 +139,7 @@ backend/ent/
   - 后端地址运行时可配（设置面板），拼接集中在 `web/src/utils/endpoint.ts`，HTTP 只走 `web/src/api/http.ts`；
   - popout 多屏：`core:webview:allow-create-webview-window` capability + `popout.html` 宿主页 + `POPOUT_ALLOWED` 白名单（trade/settings/ops 禁弹）。
 - 前端样式、组件与验收见 [NovaTrader 设计规范](../docs/NovaTrader/design/README.md)，开发和走查范围按[工作区前端手册](../docs/_shared/design/FRONTEND-DEV-GUIDE.md)。
-- **视觉皮肤（2026-12-07 起）**：NovaTrader 试点「曜石 Obsidian」，取值在 `web/src/theme/skin-obsidian.css`，由 `<html data-skin="obsidian">` 生效（`index.html`、`popout.html`）。要改颜色、字体、字号，改皮肤文件并跑 `src/theme/__tests__/skin-obsidian.test.ts`；`tokens.css` 是全工作区共享源，不在这里改。外壳是「左导航栏 + 单行顶栏 + 状态栏」，航道导航在 `workspace/WorkbenchView.vue`。方案与进度见 [曜石方案](../docs/NovaTrader/design/2026-12-07-界面重设计方案-曜石.md) §11。
+- **视觉皮肤（2026-12-07 起）**：NovaTrader 的正式界面是「曜石 Obsidian」（2026-12-07 用户确认并合并入 main），取值在 `web/src/theme/skin-obsidian.css`，由 `<html data-skin="obsidian">` 生效（`index.html`、`popout.html`）。要改颜色、字体、字号，改皮肤文件并跑 `src/theme/__tests__/skin-obsidian.test.ts`；`tokens.css` 是全工作区共享源，不在这里改。外壳是「左导航栏 + 单行顶栏 + 状态栏」，航道导航在 `workspace/WorkbenchView.vue`。方案与进度见 [曜石方案](../docs/NovaTrader/design/2026-12-07-界面重设计方案-曜石.md) §11。
 - 样稿验收和真业务接线分别验证。监控画布、HUD、终端带和 dockview 工作台按现有业务合同接入，K 线用 lightweight-charts，其余图用 ECharts（`echarts/core` 按需引入）。
 - CI 五道门（`.github/workflows/ci.yml`）：web（typecheck/lint/test/build+产物校验）、graphics（viz 图形回归 golden 比对，windows，P2-12）、tauri-smoke（windows `tauri build --no-bundle`）、backend（go build/vet/test 全服务，带隔离 PG+JetStream NATS 集成）、sidecars（pyworker/source-worker/broker-gw 的 pytest）。
 
