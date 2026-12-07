@@ -235,10 +235,11 @@ async function sendQuestion(custom?: string) {
   width: min(480px, 100vw);
   display: flex;
   flex-direction: column;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
   border-left: 1px solid var(--nt-ai-border);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
-  backdrop-filter: var(--nt-glass-filter);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
   transform: translateX(104%);
   transition: transform 0.28s cubic-bezier(0.22, 0.8, 0.22, 1);
   pointer-events: none;

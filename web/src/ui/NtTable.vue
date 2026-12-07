@@ -258,7 +258,7 @@ function onRow(row: T) {
 .nt-table {
   width: 100%;
   overflow: auto;
-  border: 1px solid var(--nt-border-1);
+  border: 1px solid var(--nt-table-border, var(--nt-border-1));
   border-radius: var(--nt-radius-m);
   background: var(--nt-data-bg);
 }
@@ -283,8 +283,9 @@ function onRow(row: T) {
   font-size: var(--nt-fs-caption);
   font-weight: 500;
   color: var(--nt-text-3);
-  background: var(--nt-bg-2);
-  border-bottom: 1px solid var(--nt-border-2);
+  background: var(--nt-th-bg, var(--nt-bg-2));
+  border-bottom: 1px solid var(--nt-th-border, var(--nt-border-2));
+  text-align: left;
   white-space: nowrap;
 }
 
@@ -313,7 +314,7 @@ function onRow(row: T) {
   padding: var(--nt-cell-pad);
   height: var(--nt-row-h);
   color: var(--nt-text-1);
-  border-bottom: 1px solid var(--nt-border-1);
+  border-bottom: 1px solid var(--nt-row-border, var(--nt-border-1));
   white-space: nowrap;
 }
 
@@ -322,7 +323,7 @@ function onRow(row: T) {
 }
 
 .nt-table tbody tr:hover td {
-  background: var(--nt-accent-soft);
+  background: var(--nt-row-hover, var(--nt-accent-soft));
 }
 
 .nt-table tbody tr.nt-table__spacer:hover td {

@@ -64,6 +64,8 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const auth = useAuthStore()
 const risk = useRiskStore()
 const settings = useSettingsStore()
+/** 当前是否启用曜石皮肤（index.html 的 <html data-skin>），外观说明随之换文案 */
+const obsidianSkin = typeof document !== 'undefined' && document.documentElement.dataset.skin === 'obsidian'
 
 const themeOptions: { value: ThemeName; label: string }[] = [
   { value: 'dark', label: '深色' },
@@ -624,13 +626,13 @@ onBeforeUnmount(() => {
             />
           </div>
           <p class="nt-note quality-note">
-            {{ settings.visualQuality === 'eco' ? '节能：使用实体背板，关闭玻璃模糊、光晕与装饰运动。' : settings.visualQuality === 'reduced' ? '减少动态：保留玻璃和静态光轨，停止装饰运动。' : '完整：分层玻璃、局部霓虹与真实事件反馈。' }}
+            {{ settings.visualQuality === 'eco' ? '节能：使用实体背板，关闭玻璃模糊、光晕与装饰运动。' : settings.visualQuality === 'reduced' ? '减少动态：保留玻璃和静态光轨，停止装饰运动。' : '完整：浮层玻璃、局部光效与真实事件反馈。' }}
             <template v-if="settings.systemReducedMotion">系统已要求减少动态，动态效果已关闭。</template>
             数据更新、告警与交易规则保持运行；选择会自动保存。
           </p>
           <div class="material-preview" aria-hidden="true">
             <span class="material-preview__rail"></span>
-            <div><b>深海霓虹玻璃</b><small>壳层透光 · 数据清晰 · 状态可辨</small></div>
+            <div><b>{{ obsidianSkin ? '曜石 · 夜航墨蓝' : '深海霓虹玻璃' }}</b><small>{{ obsidianSkin ? '实底舱面 · 浮层玻璃 · 状态可辨' : '壳层透光 · 数据清晰 · 状态可辨' }}</small></div>
           </div>
           <div class="pref">
             <span>预警声</span>
@@ -807,9 +809,10 @@ onBeforeUnmount(() => {
   width: min(1080px, 100%);
   height: min(860px, calc(100vh - 48px));
   padding: 16px 20px;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
-  border: 1px solid var(--nt-glass-border);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
+  border: 1px solid var(--nt-overlay-border);
   border-radius: var(--nt-radius-l);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
 }

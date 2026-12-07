@@ -169,7 +169,8 @@ const emit = defineEmits<{
   line-height: 1.5;
   padding: 0 4px;
   color: var(--nt-accent);
-  border: 1px solid var(--nt-accent);
+  background: var(--nt-accent-soft);
+  border: var(--nt-badge-border-w, 1px) solid var(--nt-accent-border);
   border-radius: var(--nt-radius-s);
 }
 

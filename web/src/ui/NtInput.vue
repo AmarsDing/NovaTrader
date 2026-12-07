@@ -81,9 +81,9 @@ function onBlur(event: FocusEvent) {
   gap: 8px;
   height: 32px;
   padding: 0 12px;
-  background: var(--nt-bg-0);
-  border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
+  background: var(--nt-field-bg, var(--nt-bg-0));
+  border: 1px solid var(--nt-field-border, var(--nt-border-2));
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
   color: var(--nt-text-3);
   transition: border-color var(--nt-transition);
 }

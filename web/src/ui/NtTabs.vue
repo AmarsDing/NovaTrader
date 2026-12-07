@@ -54,7 +54,12 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
 }
 
 .nt-tabs__item.on {
-  color: var(--nt-accent);
+  color: var(--nt-tab-on-fg, var(--nt-accent));
+}
+
+.nt-tabs__item:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -4px;
 }
 
 .nt-tabs__item.on::after {
@@ -64,6 +69,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
   right: 12px;
   bottom: -1px;
   height: 2px;
+  border-radius: var(--nt-radius-pill);
   background: var(--nt-accent);
 }
 </style>

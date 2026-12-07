@@ -679,9 +679,10 @@ onBeforeUnmount(() => {
   padding: 8px 12px 0;
 }
 
+/* 「有新通知」提示条：保留冰青，它是「有新东西」的信号，不是普通次操作 */
 .nc-newbanner button {
-  border: 1px solid var(--nt-accent);
-  border-radius: 999px;
+  border: 1px solid var(--nt-accent-border);
+  border-radius: var(--nt-radius-pill);
   background: var(--nt-accent-soft);
   color: var(--nt-text-1);
   font: inherit;
@@ -1045,10 +1046,10 @@ onBeforeUnmount(() => {
 }
 
 .nc-stock-action {
-  border: 1px solid var(--nt-accent);
-  border-radius: 999px;
-  background: var(--nt-accent-soft);
-  color: var(--nt-text-1);
+  border: 1px solid var(--nt-btn-border);
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-pill));
+  background: var(--nt-btn-bg);
+  color: var(--nt-btn-fg);
   font: inherit;
   font-size: var(--nt-fs-caption);
   padding: 8px 16px;

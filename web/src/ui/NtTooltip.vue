@@ -53,8 +53,8 @@ onUnmounted(() => {
   white-space: normal;
   background: var(--nt-bg-3);
   border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
-  box-shadow: var(--nt-shadow-depth);
+  border-radius: var(--nt-radius-m);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   pointer-events: none;
 }
 

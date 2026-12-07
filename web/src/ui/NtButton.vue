@@ -63,12 +63,14 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   min-height: 32px;
   padding: 0 16px;
   font-size: var(--nt-fs-panel);
-  font-weight: 600;
+  font-weight: var(--nt-btn-weight, 600);
   line-height: 1;
-  color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
-  background: var(--nt-accent-soft);
-  border: 1px solid var(--nt-accent-border);
-  border-radius: var(--nt-radius-s);
+  /* 默认（次操作）颜色走组件令牌：Aether 是冰青柔底，曜石是中性底（theme/skin-obsidian.css） */
+  color: var(--nt-btn-fg);
+  background: var(--nt-btn-bg);
+  border: 1px solid var(--nt-btn-border);
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--nt-transition),
@@ -90,8 +92,8 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn:hover:not(:disabled) {
-  background: var(--nt-accent-hover);
-  border-color: var(--nt-accent);
+  background: var(--nt-btn-bg-hover);
+  border-color: var(--nt-btn-border-hover);
 }
 
 .nt-btn:active:not(:disabled) {
@@ -147,6 +149,7 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   color: var(--nt-on-accent);
   background: var(--nt-accent);
   border-color: transparent;
+  font-weight: 600;
 }
 
 .nt-btn--primary:hover:not(:disabled) {
@@ -158,6 +161,7 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   color: var(--nt-on-danger);
   background: var(--nt-danger);
   border-color: transparent;
+  font-weight: 600;
 }
 
 .nt-btn--danger:hover:not(:disabled) {

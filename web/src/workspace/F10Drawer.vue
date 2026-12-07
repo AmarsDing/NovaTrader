@@ -241,9 +241,10 @@ function openAnnouncement(item: IntelItem) {
   width: min(480px, 100vw);
   height: 100%;
   padding: 16px;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
-  border-left: 1px solid var(--nt-glass-border);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
+  border-left: 1px solid var(--nt-overlay-border);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   outline: none;
   transition: transform var(--nt-transition);

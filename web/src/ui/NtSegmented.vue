@@ -38,11 +38,12 @@ function pick(value: string | number) {
 </template>
 
 <style scoped>
+/* 外 8px、内边距 2px、内 6px：同心圆角 */
 .nt-seg {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
-  background: var(--nt-bg-0);
+  background: var(--nt-field-bg, var(--nt-bg-0));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
 }
@@ -73,7 +74,12 @@ function pick(value: string | number) {
 }
 
 .nt-seg__item.on {
-  color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
-  background: var(--nt-accent-soft);
+  color: var(--nt-choice-on-fg);
+  background: var(--nt-choice-on-bg);
+}
+
+.nt-seg__item:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 </style>

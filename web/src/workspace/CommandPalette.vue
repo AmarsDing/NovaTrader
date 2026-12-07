@@ -575,11 +575,12 @@ defineExpose({ open, close })
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  border: 1px solid var(--nt-glass-border);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  border: 1px solid var(--nt-overlay-border);
   border-radius: var(--nt-radius-l);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
-  backdrop-filter: var(--nt-glass-filter);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
 }
 
 .bar {

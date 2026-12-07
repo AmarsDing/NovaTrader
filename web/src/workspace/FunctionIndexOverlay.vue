@@ -130,10 +130,11 @@ defineExpose({ open })
   max-height: 82vh;
   overflow: auto;
   padding: 16px;
-  border: 1px solid var(--nt-glass-border);
+  border: 1px solid var(--nt-overlay-border);
   border-radius: var(--nt-radius-l);
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  backdrop-filter: var(--nt-glass-filter);
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth); /* §7 glow 白名单：阅读型浮层不发光，glow-soft 删 */
   display: flex;
   flex-direction: column;

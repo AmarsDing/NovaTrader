@@ -248,15 +248,16 @@ onBeforeUnmount(() => {
 
 .ac-sheet {
   width: min(520px, 100%);
-  padding: 24px 28px;
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
+  padding: 24px;
+  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
   border: 1px solid var(--nt-danger);
   border-radius: var(--nt-radius-l);
   box-shadow:
     var(--nt-edge-light),
     var(--nt-glow-danger),
     var(--nt-shadow-depth);
-  backdrop-filter: var(--nt-glass-filter);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
   animation: ac-pulse 1.6s ease-in-out 3;
 }
 

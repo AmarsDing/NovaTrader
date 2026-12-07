@@ -57,10 +57,10 @@ function onChange(event: Event) {
   padding: 0 28px 0 12px;
   font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
-  background-color: var(--nt-bg-0);
+  background-color: var(--nt-field-bg, var(--nt-bg-0));
   background-image:
-    linear-gradient(45deg, transparent 50%, var(--nt-accent) 50%),
-    linear-gradient(135deg, var(--nt-accent) 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, var(--nt-field-chevron, var(--nt-accent)) 50%),
+    linear-gradient(135deg, var(--nt-field-chevron, var(--nt-accent)) 50%, transparent 50%);
   background-position:
     calc(100% - 15px) 52%,
     calc(100% - 10px) 52%;
@@ -68,8 +68,8 @@ function onChange(event: Event) {
     5px 5px,
     5px 5px;
   background-repeat: no-repeat;
-  border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-field-border, var(--nt-border-2));
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
   cursor: pointer;
   transition: border-color var(--nt-transition);
 }

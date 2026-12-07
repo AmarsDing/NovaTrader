@@ -191,19 +191,23 @@ function pctOf(b: BlockerItem): number | null {
   color: var(--nt-text-2);
 }
 
+/* 次操作：颜色走按钮令牌（Aether 冰青柔底 / 曜石中性底），见 theme/skin-obsidian.css */
 .nt-blocker__go {
   margin-left: auto;
   padding: 2px 8px;
   font-size: var(--nt-fs-micro);
-  color: var(--nt-accent);
-  background: transparent;
-  border: 1px solid var(--nt-accent);
-  border-radius: var(--nt-radius-s);
+  font-weight: var(--nt-btn-weight, 600);
+  color: var(--nt-btn-fg);
+  background: var(--nt-btn-bg);
+  border: 1px solid var(--nt-btn-border);
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .nt-blocker__go:hover {
-  background: color-mix(in srgb, var(--nt-accent) 12%, transparent);
+  background: var(--nt-btn-bg-hover);
+  border-color: var(--nt-btn-border-hover);
 }
 
 .nt-blocker__why {
