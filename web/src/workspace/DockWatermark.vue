@@ -15,23 +15,23 @@ import { isLive } from '@/ws/hub'
 <style scoped>
 .hint {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-2);
 }
 
 .sub {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 kbd {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-1);
   font-family: var(--nt-font-mono);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 </style>

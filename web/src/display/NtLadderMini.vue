@@ -108,7 +108,7 @@ function tierTone(height: number): string {
 .lmini {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .lmini__sealbar {
@@ -126,7 +126,7 @@ function tierTone(height: number): string {
 }
 
 .lmini__sealtext {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
@@ -168,7 +168,7 @@ function tierTone(height: number): string {
 .lmini__h {
   flex: none;
   width: 34px;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
 }

@@ -92,7 +92,7 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 }
 
 .srank__head {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font-size: var(--nt-fs-caption);
   font-weight: 600;
 }
@@ -114,10 +114,10 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 .srank__row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   min-height: 32px;
-  padding: 4px 6px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--nt-radius-s);
   background: transparent;
@@ -145,7 +145,7 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
   width: 16px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -172,6 +172,8 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 
 .srank__pct {
   flex: none;
+  min-width: 56px;
+  text-align: right;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
 }

@@ -35,7 +35,7 @@ function widthOf(stages: FunnelStage[], index: number): number {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .nt-funnel__row {
@@ -43,7 +43,7 @@ function widthOf(stages: FunnelStage[], index: number): number {
   grid-template-columns: 84px 1fr 56px;
   gap: 8px;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nt-funnel__label {
@@ -60,20 +60,21 @@ function widthOf(stages: FunnelStage[], index: number): number {
 .nt-funnel__bar {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, var(--nt-accent-border), var(--nt-accent));
+  background: var(--nt-accent);
   border-radius: var(--nt-radius-s);
   transition: width 0.4s ease;
 }
 
 .nt-funnel__value {
   font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--nt-text-1);
 }
 
 .nt-funnel__hint {
   grid-column: 1 / -1;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 </style>

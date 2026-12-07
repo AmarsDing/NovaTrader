@@ -46,8 +46,8 @@ onUnmounted(() => {
   left: 50%;
   z-index: 60;
   max-width: 260px;
-  padding: 5px 9px;
-  font-size: 12px;
+  padding: 4px 8px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.45;
   color: var(--nt-text-1);
   white-space: normal;
@@ -59,12 +59,12 @@ onUnmounted(() => {
 }
 
 .nt-tip__bubble--top {
-  bottom: calc(100% + 7px);
+  bottom: calc(100% + 8px);
   transform: translateX(-50%);
 }
 
 .nt-tip__bubble--bottom {
-  top: calc(100% + 7px);
+  top: calc(100% + 8px);
   transform: translateX(-50%);
 }
 </style>

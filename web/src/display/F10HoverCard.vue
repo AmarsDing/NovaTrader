@@ -202,16 +202,16 @@ onBeforeUnmount(() => {
   position: fixed;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   width: 300px;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
   overflow: auto;
-  padding: 10px 12px 12px;
-  background: var(--nt-bg-glass);
-  border: 1px solid var(--nt-border-2);
+  padding: 12px;
+  background: var(--nt-glass-sheen), var(--nt-glass-bg);
+  border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-m);
-  box-shadow: var(--nt-shadow-depth);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   backdrop-filter: var(--nt-glass-filter);
   transition: opacity var(--nt-transition);
 }
@@ -277,7 +277,7 @@ onBeforeUnmount(() => {
   align-items: baseline;
   gap: 8px;
   width: 100%;
-  padding: 3px 4px;
+  padding: 4px;
   border: none;
   border-radius: var(--nt-radius-s);
   background: transparent;

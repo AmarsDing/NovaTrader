@@ -293,12 +293,12 @@ function shortEvent(id: string): string {
 form {
   display: flex;
   gap: 8px;
-  margin: 14px 0;
+  margin: 16px 0;
 }
 input {
   flex: 1;
   min-width: 0;
-  padding: 9px;
+  padding: 8px;
   color: var(--nt-text-1);
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
@@ -314,12 +314,15 @@ dl {
 }
 dt,
 .note {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 dd {
-  margin: 5px 0;
-  font: 18px var(--nt-font-mono);
+  margin: 4px 0;
+  font: var(--nt-fs-num-lg) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   color: var(--nt-accent);
 }
 ol {
@@ -328,7 +331,7 @@ ol {
   border-left: 1px solid var(--nt-accent-border);
 }
 li {
-  margin: 12px 0 12px 10px;
+  margin: 12px 0 12px 12px;
   padding: 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
@@ -337,18 +340,20 @@ li {
 li > div {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 li p {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 code {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   overflow-wrap: anywhere;
 }
-.warn {
-  color: var(--nt-warn) !important;
+.warn,
+p.warn,
+li p.warn {
+  color: var(--nt-warn);
 }
 .failed {
   border-color: var(--nt-warn);
@@ -361,8 +366,8 @@ code {
   border-radius: var(--nt-radius-s);
 }
 .receipts h3 {
-  margin: 0 8px 6px 0;
-  font-size: 12px;
+  margin: 0 8px 8px 0;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 .coverage {
@@ -374,25 +379,28 @@ code {
 }
 .coverage h3 {
   margin: 0 8px 8px 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 .coverage table {
   width: 100%;
   margin: 8px 0;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 .coverage th,
 .coverage td {
   padding: 4px 8px;
   text-align: right;
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--nt-text-2);
   border-bottom: 1px dashed var(--nt-border-1);
 }
 .coverage th:first-child,
 .coverage td:first-child {
   text-align: left;
+  font-family: inherit;
   color: var(--nt-text-1);
 }
 .receipts ul {
@@ -401,9 +409,9 @@ code {
   list-style: none;
 }
 .receipts ul li {
-  margin: 6px 0;
-  padding: 6px 8px;
-  font-size: 12px;
+  margin: 8px 0;
+  padding: 8px 8px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
   background: transparent;
   border: none;
@@ -412,7 +420,7 @@ code {
 }
 .receipt-form {
   align-items: center;
-  margin: 10px 0 0;
+  margin: 12px 0 0;
 }
 .receipt-form select {
   padding: 8px;

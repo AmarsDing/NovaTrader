@@ -27,10 +27,18 @@ withDefaults(
   },
 )
 
-const emit = defineEmits<{ (e: 'update:modelValue', value: string): void }>()
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: string): void
+  // 必须显式声明并透传：原生 blur 不冒泡，未声明时 @blur 会挂到根 <label> 上，永远不触发（D-02）。
+  (e: 'blur', event: FocusEvent): void
+}>()
 
 function onInput(event: Event) {
   emit('update:modelValue', (event.target as HTMLInputElement).value)
+}
+
+function onBlur(event: FocusEvent) {
+  emit('blur', event)
 }
 </script>
 
@@ -47,6 +55,7 @@ function onInput(event: Event) {
         :step="type === 'number' ? 'any' : undefined"
         :class="{ 'nt-input__field--mono': mono }"
         @input="onInput"
+        @blur="onBlur"
       />
     </span>
     <span v-if="hint" class="nt-input__hint">{{ hint }}</span>
@@ -62,16 +71,16 @@ function onInput(event: Event) {
 }
 
 .nt-input__label {
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .nt-input__box {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 12px;
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
@@ -84,6 +93,8 @@ function onInput(event: Event) {
 }
 
 .nt-input__box:has(input:focus-visible) {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
@@ -99,7 +110,7 @@ function onInput(event: Event) {
   min-height: 0;
   padding: 0;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   line-height: 30px;
   color: var(--nt-text-1);
   background: transparent;
@@ -115,7 +126,7 @@ function onInput(event: Event) {
 }
 
 .nt-input__hint {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 </style>

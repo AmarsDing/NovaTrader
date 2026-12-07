@@ -225,7 +225,10 @@ function onRow(row: T) {
           v-for="(row, index) in visibleRows"
           :key="keyOf(row, virtualOn ? win.start + index : index)"
           :class="{ 'nt-table__row--click': clickable }"
+          :tabindex="clickable ? 0 : undefined"
           @click="clickable && onRow(row)"
+          @keydown.enter.self.prevent="clickable && onRow(row)"
+          @keydown.space.self.prevent="clickable && onRow(row)"
         >
           <td
             v-for="col in columns"
@@ -257,7 +260,7 @@ function onRow(row: T) {
   overflow: auto;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  background: var(--nt-bg-1);
+  background: var(--nt-data-bg);
 }
 
 .nt-table--virtual {
@@ -267,7 +270,7 @@ function onRow(row: T) {
 .nt-table table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-variant-numeric: tabular-nums;
 }
 
@@ -277,7 +280,7 @@ function onRow(row: T) {
   z-index: 1;
   padding: var(--nt-cell-pad);
   height: var(--nt-row-h);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
   color: var(--nt-text-3);
   background: var(--nt-bg-2);
@@ -298,7 +301,7 @@ function onRow(row: T) {
 
 .nt-table__sort {
   margin-left: 4px;
-  font-size: 9px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -326,13 +329,18 @@ function onRow(row: T) {
   background: transparent;
 }
 
-.nt-table__spacer td {
-  padding: 0 !important;
-  border-bottom: none !important;
+.nt-table tbody tr.nt-table__spacer td {
+  padding: 0;
+  border-bottom: none;
 }
 
 .nt-table__row--click {
   cursor: pointer;
+}
+
+.nt-table__row--click:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 .mono {
@@ -340,9 +348,9 @@ function onRow(row: T) {
   font-variant-numeric: tabular-nums;
 }
 
-.nt-table__empty {
-  padding: 18px !important;
-  text-align: center !important;
-  color: var(--nt-text-3) !important;
+.nt-table tbody td.nt-table__empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--nt-text-3);
 }
 </style>

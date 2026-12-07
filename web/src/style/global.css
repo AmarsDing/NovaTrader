@@ -24,6 +24,16 @@ body {
   min-height: 100vh;
 }
 
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
 a {
   color: var(--nt-accent);
   text-decoration: none;
@@ -59,10 +69,20 @@ a:hover {
 }
 
 .nt-ring__value {
-  text-shadow: none !important;
+  text-shadow: none;
 }
 
-/* CSS 装饰不影响关键状态刷新。后台也停止弹层/徽标的装饰动画。 */
+/* 主题切换瞬间抑制 CSS transition，避免按钮背景与文字颜色异步过渡造成黑底闪屏。 */
+:root[data-theme-switching='1'] *,
+:root[data-theme-switching='1'] *::before,
+:root[data-theme-switching='1'] *::after {
+  transition: none !important;
+}
+
+/* CSS 装饰不影响关键状态刷新。节能、减少动态与后台均停止弹层/徽标的装饰动画。 */
+:root[data-visual-quality='eco'] *,
+:root[data-visual-quality='eco'] *::before,
+:root[data-visual-quality='eco'] *::after,
 :root[data-motion='reduced'] *,
 :root[data-motion='reduced'] *::before,
 :root[data-motion='reduced'] *::after,

@@ -419,7 +419,7 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
 
 .window {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 400;
   color: var(--nt-text-3);
 }
@@ -427,7 +427,7 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
 .trend-note {
   margin: 0;
   color: var(--nt-text-3);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .detail-filters {
@@ -442,11 +442,11 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 4px 2px 10px;
+  padding: 2px 4px 2px 12px;
   border: 1px solid var(--nt-border-2);
   border-radius: 999px;
   font-family: var(--nt-font-mono);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 
@@ -457,26 +457,26 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
 .detail-note {
   margin: 0 0 8px;
   color: var(--nt-text-3);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .detail-error {
   margin: 0 0 8px;
   color: var(--nt-danger);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .detail-pager {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
   justify-content: flex-end;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .page-text {
   color: var(--nt-text-3);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-family: var(--nt-font-mono);
 }
 </style>

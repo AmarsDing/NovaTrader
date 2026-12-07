@@ -87,9 +87,19 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function setTheme(value: ThemeName) {
+    if (theme.value === value) return
+    const docs = [document, ...visualDocuments.keys()]
+    for (const doc of docs) doc.documentElement.dataset.themeSwitching = '1'
     theme.value = value
     persist()
     applyAll()
+    // 强制同步样式重算后于下一帧恢复常规交互过渡，消除暗→亮切换瞬间按钮背景残影
+    void document.documentElement.offsetHeight
+    const clear = () => {
+      for (const doc of docs) delete doc.documentElement.dataset.themeSwitching
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(clear)
+    else clear()
   }
 
   function setDensity(value: DensityName) {

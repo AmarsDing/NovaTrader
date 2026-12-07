@@ -32,10 +32,10 @@ const text = computed(() => (props.error ? messageOf(props.error) : ''))
 .nt-err-guide {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   margin: 0;
-  padding: 6px 10px;
+  padding: 8px 12px;
   font-size: var(--nt-fs-body);
   color: color-mix(in srgb, var(--nt-danger) 80%, var(--nt-text-1));
   background: color-mix(in srgb, var(--nt-danger) 7%, transparent);

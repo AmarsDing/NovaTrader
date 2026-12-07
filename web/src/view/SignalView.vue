@@ -502,7 +502,7 @@ watch(
   padding: var(--nt-pad-panel);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -522,7 +522,7 @@ watch(
 
 .tm {
   color: var(--nt-text-3);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-family: var(--nt-font-mono);
 }
 
@@ -535,21 +535,21 @@ watch(
 
 .degraded-note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-warn);
 }
 
 .meta {
   margin: 0 auto 0 0;
   color: var(--nt-text-2);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   align-self: center;
 }
 
 .go, .plan-open {
   align-self: flex-start;
-  padding: 5px 12px;
-  font-size: 12px;
+  padding: 4px 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   font-family: inherit;
   color: var(--nt-accent);

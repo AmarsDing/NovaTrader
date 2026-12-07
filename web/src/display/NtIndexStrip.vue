@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
   gap: 20px;
   align-items: baseline;
   flex-wrap: wrap;
-  padding: 6px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: 6px;
   background: var(--nt-bg-1);
@@ -77,9 +77,9 @@ onBeforeUnmount(() => {
 
 .ix {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: baseline;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
 }
 
 .ix .name {
@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
 }
 
 .stale-tag {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   border: 1px solid var(--nt-border-2);
   padding: 0 4px;
@@ -119,6 +119,6 @@ onBeforeUnmount(() => {
 
 .hint {
   color: var(--nt-text-3);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 </style>

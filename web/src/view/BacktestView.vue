@@ -488,13 +488,13 @@ onBeforeUnmount(() => {
 .bt-step {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .bt-step__title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-2);
 }
@@ -502,19 +502,19 @@ onBeforeUnmount(() => {
 .bt-assume__grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .bt-assume__cell {
   min-width: 0;
-  padding: 7px 9px;
+  padding: 8px 8px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
 }
 
 .bt-assume__text {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
   color: var(--nt-text-2);
 }
@@ -523,9 +523,9 @@ onBeforeUnmount(() => {
   margin: 0;
   max-height: 180px;
   overflow: auto;
-  padding: 8px 10px;
+  padding: 8px 12px;
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
   color: var(--nt-text-2);
   background: var(--nt-bg-2, var(--nt-bg-1));
@@ -543,7 +543,7 @@ onBeforeUnmount(() => {
 .task-progress {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-left: 8px;
 }
 
@@ -566,7 +566,7 @@ onBeforeUnmount(() => {
   font-style: normal;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 </style>

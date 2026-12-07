@@ -17,14 +17,20 @@ const ICON: Record<string, IconName> = {
   <Teleport to="body">
     <div class="nt-toasts" aria-live="polite">
       <TransitionGroup name="nt-toast">
-        <div v-for="t in alerts.toasts" :key="t.id" class="nt-toast" :class="`nt-toast--${t.kind}`">
-          <NtIcon :name="ICON[t.kind] || 'bell'" :size="14" />
+        <div
+          v-for="t in alerts.toasts"
+          :key="t.id"
+          class="nt-toast"
+          :class="`nt-toast--${t.kind}`"
+          :role="t.kind === 'error' ? 'alert' : 'status'"
+        >
+          <NtIcon :name="ICON[t.kind] || 'bell'" :size="16" />
           <div class="nt-toast__body">
             <p class="nt-toast__title">{{ t.title }}</p>
             <p v-if="t.body" class="nt-toast__text">{{ t.body }}</p>
           </div>
-          <button type="button" class="nt-toast__close" @click="alerts.dismissToast(t.id)">
-            <NtIcon name="close" :size="12" />
+          <button type="button" class="nt-toast__close" aria-label="关闭通知" @click="alerts.dismissToast(t.id)">
+            <NtIcon name="close" :size="16" />
           </button>
         </div>
       </TransitionGroup>
@@ -35,7 +41,7 @@ const ICON: Record<string, IconName> = {
 <style scoped>
 .nt-toasts {
   position: fixed;
-  top: 16px;
+  top: 64px;
   right: 16px;
   z-index: 120;
   display: flex;
@@ -47,14 +53,14 @@ const ICON: Record<string, IconName> = {
 
 .nt-toast {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: flex-start;
-  padding: 10px 12px;
-  background: var(--nt-bg-glass);
-  border: 1px solid var(--nt-border-2);
+  padding: 12px;
+  background: var(--nt-glass-sheen), var(--nt-glass-bg);
+  border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-m);
-  box-shadow: var(--nt-shadow-depth);
-  backdrop-filter: var(--nt-glass-filter); /* 收编自 blur(10px) 裸值（§6 玻璃统一令牌） */
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+  backdrop-filter: var(--nt-glass-filter);
   pointer-events: auto;
 }
 
@@ -81,20 +87,20 @@ const ICON: Record<string, IconName> = {
 
 .nt-toast__title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-toast__text {
-  margin: 3px 0 0;
-  font-size: 12px;
+  margin: 4px 0 0;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
   word-break: break-all;
 }
 
 .nt-toast__close {
-  padding: 2px;
+  padding: 4px;
   color: var(--nt-text-3);
   background: none;
   border: none;
@@ -107,7 +113,7 @@ const ICON: Record<string, IconName> = {
 
 .nt-toast-enter-active,
 .nt-toast-leave-active {
-  transition: all 0.22s ease;
+  transition: opacity 0.22s ease, transform 0.22s ease;
 }
 
 .nt-toast-enter-from {

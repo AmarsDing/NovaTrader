@@ -231,8 +231,8 @@ onMounted(load)
 
 .plain {
   margin: 0;
-  padding-left: 18px;
-  font-size: 13px;
+  padding-left: 16px;
+  font-size: var(--nt-fs-panel);
   line-height: 1.8;
   color: var(--nt-text-1);
 }
@@ -242,7 +242,7 @@ onMounted(load)
 }
 
 .ev {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 </style>

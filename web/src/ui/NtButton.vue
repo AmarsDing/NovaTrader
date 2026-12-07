@@ -28,7 +28,12 @@ const props = withDefaults(
 const attrs = useAttrs()
 const classes = computed(() => [
   `nt-btn--${props.variant}`,
-  { 'nt-btn--sm': props.size === 'sm', 'nt-btn--lg': props.size === 'lg', 'nt-btn--block': props.block },
+  {
+    'nt-btn--sm': props.size === 'sm',
+    'nt-btn--lg': props.size === 'lg',
+    'nt-btn--block': props.block,
+    'nt-btn--with-icon': Boolean(props.icon || props.loading),
+  },
 ])
 /** 禁用且给了原因才包一层：浏览器对被禁用 button 不派发鼠标事件，title 必须挂在包裹物上。 */
 const why = computed(() => (props.disabled && props.disabledReason ? props.disabledReason : ''))
@@ -54,10 +59,10 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 32px;
-  padding: 0 14px;
-  font-size: 13px;
+  padding: 0 16px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   line-height: 1;
   color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
@@ -94,8 +99,9 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--nt-focus-ring);
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-btn:disabled {
@@ -103,16 +109,34 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   cursor: not-allowed;
 }
 
+.nt-btn--with-icon {
+  padding-left: 12px;
+}
+
 .nt-btn--sm {
   min-height: 26px;
-  padding: 0 9px;
-  font-size: 12px;
+  padding: 0 12px;
+  font-size: var(--nt-fs-caption);
+}
+
+.nt-btn--sm.nt-btn--with-icon {
+  padding-left: 8px;
 }
 
 .nt-btn--lg {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 20px;
   font-size: var(--nt-fs-title); /* 阶梯走查（B3 走查 P1 销号）：裸 14px 钉死会绕过 compact 密度等比缩放，归 title 档随密度联动。 */
+}
+
+.nt-btn--lg.nt-btn--with-icon {
+  padding-left: 16px;
+}
+
+@media (pointer: coarse) {
+  .nt-btn {
+    min-height: 44px;
+  }
 }
 
 .nt-btn--block {

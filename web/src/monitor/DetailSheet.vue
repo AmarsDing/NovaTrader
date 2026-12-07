@@ -98,7 +98,7 @@ function rowTone(row: DetailRow): string {
  * 这里是基线 1734/1713 的真实成因。全部显式 min-width:0 + max-width:100%。 */
 .nt-deep {
   display: grid;
-  gap: 14px;
+  gap: 16px;
   margin-top: 4px;
   min-width: 0;
   max-width: 100%;
@@ -110,8 +110,8 @@ function rowTone(row: DetailRow): string {
 }
 
 .nt-deep__sec h3 {
-  margin: 0 0 6px;
-  font-size: 12px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-caption);
   letter-spacing: 0.1em;
   color: var(--nt-text-3);
   font-weight: 600;
@@ -130,7 +130,7 @@ function rowTone(row: DetailRow): string {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
   background: var(--nt-bg-2);
@@ -138,13 +138,13 @@ function rowTone(row: DetailRow): string {
 }
 
 .nt-deep__label {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-deep__value {
   font-family: var(--nt-font-mono);
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -166,7 +166,7 @@ function rowTone(row: DetailRow): string {
 }
 
 .nt-deep__note {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
   line-height: 1.45;
 }
@@ -186,14 +186,14 @@ function rowTone(row: DetailRow): string {
   list-style: none;
   display: grid;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .nt-deep__radar strong {
   font-family: var(--nt-font-mono);
   color: var(--nt-text-1);
-  margin-left: 6px;
+  margin-left: 8px;
 }
 
 .nt-deep__bars {
@@ -208,7 +208,7 @@ function rowTone(row: DetailRow): string {
   grid-template-columns: minmax(90px, 160px) 1fr 40px;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nt-deep__bar span {
@@ -247,7 +247,7 @@ function rowTone(row: DetailRow): string {
 .nt-deep__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   white-space: nowrap;
 }
 
@@ -258,11 +258,11 @@ function rowTone(row: DetailRow): string {
   color: var(--nt-text-3);
   font-weight: 500;
   text-align: left;
-  padding: 6px 8px;
+  padding: 8px 8px;
 }
 
 .nt-deep__table td {
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-top: 1px solid var(--nt-border-1);
   font-family: var(--nt-font-mono);
   color: var(--nt-text-1);
@@ -342,10 +342,10 @@ function rowTone(row: DetailRow): string {
 
 .nt-deep__spark small,
 .nt-deep__foot {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   line-height: 1.5;
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   overflow-wrap: anywhere;
 }
 
@@ -357,8 +357,8 @@ function rowTone(row: DetailRow): string {
   color: var(--nt-text-1);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
-  padding: 6px 16px;
+  font-size: var(--nt-fs-caption);
+  padding: 8px 16px;
 }
 
 .nt-deep__exit:hover {

@@ -39,8 +39,8 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
 .nt-tabs__item {
   position: relative;
   min-height: 32px;
-  padding: 0 14px;
-  font-size: 13px;
+  padding: 0 16px;
+  font-size: var(--nt-fs-panel);
   font-weight: 500;
   color: var(--nt-text-2);
   background: transparent;
@@ -60,8 +60,8 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
 .nt-tabs__item.on::after {
   content: '';
   position: absolute;
-  left: 10px;
-  right: 10px;
+  left: 12px;
+  right: 12px;
   bottom: -1px;
   height: 2px;
   background: var(--nt-accent);

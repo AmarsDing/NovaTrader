@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
   active: { type: Boolean, default: true },
@@ -9,12 +9,15 @@ const props = defineProps({
  * 脉冲环只在 inactive→active 翻转瞬间单发一圈（0.9s，对齐 PanelTab L3 单发纪律）。 */
 const ping = ref(false)
 let pingTimer = 0
+let rafId = 0
 watch(
   () => props.active,
   (now, before) => {
     if (!now || before) return
     ping.value = false
-    requestAnimationFrame(() => {
+    cancelAnimationFrame(rafId)
+    rafId = requestAnimationFrame(() => {
+      rafId = 0
       ping.value = true
       clearTimeout(pingTimer)
       pingTimer = setTimeout(() => {
@@ -23,6 +26,11 @@ watch(
     })
   },
 )
+
+onBeforeUnmount(() => {
+  cancelAnimationFrame(rafId)
+  clearTimeout(pingTimer)
+})
 </script>
 
 <template>

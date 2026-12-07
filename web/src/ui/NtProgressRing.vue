@@ -110,7 +110,7 @@ const dash = computed(() => `${(clamped.value / 100) * CIRC} ${CIRC}`)
 .nt-ring__label {
   position: absolute;
   bottom: -16px;
-  font-size: 10px; /* B1.5 → var(--nt-fs-micro)：golden 重刷批同步（'feedback' 用例钉住本行） */
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
 }

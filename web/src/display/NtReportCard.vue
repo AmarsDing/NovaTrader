@@ -147,7 +147,7 @@ function isLegacy(r: ReportCardData | null): boolean {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -161,7 +161,7 @@ function isLegacy(r: ReportCardData | null): boolean {
 
 .nt-report__title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-1);
 }
@@ -169,24 +169,24 @@ function isLegacy(r: ReportCardData | null): boolean {
 .nt-report__ver {
   margin-left: auto;
   font-family: var(--nt-font-mono);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
   border-radius: var(--nt-radius-s);
-  padding: 0 5px;
+  padding: 0 4px;
 }
 
 .nt-report__legacy {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-warn);
 }
 
 .nt-report__section {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 9px;
+  gap: 4px;
+  padding: 8px 8px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
@@ -194,7 +194,7 @@ function isLegacy(r: ReportCardData | null): boolean {
 
 .nt-report__sec-title {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   color: var(--nt-text-2);
 }
@@ -207,29 +207,29 @@ function isLegacy(r: ReportCardData | null): boolean {
 }
 
 .nt-report__verdict {
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
   font-weight: 700;
   color: var(--nt-text-1);
 }
 
 .nt-report__bias {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
   border-radius: var(--nt-radius-s);
-  padding: 0 5px;
+  padding: 0 4px;
 }
 
 .nt-report__conf {
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
 .nt-report__rationale {
   margin: 0;
   flex-basis: 100%;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.6;
   color: var(--nt-text-2);
   /* W2b.b 接线勘补：理由正文承接晨报大盘判断等多段落文本，换行须保留（pre-line），否则整段糊成一行。 */
@@ -245,7 +245,7 @@ function isLegacy(r: ReportCardData | null): boolean {
 
 .nt-report__score {
   font-family: var(--nt-font-mono);
-  font-size: 16px;
+  font-size: var(--nt-fs-num-lg);
   font-weight: 700;
   color: var(--nt-text-1);
   font-variant-numeric: tabular-nums;
@@ -256,7 +256,7 @@ function isLegacy(r: ReportCardData | null): boolean {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -268,41 +268,41 @@ function isLegacy(r: ReportCardData | null): boolean {
 }
 
 .nt-report__missing-none {
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-report__scenarios {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .nt-report__scenario {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
+  gap: 4px;
+  padding: 8px 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
 }
 
 .nt-report__scenario-name {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-report__scenario-target {
   font-family: var(--nt-font-mono);
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
   font-variant-numeric: tabular-nums;
 }
 
 .nt-report__scenario-line {
   margin: 0;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
   color: var(--nt-text-3);
 }

@@ -173,12 +173,12 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .nav-export {
-  margin-top: 14px;
+  margin-top: 16px;
   padding: 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 summary {
   cursor: pointer;
@@ -187,14 +187,14 @@ summary {
 form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
+  gap: 8px;
   align-items: end;
 }
 label {
   display: grid;
-  gap: 5px;
+  gap: 4px;
   color: var(--nt-text-2);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 input,
 textarea {
@@ -203,7 +203,7 @@ textarea {
   background: var(--nt-bg-2);
   color: var(--nt-text-1);
   border: 1px solid var(--nt-border-1);
-  padding: 7px;
+  padding: 8px;
   border-radius: var(--nt-radius-s);
 }
 .wide {
@@ -215,13 +215,14 @@ textarea {
 }
 .table-wrap {
   overflow-x: auto;
-  margin-block: 10px;
+  margin-block: 12px;
 }
 table {
   width: 100%;
   border-collapse: collapse;
   white-space: nowrap;
   font: var(--nt-fs-caption) var(--nt-font-mono); /* 收编自 11px 裸值（§5.3 caption 档 11.5，归并入档） */
+  font-variant-numeric: tabular-nums;
 }
 th,
 td {
@@ -229,6 +230,10 @@ td {
   text-align: left;
   border-bottom: 1px solid var(--nt-border-1);
   vertical-align: top;
+}
+th:nth-child(2),
+td:nth-child(2) {
+  text-align: right;
 }
 th,
 small {

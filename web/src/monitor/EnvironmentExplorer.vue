@@ -194,21 +194,21 @@ header {
   gap: 12px;
 }
 .eyebrow {
-  font: 10px var(--nt-font-mono);
-  letter-spacing: 0.16em;
+  font: var(--nt-fs-micro) var(--nt-font-mono);
+  letter-spacing: 0.08em;
   color: var(--nt-accent);
 }
 h2 {
-  margin: 5px 0 10px;
-  font-size: 17px;
+  margin: 4px 0 12px;
+  font-size: var(--nt-fs-num-lg);
 }
 h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
 }
 h3 span {
   margin-left: 12px;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-warn);
 }
 .observed h3 span {
@@ -224,7 +224,7 @@ h3 span {
 .note,
 .meta,
 details {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
   line-height: 1.7;
 }
@@ -235,7 +235,8 @@ details {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
-  font: 11px var(--nt-font-mono);
+  font: var(--nt-fs-caption) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--nt-text-1);
   padding: 8px 0;
 }
@@ -245,7 +246,8 @@ details {
 table {
   width: 100%;
   border-collapse: collapse;
-  font: 11px var(--nt-font-mono);
+  font: var(--nt-fs-caption) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 th,
 td {
@@ -259,7 +261,7 @@ th {
 }
 small {
   display: block;
-  margin-top: 5px;
+  margin-top: 4px;
   color: var(--nt-text-2);
   max-width: 300px;
   line-height: 1.5;

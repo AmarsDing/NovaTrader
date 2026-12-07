@@ -448,9 +448,9 @@ onBeforeUnmount(() => {
 .draft {
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 8px 12px;
   font-family: var(--nt-font-mono);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
   background: var(--nt-bg-2);
   border: 1px solid var(--nt-border-1);
@@ -465,18 +465,18 @@ onBeforeUnmount(() => {
 
 .sub {
   margin: 12px 0 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
 }
 
 .kv {
   list-style: none;
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .kv li {
@@ -503,7 +503,7 @@ onBeforeUnmount(() => {
 
 .lease {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: baseline;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);

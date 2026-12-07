@@ -100,16 +100,16 @@ onMounted(async () => {
   justify-content: center;
   margin: 0;
   color: var(--nt-text-3);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .reasons {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .reasons-label {
@@ -120,7 +120,7 @@ onMounted(async () => {
   color: var(--nt-text-2);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
-  padding: 0 6px;
+  padding: 0 8px;
   background: var(--nt-bg-1);
 }
 </style>

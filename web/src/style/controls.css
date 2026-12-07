@@ -42,10 +42,10 @@ button,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45rem;
-  min-height: 34px;
-  padding: 0.4rem 0.9rem;
-  font-size: 0.85rem;
+  gap: 8px;
+  min-height: 32px;
+  padding: 8px 16px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   letter-spacing: 0.01em;
   color: color-mix(in srgb, var(--nt-accent) 75%, var(--nt-text-1));
@@ -158,8 +158,8 @@ select,
 textarea {
   width: 100%;
   min-height: 32px;
-  padding: 0 10px;
-  font-size: 13px;
+  padding: 0 12px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-2);
@@ -255,7 +255,7 @@ input[type='radio'] {
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.82rem;
+  font-size: var(--nt-fs-body);
   font-variant-numeric: tabular-nums;
 }
 
@@ -265,7 +265,7 @@ thead th {
   z-index: 1;
   padding: var(--nt-cell-pad);
   text-align: left;
-  font-size: 0.75rem;
+  font-size: var(--nt-fs-caption);
   font-weight: 500;
   color: var(--nt-text-3);
   background: var(--nt-bg-2);
@@ -311,4 +311,11 @@ kbd {
   color: var(--nt-accent);
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-1);
+}
+
+@media (pointer: coarse) {
+  button,
+  .nt-btn {
+    min-height: 44px;
+  }
 }

@@ -628,7 +628,7 @@ onMounted(load)
 }
 .wall__name {
   font-family: var(--nt-font-mono);
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
@@ -640,26 +640,26 @@ onMounted(load)
 .wall__facts {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  gap: 8px;
   margin: 0;
 }
 .wall__facts dt {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 .wall__facts dd {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
 }
 .wall__note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 .wall__risk {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-warn);
 }
 .wall__write {
@@ -680,18 +680,18 @@ onMounted(load)
 }
 .wall__label {
   flex: 0 0 64px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 .wall__hint {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .chains {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .chain__head {
   display: flex;
@@ -707,7 +707,7 @@ onMounted(load)
 .chain__row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -723,14 +723,14 @@ onMounted(load)
 }
 .chain__src {
   font-family: var(--nt-font-mono);
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 .chain__btn {
   min-width: 20px;
   height: 20px;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 18px;
   color: var(--nt-text-2);
   background: transparent;

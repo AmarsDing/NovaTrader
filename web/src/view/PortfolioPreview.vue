@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .portfolio-preview {
-  margin-top: 14px;
+  margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--nt-border-1);
 }
@@ -146,17 +146,17 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 h4 {
-  font-size: 12px;
-  margin: 3px 0;
+  font-size: var(--nt-fs-caption);
+  margin: 4px 0;
 }
 .conclusion {
   color: var(--nt-accent);
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 .conclusion.blocked {
   color: var(--nt-warn); /* 阻断/未知是警告不是行动号召 */
@@ -164,22 +164,23 @@ h4 {
 .metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
+  gap: 8px;
   margin-block: 12px;
 }
 .metrics span {
   display: block;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 .metrics b {
   display: block;
-  font: 12px var(--nt-font-mono);
-  margin-top: 5px;
+  font: var(--nt-fs-body) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
 }
 .constraint,
 details {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.7;
 }
 .warn {
@@ -192,7 +193,8 @@ table {
   width: 100%;
   white-space: nowrap;
   border-collapse: collapse;
-  font: 11px var(--nt-font-mono);
+  font: var(--nt-fs-caption) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 th,
 td {

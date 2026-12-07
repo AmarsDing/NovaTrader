@@ -146,16 +146,16 @@ export default { name: 'TicketDetail' }
 <style scoped>
 .tag {
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-warn);
   border: 1px solid var(--nt-warn);
   border-radius: var(--nt-radius-s);
-  padding: 0 3px;
+  padding: 0 4px;
   white-space: nowrap;
 }
 
 .done {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
 }
@@ -163,7 +163,7 @@ export default { name: 'TicketDetail' }
 .ticket__head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -179,7 +179,7 @@ export default { name: 'TicketDetail' }
 
 .ticket__head .date {
   color: var(--nt-text-3);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .ticket__head .score {
@@ -200,8 +200,8 @@ export default { name: 'TicketDetail' }
 }
 
 .ticket__block h4 {
-  margin: 0 0 6px;
-  font-size: 11px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   color: var(--nt-text-3);
   letter-spacing: 0.04em;
@@ -224,8 +224,8 @@ export default { name: 'TicketDetail' }
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  font-size: 12.5px;
-  padding: 3px 6px;
+  font-size: var(--nt-fs-body);
+  padding: 4px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid transparent;
 }
@@ -248,25 +248,25 @@ export default { name: 'TicketDetail' }
 .vote-comment {
   flex-basis: 100%;
   font-style: normal;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   line-height: 1.5;
 }
 
 .objections ul {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 16px;
   color: var(--nt-warn);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .reasons {
   margin: 0;
-  padding-left: 18px;
-  font-size: 12.5px;
+  padding-left: 16px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
   display: flex;
   flex-direction: column;
@@ -275,24 +275,24 @@ export default { name: 'TicketDetail' }
 }
 
 .evidence {
-  margin-top: 6px;
+  margin-top: 8px;
   display: flex;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .chip {
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   font-family: var(--nt-font-mono);
   color: var(--nt-text-2);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
-  padding: 1px 5px;
+  padding: 1px 4px;
 }
 
 .ticket__actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   justify-content: flex-end;
 }
 
@@ -300,11 +300,11 @@ export default { name: 'TicketDetail' }
   color: var(--nt-text-2);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .valid {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
 }

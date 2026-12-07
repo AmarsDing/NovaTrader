@@ -117,13 +117,13 @@ function sideClass(side: unknown): string {
 .tag {
   margin: 0;
   color: var(--nt-warn);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
 }
 
 .headline {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--nt-fs-num-lg);
   font-weight: 600;
   color: var(--nt-text-1);
   font-variant-numeric: tabular-nums;
@@ -132,18 +132,18 @@ function sideClass(side: unknown): string {
 .fields {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px 16px;
+  gap: 8px 16px;
   margin: 0;
 }
 
 dt {
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 
 dd {
   margin: 2px 0 0;
-  font-size: 15px;
+  font-size: var(--nt-fs-title);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
 }
@@ -159,14 +159,14 @@ dd.down {
 /* FE-T1：试算摘要区——与上方字段同栅格，前缀细线分节；缩量放行走 warn 语义色。 */
 .sum {
   margin-top: 12px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--nt-border-1);
 }
 
 .sum__tag {
   margin: 0 0 8px;
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
 }
 
@@ -175,10 +175,10 @@ dd.down {
 }
 
 .idem {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 </style>

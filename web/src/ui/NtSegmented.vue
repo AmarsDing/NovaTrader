@@ -44,13 +44,13 @@ function pick(value: string | number) {
   padding: 2px;
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s);
+  border-radius: var(--nt-radius-m);
 }
 
 .nt-seg__item {
   min-height: 26px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-weight: 500;
   color: var(--nt-text-2);
   background: transparent;
@@ -64,8 +64,8 @@ function pick(value: string | number) {
 
 .nt-seg--sm .nt-seg__item {
   min-height: 22px;
-  padding: 0 9px;
-  font-size: 12px;
+  padding: 0 8px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nt-seg__item:hover {

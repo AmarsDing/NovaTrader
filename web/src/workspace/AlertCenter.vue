@@ -244,19 +244,20 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 24px;
   background: color-mix(in srgb, var(--nt-danger) 6%, var(--nt-scrim));
-  backdrop-filter: var(--nt-glass-filter); /* 收编自 blur(6px) 裸值（§6 玻璃统一令牌） */
 }
 
 .ac-sheet {
   width: min(520px, 100%);
-  padding: 28px 30px 24px;
-  background: var(--nt-bg-glass);
+  padding: 24px 28px;
+  background: var(--nt-glass-sheen), var(--nt-glass-bg);
   border: 1px solid var(--nt-danger);
   border-radius: var(--nt-radius-l);
   box-shadow:
+    var(--nt-edge-light),
     var(--nt-glow-danger),
     var(--nt-shadow-depth);
-  animation: ac-pulse 1.6s ease-in-out infinite;
+  backdrop-filter: var(--nt-glass-filter);
+  animation: ac-pulse 1.6s ease-in-out 3;
 }
 
 @keyframes ac-pulse {
@@ -270,48 +271,51 @@ onBeforeUnmount(() => {
 }
 
 .ac-eyebrow {
-  margin: 0 0 6px;
-  font-size: 11.5px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-caption);
   letter-spacing: 0.12em;
   color: var(--nt-danger);
   font-family: var(--nt-font-mono);
 }
 
 .ac-title {
-  margin: 0 0 10px;
-  font-size: 22px;
+  margin: 0 0 12px;
+  font-size: var(--nt-fs-hero);
   font-weight: 700;
+  line-height: 1.2;
   color: var(--nt-text-1);
 }
 
 .ac-body {
   margin: 0 0 16px;
-  font-size: 14px;
-  line-height: 1.7;
+  max-width: 72ch;
+  font-size: var(--nt-fs-title);
+  line-height: 1.65;
   color: var(--nt-text-1);
   white-space: pre-wrap;
+  text-wrap: pretty;
 }
 
 .ac-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 22px;
+  gap: 8px 24px;
   margin: 0 0 20px;
 }
 
 .ac-meta div {
   display: flex;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ac-meta dt {
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .ac-meta dd {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
   font-family: var(--nt-font-mono);
 }
@@ -319,12 +323,12 @@ onBeforeUnmount(() => {
 .ac-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ac-mute {
-  padding: 8px 14px;
-  font-size: 13px;
+  padding: 8px 16px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-2);
   background: transparent;
   border: 1px solid var(--nt-border-2);
@@ -333,8 +337,9 @@ onBeforeUnmount(() => {
 }
 
 .ac-ack {
-  padding: 8px 18px;
-  font-size: 13px;
+  padding: 8px 20px;
+  min-height: 44px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   /* on-danger 语义对：与 NtButton/controls.css 的 on-accent 同款纪律，
      暗主题深字压亮红（校准对比度优于纯白），亮主题即白。 */

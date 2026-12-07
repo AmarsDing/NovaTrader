@@ -29,6 +29,9 @@
   /* AI 紫（直觉2 第五个词·B2 入册）：AI 产物/研判专属语义色，不再借 accent 顶替。
      未入 CVD 涨跌/警示硬门禁谱系，colorvision=safe 档继承本值；glow 切换留 B1.5 重刷批。 */
   --nt-ai: #c792ea;
+  --nt-ai-soft: rgba(199, 146, 234, 0.11);
+  --nt-ai-border: rgba(199, 146, 234, 0.42);
+  --nt-glow-ai: 0 0 14px rgba(199, 146, 234, 0.26);
   --nt-on-accent: #04131e;
   --nt-on-danger: #230710;
   --nt-on-success: #041c17;
@@ -114,7 +117,7 @@
   --nt-bg-1: #f8fcff;
   --nt-bg-2: #e3eef5;
   --nt-bg-3: #d2e3ee;
-  --nt-bg-glass: rgba(248, 252, 255, 0.96);
+  --nt-bg-glass: rgba(248, 252, 255, 0.64);
   --nt-chrome: #dcebf4;
 
   --nt-border-1: #b6cddb;
@@ -133,6 +136,9 @@
   --nt-info: #1964b1;
   /* AI 紫（亮主题档，与 --nt-accent #00677f 拉开红轴距离；safe 档继承本值）。 */
   --nt-ai: #7c3aed;
+  --nt-ai-soft: rgba(124, 58, 237, 0.08);
+  --nt-ai-border: rgba(124, 58, 237, 0.36);
+  --nt-glow-ai: 0 0 10px rgba(124, 58, 237, 0.18);
   --nt-on-accent: #ffffff;
   --nt-on-danger: #ffffff;
   --nt-on-success: #ffffff;
@@ -140,11 +146,11 @@
   --nt-accent-hover: rgba(0, 103, 127, 0.13);
   --nt-accent-border: rgba(0, 103, 127, 0.4);
   --nt-focus-ring: rgba(0, 103, 127, 0.25);
-  /* 状态脉冲高光（NovaStatusPulse）：亮主题沿用原值，亮壳化时再随 accent 校准。 */
-  --nt-pulse-glow: #7dfff8;
+  /* 状态脉冲高光（NovaStatusPulse）：亮主题校准为清透青蓝芯，避免浅底发白失焦。 */
+  --nt-pulse-glow: #0ea5c6;
 
-  --nt-glass-bg: rgba(248, 252, 255, 0.93);
-  --nt-glass-raised: rgba(227, 238, 245, 0.96);
+  --nt-glass-bg: rgba(248, 252, 255, 0.62);
+  --nt-glass-raised: rgba(227, 238, 245, 0.72);
   --nt-glass-border: rgba(79, 121, 148, 0.46);
   --nt-glass-highlight: rgba(255, 255, 255, 0.9);
   --nt-glass-sheen-color: rgba(255, 255, 255, 0.6);
@@ -221,6 +227,7 @@
   --nt-glow-soft: none;
   --nt-glow-active: none;
   --nt-glow-accent: none;
+  --nt-glow-ai: none;
   --nt-glow-danger: none;
   --nt-glow-warn: none;
   --nt-space-cyan: transparent;

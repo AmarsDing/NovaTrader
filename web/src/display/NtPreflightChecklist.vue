@@ -83,7 +83,7 @@ function pctOf(it: PreflightItem): number | null {
 .nt-preflight__list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -92,7 +92,7 @@ function pctOf(it: PreflightItem): number | null {
 }
 
 .nt-preflight__row {
-  padding: 7px 9px;
+  padding: 8px 8px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-left-width: 2px;
@@ -115,7 +115,7 @@ function pctOf(it: PreflightItem): number | null {
 .nt-preflight__line {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .nt-preflight__dot {
@@ -150,7 +150,7 @@ function pctOf(it: PreflightItem): number | null {
 
 .nt-preflight__kind {
   font-size: var(--nt-fs-micro);
-  padding: 0 5px;
+  padding: 0 4px;
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
   border-radius: var(--nt-radius-s);
   color: var(--nt-text-3);
@@ -181,7 +181,7 @@ function pctOf(it: PreflightItem): number | null {
 }
 
 .nt-preflight__why {
-  margin: 5px 0 0 14px;
+  margin: 4px 0 0 16px;
   font-size: var(--nt-fs-caption);
   line-height: 1.5;
   color: var(--nt-text-2);
@@ -191,7 +191,7 @@ function pctOf(it: PreflightItem): number | null {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 6px 0 0 14px;
+  margin: 8px 0 0 16px;
 }
 
 .nt-preflight__bar {

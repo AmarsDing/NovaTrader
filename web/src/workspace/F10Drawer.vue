@@ -169,7 +169,7 @@ function openAnnouncement(item: IntelItem) {
             <NtBadge v-if="suspendBadge" :tone="suspendBadge.tone">{{ suspendBadge.text }}</NtBadge>
           </div>
           <NtButton class="f10-drawer__close" variant="quiet" size="sm" aria-label="关闭" @click="store.close()">
-            <NtIcon name="close" :size="13" />
+            <NtIcon name="close" :size="16" />
           </NtButton>
         </header>
 
@@ -238,13 +238,13 @@ function openAnnouncement(item: IntelItem) {
 .f10-drawer {
   display: flex;
   flex-direction: column;
-  width: min(420px, 100vw);
+  width: min(480px, 100vw);
   height: 100%;
-  padding: 14px 16px;
+  padding: 16px;
   background: var(--nt-glass-sheen), var(--nt-glass-bg);
   backdrop-filter: var(--nt-glass-filter);
   border-left: 1px solid var(--nt-glass-border);
-  box-shadow: var(--nt-shadow-depth);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   outline: none;
   transition: transform var(--nt-transition);
 }
@@ -252,15 +252,15 @@ function openAnnouncement(item: IntelItem) {
 .f10-drawer__head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding-bottom: 10px;
+  gap: 12px;
+  padding-bottom: 12px;
 }
 
 .f10-drawer__badges {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -272,25 +272,25 @@ function openAnnouncement(item: IntelItem) {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding-top: 10px;
+  padding-top: 12px;
 }
 
 .f10-sec__title {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-3);
 }
 
 .f10-sec__title + .pairs {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 /* 对齐 quote-sidebar .pairs 布局（令牌字号替代裸 px）。 */
 .pairs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 18px;
+  gap: 4px 16px;
   margin: 0;
   font-size: var(--nt-fs-body);
 }
@@ -323,7 +323,7 @@ function openAnnouncement(item: IntelItem) {
 
 .f10-empty {
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px dashed var(--nt-border-2);
   border-radius: var(--nt-radius-s);
   font-size: var(--nt-fs-body);
@@ -345,7 +345,7 @@ function openAnnouncement(item: IntelItem) {
   align-items: baseline;
   gap: 8px;
   width: 100%;
-  padding: 4px 6px;
+  padding: 4px 8px;
   border: none;
   border-radius: var(--nt-radius-s);
   background: transparent;

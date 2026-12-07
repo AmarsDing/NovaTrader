@@ -615,13 +615,13 @@ onBeforeUnmount(() => {
 .nc-chip {
   flex: none;
   height: 26px;
-  padding: 0 6px;
+  padding: 0 8px;
   border: 1px solid var(--nt-border-2);
   border-radius: 999px;
   background: transparent;
   color: var(--nt-text-2);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   cursor: pointer;
 }
 
@@ -641,7 +641,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
 }
 
 .nc-counts {
@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
   flex: none;
   display: flex;
   justify-content: center;
-  padding: 6px 12px 0;
+  padding: 8px 12px 0;
 }
 
 .nc-newbanner button {
@@ -685,7 +685,7 @@ onBeforeUnmount(() => {
   background: var(--nt-accent-soft);
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   padding: 4px 12px;
   cursor: pointer;
 }
@@ -695,9 +695,9 @@ onBeforeUnmount(() => {
   top: 0;
   z-index: 1;
   margin: 0;
-  padding: 6px 12px 4px;
+  padding: 8px 12px 4px;
   background: var(--nt-bg-0, var(--nt-bg-1));
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--nt-text-3);
@@ -714,10 +714,10 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   min-height: 60px;
-  padding: 8px 12px 8px 14px;
+  padding: 8px 12px 8px 16px;
   border: 0;
   border-bottom: 1px solid var(--nt-border-1);
   border-radius: 0;
@@ -754,7 +754,7 @@ onBeforeUnmount(() => {
   flex: none;
   width: 52px;
   font-family: var(--nt-font-mono);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -762,7 +762,7 @@ onBeforeUnmount(() => {
   flex: none;
   min-width: 24px;
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
@@ -779,7 +779,7 @@ onBeforeUnmount(() => {
   width: 20px;
   text-align: center;
   font-family: var(--nt-font-mono);
-  font-size: 14px;
+  font-size: var(--nt-fs-title);
   font-weight: 700;
 }
 
@@ -815,7 +815,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   line-height: 18px;
   font-weight: 600;
 }
@@ -828,7 +828,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 18px;
   color: var(--nt-text-2);
 }
@@ -840,14 +840,14 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--nt-font-mono);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 
 .nc-row__count,
 .nc-row__silent {
   flex: none;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
@@ -855,7 +855,7 @@ onBeforeUnmount(() => {
   flex: none;
   width: 14px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
@@ -866,21 +866,21 @@ onBeforeUnmount(() => {
 .nc-empty {
   margin: 0;
   padding: 16px 12px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1.6;
   color: var(--nt-text-3);
 }
 
 .nc-more {
   display: block;
-  margin: 10px 12px;
-  padding: 6px 12px;
+  margin: 12px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-2);
   border-radius: 999px;
   background: transparent;
   color: var(--nt-text-2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   cursor: pointer;
 }
 
@@ -891,7 +891,7 @@ onBeforeUnmount(() => {
   width: 320px;
   max-height: 180px;
   overflow: hidden;
-  padding: 10px 12px;
+  padding: 12px 12px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-m);
   background: var(--nt-bg-glass, var(--nt-bg-1));
@@ -901,7 +901,7 @@ onBeforeUnmount(() => {
 
 .nc-summary__title {
   margin: 0 0 4px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   line-height: 18px;
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -909,15 +909,15 @@ onBeforeUnmount(() => {
 
 .nc-summary__body {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 18px;
   color: var(--nt-text-2);
   overflow-wrap: anywhere;
 }
 
 .nc-summary__meta {
-  margin: 6px 0 0;
-  font-size: 11px;
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-micro);
   line-height: 16px;
   color: var(--nt-text-3);
 }
@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
   height: min(560px, calc(100vh - 48px));
   min-width: 0;
   overflow: hidden;
-  padding: 16px 18px;
+  padding: 16px 16px;
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-l);
   background: var(--nt-bg-glass, var(--nt-bg-1));
@@ -955,7 +955,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--nt-border-1);
 }
 
@@ -966,14 +966,14 @@ onBeforeUnmount(() => {
 
 .nc-modal__head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--nt-fs-title);
   line-height: 20px;
   overflow-wrap: anywhere;
 }
 
 .nc-modal__head p {
   margin: 2px 0 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -984,7 +984,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   padding: 4px 12px;
   cursor: pointer;
 }
@@ -999,7 +999,7 @@ onBeforeUnmount(() => {
 
 .nc-modal__text {
   margin: 0 0 12px;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   line-height: 1.7;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1017,13 +1017,13 @@ onBeforeUnmount(() => {
 }
 
 .nc-modal__meta dt {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nc-modal__meta dd {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   overflow-wrap: anywhere;
 }
 
@@ -1034,13 +1034,13 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 8px;
   min-height: 40px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--nt-border-1);
 }
 
 .nc-no-symbol {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -1050,8 +1050,8 @@ onBeforeUnmount(() => {
   background: var(--nt-accent-soft);
   color: var(--nt-text-1);
   font: inherit;
-  font-size: 12px;
-  padding: 6px 14px;
+  font-size: var(--nt-fs-caption);
+  padding: 8px 16px;
   cursor: pointer;
 }
 
@@ -1061,11 +1061,11 @@ onBeforeUnmount(() => {
   }
 
   .nc-row__title {
-    font-size: 12.5px;
+    font-size: var(--nt-fs-body);
   }
 
   .nc-row__summary {
-    font-size: 12px;
+    font-size: var(--nt-fs-caption);
     line-height: 16px;
   }
 }
@@ -1088,12 +1088,12 @@ onBeforeUnmount(() => {
   }
 
   .nc-row__title {
-    font-size: 14px;
+    font-size: var(--nt-fs-title);
     line-height: 20px;
   }
 
   .nc-row__summary {
-    font-size: 12.5px;
+    font-size: var(--nt-fs-body);
     line-height: 18px;
   }
 

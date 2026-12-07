@@ -381,7 +381,7 @@ onBeforeUnmount(() => {
 
 .ops {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
 }
 

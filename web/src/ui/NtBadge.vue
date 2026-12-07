@@ -15,8 +15,8 @@ withDefaults(defineProps<{ tone?: BadgeTone; dot?: boolean }>(), { tone: 'neutra
 .nt-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 1px 8px;
+  gap: 4px;
+  padding: 2px 8px;
   font-size: var(--nt-fs-caption);
   font-weight: 600;
   line-height: 18px;

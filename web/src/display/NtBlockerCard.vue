@@ -91,7 +91,7 @@ function pctOf(b: BlockerItem): number | null {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -105,34 +105,34 @@ function pctOf(b: BlockerItem): number | null {
 
 .nt-blocker__title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-blocker__state {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
 }
 
 .nt-blocker__asof {
   margin-left: auto;
   font-family: var(--nt-font-mono);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-blocker__list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .nt-blocker__row {
-  padding: 7px 9px;
+  padding: 8px 8px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-left-width: 2px;
@@ -150,7 +150,7 @@ function pctOf(b: BlockerItem): number | null {
 .nt-blocker__line {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .nt-blocker__dot {
@@ -178,14 +178,14 @@ function pctOf(b: BlockerItem): number | null {
 }
 
 .nt-blocker__gate {
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-blocker__tag {
-  font-size: 10px;
-  padding: 0 5px;
+  font-size: var(--nt-fs-micro);
+  padding: 0 4px;
   border: 1px solid var(--nt-border-2, var(--nt-border-1));
   border-radius: var(--nt-radius-s);
   color: var(--nt-text-2);
@@ -194,7 +194,7 @@ function pctOf(b: BlockerItem): number | null {
 .nt-blocker__go {
   margin-left: auto;
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-accent);
   background: transparent;
   border: 1px solid var(--nt-accent);
@@ -207,8 +207,8 @@ function pctOf(b: BlockerItem): number | null {
 }
 
 .nt-blocker__why {
-  margin: 5px 0 0 14px;
-  font-size: 11px;
+  margin: 4px 0 0 16px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
   color: var(--nt-text-2);
 }
@@ -217,7 +217,7 @@ function pctOf(b: BlockerItem): number | null {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 6px 0 0 14px;
+  margin: 8px 0 0 16px;
 }
 
 .nt-blocker__bar {
@@ -236,13 +236,13 @@ function pctOf(b: BlockerItem): number | null {
 
 .nt-blocker__count {
   font-family: var(--nt-font-mono);
-  font-size: 10px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
 .nt-blocker__empty {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 

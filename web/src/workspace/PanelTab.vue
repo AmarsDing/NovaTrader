@@ -83,15 +83,15 @@ function close() {
 @keyframes nt-tab-badge-pulse {
   0% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 var(--nt-accent-border);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--nt-warn) 55%, transparent);
   }
   45% {
     transform: scale(1.18);
-    box-shadow: 0 0 8px 1px var(--nt-accent-border);
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--nt-warn) 55%, transparent);
   }
   100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 transparent;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--nt-warn) 0%, transparent);
   }
 }
 
@@ -106,9 +106,9 @@ function close() {
   background: transparent;
   color: var(--nt-text-3);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   line-height: 1;
-  padding: 2px 3px;
+  padding: 2px 4px;
   border-radius: var(--nt-radius-s);
 }
 

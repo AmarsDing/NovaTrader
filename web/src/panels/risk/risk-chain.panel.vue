@@ -197,14 +197,14 @@ onMounted(() => {
   padding: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .params li {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   padding: 4px 8px;
   background: var(--nt-bg-2);
   border-radius: var(--nt-radius-s);
@@ -240,7 +240,7 @@ onMounted(() => {
 
 .detail {
   margin: 0 0 8px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
 }
 
@@ -255,12 +255,12 @@ onMounted(() => {
 .chain__step {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  padding: 6px 10px;
+  gap: 8px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
 }
 
 .chain__step.blocked {
@@ -285,11 +285,11 @@ onMounted(() => {
 }
 
 .chain__today {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-warn);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
-  padding: 0 5px;
+  padding: 0 4px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -300,6 +300,6 @@ onMounted(() => {
 
 .chain__detail {
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 </style>

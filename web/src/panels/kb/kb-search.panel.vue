@@ -647,15 +647,15 @@ onMounted(() => {
 .kb-note-line {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin: 2px 0 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .kb-page {
   align-self: center;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -671,7 +671,7 @@ onMounted(() => {
 
 .kb-hits__item,
 .kb-cases__item {
-  padding: 8px 10px;
+  padding: 8px 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
@@ -683,25 +683,25 @@ onMounted(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
 }
 
 .kb-hits__ranks {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .kb-hits__src {
   margin: 4px 0 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
 .kb-hits__body {
-  margin: 6px 0 6px;
-  font-size: 12.5px;
+  margin: 8px 0 8px;
+  font-size: var(--nt-fs-body);
   line-height: 1.6;
   color: var(--nt-text-2);
   display: -webkit-box;
@@ -712,25 +712,25 @@ onMounted(() => {
 
 .kb-cases__pnl {
   margin-left: auto;
-  font-size: 13px;
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
 }
 
 .kb-cases__meta,
 .kb-cases__time {
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .kb-cases__time {
   color: var(--nt-text-3);
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
 }
 
 .kb-actions {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   margin-top: 4px;
 }
 
@@ -748,27 +748,27 @@ onMounted(() => {
 .kb-detail__meta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 16px;
-  margin: 0 0 10px;
+  gap: 8px 16px;
+  margin: 0 0 12px;
 }
 
 .kb-detail__meta dt {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .kb-detail__meta dd {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
 }
 
 .kb-detail__sub {
-  margin: 10px 0 6px;
-  font-size: 12.5px;
+  margin: 12px 0 8px;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
   color: var(--nt-text-2);
 }
@@ -783,7 +783,7 @@ onMounted(() => {
 }
 
 .kb-chunks li {
-  padding: 8px 10px;
+  padding: 8px 12px;
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
@@ -793,13 +793,13 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 
 .kb-chunks p {
-  margin: 6px 0 0;
-  font-size: 12.5px;
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-body);
   line-height: 1.6;
   color: var(--nt-text-2);
   white-space: pre-wrap;
@@ -808,7 +808,7 @@ onMounted(() => {
 .kb-form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   max-width: 720px;
 }
 
@@ -824,16 +824,16 @@ onMounted(() => {
 .kb-file {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .kb-file input[type='file'] {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 10px;
-  font-size: 12.5px;
+  padding: 8px 12px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-2);
@@ -842,8 +842,8 @@ onMounted(() => {
 
 .kb-file input[type='file']::file-selector-button {
   margin-right: 8px;
-  padding: 2px 10px;
-  font-size: 12px;
+  padding: 2px 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
   background: var(--nt-bg-3);
   border: 1px solid var(--nt-border-2);
@@ -853,7 +853,7 @@ onMounted(() => {
 
 .kb-hint {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -867,8 +867,8 @@ onMounted(() => {
 .kb-dt input {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 10px;
-  font-size: 13px;
+  padding: 8px 12px;
+  font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-2);
@@ -891,7 +891,7 @@ onMounted(() => {
 
 .kb-ok {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-success);
 }
 

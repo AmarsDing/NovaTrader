@@ -342,7 +342,7 @@ onBeforeUnmount(() => {
 .head-side {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .run {
@@ -357,7 +357,7 @@ onBeforeUnmount(() => {
 }
 
 .run__score {
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
 }
 
@@ -371,12 +371,12 @@ onBeforeUnmount(() => {
 }
 
 .kpi {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .usage-head {
-  margin: 0 0 10px;
-  font-size: 12px;
+  margin: 0 0 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
@@ -396,8 +396,8 @@ onBeforeUnmount(() => {
 .dims li {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  font-size: 12.5px;
+  gap: 8px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
 }
 
@@ -408,7 +408,7 @@ onBeforeUnmount(() => {
 }
 
 .dim-state {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
 }
@@ -436,7 +436,7 @@ onBeforeUnmount(() => {
 }
 
 .prog__text {
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   font-family: var(--nt-font-mono);
   min-width: 48px;
@@ -445,7 +445,7 @@ onBeforeUnmount(() => {
 
 .sub {
   margin: 12px 0 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
 }
 
@@ -455,12 +455,12 @@ onBeforeUnmount(() => {
 
 .lines {
   list-style: none;
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
 }
 

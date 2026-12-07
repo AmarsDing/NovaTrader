@@ -70,7 +70,7 @@ const option = computed<EChartsCoreOption | null>(() => {
 .nt-echart-empty {
   margin: 0;
   padding: 16px;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 </style>

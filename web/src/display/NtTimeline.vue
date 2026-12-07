@@ -55,7 +55,11 @@ const emit = defineEmits<{
       :key="String(item.id)"
       class="nt-tl__item"
       :class="{ read: item.read !== false, clickable: selectable }"
+      :role="selectable ? 'button' : undefined"
+      :tabindex="selectable ? 0 : undefined"
       @click="selectable && emit('select', item)"
+      @keydown.enter.self.prevent="selectable && emit('select', item)"
+      @keydown.space.self.prevent="selectable && emit('select', item)"
     >
       <span class="nt-tl__dot" :class="item.tone || 'neutral'" />
       <span v-if="item.note" class="nt-tl__note">{{ item.note }}</span>
@@ -89,8 +93,8 @@ const emit = defineEmits<{
 .nt-tl__item {
   position: relative;
   display: flex;
-  gap: 10px;
-  padding: 8px 0 8px 14px;
+  gap: 8px;
+  padding: 8px 0 8px 16px;
   border-left: 1px solid var(--nt-border-1);
 }
 
@@ -110,6 +114,11 @@ const emit = defineEmits<{
 
 .nt-tl__item.clickable:hover {
   background: var(--nt-accent-soft);
+}
+
+.nt-tl__item.clickable:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 .nt-tl__dot {
@@ -146,40 +155,40 @@ const emit = defineEmits<{
 
 .nt-tl__time {
   font-family: var(--nt-font-mono);
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .nt-tl__tag {
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-accent);
 }
 
 .nt-tl__unread {
-  font-size: 10.5px;
+  font-size: var(--nt-fs-micro);
   line-height: 1.5;
-  padding: 0 5px;
+  padding: 0 4px;
   color: var(--nt-accent);
   border: 1px solid var(--nt-accent);
   border-radius: var(--nt-radius-s);
 }
 
 .nt-tl__title {
-  margin: 3px 0 0;
-  font-size: 12.5px;
+  margin: 4px 0 0;
+  font-size: var(--nt-fs-body);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
 .nt-tl__text {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
 
 .nt-tl__empty {
   padding: 12px 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
 
@@ -196,6 +205,6 @@ const emit = defineEmits<{
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 </style>

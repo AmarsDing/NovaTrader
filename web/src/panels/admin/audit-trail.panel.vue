@@ -308,7 +308,7 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 12px;
 }
 
 .audit-drawer h4 {
@@ -359,7 +359,7 @@ onMounted(load)
 }
 
 .diff-table td {
-  padding: 3px 6px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--nt-border-1);
   color: var(--nt-text-2);
   word-break: break-all;

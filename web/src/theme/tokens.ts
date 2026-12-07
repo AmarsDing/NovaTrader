@@ -18,6 +18,7 @@ const TOKEN_NAMES = {
   danger: '--nt-danger',
   success: '--nt-success',
   info: '--nt-info',
+  ai: '--nt-ai',
   up: '--nt-up',
   down: '--nt-down',
 } as const
@@ -52,7 +53,7 @@ export function useChartPalette(): Readonly<ShallowRef<Palette>> {
   subscribers += 1
   if (!observer && typeof document !== 'undefined') {
     observer = new MutationObserver(refreshPalette)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-colorvision', 'style', 'class'] })
   }
   onScopeDispose(() => {
     subscribers -= 1

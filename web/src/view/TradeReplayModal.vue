@@ -229,7 +229,7 @@ defineExpose({ step })
 .rp {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .rp__head {
@@ -250,7 +250,7 @@ defineExpose({ step })
 .rp__side {
   font-size: var(--nt-fs-caption);
   font-weight: 600;
-  padding: 1px 6px;
+  padding: 1px 8px;
   border-radius: var(--nt-radius-s);
   color: var(--nt-text-2);
   background: var(--nt-bg-3);
@@ -267,7 +267,7 @@ defineExpose({ step })
 .rp__nav {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .rp__boundary {
@@ -289,7 +289,7 @@ defineExpose({ step })
   flex-wrap: wrap;
   gap: 4px 16px;
   margin: 0;
-  padding: 6px 10px;
+  padding: 8px 12px;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
   background: var(--nt-bg-2);

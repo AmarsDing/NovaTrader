@@ -276,7 +276,7 @@ async function doBackup() {
 /* FE-D3 红黄汇总条 */
 .ops-summary {
   margin: 8px 0 0;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   font-size: var(--nt-fs-caption);
@@ -310,13 +310,13 @@ async function doBackup() {
 .confirm {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   max-width: 380px;
 }
 
 .result {
   margin: 8px 0 0;
-  font-size: 12.5px;
+  font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
   word-break: break-all;
 }
@@ -330,6 +330,6 @@ async function doBackup() {
 .cell-name {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 </style>

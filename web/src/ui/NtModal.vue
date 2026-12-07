@@ -16,6 +16,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'update:open', value: boolean): void }>()
 
+const titleId = `nt-modal-title-${Math.random().toString(36).slice(2, 9)}`
+
 const overlay = useOverlay(() => {
   if (props.closable) emit('update:open', false)
 })
@@ -47,12 +49,13 @@ function close() {
         :style="{ width: `min(${width}, 100%)` }"
         role="dialog"
         aria-modal="true"
+        :aria-labelledby="title ? titleId : undefined"
         tabindex="-1"
       >
         <header v-if="title || closable" class="nt-modal__head">
-          <h2 class="nt-modal__title">{{ title }}</h2>
-          <NtButton v-if="closable" variant="quiet" size="sm" @click="close">
-            <NtIcon name="close" :size="13" />
+          <h2 :id="titleId" class="nt-modal__title">{{ title }}</h2>
+          <NtButton v-if="closable" variant="quiet" size="sm" aria-label="关闭" @click="close">
+            <NtIcon name="close" :size="16" />
           </NtButton>
         </header>
         <div class="nt-modal__body"><slot /></div>
@@ -71,19 +74,27 @@ function close() {
   place-items: center;
   padding: 24px;
   background: var(--nt-scrim);
-  backdrop-filter: var(--nt-glass-filter); /* 收编自 blur(6px) 裸值（§6 玻璃统一令牌，同 AlertCenter/CommandPalette 先例） */
 }
 
 .nt-modal__sheet {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 18px 20px;
-  background: var(--nt-bg-glass);
-  border: 1px solid var(--nt-border-2);
+  padding: 16px 20px;
+  background: var(--nt-glass-sheen), var(--nt-glass-bg);
+  border: 1px solid var(--nt-glass-border);
   border-radius: var(--nt-radius-l);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+  backdrop-filter: var(--nt-glass-filter);
+}
+
+.nt-modal__sheet:focus {
   outline: none;
-  box-shadow: var(--nt-shadow-depth);
+}
+
+.nt-modal__sheet:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .nt-modal__head {

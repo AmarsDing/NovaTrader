@@ -814,7 +814,7 @@ h2 {
 }
 
 .head-meta {
-  margin-left: 6px;
+  margin-left: 8px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--nt-text-2);
@@ -824,8 +824,8 @@ h2 {
 .pnl-strip {
   margin: 2px 0 0;
   display: flex;
-  gap: 14px;
-  font-size: 12px;
+  gap: 16px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
@@ -846,7 +846,7 @@ h2 {
 .symbol-echo {
   align-self: flex-end;
   max-width: 240px;
-  padding-bottom: 7px;
+  padding-bottom: 8px;
 }
 
 .channel-pill {
@@ -856,7 +856,7 @@ h2 {
   border: 1px solid var(--nt-border-1);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: var(--nt-fs-micro);
 }
 
 .channel-pill.ok { color: var(--nt-success); border-color: var(--nt-success); }
@@ -869,14 +869,14 @@ h2 {
 }
 
 .fills-sum {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .quote {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
@@ -884,8 +884,8 @@ h2 {
 
 .preview {
   margin: 0;
-  padding: 6px 8px;
-  font-size: 12px;
+  padding: 8px 8px;
+  font-size: var(--nt-fs-caption);
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-s);
 }
@@ -934,8 +934,8 @@ h2 {
 
 .filters button {
   min-height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
+  padding: 0 12px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
   background: transparent;
   border: 1px solid var(--nt-border-2);
