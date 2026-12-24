@@ -29,12 +29,12 @@ type liveGuard struct {
 }
 
 type cancelTrack struct {
-	generation int       // 传输身份代次：网关按 request_id 去重，被拒后同号重发不会产生新的撤单文件
-	failures   int       // 连续失败次数，决定退避
-	rejections int       // 已处理的柜台拒撤回报条数（回报文件是当日累计流）
-	sentAt     time.Time // 最近一次已受理或结局未知的撤单时刻
-	nextAt     time.Time // 早于此刻不自动重撤
-	manual     bool      // 人工撤单：成功后不得再追价重报
+	generation int             // 传输身份代次：网关按 request_id 去重，被拒后同号重发不会产生新的撤单文件
+	failures   int             // 连续失败次数，决定退避
+	rejected   map[string]bool // 已处理的柜台拒撤回报（回报文件是当日累计流，会反复读到）
+	sentAt     time.Time       // 最近一次已受理或结局未知的撤单时刻
+	nextAt     time.Time       // 早于此刻不自动重撤
+	manual     bool            // 人工撤单：成功后不得再追价重报
 }
 
 func (g *liveGuard) cancel(id string) *cancelTrack {
@@ -74,6 +74,20 @@ func (t *cancelTrack) fail(now time.Time, consumed bool) {
 		wait = cancelRetryMax
 	}
 	t.sentAt, t.nextAt = time.Time{}, now.Add(wait)
+}
+
+func (t *cancelTrack) newRejection(ids []string) bool {
+	fresh := false
+	for _, id := range ids {
+		if t.rejected[id] {
+			continue
+		}
+		if t.rejected == nil {
+			t.rejected = map[string]bool{}
+		}
+		t.rejected[id], fresh = true, true
+	}
+	return fresh
 }
 
 func (t *cancelTrack) requestID(clientOrderID string) string {

@@ -720,7 +720,26 @@ class QMTGateway:
                 return {**self._receipts[cid], "duplicate": True}
             if not self.backend.is_connected():
                 raise QMTError("TRANSPORT_UNAVAILABLE_QUERY_ONLY")
-            rcpt = self.backend.submit_order(order)
+            # Write-ahead: claim the identity durably before the order can reach the
+            # terminal. A crash or an unexpected exception after order_stock() must leave
+            # a query-only UNKNOWN receipt, never a client_id that looks unused.
+            self._fingerprints[cid] = fp
+            self._receipts[cid] = {
+                "client_id": cid, "broker_order_id": "", "symbol": order["symbol"], "side": order["side"],
+                "price": float(order["price"]), "volume": order["volume"], "price_type": order["price_type"],
+                "state": "UNKNOWN", "duplicate": False, "broker_ack": False, "filled_volume": 0, "filled_amount": 0.0,
+            }
+            self._persist_locked()
+            try:
+                rcpt = self.backend.submit_order(order)
+            except QMTError:
+                # Definite refusal by the backend: nothing was sent, release the identity.
+                self._fingerprints.pop(cid, None)
+                self._receipts.pop(cid, None)
+                self._persist_locked()
+                raise
+            except Exception as err:
+                raise QMTError("TRANSPORT_UNAVAILABLE_QUERY_ONLY") from err
             out = {
                 "client_id": cid,
                 "broker_order_id": str(rcpt["broker_order_id"]),
@@ -735,10 +754,24 @@ class QMTGateway:
                 "filled_volume": int(rcpt.get("filled_volume", 0)),
                 "filled_amount": float(rcpt.get("filled_amount", 0.0)),
             }
-            self._fingerprints[cid] = fp
             self._receipts[cid] = out
             self._persist_locked()
             return dict(out)
+
+    def _restore_client_ids(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Map broker rows back to our client_id by broker_order_id.
+
+        order_remark is a short free-text field at the terminal and may come back cut or
+        re-encoded, while client_id allows 96 characters (a risk exit uses a 36-char UUID).
+        Trusting the remark would turn our own orders into ghost orders and orphan fills.
+        """
+        with self._lock:
+            by_broker = {r["broker_order_id"]: cid for cid, r in self._receipts.items() if r.get("broker_order_id")}
+        out = []
+        for row in rows:
+            cid = by_broker.get(str(row.get("broker_order_id") or ""))
+            out.append({**row, "client_id": cid} if cid and row.get("client_id") != cid else row)
+        return out
 
     def cancel(self, client_id: str) -> dict[str, Any]:
         if not isinstance(client_id, str) or not ID_RE.fullmatch(client_id):
@@ -765,7 +798,7 @@ class QMTGateway:
         live_match: dict[str, Any] | None = None
         if hasattr(self.backend, "query_orders") and self.backend.is_connected():
             try:
-                for row in self.backend.query_orders():
+                for row in self._restore_client_ids(self.backend.query_orders()):
                     if row.get("client_id") == client_id:
                         live_match = dict(row)
                         break
@@ -790,22 +823,30 @@ class QMTGateway:
 
     def query_orders(self) -> list[dict[str, Any]]:
         if hasattr(self.backend, "query_orders"):
-            return self.backend.query_orders()
+            return self._restore_client_ids(self.backend.query_orders())
         with self._lock:
             return [dict(r) for r in self._receipts.values()]
 
     def query_trades(self) -> list[dict[str, Any]]:
         if hasattr(self.backend, "query_trades"):
-            return self.backend.query_trades()
+            return self._restore_client_ids(self.backend.query_trades())
         return []
 
     def poll_events(self, since_seq: int = 0, limit: int = 200) -> dict[str, Any]:
         if hasattr(self.backend, "poll_events"):
-            return self.backend.poll_events(since_seq=since_seq, limit=limit)
+            res = self.backend.poll_events(since_seq=since_seq, limit=limit)
+            for ev in res.get("events", []):
+                if isinstance(ev.get("payload"), dict):
+                    ev["payload"] = self._restore_client_ids([ev["payload"]])[0]
+            return res
         return {"events": [], "next_seq": max(0, int(since_seq)), "dropped": 0}
 
     def snapshot(self) -> dict[str, Any]:
-        return self.backend.query_snapshot()
+        snap = dict(self.backend.query_snapshot())
+        for key in ("orders", "trades"):
+            if isinstance(snap.get(key), list):
+                snap[key] = self._restore_client_ids(snap[key])
+        return snap
 
     def reconnect(self) -> bool:
         if hasattr(self.backend, "reconnect"):

@@ -220,7 +220,7 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 			return o, true, nil
 		}
 		// 1) 成交回报：按（委托, exec_id）幂等入账。
-		rejections := map[string]int{}
+		rejections, rejectedIDs := map[string]int{}, map[string][]string{}
 		frameSeen := map[string]bool{}
 		priorFills := map[string][]Fill{}
 		if rep.Executions.Ready {
@@ -229,7 +229,13 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 					// CANCEL_REJECTED 不是资产事实，但它推翻「撤单中」：委托仍在柜台有效。
 					out.CancelRejections++
 					if ex.SID != "" {
-						rejections[ex.SID]++
+						// 文件单回报是当日累计流且无编号，用出现次序作身份；QMT 事件自带序号。
+						id := ex.ExecID
+						if id == "" {
+							rejections[ex.SID]++
+							id = fmt.Sprintf("#%d", rejections[ex.SID])
+						}
+						rejectedIDs[ex.SID] = append(rejectedIDs[ex.SID], id)
 					}
 					continue
 				}
@@ -316,12 +322,11 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				fmt.Sprintf("委托 %s %s 的撤单没有生效（%s），委托仍在柜台有效；系统会退避重试，请留意。", order.ClientOrderID, order.Symbol, note)))
 			out.OrdersAdvanced++
 		}
-		for sid, n := range rejections {
+		for sid, ids := range rejectedIDs {
 			track := e.guard.cancel(sid)
-			if n <= track.rejections {
+			if !track.newRejection(ids) {
 				continue
 			}
-			track.rejections = n
 			order, ok, err := load(sid)
 			if err != nil {
 				return err

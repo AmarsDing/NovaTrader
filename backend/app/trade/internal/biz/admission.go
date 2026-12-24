@@ -265,8 +265,9 @@ func (e *Engine) GrantLive(ctx context.Context, operator string) (admission.Repo
 	return report, nil
 }
 
-// RevokeLive 收权：同样要求已审计留痕且记录操作人；先清除持久留痕后关闸门
-// （清除失败门保持现状并如实报错——不假装已关，也不在未留痕状态下静默放行）。
+// RevokeLive 收权：同样要求已审计留痕且记录操作人。与放行相反，先关闸门再清持久留痕：
+// 收权是刹车，留痕清不掉（库忙、CAS 冲突）时本进程也必须立即停单，同时如实报错——
+// 持久授权仍在，重启会恢复放行，调用方须重试。
 func (e *Engine) RevokeLive(ctx context.Context, operator string) error {
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
@@ -283,9 +284,9 @@ func (e *Engine) RevokeLive(ctx context.Context, operator string) error {
 	if !audited {
 		return fmt.Errorf("%w: 准入收权必须先经 admin 网关审计留痕", ErrInvalid)
 	}
-	if err := store.ClearLiveGrant(ctx); err != nil {
-		return err
-	}
 	e.SetLiveEnabled(false)
+	if err := store.ClearLiveGrant(ctx); err != nil {
+		return fmt.Errorf("本次运行已停止实盘，但持久授权未清除，重启后会恢复，请重试收权: %w", err)
+	}
 	return nil
 }

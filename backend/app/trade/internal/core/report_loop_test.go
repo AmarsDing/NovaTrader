@@ -9,6 +9,7 @@ import (
 
 	"server/app/trade/internal/biz"
 	"server/pkg/brokerif"
+	"server/pkg/brokerif/qmt"
 	"server/pkg/events"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -260,5 +261,20 @@ func TestReportOnceWithoutSourceIsDormant(t *testing.T) {
 	tick := r.reportOnce(context.Background())
 	if !tick.dormant || tick.err != nil {
 		t.Fatalf("unwired channel must be dormant: %+v", tick)
+	}
+}
+
+func TestQMTCancelErrorAndSharedExecIDReachReport(t *testing.T) {
+	snap := qmt.AccountSnapshot{AccountID: "Q1", Trades: []qmt.TradeReceipt{
+		{ClientID: "a", ExecID: "100", Symbol: "600519.SH", Side: "buy", Volume: 100, Price: 10},
+		{ClientID: "b", ExecID: "100", Symbol: "000001.SZ", Side: "buy", Volume: 100, Price: 10},
+	}}
+	rep := qmtSnapshotToBrokerReport(snap, []qmt.BrokerEvent{{Seq: 7, Type: "cancel_error", Payload: json.RawMessage(`{"client_id":"a","error_msg":"x"}`)}})
+	kinds := map[string]int{}
+	for _, ex := range rep.Executions.Records {
+		kinds[ex.Kind]++
+	}
+	if kinds["FILL"] != 2 || kinds["CANCEL_REJECTED"] != 1 {
+		t.Fatalf("records = %+v", rep.Executions.Records)
 	}
 }
