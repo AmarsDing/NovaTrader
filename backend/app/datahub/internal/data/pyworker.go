@@ -246,47 +246,83 @@ func (s *TdxFile) Sectors(ctx context.Context) ([]biz.Sector, error) {
 }
 
 // TdxTCP 是接法 C：7709 行情主站，社区协议，official=false。
-type TdxTCP struct{ pyworker }
-
-func NewTdxTCP(base string, opt HTTPOptions) *TdxTCP {
-	return &TdxTCP{newPyworker(biz.SourceTdxTCP, base, opt)}
+type TdxTCP struct {
+	pyworker
+	all Universe
 }
 
+func NewTdxTCP(base string, opt HTTPOptions) *TdxTCP {
+	return &TdxTCP{pyworker: newPyworker(biz.SourceTdxTCP, base, opt)}
+}
+
+// SetUniverse 注入全市场名单。不给名单时边车每一轮快照都要先重新枚举两万多条证券，3 秒内做不完。
+func (s *TdxTCP) SetUniverse(u Universe) { s.all = u }
+
 func (s *TdxTCP) Snapshots(ctx context.Context, symbols []string) (biz.SnapshotBatch, error) {
+	if len(symbols) == 0 && s.all != nil {
+		list, err := s.all(ctx)
+		if err != nil {
+			return biz.SnapshotBatch{}, err
+		}
+		symbols = list
+	}
 	return s.snapshots(ctx, "/tcp/snapshot", symbols)
 }
 
 func (s *TdxTCP) DailyBars(ctx context.Context, q biz.BarQuery) (biz.BarBatch, error) {
 	q.Freq = "1d"
-	return s.bars(ctx, "/tcp/bars", q)
+	return s.batched(ctx, q)
 }
 
 func (s *TdxTCP) MinuteBars(ctx context.Context, q biz.BarQuery) (biz.BarBatch, error) {
-	return s.bars(ctx, "/tcp/bars", q)
+	return s.batched(ctx, q)
+}
+
+func (s *TdxTCP) batched(ctx context.Context, q biz.BarQuery) (biz.BarBatch, error) {
+	if len(q.Symbols) <= tcpBatch {
+		return s.bars(ctx, "/tcp/bars", q)
+	}
+	var all biz.BarBatch
+	symbols := q.Symbols
+	for i := 0; i < len(symbols); i += tcpBatch {
+		q.Symbols = symbols[i:min(i+tcpBatch, len(symbols))]
+		b, err := s.bars(ctx, "/tcp/bars", q)
+		if err != nil {
+			return biz.BarBatch{}, err
+		}
+		all.Bars = append(all.Bars, b.Bars...)
+		all.LastDate = max(all.LastDate, b.LastDate)
+	}
+	all.Expect = ymd(q.Expect)
+	all.Stale = all.Expect != "" && all.LastDate < all.Expect
+	return all, nil
 }
 
 func (s *TdxTCP) Securities(ctx context.Context) ([]biz.Security, error) {
 	return s.securities(ctx, "/tcp/securities")
 }
 
+// tcpBatch 是 7709 逐股请求的分批大小：每只约几十毫秒，单批要远小于单请求超时。
+const tcpBatch = 40
+
+// AdjFactors 返回当日除权比例（Ratio），累计值由采集层接上一交易日的因子算出。
 func (s *TdxTCP) AdjFactors(ctx context.Context, day time.Time, symbols []string) ([]biz.AdjFactor, error) {
-	var out struct {
-		Items []struct {
-			Symbol string  `json:"symbol"`
-			Date   string  `json:"date"`
-			Factor float64 `json:"factor"`
-		} `json:"items"`
-	}
-	if err := s.call(ctx, http.MethodPost, "/tcp/adj_factor", map[string]any{"date": ymd(day), "symbols": symbols}, &out); err != nil {
-		return nil, err
-	}
-	items := make([]biz.AdjFactor, 0, len(out.Items))
-	for _, x := range out.Items {
-		d, err := time.ParseInLocation("2006-01-02", x.Date, shanghaiLoc())
-		if err != nil {
-			continue
+	var items []biz.AdjFactor
+	for i := 0; i < len(symbols); i += tcpBatch {
+		var out struct {
+			Items []struct {
+				Symbol string  `json:"symbol"`
+				Ratio  float64 `json:"ratio"`
+			} `json:"items"`
 		}
-		items = append(items, biz.AdjFactor{Symbol: x.Symbol, Date: d, Factor: x.Factor})
+		part := symbols[i:min(i+tcpBatch, len(symbols))]
+		if err := s.call(ctx, http.MethodPost, "/tcp/adj_factor", map[string]any{"date": ymd(day), "symbols": part}, &out); err != nil {
+			return nil, err
+		}
+		for _, x := range out.Items {
+			ratio := x.Ratio
+			items = append(items, biz.AdjFactor{Symbol: x.Symbol, Date: day, Ratio: &ratio})
+		}
 	}
 	return items, nil
 }

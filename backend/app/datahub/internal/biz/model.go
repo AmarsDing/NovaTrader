@@ -121,12 +121,20 @@ type BarQuery struct {
 	Symbols []string
 }
 
-// AdjFactor 后复权因子。
+// AdjFactor 后复权因子。Factor 是累计因子；只能给出当日除权比例的源（通达信）填 Ratio、Factor 留 0，
+// 入库前由 resolveAdjFactors 接上一交易日的因子换成累计值：不同源的累计起点不同，不能混着直接写。
 type AdjFactor struct {
 	dataset.Availability
 	Symbol string
 	Date   time.Time
 	Factor float64
+	Ratio  *float64
+}
+
+// AdjBase 是某只股票在目标日之前最近一根日线的收盘和因子。
+type AdjBase struct {
+	Factor float64
+	Close  float64
 }
 
 // LimitEntry 源头给出的涨停、跌停、炸板池里的一只股票。

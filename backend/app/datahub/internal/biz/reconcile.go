@@ -58,7 +58,7 @@ func (c *Collector) Reconcile(ctx context.Context, day time.Time, opt ReconcileO
 			continue
 		}
 		q := BarQuery{Freq: "1d", Start: day, End: day, Expect: day, Symbols: syms}
-		batch, used, err := Run(ctx, c.p, DomainDailyBar, RunOptions{Only: other, Timeout: 5 * time.Minute},
+		batch, used, err := Run(ctx, c.p, DomainDailyBar, RunOptions{Only: other, Budget: 5 * time.Minute},
 			func(ctx context.Context, s Source) (BarBatch, error) { return s.(DailyBarSource).DailyBars(ctx, q) }, nil)
 		if err != nil {
 			lastErr = err

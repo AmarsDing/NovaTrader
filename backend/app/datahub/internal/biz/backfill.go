@@ -71,7 +71,15 @@ func (c *Collector) RunBackfill(ctx context.Context, job BackfillJob) BackfillJo
 	run := func(day time.Time) (CollectSummary, error) {
 		switch job.Domain {
 		case DomainDailyBar:
-			return c.CollectDailyBars(ctx, day, job.Symbols, job.Source)
+			r, err := c.CollectDailyBars(ctx, day, job.Symbols, job.Source)
+			if err != nil || !c.p.DomainEnabled(DomainAdjFactor) {
+				return r, err
+			}
+			// 新插入的日线因子是默认值 1，必须同批补上，否则后复权价在这一天凭空断崖。
+			if _, err := c.CollectAdjFactors(ctx, day, job.Symbols, ""); err != nil {
+				return r, fmt.Errorf("日线已补，复权因子失败：%w", err)
+			}
+			return r, nil
 		case DomainAdjFactor:
 			return c.CollectAdjFactors(ctx, day, job.Symbols, job.Source)
 		case DomainMinuteBar:
@@ -104,11 +112,25 @@ func (c *Collector) RunBackfill(ctx context.Context, job BackfillJob) BackfillJo
 			errs = append(errs, err.Error())
 		}
 	case DomainFinance:
-		r, err := c.CollectFinance(ctx, job.Start, job.Source)
-		job.Rows += int64(r.Rows)
-		job.Done = job.Total
-		if err != nil {
-			errs = append(errs, err.Error())
+		// 按月分段取。旧实现只传起始日，而源头最多回看 31 天：补去年的公告会取回最近一个月并报成功。
+		for from := job.Start; !from.After(job.End); from = from.AddDate(0, 0, 31) {
+			if ctx.Err() != nil {
+				errs = append(errs, ctx.Err().Error())
+				break
+			}
+			to := from.AddDate(0, 0, 30)
+			if to.After(job.End) {
+				to = job.End
+			}
+			r, err := c.CollectFinanceRange(ctx, from, to, job.Source)
+			job.Rows += int64(r.Rows)
+			if err != nil {
+				errs = append(errs, from.Format("2006-01-02")+": "+err.Error())
+			}
+			if days, derr := c.tradingDays(from, to); derr == nil {
+				job.Done = min(job.Done+len(days), job.Total)
+			}
+			_ = c.repo.UpdateBackfill(ctx, job)
 		}
 	case DomainSecurity, DomainSector:
 		var r CollectSummary

@@ -12,11 +12,13 @@ import (
 	"server/ent"
 	box "server/ent/outbox"
 	"server/ent/predicate"
+	"server/pkg/events"
 	"server/pkg/metrics"
 )
 
 const leaseDuration = 30 * time.Second
 const maxAttempts = 12
+const deadLetterAge = 24 * time.Hour
 
 // oldestPendingAge 是最老未见投递事件的年龄（秒），按域分维。每批 Dispatch 前观测一次。
 var oldestPendingAge = metrics.GaugeVec("outbox_oldest_pending_age_seconds", "oldest undispatched outbox row age in seconds, per domain", "domain")
@@ -84,6 +86,16 @@ func claim(ctx context.Context, c *ent.Client, owner, domain string, now time.Ti
 	return row, nil
 }
 
+// deadAfter 判断失败的行要不要转死信。消息自身有问题的立即转；
+// 传输故障（NATS 停机、超时）只在重试足够多且已积压超过一天后才转：退避 12 次约 21 分钟，
+// 按次数一刀切会让一次半小时的 NATS 维护把期间全部订单、数据就绪事件变成死信，恢复后也不再投递。
+func deadAfter(row *ent.Outbox, decodeErr, pubErr error, now time.Time) bool {
+	if decodeErr != nil || events.Permanent(pubErr) {
+		return true
+	}
+	return row.Attempts+1 >= maxAttempts && now.Sub(row.CreatedAt) > deadLetterAge
+}
+
 // dispatchLeased 域间轮询、每行一次有界投递。坏行带重试/死信态隔离，毒行不堵无关事件。
 func dispatchLeased(ctx context.Context, c *ent.Client, pub Publisher, limit int) (int, error) {
 	if limit <= 0 {
@@ -123,7 +135,7 @@ func dispatchLeased(ctx context.Context, c *ent.Client, pub Publisher, limit int
 		if err != nil {
 			// Store an error class, not an upstream body that might contain credentials.
 			message := "publisher unavailable"
-			dead := decodeErr != nil || row.Attempts+1 >= maxAttempts
+			dead := deadAfter(row, decodeErr, err, time.Now())
 			if decodeErr != nil {
 				message = "invalid envelope metadata"
 			}

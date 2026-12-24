@@ -68,7 +68,7 @@ func (r *Repo) withReady(ctx context.Context, rd biz.Ready, fn func(tx *ent.Tx) 
 		return 0, err
 	}
 	if rd.Domain != "" {
-		rd.Count = n
+		rd.Count = n + rd.Prior
 		env, err := events.NewWithContext(ctx, "datahub", events.SubjectMDReady(rd.Domain), rd)
 		if err != nil {
 			_ = tx.Rollback()
@@ -209,6 +209,9 @@ func (r *Repo) UpsertBars(ctx context.Context, bars []biz.Bar, source string, rd
 	}
 	return r.withReady(ctx, rd, func(tx *ent.Tx) (int, error) {
 		for _, b := range bars {
+			if rd.SkipVintage {
+				break
+			}
 			key := b.Symbol + "/" + b.Freq + "/" + b.Time.UTC().Format(time.RFC3339Nano)
 			if err := captureDataset(ctx, tx, "bar", key, source, b.Time, b.Availability, dataset.Bar{Symbol: b.Symbol, Time: b.Time, Freq: b.Freq, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, PreClose: b.PreClose, Volume: b.Volume, Amount: b.Amount}); err != nil {
 				return 0, err
@@ -282,6 +285,17 @@ func (r *Repo) UpdateAdjFactors(ctx context.Context, items []biz.AdjFactor, rd b
 func (r *Repo) UpsertLimitPool(ctx context.Context, d time.Time, items []biz.LimitEntry, source string, rd biz.Ready) (int, error) {
 	now := time.Now()
 	return r.withReady(ctx, rd, func(tx *ent.Tx) (int, error) {
+		// 池子是当前名单，不是流水：上午涨停、午后开板的股票会从涨停池转到炸板池，
+		// 旧行不清就会两边各算一次，收盘涨停家数和炸板率都虚高。只清本批给出的池，缺席的池可能是源丢块。
+		inPool := map[string][]string{}
+		for _, e := range items {
+			inPool[e.Pool] = append(inPool[e.Pool], e.Symbol)
+		}
+		for pool, syms := range inPool {
+			if _, err := tx.LimitPool.Delete().Where(limitpool.TradeDateEQ(day(d)), limitpool.PoolEQ(pool), limitpool.SymbolNotIn(syms...)).Exec(ctx); err != nil {
+				return 0, err
+			}
+		}
 		bulk := make([]*ent.LimitPoolCreate, 0, len(items))
 		for _, e := range items {
 			bulk = append(bulk, tx.LimitPool.Create().
@@ -692,7 +706,22 @@ func (r *Repo) UpsertMacro(ctx context.Context, items []biz.MacroPoint, source s
 				OnConflictColumns(macroseries.FieldCode, macroseries.FieldObsDate).
 				UpdateNewValues().Exec(ctx)
 		})
-		return len(items), err
+		if err != nil {
+			return 0, err
+		}
+		// 旧版把采集日当成统计日期写过错值，排在真实最新一期之后会一直被当成最新，随采随清。
+		newest := map[string]time.Time{}
+		for _, m := range items {
+			if o := day(m.Date); o.After(newest[m.Code]) {
+				newest[m.Code] = o
+			}
+		}
+		for code, o := range newest {
+			if _, err := tx.MacroSeries.Delete().Where(macroseries.CodeEQ(code), macroseries.SourceEQ(source), macroseries.ObsDateGT(o)).Exec(ctx); err != nil {
+				return 0, err
+			}
+		}
+		return len(items), nil
 	})
 }
 
@@ -775,6 +804,43 @@ func (r *Repo) DailyBars(ctx context.Context, d time.Time, symbols []string) (ma
 		src[m.Symbol] = m.Source
 	}
 	return bars, src, nil
+}
+
+// prevAdjWindow 覆盖长假；停牌更久的股票再逐只查。
+const prevAdjWindow = 30 * 24 * time.Hour
+
+func (r *Repo) PrevAdjBases(ctx context.Context, d time.Time, symbols []string) (map[string]biz.AdjBase, error) {
+	end := day(d)
+	fields := []string{marketdata.FieldSymbol, marketdata.FieldClose, marketdata.FieldAdjFactor}
+	out := make(map[string]biz.AdjBase, len(symbols))
+	for i := 0; i < len(symbols); i += batchSize {
+		part := symbols[i:min(i+batchSize, len(symbols))]
+		rows, err := r.client.MarketData.Query().
+			Where(marketdata.FreqEQ("1d"), marketdata.SymbolIn(part...), marketdata.BarTimeLT(end), marketdata.BarTimeGTE(end.Add(-prevAdjWindow))).
+			Order(marketdata.ByBarTime()).Select(fields...).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range rows { // 升序，后写的就是最近一根
+			out[m.Symbol] = biz.AdjBase{Factor: m.AdjFactor, Close: deref(m.Close)}
+		}
+	}
+	for _, sym := range symbols {
+		if _, ok := out[sym]; ok {
+			continue
+		}
+		m, err := r.client.MarketData.Query().
+			Where(marketdata.FreqEQ("1d"), marketdata.SymbolEQ(sym), marketdata.BarTimeLT(end)).
+			Order(marketdata.ByBarTime(entsql.OrderDesc())).Select(fields...).First(ctx)
+		if ent.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[sym] = biz.AdjBase{Factor: m.AdjFactor, Close: deref(m.Close)}
+	}
+	return out, nil
 }
 
 func (r *Repo) BarSymbols(ctx context.Context, d time.Time, freq string) ([]string, error) {

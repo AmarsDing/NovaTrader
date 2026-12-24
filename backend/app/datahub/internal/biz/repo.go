@@ -19,6 +19,10 @@ type Ready struct {
 	Coverage *float64 `json:"coverage,omitempty"`
 	// Partial 为真表示有覆盖但不完整（coverage 低于 CompletenessPartial 档，或池型缺席）。
 	Partial bool `json:"partial,omitempty"`
+	// Prior 是同一数据集此前分批已写入的行数，计入 Count；只在分批落库时使用，不进事件。
+	Prior int `json:"-"`
+	// SkipVintage 为真时不为每一行另存一份不可变版本（全市场分钟线每天约 160 万行，留版本会撑爆库）。
+	SkipVintage bool `json:"-"`
 }
 
 // Repo 是 datahub 的持久化端口，由 data 层用 ent 实现。全部写入为 upsert，可重复执行。
@@ -51,6 +55,8 @@ type Repo interface {
 	ActiveSymbols(ctx context.Context, day time.Time) ([]string, error)
 	// DailyBars 读已入库的日线，对账用。
 	DailyBars(ctx context.Context, day time.Time, symbols []string) (map[string]Bar, map[string]string, error)
+	// PrevAdjBases 返回 day 之前每只股票最近一根日线的收盘与复权因子，推算当日因子用。
+	PrevAdjBases(ctx context.Context, day time.Time, symbols []string) (map[string]AdjBase, error)
 	// BarSymbols 返回某日某周期已入库的代码，完整率用。
 	BarSymbols(ctx context.Context, day time.Time, freq string) ([]string, error)
 

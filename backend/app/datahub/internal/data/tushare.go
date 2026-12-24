@@ -108,25 +108,44 @@ func tsSymbol(v any) string {
 	return s.Tongdaxin()
 }
 
+// Securities 取在市、暂停上市和已退市的全部股票。退市股必须入库：回测和历史覆盖率要靠它们去掉幸存者偏差，
+// 退市日也只有这里有。停牌状态另查 suspend_d，取不到时（积分不足）按未停牌处理。
 func (t *Tushare) Securities(ctx context.Context) ([]biz.Security, error) {
-	rows, err := t.query(ctx, "stock_basic", map[string]any{"list_status": "L"}, "ts_code,name,industry,list_date,delist_date")
-	if err != nil {
-		return nil, err
+	var items []biz.Security
+	for _, status := range []string{"L", "P", "D"} {
+		rows, err := t.query(ctx, "stock_basic", map[string]any{"list_status": status}, "ts_code,name,industry,list_date,delist_date")
+		if err != nil {
+			return nil, fmt.Errorf("list_status=%s: %w", status, err)
+		}
+		for _, r := range rows {
+			sym := tsSymbol(r["ts_code"])
+			if sym == "" {
+				continue
+			}
+			s := biz.Security{Symbol: sym, Name: anyStr(r["name"]), Market: sym[len(sym)-2:], Industry: anyStr(r["industry"]),
+				ST: isST(anyStr(r["name"])), Suspended: status == "P"}
+			if d, ok := tsParseDate(r["list_date"]); ok {
+				s.ListDate = &d
+			}
+			if d, ok := tsParseDate(r["delist_date"]); ok {
+				s.DelistDate = &d
+			}
+			if status == "D" && s.DelistDate == nil {
+				continue // 没有退市日就入库，会被当成仍在市
+			}
+			items = append(items, s)
+		}
 	}
-	items := make([]biz.Security, 0, len(rows))
-	for _, r := range rows {
-		sym := tsSymbol(r["ts_code"])
-		if sym == "" {
-			continue
+	if rows, err := t.query(ctx, "suspend_d", map[string]any{"trade_date": tsDate(time.Now()), "suspend_type": "S"}, "ts_code,suspend_timing"); err == nil {
+		full := map[string]bool{}
+		for _, r := range rows {
+			if anyStr(r["suspend_timing"]) == "" { // 有时段的是盘中临停，不算全天停牌
+				full[tsSymbol(r["ts_code"])] = true
+			}
 		}
-		s := biz.Security{Symbol: sym, Name: anyStr(r["name"]), Market: sym[len(sym)-2:], Industry: anyStr(r["industry"]), ST: isST(anyStr(r["name"]))}
-		if d, ok := tsParseDate(r["list_date"]); ok {
-			s.ListDate = &d
+		for i := range items {
+			items[i].Suspended = items[i].Suspended || full[items[i].Symbol]
 		}
-		if d, ok := tsParseDate(r["delist_date"]); ok {
-			s.DelistDate = &d
-		}
-		items = append(items, s)
 	}
 	return items, nil
 }
@@ -151,6 +170,21 @@ func (t *Tushare) DailyBars(ctx context.Context, q biz.BarQuery) (biz.BarBatch, 
 				return biz.BarBatch{}, err
 			}
 			rows = append(rows, r...)
+		}
+	}
+	if len(q.Symbols) == 0 {
+		// 大盘风控、板块基准和回测基准都读库里的指数日线，daily 接口不含指数。
+		// 指数取不到不影响个股入库：缺的是基准，由覆盖检查单独提示。
+		for _, idx := range coreIndexes {
+			r, err := t.query(ctx, "index_daily", map[string]any{"ts_code": idx, "start_date": tsDate(q.Start), "end_date": tsDate(q.End)}, fields)
+			if err != nil {
+				break
+			}
+			for _, x := range r {
+				if anyStr(x["ts_code"]) == idx {
+					rows = append(rows, x)
+				}
+			}
 		}
 	}
 	bars := make([]biz.Bar, 0, len(rows))
@@ -361,8 +395,13 @@ func (t *Tushare) Finance(ctx context.Context, since time.Time) ([]biz.FinanceIt
 	if today.Sub(start) > 31*24*time.Hour {
 		start = today.AddDate(0, 0, -31)
 	}
+	return t.FinanceRange(ctx, start, today)
+}
+
+// FinanceRange 取公告日在 [from, to] 的预告和快报。接口只支持单日查询，每天两次请求。
+func (t *Tushare) FinanceRange(ctx context.Context, from, to time.Time) ([]biz.FinanceItem, error) {
 	var items []biz.FinanceItem
-	for d := start; !d.After(today); d = d.AddDate(0, 0, 1) {
+	for d := day(from); !d.After(day(to)); d = d.AddDate(0, 0, 1) {
 		rows, err := t.query(ctx, "forecast", map[string]any{"ann_date": tsDate(d)},
 			"ts_code,ann_date,end_date,type,p_change_min,p_change_max,net_profit_min,net_profit_max,summary,change_reason")
 		if err != nil {

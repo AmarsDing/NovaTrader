@@ -16,6 +16,10 @@ import (
 // Universe 返回全市场 A 股代码，新浪、腾讯按代码批量查询时使用。
 type Universe func(ctx context.Context) ([]string, error)
 
+// coreIndexes 是必须随个股一起采的指数，与 pyworker CORE_INDEXES 一致。上证指数用于风控的指数跌幅档位，
+// 只按 stock_basic 拉名单时永远拿不到，风控会把大盘当成 0% 波动。
+var coreIndexes = []string{"000001.SH", "000300.SH", "000905.SH", "000852.SH", "000688.SH", "399001.SZ", "399006.SZ"}
+
 // lowerCode 把 600519.SH 转成 sh600519。
 func lowerCode(sym string) (string, bool) {
 	s, err := symbol.Parse(sym)
@@ -70,7 +74,7 @@ func symbols(ctx context.Context, given []string, u Universe, source string) ([]
 	if len(list) == 0 {
 		return nil, biz.Unavailable(source, "stock_basic 为空，先跑 security 采集")
 	}
-	return list, nil
+	return append(append(make([]string, 0, len(list)+len(coreIndexes)), list...), coreIndexes...), nil
 }
 
 // fromLower 把 sh600519 转回 600519.SH。

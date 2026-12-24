@@ -23,6 +23,16 @@ func NewLimiter(qps float64) *Limiter {
 	return l
 }
 
+// Gap 返回两次请求的最小间隔，不限速时为 0。
+func (l *Limiter) Gap() time.Duration {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.gap
+}
+
 // SetQPS 运行时改限频：重算间隔。qps<=0 恢复不限。当日已排队的等待点不追溯。
 // gap 有了写路径后，Wait 的读也必须在锁内（见下）。
 func (l *Limiter) SetQPS(qps float64) {

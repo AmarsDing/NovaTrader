@@ -158,11 +158,13 @@ func (o sourceOpts) build() ([]biz.Source, error) {
 	universe := func(ctx context.Context) ([]string, error) {
 		return o.repo.ActiveSymbols(ctx, time.Now())
 	}
+	tcp := NewTdxTCP(o.url(biz.SourceTdxTCP), o.httpOpt(biz.SourceTdxTCP))
+	tcp.SetUniverse(universe)
 	sources := []biz.Source{
 		NewTushare("", o.token(biz.SourceTushare), o.httpOpt(biz.SourceTushare)),
 		NewTdxLocal(o.url(biz.SourceTdxLocal), o.httpOpt(biz.SourceTdxLocal)),
 		NewTdxFile(o.url(biz.SourceTdxFile), o.httpOpt(biz.SourceTdxFile)),
-		NewTdxTCP(o.url(biz.SourceTdxTCP), o.httpOpt(biz.SourceTdxTCP)),
+		tcp,
 		NewAkshare(o.url(biz.SourceAkshare), o.httpOpt(biz.SourceAkshare)),
 		NewBaostock(o.url(biz.SourceBaostock), universe, o.httpOpt(biz.SourceBaostock)),
 		o.eastmoney(),

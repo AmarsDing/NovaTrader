@@ -155,17 +155,30 @@ func (e *Eastmoney) clist(ctx context.Context, fs, fields string) ([]emRow, erro
 	if pages <= 1 {
 		return first, nil
 	}
+	// 期限内翻不完就不翻：55 页按每秒 2 次要 28 秒，而快照每轮只有 3 秒。
+	// 硬翻只会每轮白打几次请求、每次都超时，还更容易被封。
+	if left, ok := e.hc.fits(ctx, pages-1); !ok {
+		return nil, fmt.Errorf("eastmoney clist: 还有 %d 页要翻，剩余 %s 内按限速翻不完", pages-1, left.Round(time.Millisecond))
+	}
 	parts := make([][]emRow, pages)
 	parts[0] = first
 	errs := make([]error, pages)
+	// 翻页协程数不超过并发上限：全部页一次排进信号量，会把同一源的涨停池请求堵在后面几十秒。
+	next := make(chan int)
 	var wg sync.WaitGroup
-	for pn := 2; pn <= pages; pn++ {
+	for i := 0; i < cap(e.hc.sem); i++ {
 		wg.Add(1)
-		go func(pn int) {
+		go func() {
 			defer wg.Done()
-			parts[pn-1], _, errs[pn-1] = page(pn)
-		}(pn)
+			for pn := range next {
+				parts[pn-1], _, errs[pn-1] = page(pn)
+			}
+		}()
 	}
+	for pn := 2; pn <= pages; pn++ {
+		next <- pn
+	}
+	close(next)
 	wg.Wait()
 	rows := make([]emRow, 0, total)
 	for i, p := range parts {
@@ -737,7 +750,14 @@ func (e *Eastmoney) HsgtTop10(ctx context.Context, d time.Time) ([]biz.HsgtTop, 
 
 // Finance 拉公告日不早于 since 的业绩预告和快报。
 func (e *Eastmoney) Finance(ctx context.Context, since time.Time) ([]biz.FinanceItem, error) {
-	filter := fmt.Sprintf("(NOTICE_DATE>='%s')", ymd(since))
+	return e.finance(ctx, fmt.Sprintf("(NOTICE_DATE>='%s')", ymd(since)))
+}
+
+func (e *Eastmoney) FinanceRange(ctx context.Context, from, to time.Time) ([]biz.FinanceItem, error) {
+	return e.finance(ctx, fmt.Sprintf("(NOTICE_DATE>='%s')(NOTICE_DATE<='%s')", ymd(from), ymd(to)))
+}
+
+func (e *Eastmoney) finance(ctx context.Context, filter string) ([]biz.FinanceItem, error) {
 	var items []biz.FinanceItem
 	rows, err := e.dc(ctx, "RPT_PUBLIC_OP_NEWPREDICT", filter, "NOTICE_DATE")
 	if err != nil {
