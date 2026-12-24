@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // FeishuBody 是出站文本消息。没有按钮，也没有回调地址。
 func FeishuBody(text, secret string, now time.Time) ([]byte, error) {
+	// 飞书文本消息会解析 <at> 标签；标题正文来自外部新闻，不能让它借机 @所有人。
+	text = strings.ReplaceAll(text, "<at", "＜at")
 	payload := map[string]any{
 		"msg_type": "text",
 		"content":  map[string]string{"text": text},

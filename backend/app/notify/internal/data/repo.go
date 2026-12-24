@@ -161,6 +161,22 @@ func (r *Repo) ListStatus(ctx context.Context, status string) ([]biz.Message, er
 	return toBizList(rows), nil
 }
 
+// ListUndelivered 供后台补投：只看最近一段时间，避免陈年失败记录占满额度。
+func (r *Repo) ListUndelivered(ctx context.Context, since time.Time, limit int) ([]biz.Message, error) {
+	rows, err := r.db.NotifyMessage.Query().
+		Where(
+			notifymessage.StatusIn(biz.StatusFailed, biz.StatusPartial),
+			notifymessage.CreatedAtGTE(since),
+		).
+		Order(notifymessage.ByID(entsql.OrderDesc())).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toBizList(rows), nil
+}
+
 // MarkRead 逐条已读回写：只对 read_at 仍为 NULL 的行落时刻，重复回写不覆盖首读时刻，
 // 返回实际翻转的行数（含不存在的 id 时不另计）。
 func (r *Repo) MarkRead(ctx context.Context, ids []int64, at time.Time) (int64, error) {

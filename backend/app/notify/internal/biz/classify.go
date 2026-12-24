@@ -1,6 +1,8 @@
 package biz
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -82,9 +84,13 @@ func fromRisk(m map[string]any) (Message, bool) {
 		title = "风险告警"
 	}
 	acct := str(m, "account_type")
+	body := str(m, "message", "body")
+	// 合并键带上正文摘要：风控告警只有内容相同才算重复。只按类别合并时，一分钟内
+	// 「停机 → 解除 → 再停机」会吞掉后两条，另一只股票的保护锁定也会悄悄消失。
+	sum := sha256.Sum256([]byte(body))
 	return Message{
-		Category: "risk", Priority: PriCritical, Title: title, Body: str(m, "message", "body"),
-		DedupKey: "risk:" + kind + ":" + acct,
+		Category: "risk", Priority: PriCritical, Title: title, Body: body,
+		DedupKey: "risk:" + kind + ":" + acct + ":" + hex.EncodeToString(sum[:8]),
 		Fields:   map[string]string{"kind": kind, "account": acct},
 	}, true
 }
