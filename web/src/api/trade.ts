@@ -1,6 +1,27 @@
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 import type { AccountSnapshot, Fill, Order as BaseOrder, OrderDraft, Position } from './types/trade'
+
+export interface TradeRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: TradeRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: TradeRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
 
 export {
   cancelAlgoOrder,
@@ -27,8 +48,8 @@ export interface Order extends BaseOrder {
 
 export type { AccountSnapshot, Fill, OrderDraft, Position }
 
-export async function getAccount(account: string): Promise<AccountSnapshot> {
-  const raw = await request('/api/trade/account', { query: { account } })
+export async function getAccount(account: string, opts?: TradeRequestOptions): Promise<AccountSnapshot> {
+  const raw = await callReq('/api/trade/account', { query: { account } }, opts)
   return {
     account: pick<string>(raw, 'account') || account,
     cash: num(pick(raw, 'cash')),
@@ -42,8 +63,8 @@ export async function getAccount(account: string): Promise<AccountSnapshot> {
   }
 }
 
-export async function listPositions(account: string): Promise<Position[]> {
-  const data = await request('/api/trade/positions', { query: { account } })
+export async function listPositions(account: string, opts?: TradeRequestOptions): Promise<Position[]> {
+  const data = await callReq('/api/trade/positions', { query: { account } }, opts)
   return asList(data, 'positions').map((raw) => ({
     symbol: pick<string>(raw, 'symbol') || '',
     quantity: num(pick(raw, 'quantity')),
@@ -53,17 +74,17 @@ export async function listPositions(account: string): Promise<Position[]> {
   }))
 }
 
-export async function listOrders(account: string): Promise<Order[]> {
-  const data = await request('/api/trade/orders', { query: { account } })
+export async function listOrders(account: string, opts?: TradeRequestOptions): Promise<Order[]> {
+  const data = await callReq('/api/trade/orders', { query: { account } }, opts)
   return asList(data, 'orders', 'items').map(normalizeOrder)
 }
 
-export async function getOrder(clientOrderId: string): Promise<Order> {
-  return normalizeOrder(await request(`/api/trade/orders/${encodeURIComponent(clientOrderId)}`))
+export async function getOrder(clientOrderId: string, opts?: TradeRequestOptions): Promise<Order> {
+  return normalizeOrder(await callReq(`/api/trade/orders/${encodeURIComponent(clientOrderId)}`, undefined, opts))
 }
 
-export async function listFills(account: string): Promise<Fill[]> {
-  const data = await request('/api/trade/fills', { query: { account } })
+export async function listFills(account: string, opts?: TradeRequestOptions): Promise<Fill[]> {
+  const data = await callReq('/api/trade/fills', { query: { account } }, opts)
   return asList(data, 'fills', 'items').map((raw) => ({
     id: pick<string>(raw, 'clientOrderId', 'client_order_id') || '',
     symbol: pick<string>(raw, 'symbol') || '',
@@ -85,8 +106,8 @@ export interface ChannelStatus {
 
 // G7 执行通道状态读面。服务端只回真实跟踪的通道：今日只有 sim；
 // 空清单 = 服务端未跟踪任何通道（与「读取失败」一样按状态未知呈现）。
-export async function getChannelStatus(): Promise<ChannelStatus[]> {
-  const data = await request('/api/trade/channel/status')
+export async function getChannelStatus(opts?: TradeRequestOptions): Promise<ChannelStatus[]> {
+  const data = await callReq('/api/trade/channel/status', undefined, opts)
   return asList(data, 'channels').map((raw) => ({
     channel: pick<string>(raw, 'channel') || '',
     status: pick<string>(raw, 'status') || '',
@@ -94,16 +115,16 @@ export async function getChannelStatus(): Promise<ChannelStatus[]> {
   }))
 }
 
-export async function placeOrder(body: OrderDraft): Promise<Order> {
-  return normalizeOrder(await request('/api/trade/orders', { method: 'POST', json: body }))
+export async function placeOrder(body: OrderDraft, opts?: TradeRequestOptions): Promise<Order> {
+  return normalizeOrder(await callReq('/api/trade/orders', { method: 'POST', json: body }, opts))
 }
 
-export function cancelOrder(clientOrderId: string): Promise<unknown> {
-  return request(`/api/trade/orders/${encodeURIComponent(clientOrderId)}/cancel`, { method: 'POST', json: {} })
+export function cancelOrder(clientOrderId: string, opts?: TradeRequestOptions): Promise<unknown> {
+  return callReq(`/api/trade/orders/${encodeURIComponent(clientOrderId)}/cancel`, { method: 'POST', json: {} }, opts)
 }
 
-export function confirmOrder(clientOrderId: string): Promise<unknown> {
-  return request(`/api/trade/orders/${encodeURIComponent(clientOrderId)}/confirm`, { method: 'POST', json: {} })
+export function confirmOrder(clientOrderId: string, opts?: TradeRequestOptions): Promise<unknown> {
+  return callReq(`/api/trade/orders/${encodeURIComponent(clientOrderId)}/confirm`, { method: 'POST', json: {} }, opts)
 }
 
 function normalizeOrder(raw: RawRecord): Order {
@@ -210,8 +231,8 @@ export function normalizeDayPnl(raw: unknown): DayPnl {
   }
 }
 
-export async function getDayPnl(account: string): Promise<DayPnl> {
-  return normalizeDayPnl(await request('/api/trade/day-pnl', { query: { account } }))
+export async function getDayPnl(account: string, opts?: TradeRequestOptions): Promise<DayPnl> {
+  return normalizeDayPnl(await callReq('/api/trade/day-pnl', { query: { account } }, opts))
 }
 
 /* ── 卖出条件（业务深度方案 E-08，只用于模拟盘） ───────────────────────────── */
@@ -287,8 +308,8 @@ function positiveOrNull(v: number | null): number | null {
   return v != null && v > 0 ? v : null
 }
 
-export async function listExitRules(account = 'SIM'): Promise<ExitRule[]> {
-  const data = await request('/api/trade/exit-rules', { query: { account } })
+export async function listExitRules(account = 'SIM', opts?: TradeRequestOptions): Promise<ExitRule[]> {
+  const data = await callReq('/api/trade/exit-rules', { query: { account } }, opts)
   return asList(data, 'rules').map(normalizeExitRule)
 }
 
@@ -308,27 +329,35 @@ export interface ExitRuleDraft {
   operator: string
 }
 
-export async function createExitRule(d: ExitRuleDraft): Promise<ExitRule> {
+export async function createExitRule(d: ExitRuleDraft, opts?: TradeRequestOptions): Promise<ExitRule> {
   return normalizeExitRule(
-    await request('/api/trade/exit-rules', {
-      method: 'POST',
-      json: {
-        account: 'SIM',
-        symbol: d.symbol,
-        kind: d.kind,
-        trail_pct: d.trailPct ?? 0,
-        at_time: d.atTime ?? '',
-        price: d.price ?? 0,
-        sell_ratio: d.sellRatio ?? 0,
-        open_min_pct: d.openMinPct ?? 0,
-        operator: d.operator,
+    await callReq(
+      '/api/trade/exit-rules',
+      {
+        method: 'POST',
+        json: {
+          account: 'SIM',
+          symbol: d.symbol,
+          kind: d.kind,
+          trail_pct: d.trailPct ?? 0,
+          at_time: d.atTime ?? '',
+          price: d.price ?? 0,
+          sell_ratio: d.sellRatio ?? 0,
+          open_min_pct: d.openMinPct ?? 0,
+          operator: d.operator,
+        },
       },
-    }),
+      opts,
+    ),
   )
 }
 
-export async function cancelExitRule(id: string, operator: string): Promise<ExitRule> {
+export async function cancelExitRule(id: string, operator: string, opts?: TradeRequestOptions): Promise<ExitRule> {
   return normalizeExitRule(
-    await request(`/api/trade/exit-rules/${encodeURIComponent(id)}/cancel`, { method: 'POST', json: { operator } }),
+    await callReq(
+      `/api/trade/exit-rules/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST', json: { operator } },
+      opts,
+    ),
   )
 }

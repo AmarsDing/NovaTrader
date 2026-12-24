@@ -1,26 +1,40 @@
 <script setup lang="ts">
 /**
- * 个股全景 · 信号：今天这只票的信号（评分、三价、状态），近 60 日系统对这只票发过的信号与后验收益
- * （业务深度方案 E-03 区间查询），以及知识库里这只票的历史案例与结果。
+ * 个股全景 · 信号：今日信号（含一键安全预填与问智脑解释）、近 60 日信号与后验收益、知识库历史案例。
+ * - 全量应用 normalizeCode（sameSymbol）比对，避免裸六位与全码漏匹配；
+ * - 3 位小数 price(val, code) 适配 ETF/可转债；
+ * - 快捷预填严格 autoExecute: false，绝不自动下单。
  */
 import { computed, ref, watch } from 'vue'
 import { similarCases } from '@/api/kb'
 import { listSignalHistory } from '@/api/signals'
 import type { KbCaseHit } from '@/api/types/kb'
 import type { SignalItem } from '@/api/types/strategy'
+import { useAiRequestStore } from '@/stores/ai-request'
+import { useF10Store } from '@/stores/f10'
+import { useSignalsStore } from '@/stores/signals'
+import { useSymbolStore } from '@/stores/symbol'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
-import { useSignalsStore } from '@/stores/signals'
+import { useToast } from '@/ui/useToast'
+import { rangeStart, sameSymbol, summarizeSignalHistory } from '@/view/panorama'
 import { caseSummary, OUTCOME_LABEL } from '@/view/signal-evidence'
-import { rangeStart, summarizeSignalHistory } from '@/view/panorama'
 import { clock, pnlClass, price, ratioPct, sideLabel, signalStatusLabel, strategyLabel } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
+import { normalizeCode } from '@/utils/symbol'
 import { formatDate } from '@/utils/time'
 
 const props = defineProps<{ code: string }>()
 const signals = useSignalsStore()
+const aiRequest = useAiRequestStore()
+const symbolStore = useSymbolStore()
+const f10 = useF10Store()
+const toast = useToast()
 
-const today = computed(() => signals.items.filter((s) => s.symbol === props.code))
+const normCode = computed(() => normalizeCode(props.code))
+const today = computed(() => signals.items.filter((s) => sameSymbol(s.symbol, normCode.value)))
+
 const hits = ref<KbCaseHit[]>([])
 const state = ref<'loading' | 'ok' | 'error'>('loading')
 let seq = 0
@@ -31,13 +45,17 @@ watch(
     if (!code) return
     const my = ++seq
     state.value = 'loading'
-    try {
-      const r = await similarCases({ stockCode: code, topK: 8 })
-      if (my !== seq) return
-      hits.value = r.hits
+    const settled = await withOfflineSettlement(
+      () => similarCases({ stockCode: normalizeCode(code), topK: 8 }),
+      { fastFailIfOffline: false },
+    )
+    if (my !== seq) return
+    if (settled.ok) {
+      hits.value = settled.data.hits
       state.value = 'ok'
-    } catch {
-      if (my === seq) state.value = 'error'
+    } else {
+      hits.value = []
+      state.value = 'error'
     }
   },
   { immediate: true },
@@ -69,13 +87,24 @@ async function loadPast(code: string, reset: boolean): Promise<void> {
   const my = pastSeq
   pastBusy.value = true
   try {
-    const page = await listSignalHistory({ ...pastRange, symbol: code, limit: PAGE, offset: reset ? 0 : past.value.length })
+    const settled = await withOfflineSettlement(
+      () =>
+        listSignalHistory({
+          ...pastRange,
+          symbol: normalizeCode(code),
+          limit: PAGE,
+          offset: reset ? 0 : past.value.length,
+        }),
+      { fastFailIfOffline: false },
+    )
     if (my !== pastSeq) return
-    past.value = reset ? page.items : [...past.value, ...page.items]
-    pastMore.value = page.hasMore
-    pastState.value = 'ok'
-  } catch {
-    if (my === pastSeq && reset) pastState.value = 'error'
+    if (settled.ok) {
+      past.value = reset ? settled.data.items : [...past.value, ...settled.data.items]
+      pastMore.value = settled.data.hasMore
+      pastState.value = 'ok'
+    } else if (reset) {
+      pastState.value = 'error'
+    }
   } finally {
     if (my === pastSeq) pastBusy.value = false
   }
@@ -90,9 +119,40 @@ watch(
 )
 
 const pastSum = computed(() => summarizeSignalHistory(past.value))
+
 /** 信号收益是百分点（3.2 表示 +3.2%）。 */
 function pts(v: number | null): string {
   return v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
+}
+
+function prefillFromSignal(s: SignalItem) {
+  const sym = normCode.value
+  if (!sym) return
+  symbolStore.setSymbol(sym, 'pano-signals')
+  const side: 'buy' | 'sell' = (s.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy'
+  const detail = {
+    symbol: sym,
+    side,
+    price: s.entry ?? undefined,
+    entryPrice: s.entry ?? null,
+    stopLoss: s.stop ?? null,
+    takeProfit: s.take ?? null,
+    triggerTrial: true,
+    readOnlyPrefill: true,
+    autoExecute: false as const,
+    source: 'pano-signals',
+  }
+  window.dispatchEvent(new CustomEvent('nt:quick-price', { detail }))
+  window.dispatchEvent(new CustomEvent('nt:prefill-order-trial', { detail }))
+  toast.info('已预填信号三价试算', `${sym}（仅预填，须人工核对，绝不自动报单）`)
+  f10.close()
+}
+
+function explainSignalWithAi(s: SignalItem) {
+  const sym = normCode.value
+  const summary = `模板 ${strategyLabel(s.strategy)} · 方向 ${sideLabel(s.side)} · 综合分 ${s.score ?? s.ruleScore ?? '—'} · 入场 ${price(s.entry, sym)} · 止损 ${price(s.stop, sym)} · 目标 ${price(s.take, sym)}`
+  aiRequest.ask('explain', sym, summary)
+  f10.close()
 }
 </script>
 
@@ -104,7 +164,17 @@ function pts(v: number | null): string {
       <p v-else-if="!today.length" class="pano-muted">今天这只票没有信号</p>
       <table v-else class="pano-tbl">
         <thead>
-          <tr><th>时间</th><th>模板</th><th>方向</th><th class="r">综合分</th><th class="r">入场</th><th class="r">止损</th><th class="r">目标</th><th>状态</th></tr>
+          <tr>
+            <th>时间</th>
+            <th>模板</th>
+            <th>方向</th>
+            <th class="r">综合分</th>
+            <th class="r">入场</th>
+            <th class="r">止损</th>
+            <th class="r">目标</th>
+            <th>状态</th>
+            <th class="r">操作</th>
+          </tr>
         </thead>
         <tbody>
           <tr v-for="s in today" :key="s.id">
@@ -112,10 +182,16 @@ function pts(v: number | null): string {
             <td>{{ strategyLabel(s.strategy) }}</td>
             <td>{{ sideLabel(s.side) }}</td>
             <td class="r pano-mono">{{ s.score ?? s.ruleScore ?? '—' }}</td>
-            <td class="r pano-mono">{{ price(s.entry) }}</td>
-            <td class="r pano-mono">{{ price(s.stop) }}</td>
-            <td class="r pano-mono">{{ price(s.take) }}</td>
+            <td class="r pano-mono">{{ price(s.entry, code) }}</td>
+            <td class="r pano-mono">{{ price(s.stop, code) }}</td>
+            <td class="r pano-mono">{{ price(s.take, code) }}</td>
             <td>{{ signalStatusLabel(s.status) }}</td>
+            <td class="r">
+              <span class="sig-acts">
+                <NtButton size="sm" variant="quiet" @click="prefillFromSignal(s)">预填</NtButton>
+                <NtButton size="sm" variant="quiet" @click="explainSignalWithAi(s)">问智脑</NtButton>
+              </span>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -143,7 +219,7 @@ function pts(v: number | null): string {
               <td>{{ strategyLabel(s.strategy) }}</td>
               <td>{{ sideLabel(s.side) }}</td>
               <td class="r pano-mono">{{ s.score ?? s.ruleScore ?? '—' }}</td>
-              <td class="r pano-mono">{{ price(s.entry) }}</td>
+              <td class="r pano-mono">{{ price(s.entry, code) }}</td>
               <td>{{ signalStatusLabel(s.status) }}</td>
               <td class="r pano-mono" :class="pnlClass(s.hasPnl ? s.pnlPct : null)">{{ s.hasPnl ? pts(s.pnlPct) : '—' }}</td>
               <td class="r pano-mono">{{ s.holdingDays != null ? `${s.holdingDays} 日` : '—' }}</td>
@@ -182,6 +258,12 @@ function pts(v: number | null): string {
 </template>
 
 <style scoped>
+.sig-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .pano-more {
   margin-top: 8px;
 }

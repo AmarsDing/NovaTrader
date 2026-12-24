@@ -9,7 +9,9 @@ import SymbolName from '@/display/SymbolName.vue'
 import NtButton from '@/ui/NtButton.vue'
 import { canCancelOrder, clock, orderStatusLabel, pnlClass, price, ratioPct, sideLabel, signed } from '@/utils/format'
 import type { BudgetRow, HoldingRow } from '@/view/deck-pulse'
+import { isCancellingOrderStatus } from '@/view/trade-draft'
 import DeckHoldingRisk from '@/workspace/cockpit/DeckHoldingRisk.vue'
+import { isLive } from '@/ws/hub'
 
 defineProps<{
   book: string
@@ -140,11 +142,14 @@ const emit = defineEmits<{
               <span class="mono port-sub">{{ price(o.price, o.symbol) }} × {{ o.volume ?? '—' }} · {{ orderStatusLabel(o.status) }}</span>
             </div>
             <div class="port-row__r">
+              <span v-if="isCancellingOrderStatus(o.status)" class="mono port-sub">撤单中…</span>
               <NtButton
-                v-if="!isViewer && canCancelOrder(o.status)"
+                v-else-if="!isViewer && canCancelOrder(o.status)"
                 size="sm"
                 variant="quiet"
                 :loading="cancelBusyId === o.id"
+                :disabled="!isLive()"
+                :title="!isLive() ? '实时链路断开，暂禁撤单' : '撤单'"
                 @click="emit('cancel-order', o.id)"
               >
                 撤单

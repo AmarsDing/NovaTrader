@@ -1,29 +1,23 @@
 <script setup lang="ts">
 /**
- * AlertCenter：极端行情全屏模态锁（发光预算允许的第三处玻璃）。
+ * AlertCenter：极端行情全屏模态锁 + 未复位 Kill Switch 持久警示条。
  * - 触发源：risk.killActive（kill switch / 熔断 / 模式切换 10s 轮询）+ WS alert 主题
- *   level=critical 的帧（risk.alert 的 kind=killswitch/breaker/reject_rate/order_unknown 均为 critical）；
- * - 模态锁：只许确认（走 useOverlay 栈顶，Esc 不静默关，而是确认）；
- * - 声音：WebAudio 双音循环直到确认（设置面板可关，settings.sound）；
- * - 队列：多来源事件排队展示，确认一条看下一条。
+ *   level=critical 的帧（killswitch/breaker/reject_rate/order_unknown）；
+ * - L4 KillSwitch Esc 锁定：单按 Esc 绝不静默放行未确认的 Kill Switch 模态锁，
+ *   必须显式点击确认或输入 `CONFIRM` 复位；确认模态后只要 risk.killActive 仍为真，
+ *   顶部持久渲染未复位警示条并提供内联 `CONFIRM` 复位；
+ * - 无障碍：Tab 焦点循环陷阱（focus trap）、时间去重、修复静音按钮三元分支。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useAuthStore } from '@/stores/auth'
 import { useRiskStore } from '@/stores/risk'
 import { useSettingsStore } from '@/stores/settings'
 import { useOverlay } from '@/ui/useOverlay'
 import { startAlarm, stopAlarm } from '@/utils/sound'
-import { clock, pick } from '@/utils/format'
+import { clock, messageOf, pick } from '@/utils/format'
 import { onPush } from '@/ws/hub'
 import { getWorkbench } from './inject'
 
-/**
- * FE-N2 深链白名单：预警 kind → 可跳转面板。白名单外（如 monitor 静默）不给按钮。
- * kind 全集合已闭合：risk_event 5 类（killswitch/mode/breaker/param/reject_rate）+ 健康链 order_unknown。
- * mode/param 详情在 risk-report 的「风控事件」表（后端 Events 接口 kindIn 含此四类）。
- * 注意：本表只决定「去看详情」按钮与跳转目标；是否弹全屏锁由 onPushMessage 入队白名单
- * （L4_KINDS：killswitch/breaker/reject_rate/order_unknown）控制——mode/param 属常规运维
- * 事件，不该触发 L4 模态锁+声音，故不入队、但入队后（如 extra 通道）可深链。
- */
 const DETAIL_PANEL: Record<string, string> = {
   killswitch: 'risk-chain',
   breaker: 'risk-chain',
@@ -42,7 +36,6 @@ interface AlertEvent {
   at: string
 }
 
-/** 页面级告警入口（如监控 S2 的交易通道静默）。外部只给一条新事件，这里按 id 入队一次。 */
 interface ExtraAlert {
   id: string
   kind?: string
@@ -52,24 +45,64 @@ interface ExtraAlert {
   at: string
 }
 
-const props = defineProps<{ extra?: ExtraAlert | null }>()
+const props = withDefaults(
+  defineProps<{
+    extra?: ExtraAlert | null
+    workspaceMode?: 'cockpit' | 'dock'
+  }>(),
+  { extra: null, workspaceMode: 'cockpit' },
+)
 
+const emit = defineEmits<{
+  (e: 'navigate-detail', payload: { kind: string; panelId: string }): void
+}>()
+
+const instance = getCurrentInstance()
+const auth = useAuthStore()
 const risk = useRiskStore()
 const settings = useSettingsStore()
 
 let seq = 0
 const queue = ref<AlertEvent[]>([])
 const current = computed<AlertEvent | null>(() => queue.value[0] ?? null)
+const isKillSwitchModal = computed(() => current.value?.kind === 'killswitch')
+
 /** 防重入：risk 状态每次 refresh 都是同一个 killActive，只在跳变时入队。 */
 let killSeen = false
+let previousFocus: HTMLElement | null = null
 
-const overlay = useOverlay(() => acknowledge())
+const sheetRef = ref<HTMLElement | null>(null)
+const ackBtnRef = ref<HTMLButtonElement | null>(null)
+const escLockHint = ref('')
 const muted = ref(false)
 const ringing = ref(false)
 
+/** 内联 CONFIRM 复位态（模态内与持久横幅共用校验逻辑）。 */
+const resetInput = ref('')
+const bannerResetOpen = ref(false)
+const resetting = ref(false)
+const resetError = ref('')
+const canConfirmReset = computed(() => resetInput.value.trim() === 'CONFIRM' && !resetting.value && !auth.isViewer())
+
+const overlay = useOverlay(() => onEsc())
+
+function onEsc() {
+  if (isKillSwitchModal.value) {
+    escLockHint.value = 'Kill Switch 锁定期间不可按 Esc 静默跳过，请明确确认或输入 CONFIRM 复位。'
+    ackBtnRef.value?.focus()
+    return
+  }
+  acknowledge()
+}
+
 function push(kind: string, source: string, title: string, body: string, at: string) {
   queue.value.push({ id: ++seq, kind, source, title, body, at })
-  if (!overlay.visible.value) overlay.open()
+  escLockHint.value = ''
+  if (!overlay.visible.value) {
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    overlay.open()
+    void nextTick(() => focusFirstInSheet())
+  }
 }
 
 function onPushMessage(msg: { topic: string; data: unknown }) {
@@ -79,12 +112,11 @@ function onPushMessage(msg: { topic: string; data: unknown }) {
   if (kind !== 'killswitch' && kind !== 'breaker' && kind !== 'reject_rate' && kind !== 'order_unknown') return
   const level = pick<string>(record, 'level', 'severity') || ''
   if (level && level !== 'critical') return
-  // kill_active 帧由 risk store 的 watch 统一接管，避免双份。
   if (kind === 'killswitch') return
   const account = pick<string>(record, 'account_type', 'accountType') || ''
   const source = pick<string>(record, 'source') || 'risk'
   const at = pick<string>(record, 'at', 'time') || new Date().toISOString()
-  push(kind, account ? `${source} · ${account}` : source, titleOf(kind), bodyCopy(record, kind, at), at)
+  push(kind, account ? `${source} · ${account}` : source, titleOf(kind), bodyCopy(record, kind), at)
 }
 
 function titleOf(kind: string): string {
@@ -106,12 +138,12 @@ function titleOf(kind: string): string {
   }
 }
 
-/** §8.2 五段式正文：对象 · 事件 · 条件 · 时点（对象缺省「系统」）。只组文案，模板结构不动。 */
-function bodyCopy(record: Record<string, unknown>, kind: string, at: string): string {
+/** §8.2 正文去重：时间字段统一由底部 .ac-meta 展示，不再在正文末尾重复拼接 clock(at)。 */
+function bodyCopy(record: Record<string, unknown>, kind: string): string {
   const object = pick<string>(record, 'symbol', 'code') || '系统'
   const event = titleOf(kind)
   const condition = pick<string>(record, 'message', 'reason') || '触发风控预警'
-  return [object, event, condition, clock(at)].join(' · ')
+  return [object, event, condition].join(' · ')
 }
 
 watch(
@@ -119,6 +151,9 @@ watch(
   (active) => {
     if (active && !killSeen) {
       killSeen = true
+      resetInput.value = ''
+      resetError.value = ''
+      bannerResetOpen.value = false
       push(
         'killswitch',
         risk.killSource || 'risk',
@@ -128,6 +163,13 @@ watch(
       )
     } else if (!active) {
       killSeen = false
+      resetInput.value = ''
+      resetError.value = ''
+      bannerResetOpen.value = false
+      // 急停已解除：若队首是已过时的 killswitch 锁，自动出队释放。
+      if (queue.value[0]?.kind === 'killswitch') {
+        acknowledge()
+      }
     }
   },
   { immediate: true },
@@ -143,12 +185,14 @@ watch(
 )
 
 watch(current, (item) => {
+  escLockHint.value = ''
   if (item && settings.sound && !muted.value) {
     ringing.value = startAlarm()
   } else {
     stopAlarm()
     ringing.value = false
   }
+  if (item) void nextTick(() => focusFirstInSheet())
 })
 
 watch(
@@ -163,20 +207,95 @@ watch(
   },
 )
 
+const muteLabel = computed(() => {
+  if (muted.value) return '取消静音'
+  return ringing.value ? '静音警报' : '暂停提示音'
+})
+
+const showPersistentKillBanner = computed(
+  () => risk.killActive && !(overlay.visible.value && current.value?.kind === 'killswitch'),
+)
+
+function focusableNodes(): HTMLElement[] {
+  const root = sheetRef.value
+  if (!root) return []
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  )
+}
+
+function focusFirstInSheet() {
+  if (ackBtnRef.value) {
+    ackBtnRef.value.focus()
+    return
+  }
+  focusableNodes()[0]?.focus()
+}
+
+function onSheetKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const nodes = focusableNodes()
+  if (!nodes.length) return
+  const first = nodes[0]!
+  const last = nodes[nodes.length - 1]!
+  const activeEl = document.activeElement as HTMLElement | null
+  if (event.shiftKey) {
+    if (!activeEl || activeEl === first || !sheetRef.value?.contains(activeEl)) {
+      event.preventDefault()
+      last.focus()
+    }
+  } else if (!activeEl || activeEl === last || !sheetRef.value?.contains(activeEl)) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 function acknowledge() {
   stopAlarm()
   ringing.value = false
   muted.value = false
+  escLockHint.value = ''
   queue.value.shift()
-  if (!queue.value.length) overlay.close()
+  if (!queue.value.length) {
+    overlay.close()
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus()
+    }
+    previousFocus = null
+  }
 }
 
-/** 去看详情：先解除模态锁再深链到白名单面板，避免 overlay 盖住目标。 */
+async function submitKillReset() {
+  if (!canConfirmReset.value) return
+  resetting.value = true
+  resetError.value = ''
+  try {
+    await risk.reset({
+      operator: auth.operatorName,
+      reason: 'AlertCenter 内联 CONFIRM 复位急停',
+    })
+    resetInput.value = ''
+    bannerResetOpen.value = false
+  } catch (err) {
+    resetError.value = messageOf(err)
+  } finally {
+    resetting.value = false
+  }
+}
+
+/** 去看详情：先解除模态锁再模式感知导航，避免 overlay 盖住目标。 */
 function goDetail() {
   const item = current.value
   const panelId = item ? DETAIL_PANEL[item.kind] : undefined
   acknowledge()
-  if (panelId) getWorkbench()?.openPanel(panelId)
+  if (!item || !panelId) return
+  if (instance?.vnode.props?.onNavigateDetail) {
+    emit('navigate-detail', { kind: item.kind, panelId })
+    return
+  }
+  getWorkbench()?.openPanel(panelId)
 }
 
 const offPush = onPush(onPushMessage)
@@ -189,6 +308,48 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
+    <!-- 未复位 Kill Switch 持久警示条：模态确认后依然常驻，直到真正完成 CONFIRM 复位 -->
+    <div
+      v-if="showPersistentKillBanner"
+      class="ac-banner"
+      role="alert"
+      aria-live="assertive"
+    >
+      <div class="ac-banner__info">
+        <span class="ac-banner__tag">KILL SWITCH 未复位</span>
+        <span class="ac-banner__reason">{{ risk.killReason || '已停止新开仓' }}</span>
+        <span v-if="risk.killAt" class="ac-banner__time">{{ clock(risk.killAt) }}</span>
+      </div>
+      <div v-if="!auth.isViewer()" class="ac-banner__controls">
+        <template v-if="bannerResetOpen">
+          <input
+            v-model="resetInput"
+            type="text"
+            class="ac-confirm-input"
+            placeholder="输入 CONFIRM"
+            aria-label="输入 CONFIRM 以复位急停"
+            @keydown.enter="submitKillReset"
+          />
+          <button
+            type="button"
+            class="ac-reset-btn"
+            :disabled="!canConfirmReset"
+            @click="submitKillReset"
+          >
+            {{ resetting ? '复位中…' : '确认复位' }}
+          </button>
+          <button type="button" class="ac-banner-link" @click="bannerResetOpen = false; resetInput = ''; resetError = ''">
+            收起
+          </button>
+        </template>
+        <button v-else type="button" class="ac-reset-btn" @click="bannerResetOpen = true">
+          复位急停
+        </button>
+        <span v-if="resetError" class="ac-reset-err">{{ resetError }}</span>
+      </div>
+    </div>
+
+    <!-- 全屏极端预警模态锁 -->
     <div
       v-if="overlay.visible.value && current"
       class="ac-mask"
@@ -198,7 +359,7 @@ onBeforeUnmount(() => {
       aria-live="assertive"
       aria-label="极端行情预警"
     >
-      <div class="ac-sheet">
+      <div ref="sheetRef" class="ac-sheet" @keydown="onSheetKeydown">
         <p class="ac-eyebrow">极端预警 · {{ current.kind }}</p>
         <h2 class="ac-title">{{ current.title }}</h2>
         <p class="ac-body">{{ current.body }}</p>
@@ -216,6 +377,33 @@ onBeforeUnmount(() => {
             <dd>还有 {{ queue.length - 1 }} 条</dd>
           </div>
         </dl>
+
+        <p v-if="escLockHint" class="ac-lock-hint" role="status">{{ escLockHint }}</p>
+
+        <!-- Kill Switch 专属内联 CONFIRM 复位区 -->
+        <div v-if="isKillSwitchModal && !auth.isViewer()" class="ac-inline-reset">
+          <label class="ac-inline-reset__label" for="ac-modal-confirm">人工核验后输入 CONFIRM 立即复位：</label>
+          <div class="ac-inline-reset__row">
+            <input
+              id="ac-modal-confirm"
+              v-model="resetInput"
+              type="text"
+              class="ac-confirm-input"
+              placeholder="输入 CONFIRM"
+              @keydown.enter="submitKillReset"
+            />
+            <button
+              type="button"
+              class="ac-reset-btn"
+              :disabled="!canConfirmReset"
+              @click="submitKillReset"
+            >
+              {{ resetting ? '复位中…' : '复位急停' }}
+            </button>
+          </div>
+          <p v-if="resetError" class="ac-reset-err">{{ resetError }}</p>
+        </div>
+
         <div class="ac-actions">
           <button
             v-if="DETAIL_PANEL[current.kind]"
@@ -226,9 +414,11 @@ onBeforeUnmount(() => {
             去看详情
           </button>
           <button v-if="settings.sound" type="button" class="ac-mute" @click="muted = !muted">
-            {{ muted ? '取消静音' : ringing ? '静音' : '静音' }}
+            {{ muteLabel }}
           </button>
-          <button type="button" class="ac-ack" @click="acknowledge">已知晓，解除锁定</button>
+          <button ref="ackBtnRef" type="button" class="ac-ack" @click="acknowledge">
+            {{ isKillSwitchModal ? '已知晓（保持急停锁定）' : '已知晓，解除锁定' }}
+          </button>
         </div>
       </div>
     </div>
@@ -236,6 +426,120 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.ac-banner {
+  position: fixed;
+  top: var(--nt-topbar-h, 44px);
+  left: var(--nt-rail-w, 64px);
+  right: 0;
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 4px 12px;
+  background: var(--nt-bg-1);
+  border-top: 2px solid var(--nt-danger);
+  border-bottom: 1px solid var(--nt-danger);
+  box-shadow: var(--nt-shadow-depth);
+}
+
+.ac-banner__info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.ac-banner__tag {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-danger);
+  color: var(--nt-on-danger);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  font-weight: 700;
+}
+
+.ac-banner__reason {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-banner__time {
+  flex-shrink: 0;
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.ac-banner__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ac-banner-link {
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-caption);
+  cursor: pointer;
+}
+
+.ac-banner-link:hover {
+  color: var(--nt-text-0);
+}
+
+.ac-confirm-input {
+  width: 132px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--nt-border-2);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-0);
+  color: var(--nt-text-1);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-caption);
+}
+
+.ac-confirm-input:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+}
+
+.ac-reset-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--nt-danger);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ac-reset-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ac-reset-err {
+  margin: 0;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-danger);
+}
+
 .ac-mask {
   position: fixed;
   inset: 0;
@@ -247,9 +551,9 @@ onBeforeUnmount(() => {
 }
 
 .ac-sheet {
-  width: min(520px, 100%);
+  width: min(540px, 100%);
   padding: 24px;
-  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  background: var(--nt-overlay-bg);
   border: 1px solid var(--nt-danger);
   border-radius: var(--nt-radius-l);
   box-shadow:
@@ -291,7 +595,7 @@ onBeforeUnmount(() => {
   margin: 0 0 16px;
   max-width: 72ch;
   font-size: var(--nt-fs-title);
-  line-height: 1.65;
+  line-height: 1.6;
   color: var(--nt-text-1);
   white-space: pre-wrap;
   text-wrap: pretty;
@@ -301,7 +605,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 24px;
-  margin: 0 0 20px;
+  margin: 0 0 16px;
 }
 
 .ac-meta div {
@@ -321,10 +625,42 @@ onBeforeUnmount(() => {
   font-family: var(--nt-font-mono);
 }
 
+.ac-lock-hint {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+  font-size: var(--nt-fs-caption);
+}
+
+.ac-inline-reset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-inset);
+}
+
+.ac-inline-reset__label {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.ac-inline-reset__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .ac-actions {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .ac-mute {
@@ -337,13 +673,18 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.ac-mute:focus-visible,
+.ac-ack:focus-visible,
+.ac-reset-btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
 .ac-ack {
   padding: 8px 20px;
   min-height: 44px;
   font-size: var(--nt-fs-panel);
   font-weight: 600;
-  /* on-danger 语义对：与 NtButton/controls.css 的 on-accent 同款纪律，
-     暗主题深字压亮红（校准对比度优于纯白），亮主题即白。 */
   color: var(--nt-on-danger);
   background: var(--nt-danger);
   border: none;
@@ -353,5 +694,10 @@ onBeforeUnmount(() => {
 
 .ac-ack:hover {
   box-shadow: var(--nt-glow-danger);
+}
+
+:global(:root[data-motion='reduced']) .ac-sheet,
+:global(:root[data-visual-quality='eco']) .ac-sheet {
+  animation: none;
 }
 </style>

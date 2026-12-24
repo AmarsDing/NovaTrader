@@ -1225,7 +1225,7 @@ const demoTapeRows = demoTapeSession.absorb(
       <h3>NtErrorGuide（error 为空零 DOM）</h3>
       <NtErrorGuide :error="demoErr" context="数据源中心读面" retry="刷新重试" />
       <h3>NtDepthBoard · 档位侧标（B3 业务接入态：卖5..买5；走查默认态无侧标，定格帧不变）</h3>
-      <div style="max-width: 320px"><NtDepthBoard :asks="asks" :bids="bids" side-labels /></div>
+      <div class="g-depth-demo"><NtDepthBoard :asks="asks" :bids="bids" side-labels /></div>
       <h3>NtMissing（没取到≠0）</h3>
       <div class="g-row">
         <NtMissing />
@@ -1234,9 +1234,9 @@ const demoTapeRows = demoTapeSession.absorb(
       </div>
       <h3>NtSkeleton（rows / table / card，节能档停微光）</h3>
       <div class="g-row">
-        <NtSkeleton :rows="3" style="min-width: 200px; flex: 1" />
-        <NtSkeleton kind="table" :rows="3" style="min-width: 200px; flex: 1" />
-        <NtSkeleton kind="card" style="min-width: 200px; flex: 1" />
+        <NtSkeleton :rows="3" class="g-skeleton-demo" />
+        <NtSkeleton kind="table" :rows="3" class="g-skeleton-demo" />
+        <NtSkeleton kind="card" class="g-skeleton-demo" />
       </div>
     </section>
 
@@ -1605,5 +1605,14 @@ const demoTapeRows = demoTapeSession.absorb(
   font-size: var(--nt-fs-panel);
   color: var(--nt-text-2);
   line-height: 1.7;
+}
+
+.g-depth-demo {
+  max-width: 320px;
+}
+
+.g-skeleton-demo {
+  min-width: 200px;
+  flex: 1;
 }
 </style>

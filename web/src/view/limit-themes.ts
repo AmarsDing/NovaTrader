@@ -4,7 +4,7 @@
  * 第二期补了人工修正（intel 的 limit_reason 表，改过的票归到人认定的题材，标「人工」）
  * 和题材历史异动（近 5 个交易日每天的涨停只数）。
  */
-import type { SectorRow } from '@/api/market'
+import type { LadderSummary, SectorRow } from '@/api/market'
 import type { LimitBoard } from '@/api/types/market'
 import type { SectorMembershipItem } from '@/api/membership'
 
@@ -143,4 +143,258 @@ export function themeHistory(groups: ThemeGroup[], days: ThemeDay[], membership:
     )
   }
   return out
+}
+
+/* ── A 股连板梯队、非ST/ST 广度、炸板池与跌停池纯函数（Wave 2 Track C） ────── */
+
+export interface SymbolBasicMeta {
+  name?: string | null
+  isSt?: boolean
+  circMv?: number | null
+}
+
+/** 判定是否为 ST / *ST 风险警示标的（显式标记优先，辅以名称前缀识别）。 */
+export function isStSymbol(meta?: SymbolBasicMeta | null): boolean {
+  if (!meta) return false
+  if (meta.isSt === true) return true
+  const name = (meta.name || '').trim()
+  return /^(?:\*?ST|S\*?ST)/i.test(name)
+}
+
+export interface PromotionStepView {
+  fromHeight: number
+  label: string
+  sample: number
+  succeeded: number
+  /** 晋级率小数比率（0..1）；sample <= 0 时严格为 null（没取到/无样本 ≠ 0）。 */
+  rate: number | null
+}
+
+/** 从 getLadder() 响应提取 1→2 / 2→3 / 3+ 晋级率；无样本严格返回 null。 */
+export function extractLadderPromotions(ladder: LadderSummary | null | undefined): PromotionStepView[] {
+  const sourceSteps =
+    ladder?.days?.find((d) => d.steps?.length)?.steps ??
+    ladder?.total ??
+    []
+  const byHeight = new Map(sourceSteps.map((s) => [s.fromHeight, s]))
+  const defs: Array<{ fromHeight: number; label: string }> = [
+    { fromHeight: 1, label: '1→2' },
+    { fromHeight: 2, label: '2→3' },
+    { fromHeight: 3, label: '3+晋级' },
+  ]
+  return defs.map(({ fromHeight, label }) => {
+    const step = byHeight.get(fromHeight)
+    if (!step || step.sample <= 0) {
+      return { fromHeight, label, sample: 0, succeeded: 0, rate: null }
+    }
+    const rate =
+      Number.isFinite(step.rate) && step.rate >= 0
+        ? step.rate
+        : step.succeeded / step.sample
+    return {
+      fromHeight,
+      label,
+      sample: step.sample,
+      succeeded: step.succeeded,
+      rate,
+    }
+  })
+}
+
+export interface LimitBreadthSplit {
+  totalUp: number
+  sealedUp: number
+  brokenUp: number
+  nonStSealed: number
+  stSealed: number
+  downCount: number
+  /** 炸板率 = brokenUp / (sealedUp + brokenUp)；分母为 0 时严格返回 null。 */
+  brokenRate: number | null
+  maxHeight: number | null
+}
+
+export function summarizeLimitBreadth(
+  upBoards: LimitBoard[],
+  downBoards: LimitBoard[] = [],
+  metaLookup?: (symbol: string) => SymbolBasicMeta | undefined,
+): LimitBreadthSplit {
+  let sealedUp = 0
+  let brokenUp = 0
+  let nonStSealed = 0
+  let stSealed = 0
+  let maxHeight: number | null = null
+
+  for (const b of upBoards) {
+    if ((b.direction || 'UP').toUpperCase() !== 'UP') continue
+    const broken = (b.status || '').toUpperCase() === 'BROKEN'
+    if (broken) {
+      brokenUp += 1
+      continue
+    }
+    sealedUp += 1
+    if (isStSymbol(metaLookup?.(b.symbol))) stSealed += 1
+    else nonStSealed += 1
+    if (b.consecutive != null && Number.isFinite(b.consecutive)) {
+      maxHeight = maxHeight == null ? b.consecutive : Math.max(maxHeight, b.consecutive)
+    }
+  }
+
+  const downCount = downBoards.filter((b) => (b.direction || 'DOWN').toUpperCase() === 'DOWN').length
+  const totalUp = sealedUp + brokenUp
+  return {
+    totalUp,
+    sealedUp,
+    brokenUp,
+    nonStSealed,
+    stSealed,
+    downCount,
+    brokenRate: totalUp > 0 ? brokenUp / totalUp : null,
+    maxHeight,
+  }
+}
+
+export interface LadderStockItem {
+  symbol: string
+  consecutive: number | null
+  firstSealAt: string
+  lastSealAt: string
+  sealAmount: number | null
+  /** 封流比 = sealAmount / circMv（小数比率）；缺封单额或流通市值时严格为 null。 */
+  sealFloatRatio: number | null
+  openCount: number | null
+  limitPrice: number | null
+  isSt: boolean
+}
+
+export interface LadderTierGroup {
+  key: string
+  label: string
+  height: number
+  isSpaceBoard: boolean
+  items: LadderStockItem[]
+}
+
+/** 按连板高度分层：最高连板(>=2)为「空间板」、中位为「N连板」、1板/未知为「首板」；层内按首封时刻升序。 */
+export function groupLimitLadder(
+  upBoards: LimitBoard[],
+  metaLookup?: (symbol: string) => SymbolBasicMeta | undefined,
+): LadderTierGroup[] {
+  const sealed = upBoards.filter(
+    (b) => (b.direction || 'UP').toUpperCase() === 'UP' && (b.status || '').toUpperCase() !== 'BROKEN',
+  )
+  if (!sealed.length) return []
+
+  const buckets = new Map<number, LadderStockItem[]>()
+  for (const b of sealed) {
+    const h = b.consecutive != null && Number.isFinite(b.consecutive) && b.consecutive >= 1 ? Math.round(b.consecutive) : 1
+    const meta = metaLookup?.(b.symbol)
+    const circMv = meta?.circMv ?? null
+    const sealFloatRatio =
+      b.sealAmount != null && Number.isFinite(b.sealAmount) && b.sealAmount > 0 && circMv != null && Number.isFinite(circMv) && circMv > 0
+        ? b.sealAmount / circMv
+        : null
+    const item: LadderStockItem = {
+      symbol: b.symbol,
+      consecutive: b.consecutive,
+      firstSealAt: b.firstSealAt || '',
+      lastSealAt: b.lastSealAt || '',
+      sealAmount: b.sealAmount,
+      sealFloatRatio,
+      openCount: b.openCount,
+      limitPrice: b.limitPrice,
+      isSt: isStSymbol(meta),
+    }
+    const list = buckets.get(h)
+    if (list) list.push(item)
+    else buckets.set(h, [item])
+  }
+
+  const heights = [...buckets.keys()].sort((a, b) => b - a)
+  const topHeight = heights[0] ?? 1
+  return heights.map((h) => {
+    const items = (buckets.get(h) ?? []).sort((a, b) => {
+      if (a.firstSealAt && b.firstSealAt) return a.firstSealAt.localeCompare(b.firstSealAt)
+      if (a.firstSealAt) return -1
+      if (b.firstSealAt) return 1
+      return (b.sealAmount ?? -1) - (a.sealAmount ?? -1)
+    })
+    const isSpaceBoard = h >= 2 && h === topHeight
+    const label = isSpaceBoard ? `空间板 · ${h}板` : h >= 2 ? `${h}连板` : '首板'
+    return {
+      key: isSpaceBoard ? 'space' : h >= 2 ? `streak-${h}` : 'first',
+      label,
+      height: h,
+      isSpaceBoard,
+      items,
+    }
+  })
+}
+
+export interface BrokenPoolItem {
+  symbol: string
+  consecutive: number | null
+  openCount: number | null
+  lastBreakAt: string
+  firstSealAt: string
+  limitPrice: number | null
+  isSt: boolean
+}
+
+/** 炸板池：当日触板未封（direction=UP, status=BROKEN），按高度/开板次数/最后开板时间降序。 */
+export function buildBrokenPool(
+  upBoards: LimitBoard[],
+  metaLookup?: (symbol: string) => SymbolBasicMeta | undefined,
+): BrokenPoolItem[] {
+  return upBoards
+    .filter((b) => (b.direction || 'UP').toUpperCase() === 'UP' && (b.status || '').toUpperCase() === 'BROKEN')
+    .map((b) => ({
+      symbol: b.symbol,
+      consecutive: b.consecutive,
+      openCount: b.openCount,
+      lastBreakAt: b.lastBreakAt || '',
+      firstSealAt: b.firstSealAt || '',
+      limitPrice: b.limitPrice,
+      isSt: isStSymbol(metaLookup?.(b.symbol)),
+    }))
+    .sort(
+      (a, b) =>
+        (b.consecutive ?? 0) - (a.consecutive ?? 0) ||
+        (b.openCount ?? 0) - (a.openCount ?? 0) ||
+        String(b.lastBreakAt).localeCompare(String(a.lastBreakAt)),
+    )
+}
+
+export interface LimitDownPoolItem {
+  symbol: string
+  status: 'sealed' | 'broken'
+  consecutive: number | null
+  openCount: number | null
+  sealAmount: number | null
+  lastBreakAt: string
+  limitPrice: number | null
+  isSt: boolean
+}
+
+/** 跌停池：direction=DOWN（含封死跌停与翘板），按连板/封单额降序。 */
+export function buildLimitDownPool(
+  downBoards: LimitBoard[],
+  metaLookup?: (symbol: string) => SymbolBasicMeta | undefined,
+): LimitDownPoolItem[] {
+  return downBoards
+    .filter((b) => (b.direction || 'DOWN').toUpperCase() === 'DOWN')
+    .map((b) => ({
+      symbol: b.symbol,
+      status: ((b.status || '').toUpperCase() === 'BROKEN' ? 'broken' : 'sealed') as 'sealed' | 'broken',
+      consecutive: b.consecutive,
+      openCount: b.openCount,
+      sealAmount: b.sealAmount,
+      lastBreakAt: b.lastBreakAt || '',
+      limitPrice: b.limitPrice,
+      isSt: isStSymbol(metaLookup?.(b.symbol)),
+    }))
+    .sort(
+      (a, b) =>
+        (b.consecutive ?? 0) - (a.consecutive ?? 0) ||
+        (b.sealAmount ?? -1) - (a.sealAmount ?? -1),
+    )
 }

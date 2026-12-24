@@ -26,7 +26,7 @@ vi.mock('@/api/market', () => ({
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isViewer: () => false, operatorName: 'tester' }) }))
 vi.mock('@/workspace/inject', () => ({ getWorkbench: () => null }))
-vi.mock('@/utils/notify', () => ({ raiseAlert: mock.alert }))
+vi.mock('@/utils/notify', () => ({ raiseAlert: mock.alert, deskNotify: vi.fn() }))
 
 const QUOTE = {
   symbol: '600519.SH', name: '贵州茅台', market: 'SH', tradeStatus: 'TRADE',

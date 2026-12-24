@@ -7,10 +7,19 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import { router } from './router'
 import { setUnauthorizedHandler } from '@/api/http'
+import { getIndexSnapshot } from '@/api/indexSnapshot'
+import { timeline } from '@/api/intel'
 import { fetchSecurityBasics } from '@/api/market'
+import { getSignalEvents } from '@/api/strategy'
+import { useAlertsStore } from '@/stores/alerts'
 import { useAuthStore } from '@/stores/auth'
+import { useClockStore } from '@/stores/clock'
+import { useF10Store } from '@/stores/f10'
 import { useSecurityStore } from '@/stores/security'
 import { useSettingsStore } from '@/stores/settings'
+import { useSymbolStore } from '@/stores/symbol'
+import { registerShellBridge } from '@/ui/shell-bridge'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { startServerClock } from '@/utils/server-clock'
 import { primeQuietFromServer } from '@/utils/alert-quiet-server'
 
@@ -28,6 +37,62 @@ useSettingsStore().init()
 const securityStore = useSecurityStore()
 securityStore.hydrate()
 securityStore.registerBasicsFetcher(fetchSecurityBasics)
+
+// 注册全局基础 shell-bridge（ui/ 与 display/ 零 store/api 耦合契约；WorkbenchView 挂载后升级模式感知路由）。
+const clockStore = useClockStore()
+const alertsStore = useAlertsStore()
+const symbolStore = useSymbolStore()
+const f10Store = useF10Store()
+
+registerShellBridge({
+  getNowMs: () => clockStore.now,
+  getToasts: () => alertsStore.toasts,
+  pushToast: (kind, title, body, meta) => alertsStore.pushToast(kind, title, body, meta),
+  dismissToast: (id) => alertsStore.dismissToast(id),
+  resolveSymbol: (code) => {
+    const res = securityStore.resolve(code)
+    const basic = securityStore.get(code)
+    return {
+      code: res.code,
+      name: res.name,
+      hasName: res.hasName,
+      board: basic?.market,
+      industry: basic?.industry,
+      peTtm: basic?.peTtm,
+      pb: basic?.pb,
+      circMv: basic?.circMv,
+      totalMv: basic?.totalMv,
+      isSt: basic?.st,
+    }
+  },
+  ensureSymbols: (codes) => securityStore.ensure(codes),
+  openSymbol: (code, opts) => {
+    if (opts?.f10) {
+      f10Store.openFor(code)
+      return
+    }
+    symbolStore.setSymbol(code, opts?.source ?? 'SymbolName')
+  },
+  fetchSymbolHoverContext: async (code) => {
+    const settled = await withOfflineSettlement(() => timeline(code))
+    if (!settled.ok) return null
+    return {
+      announcements: settled.data.items
+        .filter((it) => it.kind === 'announcement')
+        .slice(0, 2)
+        .map((it) => ({
+          title: it.title,
+          time: it.time,
+          kind: it.kind,
+          id: it.id,
+          source: it.source,
+          url: it.url,
+        })),
+    }
+  },
+  fetchIndexSnapshot: () => getIndexSnapshot(),
+  fetchSignalEvents: (signalId) => getSignalEvents(signalId),
+})
 
 const auth = useAuthStore()
 

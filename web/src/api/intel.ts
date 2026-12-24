@@ -1,9 +1,30 @@
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 import type { HorizonCarStats as BaseHorizonCarStats } from './causal'
 import type { HotWord, IntelItem, IntelTimeline } from './types/intel'
 
 export type { HotWord, IntelItem, IntelTimeline } from './types/intel'
+
+export interface IntelRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: IntelRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: IntelRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
 
 /* ── 事件研究参数统计扩展（Wave 2A：均值/标准差/极值/t 统计量/p 值/95% 置信区间） ── */
 
@@ -67,18 +88,27 @@ export function normalizeEventStudyStats(raw: unknown): EventStudyStats | null {
 /** 拉取单个事件画像并提取完整参数化事件研究统计（T+1 / T+5 / T+20 CAR 含 min/max/mean/std/tStat）。 */
 export async function getEventStudy(
   eventId: number | string,
-  opts: { asOf?: string } = {},
+  opts: { asOf?: string; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<EventStudyStats | null> {
-  const data = await request(`/api/intel/events/${encodeURIComponent(String(eventId))}/impact`, {
-    query: { as_of: opts.asOf || undefined },
-  })
+  const data = await callReq(
+    `/api/intel/events/${encodeURIComponent(String(eventId))}/impact`,
+    { query: { as_of: opts.asOf || undefined } },
+    opts,
+  )
   const rec = (data && typeof data === 'object' && !Array.isArray(data) ? data : {}) as RawRecord
   return normalizeEventStudyStats(rec.eventStudy ?? rec.event_study)
 }
 
 /** since 为 RFC3339，默认后端近 72 小时；limit 默认 50。 */
-export async function timeline(code: string, opts: { since?: string; limit?: number } = {}): Promise<IntelTimeline> {
-  const data = await request(`/api/intel/stocks/${encodeURIComponent(code)}/timeline`, { query: { limit: opts.limit ?? 50, since: opts.since || undefined } })
+export async function timeline(
+  code: string,
+  opts: { since?: string; limit?: number; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<IntelTimeline> {
+  const data = await callReq(
+    `/api/intel/stocks/${encodeURIComponent(code)}/timeline`,
+    { query: { limit: opts.limit ?? 50, since: opts.since || undefined } },
+    opts,
+  )
   return {
     sentiment: num(pick(data, 'compositeSentiment', 'composite_sentiment')),
     items: asList(data, 'items').map((raw) => ({
@@ -100,8 +130,12 @@ export async function timeline(code: string, opts: { since?: string; limit?: num
 }
 
 /** buckets > 0 时后端把窗口等分给出时序（E-07），用来画热词的升温曲线。 */
-export async function hotWords(buckets = 0): Promise<HotWord[]> {
-  const data = await request('/api/intel/hotwords', { query: { limit: 20, buckets: buckets || undefined } })
+export async function hotWords(buckets = 0, opts?: IntelRequestOptions): Promise<HotWord[]> {
+  const data = await callReq(
+    '/api/intel/hotwords',
+    { query: { limit: 20, buckets: buckets || undefined } },
+    opts,
+  )
   return asList(data, 'words', 'items').map((raw) => ({
     type: pick<string>(raw, 'type') || '',
     target: pick<string>(raw, 'target') || '',
@@ -126,10 +160,13 @@ export function lagMinutes(item: Pick<IntelItem, 'time' | 'firstTime'>): number 
  * 监控详情窗的证据链只有 `N:123` 这样的编号，标题/来源/时间要靠这一条补齐（§5.2）。
  * 取不到返回 null，调用方写「未返回」，不猜标题。
  */
-export async function getIntelItem(id: string | number): Promise<IntelItem | null> {
+export async function getIntelItem(
+  id: string | number,
+  opts?: IntelRequestOptions,
+): Promise<IntelItem | null> {
   const key = String(id).trim()
   if (!key) return null
-  const raw = await request(`/api/intel/items/${encodeURIComponent(key)}`)
+  const raw = await callReq(`/api/intel/items/${encodeURIComponent(key)}`, undefined, opts)
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
   const title = pick<string>(item, 'title') || ''
@@ -184,24 +221,42 @@ function normalizeCalendar(raw: unknown): CalendarEvent {
   }
 }
 
-export async function listCalendar(opts: { start?: string; end?: string; symbol?: string } = {}): Promise<CalendarEvent[]> {
-  const data = await request('/api/intel/calendar', {
-    query: { start: opts.start || undefined, end: opts.end || undefined, symbol: opts.symbol || undefined },
-  })
+export async function listCalendar(
+  opts: { start?: string; end?: string; symbol?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<CalendarEvent[]> {
+  const data = await callReq(
+    '/api/intel/calendar',
+    { query: { start: opts.start || undefined, end: opts.end || undefined, symbol: opts.symbol || undefined } },
+    opts,
+  )
   return asList(data, 'events').map(normalizeCalendar)
 }
 
-export async function createCalendar(e: { date: string; symbol?: string; kind: string; title: string; newsId?: string; operator: string }): Promise<CalendarEvent> {
+export async function createCalendar(
+  e: { date: string; symbol?: string; kind: string; title: string; newsId?: string; operator: string },
+  opts?: IntelRequestOptions,
+): Promise<CalendarEvent> {
   return normalizeCalendar(
-    await request('/api/intel/calendar', {
-      method: 'POST',
-      json: { event_date: e.date, symbol: e.symbol || '', kind: e.kind, title: e.title, news_id: Number(e.newsId) || 0, operator: e.operator },
-    }),
+    await callReq(
+      '/api/intel/calendar',
+      {
+        method: 'POST',
+        json: {
+          event_date: e.date,
+          symbol: e.symbol || '',
+          kind: e.kind,
+          title: e.title,
+          news_id: Number(e.newsId) || 0,
+          operator: e.operator,
+        },
+      },
+      opts,
+    ),
   )
 }
 
-export async function deleteCalendar(id: string): Promise<void> {
-  await request(`/api/intel/calendar/${encodeURIComponent(id)}/delete`, { method: 'POST', json: {} })
+export async function deleteCalendar(id: string, opts?: IntelRequestOptions): Promise<void> {
+  await callReq(`/api/intel/calendar/${encodeURIComponent(id)}/delete`, { method: 'POST', json: {} }, opts)
 }
 
 /* ── 涨停原因人工修正（业务深度方案 N-05） ───────────────────────────────── */
@@ -214,8 +269,16 @@ export interface LimitReason {
   operator: string
 }
 
-export async function listLimitReasons(start: string, end = ''): Promise<LimitReason[]> {
-  const data = await request('/api/intel/limit-reasons', { query: { start, end: end || undefined } })
+export async function listLimitReasons(
+  start: string,
+  end = '',
+  opts?: IntelRequestOptions,
+): Promise<LimitReason[]> {
+  const data = await callReq(
+    '/api/intel/limit-reasons',
+    { query: { start, end: end || undefined } },
+    opts,
+  )
   return asList(data, 'reasons').map((raw) => ({
     date: pick<string>(raw, 'tradeDate', 'trade_date') || '',
     symbol: pick<string>(raw, 'symbol') || '',
@@ -226,9 +289,16 @@ export async function listLimitReasons(start: string, end = ''): Promise<LimitRe
 }
 
 /** theme 为空表示撤销修正、回到机器归类。 */
-export async function saveLimitReason(r: { date: string; symbol: string; theme: string; note?: string; operator: string }): Promise<void> {
-  await request('/api/intel/limit-reasons', {
-    method: 'POST',
-    json: { trade_date: r.date, symbol: r.symbol, theme: r.theme, note: r.note ?? '', operator: r.operator },
-  })
+export async function saveLimitReason(
+  r: { date: string; symbol: string; theme: string; note?: string; operator: string },
+  opts?: IntelRequestOptions,
+): Promise<void> {
+  await callReq(
+    '/api/intel/limit-reasons',
+    {
+      method: 'POST',
+      json: { trade_date: r.date, symbol: r.symbol, theme: r.theme, note: r.note ?? '', operator: r.operator },
+    },
+    opts,
+  )
 }

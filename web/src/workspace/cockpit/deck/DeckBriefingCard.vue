@@ -3,21 +3,42 @@
  * 作战航道 · 智脑简报卡（曜石 Obsidian）：
  * - 结论前置 + 三档核对徽标 + 可点击 E1..E6 溯源证据芯片。
  */
-import { ref } from 'vue'
-import type { Briefing, EvidenceItem } from '@/api/brain'
+import { computed, ref } from 'vue'
+import type { Briefing, EvidenceItem, NewsLineRow } from '@/api/brain'
 import SymbolName from '@/display/SymbolName.vue'
 import { clock } from '@/utils/format'
 
-defineProps<{
+const props = defineProps<{
   briefing: Briefing | null
   focused?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'open-intel'): void
+  (e: 'select-symbol', symbol: string): void
 }>()
 
 const activeEvidence = ref<EvidenceItem | null>(null)
+
+/**
+ * 催化条目：当 marketView 存在时并列展示最多 3 条 P1/P2 高优催化；
+ * 若无 marketView 且无 P1/P2，则退回展示最多 3 条常规快讯，严禁在 Cockpit 弹出多屏 Dock。
+ */
+const catalysts = computed<NewsLineRow[]>(() => {
+  const news = props.briefing?.news ?? []
+  if (!news.length) return []
+  const priority = news
+    .filter((n) => n.importance === 1 || n.importance === 2)
+    .sort((a, b) => (a.importance ?? 9) - (b.importance ?? 9))
+  if (priority.length) return priority.slice(0, 3)
+  if (!props.briefing?.marketView) return news.slice(0, 3)
+  return []
+})
+
+function onPickSymbol(sym: string) {
+  if (!sym) return
+  emit('select-symbol', sym)
+}
 
 function toggleEvidence(ev: EvidenceItem) {
   activeEvidence.value =
@@ -53,11 +74,21 @@ function verdictText(v: string): string {
         <p v-if="briefing.headline" class="brief-headline">{{ briefing.headline }}</p>
         <p v-if="briefing.marketView" class="brief-view">{{ briefing.marketView }}</p>
         <p v-else-if="briefing.reason" class="brief-view">{{ briefing.reason }}</p>
-        <ul v-if="briefing.news.length && !briefing.marketView" class="brief-news">
-          <li v-for="n in briefing.news.slice(0, 4)" :key="n.id || n.title">
-            <span class="mono imp-tag">P{{ n.importance ?? '—' }}</span>
-            <SymbolName v-if="n.symbol" :code="n.symbol" mode="inline" />
-            <span class="news-title">{{ n.title }}</span>
+        <ul v-if="catalysts.length" class="brief-news" aria-label="P1/P2 核心催化">
+          <li v-for="n in catalysts" :key="n.id || n.title">
+            <span class="mono imp-tag" :class="n.importance === 1 ? 'is-p1' : n.importance === 2 ? 'is-p2' : ''">
+              P{{ n.importance ?? '—' }}
+            </span>
+            <button
+              v-if="n.symbol"
+              type="button"
+              class="brief-sym-btn"
+              :title="`在作战中枢查看 ${n.symbol}`"
+              @click="onPickSymbol(n.symbol)"
+            >
+              <SymbolName :code="n.symbol" mode="inline" :clickable="false" />
+            </button>
+            <span class="news-title" :title="n.title">{{ n.title }}</span>
           </li>
         </ul>
         <div v-if="briefing.evidence.length" class="cite-row">
@@ -98,7 +129,7 @@ function verdictText(v: string): string {
 }
 
 .brief-body {
-  padding: 4px var(--nt-gutter, 20px) 20px;
+  padding: 4px var(--nt-gutter, 16px) 16px;
 }
 
 .brief-headline {
@@ -139,8 +170,45 @@ function verdictText(v: string): string {
 
 .imp-tag {
   flex: none;
+  padding: 0 4px;
+  border-radius: var(--nt-radius-s);
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
+  background: var(--nt-bg-2);
+}
+
+.imp-tag.is-p1 {
+  color: var(--nt-danger);
+  background: var(--nt-danger-soft);
+  font-weight: 600;
+}
+
+.imp-tag.is-p2 {
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+  font-weight: 600;
+}
+
+.brief-sym-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--nt-radius-s);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.brief-sym-btn:hover {
+  background: var(--nt-bg-2);
+}
+
+.brief-sym-btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
 }
 
 .news-title {

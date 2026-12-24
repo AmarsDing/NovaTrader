@@ -6,6 +6,9 @@ import type { TcaCalibrationReport } from '@/api/deep'
 
 const mocks = vi.hoisted(() => ({
   fetchTcaCalibration: vi.fn(),
+  fetchLiveTca: vi.fn(),
+  runTcaCalibration: vi.fn(),
+  computeMetrics28: vi.fn(),
   getArenaLeaderboard: vi.fn(),
   getArenaEntryDetail: vi.fn(),
   runWhatIf: vi.fn(),
@@ -16,6 +19,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/api/deep', () => ({
   fetchTcaCalibration: mocks.fetchTcaCalibration,
+  fetchLiveTca: mocks.fetchLiveTca,
+  runTcaCalibration: mocks.runTcaCalibration,
+  computeMetrics28: mocks.computeMetrics28,
 }))
 vi.mock('@/api/arena', () => ({
   getArenaLeaderboard: mocks.getArenaLeaderboard,
@@ -223,26 +229,77 @@ describe('V2-3C · TcaCalibratorCard 4 维 IS 拆分、ExitEff 诊断与离线�
   beforeEach(() => {
     resetReachabilityState()
     vi.resetAllMocks()
+    mocks.fetchLiveTca.mockResolvedValue({
+      account: 'SIM',
+      asOf: '2026-12-24T15:00:00Z',
+      totalOrders: 12,
+      validOrders: 10,
+      skippedOrders: 2,
+      totalPaperNotional: 1000000,
+      fillRate: 0.91,
+      delayCost: 300,
+      arrivalSlippageCost: 520,
+      opportunityCost: 180,
+      explicitFees: 650,
+      totalIsCost: 1650,
+      delayBps: 3.0,
+      arrivalSlippageBps: 5.2,
+      opportunityBps: 1.8,
+      explicitFeeBps: 6.5,
+      totalIsBps: 16.5,
+      avgVwapSlippageBps: 4.1,
+      avgParticipationRate: 0.032,
+      orders: [],
+    })
   })
 
-  it('渲染 4 维 IS 拆分、三档流动性分桶校准表，并在 ExitEff < 40% 时自动亮起「退出过早/回吐过重」诊断徽标', async () => {
+  it('渲染 4 维 IS 拆分、三档流动性分桶校准表、Live Perold 遥测与 sim/match.go Diff 预览，并在 ExitEff < 40% 时亮起诊断徽标', async () => {
     mocks.fetchTcaCalibration.mockResolvedValue(makeTcaFixture(0.34))
+    mocks.runTcaCalibration.mockResolvedValue(makeTcaFixture(0.52))
+    mocks.computeMetrics28.mockResolvedValue({
+      asOf: '2026-12-24T15:30:00Z',
+      strategy: 'firstboard',
+      taskId: 101,
+      totalCount: 28,
+      availableCount: 2,
+      missingCount: 26,
+      passCount: 2,
+      warnCount: 0,
+      failCount: 0,
+      pillars: [],
+      metrics: [],
+    })
     const w = mount(TcaCalibratorCard)
     await flushPromises()
 
     expect(mocks.fetchTcaCalibration).toHaveBeenCalled()
+    expect(mocks.fetchLiveTca).toHaveBeenCalled()
     expect(w.text()).toContain('延迟成本')
     expect(w.text()).toContain('盘口滑点')
     expect(w.text()).toContain('漏单机会成本')
     expect(w.text()).toContain('双边税费')
     expect(w.text()).toContain('24.4 bps')
     expect(w.text()).toContain('34.0%')
+    expect(w.find('[data-testid="live-tca-strip"]').text()).toContain('10/12单')
     expect(w.find('[data-testid="tca-diag-badge"]').text()).toContain('退出过早/回吐过重')
     expect(w.text()).toContain('ADV <2亿')
     expect(w.text()).toContain('2-10亿')
     expect(w.text()).toContain('>10亿')
+    expect(w.text()).toContain('高置信')
     expect(w.text()).toContain('2.3t')
     expect(w.text()).toContain('2.5t')
+
+    // 展开 sim/match.go 只读 Diff 预览
+    await w.find('[data-testid="tca-diff-toggle"]').trigger('click')
+    expect(w.find('[data-testid="tca-diff-preview"]').text()).toContain('SlippageTicks')
+
+    // 点击「重算校准」调用 runTcaCalibration + computeMetrics28
+    const calBtn = w.findAll('button').find((b) => b.text().includes('重算校准'))!
+    await calBtn.trigger('click')
+    await flushPromises()
+    expect(mocks.runTcaCalibration).toHaveBeenCalled()
+    expect(mocks.computeMetrics28).toHaveBeenCalled()
+    expect(w.emitted('metrics28-updated')).toHaveLength(1)
     w.unmount()
   })
 

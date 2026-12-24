@@ -329,6 +329,28 @@ export function createKronosFanPrimitive(style: () => KronosFanStyle): KronosFan
         ctx.fillStyle = ai
         ctx.fill()
 
+        // 6. Right-edge quantile labels (P90 / P50 / P10) with anti-collision clamp
+        if (typeof ctx.fillText === 'function') {
+          const last90 = p90Pts[p90Pts.length - 1]
+          const last50 = p50Pts[p50Pts.length - 1]
+          const last10 = p10Pts[p10Pts.length - 1]
+          const edgeLabels: Array<{ text: string; x: number; y: number; alpha: number }> = [
+            { text: 'P90', x: last90.x + 4, y: last90.y, alpha: 0.78 },
+            { text: 'P50', x: last50.x + 4, y: last50.y, alpha: 0.96 },
+            { text: 'P10', x: last10.x + 4, y: last10.y, alpha: 0.78 },
+          ]
+          ctx.font = '600 9px "IBM Plex Mono", Consolas, monospace'
+          ctx.textBaseline = 'middle'
+          let prevY = -Infinity
+          for (const lbl of edgeLabels) {
+            if (lbl.x > mediaSize.width - 26) continue
+            const drawY = Math.max(8, Math.min(mediaSize.height - 8, Math.max(lbl.y, prevY + 11)))
+            prevY = drawY
+            ctx.fillStyle = colorWithAlpha(ai, lbl.alpha)
+            ctx.fillText(lbl.text, lbl.x, drawY)
+          }
+        }
+
         ctx.restore()
       })
     },
@@ -352,7 +374,13 @@ export function createKronosFanPrimitive(style: () => KronosFanStyle): KronosFan
       requestUpdate = () => {}
     },
     paneViews: () => [paneView],
-    autoscaleInfo(): AutoscaleInfo | null {
+    autoscaleInfo(_startTimePoint: Logical, endTimePoint: Logical): AutoscaleInfo | null {
+      if (!current) return null
+      // Viewport-gated autoscale: when scrolled far into historical bars away from forecast anchor,
+      // do not distort historical Y-axis scale with future fan bounds.
+      if (typeof endTimePoint === 'number' && Number.isFinite(endTimePoint) && current.anchorLogical > endTimePoint + 2) {
+        return null
+      }
       const bounds = kronosPriceBounds(current)
       if (!bounds) return null
       return { priceRange: { minValue: bounds.min, maxValue: bounds.max } }

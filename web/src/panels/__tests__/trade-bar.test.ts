@@ -27,6 +27,7 @@ const mock = vi.hoisted(() => ({
   place: vi.fn(),
   notify: vi.fn(),
   readiness: vi.fn(),
+  liveTca: vi.fn(),
   workbench: vi.fn(),
   createRule: vi.fn(),
   toast: { success: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -42,13 +43,14 @@ const mock = vi.hoisted(() => ({
   riskStore: { ready: true, mode: 'L1', killActive: false, checkedAt: 0, refresh: vi.fn() },
   admissionStore: { liveEnabled: false, ensureFresh: vi.fn(), startPolling: vi.fn() },
   tradeStore: {
-    orders: [] as { id: string; account: string; symbol: string; side: string; status: string; price: number | null; volume: number | null; filled: number | null; reason: string }[],
+    orders: [] as { id: string; account: string; symbol: string; side: string; status: string; price: number | null; volume: number | null; filled: number | null; time?: string; reason: string }[],
     fills: [] as unknown[],
     loading: false, ready: true,
     refresh: vi.fn(), cancel: vi.fn(), confirm: vi.fn(),
   },
 }))
 vi.mock('@/api/risk', () => ({ previewOrder: mock.preview }))
+vi.mock('@/api/deep', () => ({ fetchLiveTca: mock.liveTca }))
 vi.mock('@/api/market', () => ({ getQuote: vi.fn().mockResolvedValue({ found: false }) }))
 vi.mock('@/api/ops', () => ({ getOpsReadiness: mock.readiness }))
 vi.mock('@/api/alert-rules', () => ({ createAlertRule: mock.createRule }))
@@ -72,7 +74,7 @@ async function mountPanel() {
   wrapper = shallowMount(TradeBar, {
     global: {
       renderStubDefaultSlot: true,
-      stubs: { OrderTicketCore: false },
+      stubs: { OrderTicketCore: false, NtTable: false },
     },
   })
   await flushPromises()
@@ -143,6 +145,7 @@ beforeEach(() => {
   mock.createRule.mockResolvedValue([])
   // W3b.b 拦截位：默认全就绪不现身卡；单测各自覆写未就绪场景。
   mock.readiness.mockResolvedValue({ asOf: '', ready: true, gates: [], blockers: [] })
+  mock.liveTca.mockResolvedValue({ orders: [], count: 0 })
   mock.workbench.mockReturnValue(null)
 })
 
@@ -371,12 +374,14 @@ function pressHotkey(key: string, opts: KeyboardEventInit = {}) {
 }
 
 describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R 倍数 · 反手 · 止盈止损 · 一键全撤）', () => {
-  it('Alt+B 热键：表单合法即提交买单（side 切买 + 走完整试算门闩）', async () => {
+  it('Alt+B 快捷键收归全局注册表（autoExecute: false），组件内不自动下单；表单确认仍走完整试算门闩', async () => {
     await mountPanel()
     await fillForm()
     await flushPromises()
     pressHotkey('b', { altKey: true })
     await flushPromises()
+    expect(mock.place).not.toHaveBeenCalled()
+    await submitForm()
     expect(mock.place).toHaveBeenCalledTimes(1)
     const draft = mock.place.mock.calls[0]![0] as { side: string; symbol: string; price: number; volume: number }
     expect(draft).toMatchObject({ side: 'buy', symbol: '600519.SH', price: 110, volume: 100 })
@@ -393,12 +398,11 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(mock.place).not.toHaveBeenCalled()
   })
 
-  it('Alt+B / Alt+S 仅下单页生效：受理跳「当前委托」后再按热键不落单', async () => {
+  it('受理跳「当前委托」后再按热键不误落单', async () => {
     await mountPanel()
     await fillForm()
     await flushPromises()
-    pressHotkey('b', { altKey: true })
-    await flushPromises()
+    await submitForm()
     expect(mock.place).toHaveBeenCalledTimes(1)
     expect(wrapper!.findComponent(NtTabs).props('modelValue')).toBe('open')
     pressHotkey('b', { altKey: true })
@@ -407,7 +411,7 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(mock.place).toHaveBeenCalledTimes(1)
   })
 
-  it('Alt+S 热键提交卖单；F10 绝不触发卖出（归还给 A 股 F10 基本面习惯）', async () => {
+  it('F10 绝不触发卖出（归还给 A 股 F10 基本面习惯）；切换卖向并提交走完整卖单链路', async () => {
     await mountPanel()
     await fillForm()
     await flushPromises()
@@ -415,9 +419,10 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     pressHotkey('F10')
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
-    // Alt+S 正常提交卖单
-    pressHotkey('s', { altKey: true })
-    await flushPromises()
+    // 手动切卖向并提交
+    await wrapper!.findAll('.otc__side-btn')[1]!.trigger('click')
+    await wrapper!.vm.$nextTick()
+    await submitForm()
     expect(mock.place).toHaveBeenCalledTimes(1)
     const draft = mock.place.mock.calls[0]![0] as { side: string }
     expect(draft.side).toBe('sell')
@@ -638,16 +643,65 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(rows).toHaveLength(2)
 
     // 股票：毛浮盈 +3000，含印花税 0.05% 与今买锁 200 股
-    const stockPnlTd = rows[0]!.findAll('td')[5]!
-    expect(stockPnlTd.attributes('title')).toContain('毛浮盈 +3,000.00')
-    expect(stockPnlTd.attributes('title')).toContain('印花税 16.50')
-    expect(stockPnlTd.attributes('title')).toContain('扣费净浮盈')
-    expect(rows[0]!.findAll('td')[7]!.text()).toBe('100 (锁200)')
+    const stockPnlTip = rows[0]!.findAll('.pnl-tip')[0]!
+    expect(stockPnlTip.attributes('title')).toContain('毛浮盈 +3,000.00')
+    expect(stockPnlTip.attributes('title')).toContain('印花税 16.50')
+    expect(stockPnlTip.attributes('title')).toContain('扣费净浮盈')
+    expect(rows[0]!.find('.sellable').text()).toBe('100 (锁200)')
 
     // ETF：免征印花税，available=0 显示 T+1 锁 1000
-    const etfPnlTd = rows[1]!.findAll('td')[5]!
-    expect(etfPnlTd.attributes('title')).toContain('印花税 0.00（免征）')
-    expect(rows[1]!.findAll('td')[7]!.text()).toBe('T+1 锁 1000')
+    const etfPnlTip = rows[1]!.findAll('.pnl-tip')[0]!
+    expect(etfPnlTip.attributes('title')).toContain('印花税 0.00（免征）')
+    expect(rows[1]!.find('.sellable').text()).toBe('T+1 锁 1000')
+  })
+
+  it('W2-TH：当前委托迁至 NtTable（progress / 共享时钟挂龄 / 真实 TCA 滑点 join / 断连陈旧操作锁）', async () => {
+    vi.setSystemTime(new Date('2026-10-14T10:01:30+08:00'))
+    mock.tradeStore.orders = [
+      { id: 'ord-tca-1', account: 'SIM', symbol: '600519.SH', side: 'buy', status: 'partial', price: 110, volume: 200, filled: 100, time: '2026-10-14T10:00:00+08:00', reason: '' },
+      { id: 'ord-no-tca', account: 'SIM', symbol: '000001.SZ', side: 'sell', status: 'submitted', price: 12, volume: 100, filled: 0, time: '', reason: '' },
+    ]
+    mock.liveTca.mockResolvedValue({
+      count: 1,
+      orders: [{ clientOrderId: 'ord-tca-1', vwapSlippageBps: 3.4 }],
+    })
+    await mountPanel()
+    wrapper!.findComponent(NtTabs).vm.$emit('update:modelValue', 'open')
+    await wrapper!.vm.$nextTick()
+
+    expect(wrapper!.find('.nt-table--virtual').exists()).toBe(true)
+    const text = wrapper!.text()
+    expect(text).toContain('1m30s')
+    expect(text).toContain('+3.4 bps')
+    expect(text).toContain('50%')
+    // 缺失 TCA 滑点渲染 —，绝不伪造 0
+    const rows = wrapper!.findAll('tbody tr')
+    expect(rows[1]!.text()).toContain('—')
+
+    // 断连陈旧操作锁：!isLive() 时禁用一键全撤与撤销按钮
+    mock.live = false
+    await vi.advanceTimersByTimeAsync(1100)
+    await wrapper!.vm.$nextTick()
+    expect(buttonWith('一键全撤')!.props('disabled')).toBe(true)
+    expect(buttonWith('撤销')!.props('disabled')).toBe(true)
+  })
+
+  it('W2-TH：持仓行双击反向平仓预填（autoExecute: false，仅预填卖单不自动提交）', async () => {
+    mock.accountStore.positions = [
+      { symbol: '600519.SH', quantity: 300, available: 200, avgCost: 100, lastPrice: 112.5 },
+    ]
+    await mountPanel()
+    wrapper!.findComponent(NtTabs).vm.$emit('update:modelValue', 'hold')
+    await wrapper!.vm.$nextTick()
+
+    await wrapper!.find('tbody tr').trigger('dblclick')
+    await flushPromises()
+
+    expect(wrapper!.findComponent(NtTabs).props('modelValue')).toBe('order')
+    expect(wrapper!.findAllComponents(NtInput)[0]!.props('modelValue')).toBe('600519.SH')
+    expect((wrapper!.find('input[aria-label="委托价格"]').element as HTMLInputElement).value).toBe('112.50')
+    expect((wrapper!.find('input[aria-label="委托数量"]').element as HTMLInputElement).value).toBe('200')
+    expect(mock.place).not.toHaveBeenCalled()
   })
 
   it('离线收敛：账本/就绪网络不可达时通过 withOfflineSettlement 在非下单页收敛显示离线提示', async () => {
@@ -663,21 +717,14 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(wrapper!.find('.tb__offline').text()).toContain('后端账本离线收敛')
   })
 
-  it('OrderTicketCore 可选算法模式（TWAP / 冰山）：开启后展示拆单参数并随试算/委托透传', async () => {
+  it('OrderTicketCore 可选 EMS 算法模式（TWAP）：切换后展示拆单参数面板', async () => {
     await mountPanel()
     await fillForm()
-    const twapBtn = wrapper!.findAll('.otc__algo-btn').find((b) => b.text() === 'TWAP')!
-    await twapBtn.trigger('click')
+    const algoSelect = wrapper!.find('[data-testid="ems-algo-select"]')
+    expect(algoSelect.exists()).toBe(true)
+    await algoSelect.setValue('TWAP')
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
-    expect(wrapper!.find('.otc__algo-params').exists()).toBe(true)
-    const lastPreview = mock.preview.mock.calls.at(-1)![0] as { algo_mode?: string }
-    expect(lastPreview.algo_mode).toBe('twap')
-
-    await submitForm()
-    expect(mock.place).toHaveBeenCalledTimes(1)
-    const draft = mock.place.mock.calls[0]![0] as { algoMode?: string; algoParams?: { durationMin: number; slices: number } }
-    expect(draft.algoMode).toBe('twap')
-    expect(draft.algoParams).toEqual({ durationMin: 15, slices: 5 })
+    expect(wrapper!.find('[data-testid="ems-params-panel"]').exists()).toBe(true)
   })
 })

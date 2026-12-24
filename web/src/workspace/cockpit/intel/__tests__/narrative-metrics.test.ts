@@ -312,4 +312,64 @@ describe('narrative-metrics 纯函数', () => {
     expect(filterRadarItems(items, 'leakage').map((x) => x.key)).toEqual(['gprt-leak'])
     expect(filterRadarItems(items, 'no_t4').map((x) => x.key)).toEqual(['gpra-clean', 'gprt-leak'])
   })
+
+  it('支持生命周期阶段筛选并从传导目标精确提取 A 股标的', async () => {
+    const { resolvePrimaryPropagationSymbol } = await import('../narrative-metrics')
+    const items = buildRadarItems(
+      [
+        makeThread({ id: 1, threadKey: 's1', title: '萌芽事件', lifecycleStage: 'budding' }),
+        makeThread({ id: 2, threadKey: 's2', title: '加速事件', lifecycleStage: 'accelerating' }),
+        makeThread({ id: 3, threadKey: 's3', title: '拥挤事件', lifecycleStage: 'crowded' }),
+      ],
+      {
+        s2: makeProfile({
+          id: 2,
+          threadId: 2,
+          propagations: [
+            {
+              id: 1,
+              profileId: 2,
+              targetNodeId: 10,
+              targetKey: 'sector:ai',
+              targetName: '算力',
+              targetType: 'sector',
+              hopCount: 1,
+              direction: 1,
+              propagatedScore: 30,
+              causalPath: [],
+              histCarT1: null,
+              histCarT5: null,
+              histCarT20: null,
+              histWinRate: null,
+              histSampleN: null,
+              insufficientSample: true,
+            },
+            {
+              id: 2,
+              profileId: 2,
+              targetNodeId: 11,
+              targetKey: '300308.SZ',
+              targetName: '中际旭创',
+              targetType: 'stock',
+              hopCount: 2,
+              direction: 1,
+              propagatedScore: 22,
+              causalPath: [],
+              histCarT1: null,
+              histCarT5: null,
+              histCarT20: null,
+              histWinRate: null,
+              histSampleN: null,
+              insufficientSample: true,
+            },
+          ],
+        }),
+      },
+    )
+
+    expect(filterRadarItems(items, 'all', 'budding').map((x) => x.key)).toEqual(['s1'])
+    expect(filterRadarItems(items, 'all', 'crowded').map((x) => x.key)).toEqual(['s3'])
+    expect(resolvePrimaryPropagationSymbol(items.find((x) => x.key === 's2'))).toBe('300308.SZ')
+    expect(resolvePrimaryPropagationSymbol(items.find((x) => x.key === 's1'))).toBe('')
+  })
 })

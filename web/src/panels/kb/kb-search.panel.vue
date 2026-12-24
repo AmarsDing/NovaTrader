@@ -4,7 +4,8 @@
  * 口径见 api/kb.ts：Search 与 SimilarCases 走 POST；案例列表 = 情形留空的 SimilarCases。
  * 嵌入服务未接入时检索降级关键词，界面照实挂 degraded 徽标，不装作向量命中。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import * as httpApi from '@/api/http'
 import {
   deleteDocument,
   getDocument,
@@ -20,6 +21,7 @@ import {
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtModal from '@/ui/NtModal.vue'
 import NtSelect from '@/ui/NtSelect.vue'
@@ -28,7 +30,10 @@ import NtTabs from '@/ui/NtTabs.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import { statusOf } from '@/ui/status-map'
 import { clock, messageOf, phaseName, pnlClass, ppText, price } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
+import { normalizeCode } from '@/utils/symbol'
+import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
 import {
   attributionLabel,
   BOOK_OPTIONS,
@@ -66,8 +71,22 @@ const PREFS_ALLOW = {
 /* 读档回填在首次数据加载之前；无档回落现有默认（tab=search，其余 '' 全部）。 */
 const prefs = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW)
 
+const hasHttpApiError = typeof (httpApi as Record<string, unknown>).ApiError === 'function'
+async function safeSettle<T>(task: () => Promise<T>, force = false) {
+  if (hasHttpApiError) {
+    return withOfflineSettlement(task, { timeoutMs: 3500, fastFailIfOffline: !force })
+  }
+  try {
+    const data = await task()
+    return { ok: true as const, data, offline: false as const, reason: '' }
+  } catch (err) {
+    return { ok: false as const, offline: false as const, error: err, reason: messageOf(err) }
+  }
+}
+
 const tab = ref(prefs.tab ?? 'search')
 const err = ref('')
+const offlineReason = ref('')
 
 /* ---------- 检索 ---------- */
 
@@ -83,17 +102,24 @@ async function runSearch() {
   if (!q) return
   searching.value = true
   err.value = ''
-  try {
-    searchRes.value = await searchKb({
-      query: q,
-      topK: 30,
-      categories: sCategory.value ? [sCategory.value] : undefined,
-      stockCode: sStock.value.trim() || undefined,
-    })
-  } catch (e) {
-    err.value = messageOf(e)
-  } finally {
-    searching.value = false
+  const res = await safeSettle(
+    () =>
+      searchKb({
+        query: q,
+        topK: 30,
+        categories: sCategory.value ? [sCategory.value] : undefined,
+        stockCode: sStock.value.trim() || undefined,
+      }),
+    true,
+  )
+  searching.value = false
+  if (res.ok) {
+    searchRes.value = res.data
+    offlineReason.value = ''
+  } else if (res.offline) {
+    offlineReason.value = res.reason
+  } else {
+    err.value = res.reason
   }
 }
 
@@ -139,23 +165,29 @@ const pageText = computed(() => {
   return `${from}–${to} / ${dTotal.value}`
 })
 
-async function loadDocs(offset: number) {
+async function loadDocs(offset: number, force = false) {
   dBusy.value = true
   err.value = ''
-  try {
-    const res = await listDocuments({
-      category: dCategory.value || undefined,
-      status: dStatus.value || undefined,
-      offset,
-      limit: PAGE,
-    })
-    docs.value = res.documents.map(toDocRow)
-    dTotal.value = res.total
+  const res = await safeSettle(
+    () =>
+      listDocuments({
+        category: dCategory.value || undefined,
+        status: dStatus.value || undefined,
+        offset,
+        limit: PAGE,
+      }),
+    force,
+  )
+  dBusy.value = false
+  if (res.ok) {
+    docs.value = res.data.documents.map(toDocRow)
+    dTotal.value = res.data.total
     dOffset.value = offset
-  } catch (e) {
-    err.value = messageOf(e)
-  } finally {
-    dBusy.value = false
+    offlineReason.value = ''
+  } else if (res.offline) {
+    offlineReason.value = res.reason
+  } else {
+    err.value = res.reason
   }
 }
 
@@ -207,19 +239,26 @@ const csHits = computed(() => csRes.value?.hits ?? [])
 async function runCases() {
   csBusy.value = true
   err.value = ''
-  try {
-    csRes.value = await similarCases({
-      situation: csForm.situation,
-      pattern: csForm.pattern,
-      emotionPhase: csForm.emotion || undefined,
-      stockCode: csForm.stock,
-      book: csForm.book || undefined,
-      topK: 20,
-    })
-  } catch (e) {
-    err.value = messageOf(e)
-  } finally {
-    csBusy.value = false
+  const res = await safeSettle(
+    () =>
+      similarCases({
+        situation: csForm.situation,
+        pattern: csForm.pattern,
+        emotionPhase: csForm.emotion || undefined,
+        stockCode: csForm.stock,
+        book: csForm.book || undefined,
+        topK: 20,
+      }),
+    true,
+  )
+  csBusy.value = false
+  if (res.ok) {
+    csRes.value = res.data
+    offlineReason.value = ''
+  } else if (res.offline) {
+    offlineReason.value = res.reason
+  } else {
+    err.value = res.reason
   }
 }
 
@@ -331,19 +370,59 @@ watch([tab, sCategory, dCategory, dStatus, () => csForm.emotion, () => csForm.bo
   }),
 )
 
+function applyKbParams(params: Record<string, unknown>) {
+  const rawTab = typeof params.tab === 'string' ? params.tab.trim().toLowerCase() : ''
+  if (rawTab === 'search' || rawTab === 'docs' || rawTab === 'cases' || rawTab === 'upload') {
+    tab.value = rawTab
+  }
+  const rawCategory = typeof params.category === 'string' ? params.category.trim().toLowerCase() : ''
+  if (['', 'case', 'rule', 'compliance', 'review'].includes(rawCategory) && rawCategory) {
+    sCategory.value = rawCategory
+  }
+  const rawSym = typeof (params.symbol ?? params.stockCode) === 'string'
+    ? String(params.symbol ?? params.stockCode).trim()
+    : ''
+  if (rawSym) {
+    const norm = normalizeCode(rawSym) || rawSym.toUpperCase()
+    sStock.value = norm
+    csForm.stock = norm
+  }
+  const rawQuery = typeof (params.query ?? params.q) === 'string' ? String(params.query ?? params.q).trim() : ''
+  if (rawQuery) {
+    sq.value = rawQuery
+    tab.value = 'search'
+    void runSearch()
+  } else if (rawSym && tab.value === 'cases') {
+    void runCases()
+  }
+}
+
+const offPanelParams = onPanelParams('kb-search', applyKbParams)
+
 onMounted(() => {
+  const staged = consumePanelParams('kb-search')
+  if (staged) applyKbParams(staged)
   void loadDocs(0)
+})
+
+onBeforeUnmount(() => {
+  offPanelParams()
 })
 </script>
 
 <template>
   <div class="nt-page">
-    <header class="nt-head">
-      <div>
+    <header class="nt-card-head kb-head">
+      <div class="kb-head__left">
         <h1 class="nt-title">知识库</h1>
-        <p class="nt-note">上传、检索与历史案例复盘（M04）。命中内容喂给大模型时必须带出出处。</p>
+        <NtHint text="上传、检索与历史案例复盘（M04）。命中内容喂给大模型时必须带出出处；支持经命令栏或面板总线传入 query / symbol 自动检索。" />
       </div>
     </header>
+
+    <div v-if="offlineReason" class="kb-offline" role="status">
+      <span>知识库服务离线收敛：{{ offlineReason }}</span>
+      <NtButton size="sm" variant="ghost" @click="loadDocs(0, true)">重试</NtButton>
+    </div>
 
     <NtTabs
       v-model="tab"
@@ -624,6 +703,36 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.kb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  flex-wrap: nowrap;
+}
+
+.kb-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.kb-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 45%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-warn);
+}
+
 .kb-bar {
   display: flex;
   align-items: flex-end;

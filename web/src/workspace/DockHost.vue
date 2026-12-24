@@ -1,26 +1,39 @@
 <script setup lang="ts">
 /**
- * 工作台宿主：dockview 实例 + 布局持久化 + 多实例面板打开契约 + 手势级撤销捕获。
+ * 工作台宿主：dockview 实例 + 32px Dock 专属子工具栏 + 原子布局/联动组快照 + 弹窗标题与右键防护。
  * - 主题走 theme/dockview-theme.css（.dockview-theme-nt 把 --dv-* 映射到 --nt-*）；
- * - 布局：onDidLayoutChange 防抖 500ms → localStorage（stores/layout，按账号分键）+ 云同步脏标；
- * - 手动拖拽/关闭面板：onDidLayoutChange 同步喂入 layout-history（800ms 防抖合批），
- *   使 Ctrl+Z 真正撤销误关面板与拖拽排布；
- * - 多实例面板（singleton=false，如 market / quote-sidebar / intel）：支持并排多开，实例 id 为 `<base>#2`；
- * - 每个面板内容宿主自动打标 `data-nt-panel-id`，供多实例组件感知自身 id 与 4 色联动组。
+ * - Dock 专属 32px 子工具栏：盘前/竞价/盘中/盘后一键切桌 + 可见撤销/重做 + 活跃组快捷分屏/整理；
+ * - 布局与 FDC3 联动组原子快照：captureAtomicSnapshot() 绑定 api.toJSON() + allPanelLinkGroups()，
+ *   Undo/Redo 原子恢复；账号切换自动 resetHistory() 并重载对应账号布局；
+ * - 弹窗标题统一设置为 `'${panel.title} — NovaTrader'` 并抑制独立窗原生 contextmenu。
  */
-import { getCurrentInstance, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createDockview, type DockviewApi, type DockviewTheme, type IDockviewPanel } from 'dockview-core'
 import { useAuthStore } from '@/stores/auth'
 import { useLayoutStore } from '@/stores/layout'
-import { SYMBOL_LINK_GROUPS, type SymbolLinkGroup } from '@/stores/symbol'
+import { SYMBOL_LINK_GROUPS, useSymbolStore, type SymbolLinkGroup } from '@/stores/symbol'
 import { registerWorkbench, unregisterWorkbench, type WorkbenchApi } from './inject'
 import { stagePanelParams } from './panel-bus'
-import { basePanelId, canPopout, getPanel, getPanelLinkGroup, listPanels, setPanelLinkGroup } from './panel-registry'
+import {
+  allPanelLinkGroups,
+  basePanelId,
+  canPopout,
+  getPanel,
+  getPanelLinkGroup,
+  listPanels,
+  replacePanelLinkGroups,
+  setPanelLinkGroup,
+} from './panel-registry'
 import { DEFAULT_LAYOUT, DESKS, getDesk, type DeskPanelSpec } from './desks'
 import {
   cancelLayoutMutation,
+  canRedoLayout,
+  canUndoLayout,
+  createLayoutBundle,
+  isLayoutBundle,
   recordLayout,
   redoLayout,
+  resetHistory,
   scheduleLayoutMutation,
   syncCommittedLayout,
   undoLayout,
@@ -68,16 +81,77 @@ const emit = defineEmits<{ (e: 'panel-activated', id: string): void }>()
 const host = ref<HTMLElement | null>(null)
 const auth = useAuthStore()
 const layout = useLayoutStore()
+const symbolStore = useSymbolStore()
+
+const activeDeskId = ref<string>('')
+const activePanelRef = ref<string>('')
+const canSplitActive = ref(false)
+const canCloseOthersActive = ref(false)
+const canCloseRightActive = ref(false)
+const isActiveMaximized = ref(false)
 
 let api: DockviewApi | null = null
 let offLayoutChange: { dispose: () => void } | null = null
 let offAddPanel: { dispose: () => void } | null = null
+let offActivePanel: { dispose: () => void } | null = null
+let offAddPopout: { dispose: () => void } | null = null
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 /** 正在程序化套用布局：期间不写盘也不走手势防抖，避免中间态覆盖存储或重复入栈。 */
 let applying = false
 
+const accountId = computed(() => auth.user?.name || 'local')
+
 function accountKey(): string {
-  return auth.user?.name || 'local'
+  return accountId.value
+}
+
+function captureAtomicSnapshot() {
+  if (!api) return null
+  return createLayoutBundle(api.toJSON(), allPanelLinkGroups())
+}
+
+function syncSymbolStoreLinkGroups(map: Record<string, SymbolLinkGroup>): void {
+  const target = symbolStore.panelLinkGroups
+  for (const key of Object.keys(target)) {
+    if (!(key in map)) delete target[key]
+  }
+  for (const [k, v] of Object.entries(map)) {
+    target[k] = v
+  }
+}
+
+function updateActiveControls(): void {
+  const panel = api?.activePanel
+  activePanelRef.value = panel?.id ?? ''
+  if (!panel) {
+    canSplitActive.value = false
+    canCloseOthersActive.value = false
+    canCloseRightActive.value = false
+    isActiveMaximized.value = false
+    return
+  }
+  const groupPanels = panel.group?.panels ?? []
+  const idx = groupPanels.findIndex((p) => p.id === panel.id)
+  const canDup = getPanel(panel.id)?.singleton === false
+  canCloseOthersActive.value = groupPanels.length > 1
+  canCloseRightActive.value = idx >= 0 && idx < groupPanels.length - 1
+  canSplitActive.value = canCloseOthersActive.value || canDup
+  isActiveMaximized.value = Boolean(panel.api?.isMaximized?.())
+}
+
+/** 统一设置独立弹窗标题 `'${panel.title} — NovaTrader'` 并抑制原生右键菜单。 */
+function hardenPopoutWindow(win: Window | null | undefined, panelTitle: string): void {
+  if (!win) return
+  try {
+    win.document.title = `${panelTitle} — NovaTrader`
+    const key = '__ntPopoutCtxGuarded'
+    if (!(win as unknown as Record<string, boolean>)[key]) {
+      ;(win as unknown as Record<string, boolean>)[key] = true
+      win.addEventListener('contextmenu', (ev) => ev.preventDefault())
+    }
+  } catch {
+    /* 跨域或已关闭弹窗静默忽略 */
+  }
 }
 
 /** 给面板内容宿主元素挂上 data-nt-panel-id，供多实例视图感知自身实例 id 与 4 色联动组。 */
@@ -158,11 +232,6 @@ function openPanel(id: string, params?: Record<string, unknown>) {
     return
   }
 
-  // 非单例面板（market / quote-sidebar / intel / screener）：
-  // 1) 仅当显式要求新开分屏实例（params.newInstance === true）或指定了尚未存在的具名实例 id（如 screener#2）时分配新实例；
-  // 2) 若传入 linkGroup（例如选股器右键「切至同组 K 线」），严格只匹配同联动组既有实例；
-  //    若同组暂无实例，绝不劫持其他颜色组的面板，而是分配新实例并绑定 preferredLinkGroup 侧开；
-  // 3) 未指定 linkGroup 时的常规点击标的 / 助记符跳转（GP / QL / QB / SC）优先复用已有实例，恪守「切 symbol 不换布局」。
   const forceNew = params?.newInstance === true
   const rawLinkGroup = typeof params?.linkGroup === 'string' ? params.linkGroup : ''
   const preferredLinkGroup: SymbolLinkGroup | null = VALID_LINK_GROUPS.has(rawLinkGroup)
@@ -181,7 +250,6 @@ function openPanel(id: string, params?: Record<string, unknown>) {
     if (id !== baseId) {
       existingTarget = direct ?? null
     } else if (preferredLinkGroup !== null) {
-      // 4 色联动组严格隔离：仅复用绑定到同一联动组的同类型实例，绝不跨组覆盖。
       existingTarget =
         api.panels.find((p) => basePanelId(p.id) === baseId && getPanelLinkGroup(p.id) === preferredLinkGroup) ?? null
     } else {
@@ -221,7 +289,6 @@ function openPanel(id: string, params?: Record<string, unknown>) {
     active && basePanelId(active.id) === baseId
       ? active.id
       : (existingSibling?.id ?? active?.id ?? api.panels[api.panels.length - 1]?.id)
-  // 若已存在同类面板则默认右并排（含跨联动组新开同组 K 线），方便多组对照。
   const direction = existingSibling ? 'right' : 'within'
   const { minimumWidth, minimumHeight } = panelConstraints(def.id)
   api.addPanel({
@@ -245,8 +312,16 @@ function persist(notifyCloud = true) {
 
 function onLayoutChanged() {
   if (applying || !api) return
+  updateActiveControls()
   scheduleSave()
-  scheduleLayoutMutation(api.toJSON())
+  scheduleLayoutMutation(captureAtomicSnapshot())
+}
+
+function onLinkGroupDirty(ev: Event) {
+  if (applying || !api) return
+  const detail = (ev as CustomEvent<{ source?: string }>).detail
+  if (detail?.source !== 'link-group') return
+  scheduleLayoutMutation(captureAtomicSnapshot())
 }
 
 function scheduleSave() {
@@ -268,40 +343,49 @@ function pruneUnknownPanels() {
 
 function applyLayout(next: unknown, opts: { persist?: boolean; record?: boolean; notifyCloud?: boolean } = {}) {
   if (!api) return
-  // 程序化整版切换前先留快照（G6 撤销）；启动恢复与 Undo/Redo 内部套用显式 record:false。
-  if (opts.record !== false) recordLayout(api.toJSON())
+  if (opts.record !== false) recordLayout(captureAtomicSnapshot())
+  const bundle = isLayoutBundle(next) ? next : null
+  const dockJson = bundle ? bundle.dock : next
   applying = true
   try {
-    api.fromJSON(next as never)
+    api.fromJSON(dockJson as never)
   } catch {
     api.clear()
     buildDefault(api)
   }
   pruneUnknownPanels()
+  if (bundle) {
+    replacePanelLinkGroups(bundle.linkGroups)
+    syncSymbolStoreLinkGroups(bundle.linkGroups)
+  }
   applying = false
   if (!api.panels.length) buildDefault(api)
   stampAllPanels()
-  syncCommittedLayout(api.toJSON())
+  updateActiveControls()
+  syncCommittedLayout(captureAtomicSnapshot())
   if (opts.persist !== false) persist(opts.notifyCloud !== false)
 }
 
 function resetToDefault() {
   if (!api) return
-  recordLayout(api.toJSON())
+  recordLayout(captureAtomicSnapshot())
+  activeDeskId.value = ''
   applying = true
   api.clear()
   buildDefault(api)
   applying = false
   stampAllPanels()
-  syncCommittedLayout(api.toJSON())
+  updateActiveControls()
+  syncCommittedLayout(captureAtomicSnapshot())
   persist()
 }
 
-/** G6 桌面包：记录快照 → 清空 → 按声明重建（参数走 panel-bus）→ 聚焦并持久化。切桌销毁浮窗。 */
+/** G6 桌面包：记录原子快照 → 清空 → 按声明重建（参数走 panel-bus）→ 聚焦并持久化。 */
 function applyDesk(id: string): boolean {
   const desk = getDesk(id)
   if (!api || !desk) return false
-  recordLayout(api.toJSON())
+  recordLayout(captureAtomicSnapshot())
+  activeDeskId.value = desk.id
   applying = true
   api.clear()
   buildPanels(api, desk.panels)
@@ -309,7 +393,8 @@ function applyDesk(id: string): boolean {
   if (!api.panels.length) buildDefault(api)
   stampAllPanels()
   api.getPanel(desk.focus)?.api.setActive()
-  syncCommittedLayout(api.toJSON())
+  updateActiveControls()
+  syncCommittedLayout(captureAtomicSnapshot())
   persist()
   emit('panel-activated', desk.focus)
   return true
@@ -317,7 +402,7 @@ function applyDesk(id: string): boolean {
 
 function undoLast(): boolean {
   if (!api) return false
-  const prev = undoLayout(api.toJSON())
+  const prev = undoLayout(captureAtomicSnapshot())
   if (prev == null) return false
   applyLayout(prev, { record: false })
   return true
@@ -325,10 +410,58 @@ function undoLast(): boolean {
 
 function redoNext(): boolean {
   if (!api) return false
-  const next = redoLayout(api.toJSON())
+  const next = redoLayout(captureAtomicSnapshot())
   if (next == null) return false
   applyLayout(next, { record: false })
   return true
+}
+
+/* ---------- 子工具栏可见动作（镜像 tab 右键菜单全部操作） ---------- */
+
+function splitActiveRight() {
+  const panel = api?.activePanel
+  if (!api || !panel) return
+  const panels = panel.group?.panels ?? []
+  if (panels.length > 1) {
+    const newGroup = api.addGroup({ referenceGroup: panel.group, direction: 'right' })
+    panel.api.moveTo({ group: newGroup })
+    panel.api.setActive()
+    updateActiveControls()
+    return
+  }
+  const def = getPanel(panel.id)
+  if (def?.singleton === false) {
+    openPanel(basePanelId(panel.id), { newInstance: true })
+  }
+}
+
+function toggleMaximizeActive() {
+  const panel = api?.activePanel
+  if (!panel) return
+  if (panel.api.isMaximized()) panel.api.exitMaximized()
+  else panel.api.maximize()
+  updateActiveControls()
+}
+
+function closeOthersInActiveGroup() {
+  const panel = api?.activePanel
+  if (!panel) return
+  for (const p of [...(panel.group?.panels ?? [])]) {
+    if (p.id !== panel.id) p.api.close()
+  }
+  updateActiveControls()
+}
+
+function closeRightInActiveGroup() {
+  const panel = api?.activePanel
+  if (!panel) return
+  const list = [...(panel.group?.panels ?? [])]
+  const idx = list.findIndex((p) => p.id === panel.id)
+  if (idx < 0) return
+  for (let i = idx + 1; i < list.length; i += 1) {
+    list[i]?.api.close()
+  }
+  updateActiveControls()
 }
 
 const workbench: WorkbenchApi = {
@@ -345,13 +478,19 @@ const workbench: WorkbenchApi = {
   desks: DESKS,
 }
 
-/** 把面板弹成独立窗口（dockview popout）；不允许的面板静默拒绝。 */
+/** 把面板弹成独立窗口（dockview popout）；不允许的面板静默拒绝，并写入弹窗标题与右键防护。 */
 async function popoutPanel(id: string): Promise<boolean> {
   if (!api || !canPopout(id)) return false
   const panel = api.getPanel(id)
   if (!panel) return false
+  const title = panel.title || getPanel(id)?.title || id
   try {
-    return await api.addPopoutGroup(panel)
+    const ok = await api.addPopoutGroup(panel)
+    if (ok) {
+      const popWin = panel.api?.getWindow?.() ?? panel.view?.content?.element?.ownerDocument?.defaultView
+      hardenPopoutWindow(popWin, title)
+    }
+    return ok
   } catch {
     return false
   }
@@ -394,12 +533,32 @@ function relayout() {
   }
 }
 
+/** 账号切换时清撤销/重做栈并重载目标账号布局。 */
+watch(accountId, (next, prev) => {
+  if (!api || next === prev) return
+  resetHistory()
+  activeDeskId.value = ''
+  const stored = layout.load(next)
+  if (stored) {
+    applyLayout(stored, { persist: false, record: false })
+  } else {
+    applying = true
+    api.clear()
+    buildDefault(api)
+    applying = false
+    stampAllPanels()
+    updateActiveControls()
+    syncCommittedLayout(captureAtomicSnapshot())
+  }
+})
+
 // 模块级注册：须在 setup 同步完成，供同页先挂载的 CommandBar 等懒取。
 registerWorkbench(workbench)
 defineExpose({
   openPanel,
   applyLayout,
   resetToDefault,
+  resetHistory,
   relayout,
   captureLayout: workbench.captureLayout,
   /** 热键等宿主逻辑用：拿 dockview 实例（可能还没建好）。 */
@@ -419,7 +578,7 @@ onMounted(() => {
     createComponent: renderers.createComponent,
     createTabComponent: renderers.createTabComponent,
     createWatermarkComponent: renderers.createWatermarkComponent,
-    // G2 面板菜单：tab 右键/长按菜单项纯层（功能卡 F1 / 弹出（白名单把关）/ 关闭）；渲染与 Esc 由 dockview 自营。
+    // G2 面板菜单：tab 右键/长按菜单项纯层（与可见控件一一镜像）。
     getTabContextMenuItems: buildPanelTabMenu,
     disableFloatingGroups: false,
     popoutUrl: '/popout.html',
@@ -427,6 +586,20 @@ onMounted(() => {
 
   offAddPanel = api.onDidAddPanel((panel) => {
     stampPanelDom(panel)
+    updateActiveControls()
+  })
+
+  offActivePanel = api.onDidActivePanelChange((ev) => {
+    updateActiveControls()
+    const activeId = (ev as { panel?: { id?: string }; id?: string } | undefined)?.panel?.id
+      ?? (ev as { id?: string } | undefined)?.id
+    if (activeId) emit('panel-activated', activeId)
+  })
+
+  offAddPopout = api.onDidAddPopoutGroup((popoutGroup) => {
+    const firstPanel = popoutGroup.group?.activePanel ?? popoutGroup.group?.panels?.[0]
+    const title = firstPanel?.title || (firstPanel ? getPanel(firstPanel.id)?.title : '') || '多屏面板'
+    hardenPopoutWindow(popoutGroup.window, title)
   })
 
   const stored = layout.load(accountKey())
@@ -437,9 +610,11 @@ onMounted(() => {
     applying = false
   }
   stampAllPanels()
-  syncCommittedLayout(api.toJSON())
+  updateActiveControls()
+  syncCommittedLayout(captureAtomicSnapshot())
 
   offLayoutChange = api.onDidLayoutChange(onLayoutChanged)
+  window.addEventListener('nt:workspace-prefs-dirty', onLinkGroupDirty)
   layout.loadPresets()
 })
 
@@ -447,6 +622,11 @@ onBeforeUnmount(() => {
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = null
   cancelLayoutMutation()
+  window.removeEventListener('nt:workspace-prefs-dirty', onLinkGroupDirty)
+  offAddPopout?.dispose()
+  offAddPopout = null
+  offActivePanel?.dispose()
+  offActivePanel = null
   offAddPanel?.dispose()
   offAddPanel = null
   offLayoutChange?.dispose()
@@ -458,10 +638,197 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="host" class="dock-host" />
+  <div class="dock-shell">
+    <!-- Dock 专家模式专属 32px 子工具栏：时段桌快速切换 + 撤销/重做 + 组布局可见操作 -->
+    <div class="dock-subbar" role="toolbar" aria-label="多屏工作区工具栏">
+      <div class="dock-subbar__group" role="group" aria-label="交易时段工作桌">
+        <span class="dock-subbar__label">时段桌</span>
+        <button
+          v-for="desk in DESKS"
+          :key="desk.id"
+          type="button"
+          class="dock-pill"
+          :class="{ 'is-active': activeDeskId === desk.id }"
+          :aria-pressed="activeDeskId === desk.id"
+          :title="`${desk.title} (Shift+${desk.hotkey}) · ${desk.description}`"
+          @click="applyDesk(desk.id)"
+        >
+          {{ desk.shortTitle }}
+        </button>
+      </div>
+
+      <div class="dock-subbar__right">
+        <div class="dock-subbar__group" role="group" aria-label="活跃面板组操作">
+          <button
+            type="button"
+            class="dock-btn"
+            :disabled="!canSplitActive"
+            title="将当前面板向右分屏或新开分屏实例"
+            @click="splitActiveRight"
+          >
+            分屏
+          </button>
+          <button
+            type="button"
+            class="dock-btn"
+            :disabled="!activePanelRef"
+            :title="isActiveMaximized ? '还原当前面板组' : '最大化当前面板组（也可双击页签）'"
+            @click="toggleMaximizeActive"
+          >
+            {{ isActiveMaximized ? '还原' : '最大化' }}
+          </button>
+          <button
+            type="button"
+            class="dock-btn"
+            :disabled="!canCloseOthersActive"
+            title="关闭同组内其他面板"
+            @click="closeOthersInActiveGroup"
+          >
+            关其他
+          </button>
+          <button
+            type="button"
+            class="dock-btn"
+            :disabled="!canCloseRightActive"
+            title="关闭同组内右侧面板"
+            @click="closeRightInActiveGroup"
+          >
+            关右侧
+          </button>
+        </div>
+
+        <span class="dock-subbar__sep" aria-hidden="true" />
+
+        <div class="dock-subbar__group" role="group" aria-label="布局撤销与重做">
+          <button
+            type="button"
+            class="dock-btn"
+            :disabled="!canUndoLayout"
+            title="撤销布局变更（Ctrl+Z）"
+            @click="undoLast"
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            class="dock-btn"
+            :disabled="!canRedoLayout"
+            title="重做布局变更（Ctrl+Y / Ctrl+Shift+Z）"
+            @click="redoNext"
+          >
+            重做
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div ref="host" class="dock-host" />
+  </div>
 </template>
 
 <style scoped>
+.dock-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dock-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0 var(--nt-sp-3);
+  background: var(--nt-bg-1);
+  border-bottom: 1px solid var(--nt-border-1);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+
+.dock-subbar::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-subbar__group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-1);
+  flex-shrink: 0;
+}
+
+.dock-subbar__right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-2);
+  flex-shrink: 0;
+}
+
+.dock-subbar__label {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  margin-right: 2px;
+}
+
+.dock-subbar__sep {
+  width: 1px;
+  height: 14px;
+  background: var(--nt-border-1);
+  flex-shrink: 0;
+}
+
+.dock-pill,
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-height: 0;
+  padding: 0 8px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-0);
+  color: var(--nt-text-2);
+  font-family: inherit;
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dock-pill:hover,
+.dock-btn:hover:not(:disabled) {
+  color: var(--nt-text-1);
+  background: var(--nt-bg-2);
+  border-color: var(--nt-border-2);
+}
+
+.dock-pill.is-active {
+  color: var(--nt-accent);
+  background: var(--nt-accent-soft);
+  border-color: var(--nt-accent-border);
+  font-weight: 600;
+}
+
+.dock-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.dock-pill:focus-visible,
+.dock-btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -1px;
+}
+
 .dock-host {
   position: relative;
   flex: 1;

@@ -1,19 +1,29 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { getSignalEvents, type SignalEventItem } from '@/api/strategy'
-
 /**
- * FE-S2 信号生命周期时间轴（BE-02）。
- * 展开时才请求事件流；事件为空或接口不可用时回退「创建/关闭」近似节点（数据纪律：标注近似，不伪造中间态）。
+ * FE-S2 信号生命周期时间轴（BE-02，W1-T3 零 API 直连解耦）：
+ * - 优先消费 props.events；未传入且展开时经 shell-bridge.fetchSignalEvents(signalId) 拉取；
+ * - 事件为空或桥接/接口不可用时回退「创建/关闭」近似节点（数据纪律：标注近似，不伪造中间态）；
+ * - 零运行时 @/api/* 导入。
  */
-const props = defineProps<{
-  signalId: string
-  /** 信号时间（创建近似节点）。 */
-  time: string
-  /** 平仓时间，未平仓为空串。 */
-  closedAt: string
-  status: string
-}>()
+import { computed, ref } from 'vue'
+import type { SignalEventItem } from '@/api/strategy'
+import { getShellBridge } from '@/ui/shell-bridge'
+
+const props = withDefaults(
+  defineProps<{
+    signalId: string
+    /** 信号时间（创建近似节点）。 */
+    time: string
+    /** 平仓时间，未平仓为空串。 */
+    closedAt: string
+    status: string
+    /** 可选外部注入事件流（传入后不再经桥接请求）。 */
+    events?: SignalEventItem[] | null
+  }>(),
+  { events: null },
+)
+
+const emit = defineEmits<{ (e: 'toggle', open: boolean): void }>()
 
 interface TimelineNode {
   label: string
@@ -24,7 +34,9 @@ interface TimelineNode {
 const open = ref(false)
 const loading = ref(false)
 const unavailable = ref(false)
-const events = ref<SignalEventItem[] | null>(null)
+const fetchedEvents = ref<SignalEventItem[] | null>(null)
+
+const resolvedEvents = computed<SignalEventItem[] | null>(() => props.events ?? fetchedEvents.value)
 
 function fmtAt(at: string): string {
   if (!at) return '时点未知'
@@ -34,8 +46,9 @@ function fmtAt(at: string): string {
 
 /** 真实事件流转时间轴节点；无事件流时退化为「创建 → 关闭」近似两节点。 */
 const nodes = computed<TimelineNode[]>(() => {
-  if (events.value && events.value.length) {
-    return events.value.map((ev) => ({
+  const list = resolvedEvents.value
+  if (list && list.length) {
+    return list.map((ev) => ({
       label: ev.fromStatus ? `${ev.fromStatus} → ${ev.toStatus}` : `创建（${ev.toStatus || '—'}）`,
       at: fmtAt(ev.at),
       hint: [ev.actor, ev.reason, ev.traceId].filter(Boolean).join(' · '),
@@ -49,21 +62,29 @@ const nodes = computed<TimelineNode[]>(() => {
 })
 
 /** 近似模式：事件流为空或不可用，只有创建/关闭两端点。 */
-const approximated = computed(() => !events.value || !events.value.length)
+const approximated = computed(() => !resolvedEvents.value || !resolvedEvents.value.length)
 
 async function toggle() {
   open.value = !open.value
-  if (!open.value || events.value !== null || loading.value) return
+  emit('toggle', open.value)
+  if (!open.value || props.events !== null || fetchedEvents.value !== null || loading.value) return
   if (!props.signalId) {
-    events.value = []
+    fetchedEvents.value = []
+    return
+  }
+  const fetcher = getShellBridge().fetchSignalEvents
+  if (!fetcher) {
+    fetchedEvents.value = []
+    unavailable.value = true
     return
   }
   loading.value = true
   try {
-    events.value = await getSignalEvents(props.signalId)
+    const res = await fetcher(props.signalId)
+    fetchedEvents.value = Array.isArray(res) ? (res as SignalEventItem[]) : []
     unavailable.value = false
   } catch {
-    events.value = []
+    fetchedEvents.value = []
     unavailable.value = true
   } finally {
     loading.value = false
@@ -73,7 +94,7 @@ async function toggle() {
 
 <template>
   <div class="signal-timeline">
-    <button type="button" class="tl-toggle" @click="toggle">
+    <button type="button" class="tl-toggle" :aria-expanded="open" @click="toggle">
       生命周期 {{ open ? '▴' : '▾' }}
     </button>
     <div v-if="open" class="tl-body">
@@ -103,6 +124,7 @@ async function toggle() {
 }
 
 .tl-toggle {
+  min-height: 0;
   border: 1px solid var(--nt-border-1);
   background: transparent;
   color: var(--nt-text-2);
@@ -117,12 +139,18 @@ async function toggle() {
   border-color: var(--nt-border-2);
 }
 
+.tl-toggle:focus-visible {
+  outline: none;
+  border-color: var(--nt-accent);
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
+}
+
 .tl-body {
   margin-top: 8px;
   padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
-  border-radius: 6px;
-  background: var(--nt-bg-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-bg);
 }
 
 .tl-list {
@@ -179,6 +207,7 @@ async function toggle() {
 }
 
 .tl-at {
+  font-family: var(--nt-font-mono);
   color: var(--nt-text-3);
   font-variant-numeric: tabular-nums;
 }

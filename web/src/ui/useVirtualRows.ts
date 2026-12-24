@@ -1,8 +1,8 @@
 /**
- * useVirtualRows：固定行高虚拟滚动窗口计算（NtTable v2 配套，借法 FreqUI/Perspective
- * 「只渲染可视窗口」的专业表格范式；自研实现，不引第三方库——AGENTS.md §6 纪律）。
+ * useVirtualRows：固定行高虚拟滚动窗口计算（NtTable v2/W1-T3 配套，自研实现，零第三方库）。
  *
- * 纯计算部分（windowRange）与框架解耦可单测；响应式部分负责 scroll/resize 监听。
+ * 纯计算部分（windowRange）与框架解耦可单测；响应式部分负责 scroll/resize 监听、
+ * 动态密度重测（remeasure）与编程式滚动定位（scrollToIndex）。
  */
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue'
 
@@ -36,7 +36,7 @@ export function windowRange(
 
 /**
  * 响应式虚拟窗口。viewportRef 是滚动容器；rowHeight 为 px（消费方负责与真实行高一致，
- * NtTable 会在未显式传入时实测首行兜底）。非 virtual 表格不应调用本函数。
+ * NtTable 会在未显式传入时实测首行兜底）。非 virtual 表格零监听开销。
  */
 export function useVirtualRows(opts: {
   /** 只有 enabled 时才挂监听；非虚拟表格零开销（enabled 恒 false）。 */
@@ -49,6 +49,8 @@ export function useVirtualRows(opts: {
   window: ComputedRef<VirtualWindow>
   onScroll: (e: Event) => void
   viewportH: Ref<number>
+  remeasure: () => void
+  scrollToIndex: (index: number, align?: 'auto' | 'start' | 'center' | 'end') => void
 } {
   const overscan = opts.overscan ?? 6
   const scrollTop = ref(0)
@@ -56,17 +58,55 @@ export function useVirtualRows(opts: {
   let ro: ResizeObserver | null = null
 
   function measure() {
-    viewportH.value = opts.viewportRef.value?.clientHeight ?? 0
+    const el = opts.viewportRef.value
+    viewportH.value = el?.clientHeight ?? 0
+    if (el) {
+      const maxScroll = Math.max(0, opts.total.value * opts.rowHeight.value - viewportH.value)
+      if (scrollTop.value > maxScroll) {
+        scrollTop.value = maxScroll
+      }
+    }
   }
+
   function onScroll(e: Event) {
     scrollTop.value = (e.target as HTMLElement).scrollTop
   }
+
+  function scrollToIndex(index: number, align: 'auto' | 'start' | 'center' | 'end' = 'auto') {
+    const total = opts.total.value
+    const rh = opts.rowHeight.value
+    if (total <= 0 || rh <= 0) return
+    const clamped = Math.max(0, Math.min(total - 1, Math.floor(index)))
+    const el = opts.viewportRef.value
+    const vh = el?.clientHeight || viewportH.value || rh * 10
+    const rowTop = clamped * rh
+    const rowBot = rowTop + rh
+    const curTop = el ? el.scrollTop : scrollTop.value
+    let nextTop = curTop
+
+    if (align === 'start') {
+      nextTop = rowTop
+    } else if (align === 'center') {
+      nextTop = rowTop - Math.max(0, (vh - rh) / 2)
+    } else if (align === 'end') {
+      nextTop = rowBot - vh
+    } else {
+      if (rowTop < curTop) nextTop = rowTop
+      else if (rowBot > curTop + vh) nextTop = rowBot - vh
+    }
+
+    const maxScroll = Math.max(0, total * rh - vh)
+    const finalTop = Math.round(Math.min(maxScroll, Math.max(0, nextTop)))
+    scrollTop.value = finalTop
+    if (el) el.scrollTop = finalTop
+  }
+
   function teardown() {
     ro?.disconnect()
     ro = null
   }
 
-  // enabled 翻正后等 DOM 落位再量；容器可能晚于 enabled 挂载，故同时盯 ref。
+  // enabled 翻正后等 DOM 落位再量；容器或行高变更时重测防密度切换失配。
   watch(
     [opts.enabled, opts.viewportRef],
     ([on, el]) => {
@@ -80,6 +120,11 @@ export function useVirtualRows(opts: {
     },
     { immediate: true, flush: 'post' },
   )
+
+  watch(opts.rowHeight, () => {
+    if (opts.enabled.value) measure()
+  })
+
   onBeforeUnmount(teardown)
 
   const window = computed<VirtualWindow>(() => {
@@ -92,5 +137,5 @@ export function useVirtualRows(opts: {
     }
   })
 
-  return { window, onScroll, viewportH }
+  return { window, onScroll, viewportH, remeasure: measure, scrollToIndex }
 }

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
  * 龙虎榜四维席位生态画像表（机构专用 / 顶级游资 / 高频量化席位 / 拉萨散户天团）：
- * - 对接 GET /api/market/lhb/seats（listLhbSeatProfiles）；
- * - 顶部四维生态概览带（可一键点击按维度筛选）+ 量化/拉萨陷阱预警胶囊；
- * - 主体采用高密度 NtTable 展示席位名称、四维标签、T+1 胜率、T+1 均溢价、样本数与生态信号；
+ * - 统一 UnifiedLhbSeatRow 口径（融合 /api/market/lhb/seats 与 /api/market/seat-stats）：
+ *   T+1/T+5 胜率、严格 1 日榜 vs 3 日榜口径隔离、盘中强制「T-1 龙虎榜」日期戳、净买额、席位协同标签与标的点击下钻；
+ * - 顶部四维生态概览带（可一键点击按维度筛选），量化/拉萨陷阱统一收口至顶栏「预警 N」弹框（杜绝表上重复条）；
  * - 严守「没取到 ≠ 0」与离线瞬时收敛：后端离线时四维概览均显示 `—` 并呈现结构化离线态，零无限骨架屏。
  */
 import { computed, ref } from 'vue'
-import type { LhbSeatProfile, LhbSeatTag } from '@/api/regime'
+import type { LhbSeatTag } from '@/api/regime'
+import SymbolName from '@/display/SymbolName.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtEmpty from '@/ui/NtEmpty.vue'
@@ -17,12 +18,15 @@ import NtMissing from '@/ui/NtMissing.vue'
 import NtSegmented, { type SegmentOption } from '@/ui/NtSegmented.vue'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
-import { pnlClass } from '@/utils/format'
+import { compactAmount, pnlClass } from '@/utils/format'
+import { serverNow } from '@/utils/server-clock'
 import {
   buildSeatQuadrantPoints,
   computeSeatExpectedEdge,
-  detectEcologyTrapAlerts,
+  evaluateSeatSynergy,
   evaluateSeatWarning,
+  filterSeatsByScope,
+  formatLhbDateStamp,
   formatSeatEdge,
   formatSeatPremium,
   formatSeatWinRate,
@@ -31,8 +35,12 @@ import {
   seatDimensionOf,
   shortSeatName,
   summarizeSeatEcology,
+  type LhbScope,
+  type LhbSeatStockRef,
   type SeatExpectedEdge,
   type SeatQuadrantPoint,
+  type SeatSynergyMeta,
+  type UnifiedLhbSeatRow,
 } from './lhb-seat-ecology'
 
 const TAG_FILTER_OPTIONS: SegmentOption[] = [
@@ -43,39 +51,56 @@ const TAG_FILTER_OPTIONS: SegmentOption[] = [
   { value: 'lasa', label: '拉萨' },
 ]
 
+const SCOPE_OPTIONS: SegmentOption[] = [
+  { value: '1d', label: '1日榜' },
+  { value: '3d', label: '3日榜' },
+]
+
 interface SeatTableRow extends Record<string, unknown> {
   rowKey: string
   seatName: string
   shortName: string
   seatTag: string
   winRateT1: number | null
+  winRateT5: number | null
   avgPremiumT1: number | null
+  netBuyAmount: number | null
   expectedEdge: number | null
   edgeMeta: SeatExpectedEdge
   sampleCnt: number | null
   signalLabel: string
-  raw: LhbSeatProfile
+  synergy: SeatSynergyMeta | null
+  recentSymbols: LhbSeatStockRef[]
+  raw: UnifiedLhbSeatRow
 }
 
 const seatColumns: NtTableColumn<SeatTableRow>[] = [
   { key: 'shortName', title: '席位 / 四维属性', hideable: false },
-  { key: 'winRateT1', title: 'T+1 胜率', align: 'right', width: '68px', mono: true, sortable: true },
-  { key: 'avgPremiumT1', title: 'T+1 溢价', align: 'right', width: '72px', mono: true, sortable: true },
-  { key: 'expectedEdge', title: '期望边际', align: 'right', width: '80px', mono: true, sortable: true },
-  { key: 'sampleCnt', title: '样本', align: 'right', width: '48px', mono: true, sortable: true },
-  { key: 'signalLabel', title: '生态信号', align: 'right', width: '84px' },
+  { key: 'winRateT1', title: 'T+1 胜率', align: 'right', width: '64px', mono: true, sortable: true },
+  { key: 'winRateT5', title: 'T+5 胜率', align: 'right', width: '64px', mono: true, sortable: true },
+  { key: 'avgPremiumT1', title: 'T+1 溢价', align: 'right', width: '68px', mono: true, sortable: true },
+  { key: 'netBuyAmount', title: '净买额', align: 'right', width: '66px', mono: true, sortable: true },
+  { key: 'expectedEdge', title: '期望边际', align: 'right', width: '74px', mono: true, sortable: true },
+  { key: 'sampleCnt', title: '样本', align: 'right', width: '44px', mono: true, sortable: true },
+  { key: 'signalLabel', title: '协同 / 信号', align: 'right', width: '96px' },
 ]
 
 const props = withDefaults(
   defineProps<{
-    items: LhbSeatProfile[]
+    items: UnifiedLhbSeatRow[]
     activeTag?: LhbSeatTag | ''
+    scope?: LhbScope
+    tradeDate?: string
+    nowMs?: number
     loading?: boolean
     offline?: boolean
     offlineReason?: string
   }>(),
   {
     activeTag: '',
+    scope: '1d',
+    tradeDate: '',
+    nowMs: undefined,
     loading: false,
     offline: false,
     offlineReason: '',
@@ -84,28 +109,51 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:activeTag', tag: LhbSeatTag | ''): void
+  (e: 'update:scope', scope: LhbScope): void
+  (e: 'inspect-symbol', symbol: string): void
+  (e: 'select-seat', seat: UnifiedLhbSeatRow): void
   (e: 'refresh'): void
   (e: 'retry'): void
 }>()
 
 const viewMode = ref<'table' | 'quadrant'>('table')
 const activeQuadrantKey = ref<string>('')
+const localScope = ref<LhbScope>(props.scope)
+
+const activeScope = computed<LhbScope>({
+  get: () => localScope.value,
+  set: (v) => {
+    localScope.value = v
+    emit('update:scope', v)
+  },
+})
 
 const hasCachedData = computed(() => props.items.length > 0)
 const isEmptyOffline = computed(() => props.offline && !hasCachedData.value)
 
-const dimensionSummaries = computed(() => summarizeSeatEcology(props.items, isEmptyOffline.value))
+const resolvedTradeDate = computed(() => {
+  if (props.tradeDate) return props.tradeDate
+  const fromItem = props.items.find((it) => it.tradeDate)?.tradeDate
+  if (fromItem) return fromItem
+  const fromUpdated = props.items.find((it) => it.updatedAt)?.updatedAt?.slice(0, 10)
+  return fromUpdated || ''
+})
 
-const trapAlerts = computed(() => (isEmptyOffline.value ? [] : detectEcologyTrapAlerts(props.items)))
+const dateStamp = computed(() => formatLhbDateStamp(resolvedTradeDate.value, props.nowMs ?? serverNow()))
+
+const scopedItems = computed(() => filterSeatsByScope(props.items, activeScope.value))
+
+const dimensionSummaries = computed(() => summarizeSeatEcology(scopedItems.value, isEmptyOffline.value))
 
 const filteredItems = computed(() => {
-  if (!props.activeTag) return props.items
-  return props.items.filter((it) => normalizeSeatTag(it.seatTag) === props.activeTag)
+  if (!props.activeTag) return scopedItems.value
+  return scopedItems.value.filter((it) => normalizeSeatTag(it.seatTag) === props.activeTag)
 })
 
 const tableRows = computed<SeatTableRow[]>(() =>
   filteredItems.value.map((seat, idx) => {
     const warn = evaluateSeatWarning(seat)
+    const synergy = evaluateSeatSynergy(seat, scopedItems.value)
     const edgeMeta = computeSeatExpectedEdge(seat)
     return {
       rowKey: `${seat.seatName}-${idx}`,
@@ -113,11 +161,15 @@ const tableRows = computed<SeatTableRow[]>(() =>
       shortName: shortSeatName(seat.seatName),
       seatTag: seat.seatTag,
       winRateT1: seat.winRateT1,
+      winRateT5: seat.winRateT5 ?? null,
       avgPremiumT1: seat.avgPremiumT1,
+      netBuyAmount: seat.netBuyAmount ?? null,
       expectedEdge: edgeMeta.shrunkEdge,
       edgeMeta,
       sampleCnt: seat.sampleCnt,
-      signalLabel: warn?.label ?? '',
+      signalLabel: warn?.label ?? synergy?.label ?? '',
+      synergy,
+      recentSymbols: seat.recentSymbols ?? [],
       raw: seat,
     }
   }),
@@ -193,12 +245,19 @@ function winRateClass(val: number | null): string {
 
 <template>
   <section class="lhb-card" aria-label="龙虎榜四维席位生态画像表">
-    <header class="lhb-card__head">
+    <header class="lhb-card__head nt-card-head">
       <div class="lhb-card__title-wrap">
         <h2 class="lhb-card__title">龙虎榜四维席位生态</h2>
         <NtHint
-          text="将龙虎榜营业部按资金生态分为机构专用、顶级游资、高频量化席位与拉萨散户天团四维，监控 T+1 胜率、平均溢价与量化一日游 / 拉萨接盘陷阱。"
+          text="将龙虎榜营业部按资金生态分为机构专用、顶级游资、高频量化席位与拉萨散户天团四维，展示 T+1/T+5 胜率、平均溢价与席位协同信号。盘中固定标明「T-1 龙虎榜」防止与实时资金流混淆；量化/拉萨陷阱统一汇总至顶栏「预警」弹框。"
         />
+        <NtBadge
+          :tone="dateStamp.isTMinusOne ? 'warn' : 'neutral'"
+          class="lhb-date-stamp mono"
+          :title="dateStamp.tooltip"
+        >
+          {{ dateStamp.text }}
+        </NtBadge>
         <NtBadge v-if="offline && hasCachedData" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
         <span v-else-if="items.length" class="lhb-card__cnt mono">{{ filteredItems.length }}</span>
@@ -206,10 +265,10 @@ function winRateClass(val: number | null): string {
 
       <div class="lhb-card__tools">
         <NtSegmented
-          :model-value="activeTag"
-          :options="TAG_FILTER_OPTIONS"
+          :model-value="activeScope"
+          :options="SCOPE_OPTIONS"
           size="sm"
-          @update:model-value="onTagSelect"
+          @update:model-value="activeScope = $event === '3d' ? '3d' : '1d'"
         />
         <button
           type="button"
@@ -232,6 +291,18 @@ function winRateClass(val: number | null): string {
         </NtButton>
       </div>
     </header>
+
+    <div class="lhb-card__subbar nt-card-subbar">
+      <NtSegmented
+        :model-value="activeTag"
+        :options="TAG_FILTER_OPTIONS"
+        size="sm"
+        @update:model-value="onTagSelect"
+      />
+      <span class="lhb-scope-note mono">
+        {{ activeScope === '3d' ? '3日累计龙虎榜口径（独立隔离）' : '1日龙虎榜口径' }}
+      </span>
+    </div>
 
     <!-- 四维席位生态概览带（严格没取到 != 0：离线或无样本显示 —） -->
     <div class="lhb-dims" role="list" aria-label="四维席位生态概览">
@@ -277,18 +348,6 @@ function winRateClass(val: number | null): string {
       </button>
     </div>
 
-    <!-- 量化/拉萨陷阱预警胶囊带 -->
-    <div v-if="trapAlerts.length" class="lhb-traps" role="status" aria-label="席位生态陷阱预警">
-      <NtBadge
-        v-for="alert in trapAlerts"
-        :key="alert.id"
-        :tone="alert.tone"
-        :title="alert.detail"
-      >
-        {{ alert.label }} · {{ alert.detail }}
-      </NtBadge>
-    </div>
-
     <!-- 离线态立即收敛（仅在无缓存数据时显示细线空位；有缓存时保留缓存 + 头部离线缓存徽标） -->
     <div v-if="isEmptyOffline" class="lhb-card__offline-slot" role="status">
       <span class="lhb-card__offline-title">暂无数据 · 离线</span>
@@ -302,8 +361,8 @@ function winRateClass(val: number | null): string {
     <NtEmpty
       v-else-if="!tableRows.length"
       state="empty"
-      :title="items.length ? '当前席位维度暂无上榜记录' : '暂无龙虎榜四维席位画像'"
-      :hint="items.length ? '切换上方「全部」查看其余三类资金席位。' : '盘后龙虎榜入库后将自动更新机构、游资、量化与拉萨席位画像。'"
+      :title="activeScope === '3d' ? '当前 3 日龙虎榜口径暂无席位记录' : items.length ? '当前席位维度暂无上榜记录' : '暂无龙虎榜四维席位画像'"
+      :hint="activeScope === '3d' ? '1日榜与3日榜严格隔离，可切回「1日榜」查看常规日榜席位。' : items.length ? '切换上方「全部」查看其余三类资金席位。' : '盘后龙虎榜入库后将自动更新机构、游资、量化与拉萨席位画像。'"
     />
 
     <!-- 4-Quadrant Seat Ecology Scatter View -->
@@ -370,7 +429,21 @@ function winRateClass(val: number | null): string {
             <NtBadge :tone="seatDimensionOf(row.seatTag).tone" class="seat-tag-pill">
               {{ seatDimensionOf(row.seatTag).shortLabel }}
             </NtBadge>
-            <span class="seat-name-text">{{ row.shortName }}</span>
+            <button type="button" class="seat-name-btn" @click="emit('select-seat', row.raw)">
+              <span class="seat-name-text">{{ row.shortName }}</span>
+            </button>
+            <span v-if="row.recentSymbols.length" class="seat-syms">
+              <button
+                v-for="symRef in row.recentSymbols.slice(0, 2)"
+                :key="symRef.symbol"
+                type="button"
+                class="seat-sym-chip"
+                :title="`下钻查看 ${symRef.symbol}`"
+                @click.stop="emit('inspect-symbol', symRef.symbol)"
+              >
+                <SymbolName :code="symRef.symbol" :name="symRef.name" mode="compact" :clickable="false" />
+              </button>
+            </span>
           </div>
         </template>
 
@@ -381,11 +454,29 @@ function winRateClass(val: number | null): string {
           <NtMissing v-else label="—" reason="样本不足或未返回" />
         </template>
 
+        <template #cell-winRateT5="{ value }">
+          <span v-if="formatSeatWinRate(value as number | null) !== null" class="mono" :class="winRateClass(value as number | null)">
+            {{ formatSeatWinRate(value as number | null) }}
+          </span>
+          <NtMissing v-else label="—" reason="T+5 样本未返回" />
+        </template>
+
         <template #cell-avgPremiumT1="{ value }">
           <span v-if="formatSeatPremium(value as number | null) !== null" class="mono" :class="pnlClass(value)">
             {{ formatSeatPremium(value as number | null) }}
           </span>
           <NtMissing v-else label="—" reason="样本不足或未返回" />
+        </template>
+
+        <template #cell-netBuyAmount="{ value }">
+          <span
+            v-if="typeof value === 'number' && Number.isFinite(value)"
+            class="mono"
+            :class="pnlClass(value)"
+          >
+            {{ value > 0 ? '+' : '' }}{{ compactAmount(value) }}
+          </span>
+          <NtMissing v-else label="—" reason="净买额未返回" />
         </template>
 
         <template #cell-expectedEdge="{ row }">
@@ -409,14 +500,23 @@ function winRateClass(val: number | null): string {
         </template>
 
         <template #cell-signalLabel="{ row }">
-          <NtBadge
-            v-if="evaluateSeatWarning(row.raw)"
-            :tone="evaluateSeatWarning(row.raw)!.tone"
-            :title="evaluateSeatWarning(row.raw)!.reason"
-          >
-            {{ evaluateSeatWarning(row.raw)!.label }}
-          </NtBadge>
-          <NtMissing v-else label="—" />
+          <span class="seat-signal-cell">
+            <NtBadge
+              v-if="evaluateSeatWarning(row.raw)"
+              :tone="evaluateSeatWarning(row.raw)!.tone"
+              :title="evaluateSeatWarning(row.raw)!.reason"
+            >
+              {{ evaluateSeatWarning(row.raw)!.label }}
+            </NtBadge>
+            <NtBadge
+              v-if="row.synergy"
+              :tone="row.synergy.tone"
+              :title="row.synergy.reason"
+            >
+              {{ row.synergy.label }}
+            </NtBadge>
+            <NtMissing v-if="!evaluateSeatWarning(row.raw) && !row.synergy" label="—" />
+          </span>
         </template>
       </NtTable>
     </div>
@@ -445,10 +545,34 @@ function winRateClass(val: number | null): string {
   gap: 8px;
   min-height: 32px;
   height: var(--nt-card-head-h, 34px);
-  max-height: 36px;
-  padding-bottom: 6px;
+  max-height: 34px;
+  padding: 0 0 6px;
+  background: transparent;
   border-bottom: 1px solid var(--nt-border-0);
   flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.lhb-card__subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  height: 28px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.lhb-scope-note {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lhb-date-stamp {
   flex-shrink: 0;
 }
 
@@ -671,7 +795,7 @@ function winRateClass(val: number | null): string {
 }
 
 .lhb-quad__lbl {
-  font-size: 9px;
+  font-size: var(--nt-fs-micro);
   font-family: var(--nt-font-sans);
   fill: var(--nt-text-3);
 }
@@ -782,11 +906,60 @@ function winRateClass(val: number | null): string {
   flex-shrink: 0;
 }
 
+.seat-name-btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nt-text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.seat-name-btn:hover .seat-name-text {
+  color: var(--nt-accent);
+  text-decoration: underline;
+}
+
 .seat-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--nt-text-1);
+}
+
+.seat-syms {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.seat-sym-chip {
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-accent);
+  font-family: var(--nt-font-sans);
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+}
+
+.seat-sym-chip:hover {
+  border-color: var(--nt-accent-border);
+  background: var(--nt-accent-soft);
+}
+
+.seat-signal-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .lhb-sample {

@@ -181,6 +181,14 @@ describe('HOTKEY_ROWS 全局热键呈现副本', () => {
     expect(HOTKEY_ROWS).toMatchSnapshot()
   })
 
+  it('已彻底清除废除的裸 B / S，并收录 Alt+B/Alt+S、Ctrl+Y 与 Ctrl+Shift+N', () => {
+    const keys = HOTKEY_ROWS.map((r) => r.keys)
+    expect(keys.some((k) => k === 'B / S')).toBe(false)
+    expect(keys.some((k) => k.includes('Alt+B'))).toBe(true)
+    expect(keys.some((k) => k.includes('Ctrl+Y'))).toBe(true)
+    expect(keys.some((k) => k.includes('Ctrl+Shift+N'))).toBe(true)
+  })
+
   it('每项都有键符与动作', () => {
     for (const row of HOTKEY_ROWS) {
       expect(row.keys.trim()).not.toBe('')

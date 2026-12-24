@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 紧凑 5 道风控硬闸门灯带（V3 像素级收敛）：
- * 默认以等宽 5 格单行药丸灯带（~32px）嵌入执行舱，短标（情绪/单股/买次/熔断/准入）在 330px 内零裁剪；
- * 常规/预警态（如 SIM 通道提示）默认折叠详情条以释放 900px 首屏空间，点击任意灯位可展开/收起；
- * 仅硬阻断（block）时自动展开精确规则原因与一键处理入口（Fail-Closed）。
+ * 紧凑 5 道风控硬闸门灯带（V3 + W1-T3 精修）：
+ * - 紧凑态按钮显式 min-height: 0，避免全局 button 32px 膨胀；
+ * - 激活态（.active）保留 warn / block / ok 的原语义底色与边界，不回落成中性灰；
+ * - 仅硬阻断（block）时自动展开精确规则原因与一键处理入口（Fail-Closed）。
  */
 import { computed, ref } from 'vue'
 
@@ -57,7 +57,7 @@ const activeGate = computed<RiskGateLamp | null>(() => {
   return priorityGate.value ?? props.gates[0] ?? null
 })
 
-/** 紧凑态：仅硬阻断（block）自动展开，全绿/未知/预警（如 SIM 通道）默认折叠；点击任意灯位可展开/收起。 */
+/** 紧凑态：仅硬阻断（block）自动展开，全绿/未知/预警默认折叠；点击任意灯位可展开/收起。 */
 const detailVisible = computed(() => {
   if (!activeGate.value) return false
   if (!props.compact) return true
@@ -135,7 +135,7 @@ function glyph(status: RiskGateLamp['status']): string {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-bg);
@@ -143,7 +143,7 @@ function glyph(status: RiskGateLamp['status']): string {
 
 .gate-box--compact {
   gap: 4px;
-  padding: 4px 6px;
+  padding: 4px 8px;
 }
 
 .gate-head {
@@ -187,7 +187,7 @@ function glyph(status: RiskGateLamp['status']): string {
 .gate-pills {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
@@ -207,6 +207,7 @@ function glyph(status: RiskGateLamp['status']): string {
   gap: 2px;
   flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   height: 22px;
   padding: 0 4px;
   border-radius: var(--nt-radius-pill);
@@ -218,13 +219,15 @@ function glyph(status: RiskGateLamp['status']): string {
   cursor: pointer;
   transition:
     border-color var(--nt-transition),
-    background var(--nt-transition);
+    background var(--nt-transition),
+    box-shadow var(--nt-transition);
 }
 
 .gate-pills--grid .lamp {
   display: flex;
   flex-direction: column;
   height: auto;
+  min-height: 0;
   gap: 2px;
   padding: 8px 4px;
   border-radius: var(--nt-radius-s);
@@ -236,16 +239,23 @@ function glyph(status: RiskGateLamp['status']): string {
 
 .lamp.active {
   background: var(--nt-bg-3);
-  color: var(--nt-text-1);
+  color: var(--nt-text-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-2);
 }
 
 .lamp:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .lamp--ok {
   border-color: color-mix(in srgb, var(--nt-success) 55%, var(--nt-border-1));
+}
+
+.lamp--ok.active {
+  background: color-mix(in srgb, var(--nt-success) 14%, var(--nt-bg-2));
+  border-color: var(--nt-success);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nt-success) 50%, transparent);
 }
 
 .lamp--ok .lamp__glyph {
@@ -257,6 +267,13 @@ function glyph(status: RiskGateLamp['status']): string {
   background: var(--nt-warn-soft);
 }
 
+.lamp--warn:hover,
+.lamp--warn.active {
+  background: color-mix(in srgb, var(--nt-warn) 20%, var(--nt-bg-2));
+  border-color: var(--nt-warn);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nt-warn) 55%, transparent);
+}
+
 .lamp--warn .lamp__glyph {
   color: var(--nt-warn);
 }
@@ -264,6 +281,13 @@ function glyph(status: RiskGateLamp['status']): string {
 .lamp--block {
   border-color: var(--nt-danger);
   background: var(--nt-danger-soft);
+}
+
+.lamp--block:hover,
+.lamp--block.active {
+  background: color-mix(in srgb, var(--nt-danger) 20%, var(--nt-bg-2));
+  border-color: var(--nt-danger);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nt-danger) 60%, transparent);
 }
 
 .lamp--block .lamp__glyph {
@@ -299,7 +323,7 @@ function glyph(status: RiskGateLamp['status']): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   padding-top: 4px;
   border-top: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-micro);
@@ -320,15 +344,23 @@ function glyph(status: RiskGateLamp['status']): string {
 
 .gate-link {
   flex-shrink: 0;
-  padding: 1px 8px;
+  min-height: 0;
+  height: 20px;
+  padding: 0 8px;
   border-radius: var(--nt-radius-pill);
   border: 1px solid var(--nt-accent-border);
   background: var(--nt-accent-soft);
   color: var(--nt-accent);
   font: inherit;
   font-size: var(--nt-fs-micro);
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.gate-link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .mono {

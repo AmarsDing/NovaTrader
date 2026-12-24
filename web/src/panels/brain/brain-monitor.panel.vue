@@ -5,12 +5,14 @@
  * 数据走 useBrainStore.tiers（connection-watchdog 周期刷新），分析进度走 brain 主题 WS 推送。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as httpApi from '@/api/http'
 import { analyzeBrain, brainUsage, type Analysis, type BrainTierUsage, type BrainUsage } from '@/api/brain'
 import { useBrainStore } from '@/stores/brain'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSelect from '@/ui/NtSelect.vue'
 import NtStatCard, { type StatTone } from '@/display/NtStatCard.vue'
@@ -20,9 +22,23 @@ import NtTimeline, { type TimelineEntry } from '@/display/NtTimeline.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import { linkStatus } from '@/ui/status-map'
 import { clock, compactAmount, intText, messageOf, num, ratioPct } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { onPush, subscribe, type WsPushMessage } from '@/ws/hub'
 
 const brain = useBrainStore()
+
+const hasHttpApiError = typeof (httpApi as Record<string, unknown>).ApiError === 'function'
+async function safeSettle<T>(task: () => Promise<T>, force = false) {
+  if (hasHttpApiError) {
+    return withOfflineSettlement(task, { timeoutMs: 3500, fastFailIfOffline: !force })
+  }
+  try {
+    const data = await task()
+    return { ok: true as const, data, offline: false as const, reason: '' }
+  } catch (err) {
+    return { ok: false as const, offline: false as const, error: err, reason: messageOf(err) }
+  }
+}
 
 const symbol = ref('')
 const analyzing = ref(false)
@@ -32,6 +48,60 @@ const progress = ref<TimelineEntry[]>([])
 /** 推理进度 done/total（WS brain 主题帧里带）。 */
 const progDone = ref<number | null>(null)
 const progTotal = ref<number | null>(null)
+
+/** 固定行并行流式看板（零回流）：每条固定 32px 行高，WS brain 帧按 stage 原地更新。 */
+type StreamLaneStatus = 'idle' | 'running' | 'done' | 'error'
+interface StreamLane {
+  id: string
+  label: string
+  status: StreamLaneStatus
+  excerpt: string
+  score: number | null
+  updatedAt: string
+}
+
+const CANONICAL_LANES: Array<{ id: string; label: string; aliases: string[] }> = [
+  { id: 'tech', label: '技术面', aliases: ['tech', 'technical', '技术', '技术面'] },
+  { id: 'news', label: '消息面', aliases: ['news', 'intel', 'sentiment', '消息', '消息面', '情报'] },
+  { id: 'fund', label: '资金面', aliases: ['fund', 'flow', 'capital', '资金', '资金面'] },
+  { id: 'macro', label: '外围', aliases: ['macro', 'overseas', 'outer', '外围', '宏观'] },
+  { id: 'synthesis', label: '合成裁决', aliases: ['synthesis', 'verdict', 'judge', 'final', '合成', '裁决', '汇总'] },
+]
+
+function createDefaultLanes(): StreamLane[] {
+  return CANONICAL_LANES.map((l) => ({
+    id: l.id,
+    label: l.label,
+    status: 'idle',
+    excerpt: '待命',
+    score: null,
+    updatedAt: '',
+  }))
+}
+
+const streamLanes = ref<StreamLane[]>(createDefaultLanes())
+
+function resolveLaneId(stageRaw: string): string {
+  const low = stageRaw.trim().toLowerCase()
+  for (const lane of CANONICAL_LANES) {
+    if (lane.aliases.some((a) => low.includes(a))) return lane.id
+  }
+  return 'synthesis'
+}
+
+function laneStatusTone(status: StreamLaneStatus): BadgeTone {
+  if (status === 'done') return 'success'
+  if (status === 'running') return 'accent'
+  if (status === 'error') return 'danger'
+  return 'neutral'
+}
+
+function laneStatusText(status: StreamLaneStatus): string {
+  if (status === 'done') return '完成'
+  if (status === 'running') return '流式'
+  if (status === 'error') return '异常'
+  return '待命'
+}
 
 const progPct = computed(() => {
   if (progDone.value == null || progTotal.value == null || progTotal.value <= 0) return null
@@ -140,22 +210,22 @@ const usageColumns: NtTableColumn<UsageRow>[] = [
 ]
 const usageRows = computed<UsageRow[]>(() => (usage.value?.tiers ?? []) as UsageRow[])
 
-async function loadUsage() {
+async function loadUsage(force = false) {
   usageLoading.value = true
-  try {
-    usage.value = await brainUsage(usageWindow.value as 'today' | '1h' | '24h')
+  const res = await safeSettle(() => brainUsage(usageWindow.value as 'today' | '1h' | '24h'), force)
+  usageLoading.value = false
+  if (res.ok) {
+    usage.value = res.data
     usageReady.value = true
-  } catch {
+  } else {
     usage.value = null
     usageReady.value = false
-  } finally {
-    usageLoading.value = false
   }
 }
 
-function refreshAll() {
+function refreshAll(force = false) {
   void brain.refresh()
-  void loadUsage()
+  void loadUsage(force)
 }
 
 watch(usageWindow, () => void loadUsage())
@@ -169,12 +239,33 @@ function dimStatus(dim: { score: number | null }): 'off' | 'stale' | 'ok' {
 function onPushMessage(msg: WsPushMessage) {
   if (msg.topic !== 'brain') return
   const data = (msg.data ?? {}) as Record<string, unknown>
-  const stage = String(data.stage || data.phase || 'progress')
-  const text = String(data.message || data.symbol || '')
+  const stage = String(data.stage || data.phase || data.agent || 'progress')
+  const text = String(data.delta || data.message || data.symbol || '')
   const done = num(data.done)
   const total = num(data.total)
   if (done != null) progDone.value = done
   if (total != null) progTotal.value = total
+
+  const laneId = resolveLaneId(stage)
+  const statusRaw = String(data.status || '').toLowerCase()
+  const scoreVal = num(data.score)
+  streamLanes.value = streamLanes.value.map((lane) => {
+    if (lane.id !== laneId) return lane
+    const nextStatus: StreamLaneStatus =
+      statusRaw === 'error' || statusRaw === 'failed'
+        ? 'error'
+        : statusRaw === 'done' || statusRaw === 'completed' || (done != null && total != null && done >= total)
+          ? 'done'
+          : 'running'
+    return {
+      ...lane,
+      status: nextStatus,
+      excerpt: text || stage,
+      score: scoreVal ?? lane.score,
+      updatedAt: clock(new Date()),
+    }
+  })
+
   progress.value = [
     { id: `${Date.now()}-${progress.value.length}`, time: stage, title: text || stage, tone: 'accent' },
     ...progress.value.slice(0, 19),
@@ -189,12 +280,39 @@ async function runAnalysis() {
   progress.value = []
   progDone.value = null
   progTotal.value = null
-  try {
-    result.value = await analyzeBrain({ symbol: code })
-  } catch (err) {
-    error.value = messageOf(err)
-  } finally {
-    analyzing.value = false
+  streamLanes.value = createDefaultLanes().map((l) => ({ ...l, status: 'running', excerpt: `等待 ${code} 流式返回…` }))
+  const res = await safeSettle(() => analyzeBrain({ symbol: code }), true)
+  analyzing.value = false
+  if (res.ok) {
+    result.value = res.data
+    const nowText = clock(new Date())
+    streamLanes.value = streamLanes.value.map((lane) => {
+      if (lane.id === 'synthesis') {
+        return {
+          ...lane,
+          status: 'done',
+          score: res.data.score,
+          excerpt: res.data.verdict || '合成完成',
+          updatedAt: nowText,
+        }
+      }
+      const match = res.data.dimensions.find((d) => resolveLaneId(d.name) === lane.id)
+      if (!match) return { ...lane, status: 'done', excerpt: '已完成', updatedAt: nowText }
+      return {
+        ...lane,
+        status: 'done',
+        score: match.score,
+        excerpt: match.comment || '复核完成',
+        updatedAt: nowText,
+      }
+    })
+  } else {
+    error.value = res.reason
+    streamLanes.value = streamLanes.value.map((lane) => ({
+      ...lane,
+      status: lane.status === 'done' ? 'done' : 'error',
+      excerpt: lane.status === 'done' ? lane.excerpt : error.value,
+    }))
   }
 }
 
@@ -214,20 +332,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="nt-page">
-    <header class="nt-head">
-      <div>
+  <div class="nt-page bm">
+    <header class="nt-card-head bm-head">
+      <div class="bm-head__left">
         <h1 class="nt-title">模型运行链路</h1>
-        <p class="nt-note">分层调用统计随连接看门狗周期刷新（10s）；手动分析可观察推理过程。</p>
+        <NtHint text="分层调用统计随连接看门狗 10s 刷新；下方固定行并行流式看板实时呈现多 Agent 推理进度（零高度跳动）。" />
       </div>
       <div class="head-side">
-        <!-- 直觉5：10s 周期刷新的健康数字必须有「数据多老」锚点，否则分不清现场与尸体 -->
         <NtFreshness label="模型" :at="brain.lastOkAt" :stale-after-ms="15000" />
-        <NtButton size="sm" :loading="brain.loading || usageLoading" @click="refreshAll">刷新统计</NtButton>
+        <NtButton size="sm" :loading="brain.loading || usageLoading" @click="refreshAll(true)">刷新统计</NtButton>
       </div>
     </header>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card bm-card">
       <h2 class="nt-panel__title">分层统计</h2>
       <!-- 先给结论再给明细：总量/失败/熔断三卡收口，熔断红章在明细行里点名 -->
       <div class="nt-cards kpi">
@@ -254,7 +371,7 @@ onBeforeUnmount(() => {
       </NtTable>
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card bm-card">
       <h2 class="nt-panel__title">
         令牌用量
         <span v-if="usage?.since" class="nt-note">窗口自 {{ clock(usage.since) }}</span>
@@ -283,8 +400,8 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <section class="nt-panel">
-      <h2 class="nt-panel__title">手动触发分析</h2>
+    <section class="nt-terminal-card bm-card">
+      <h2 class="nt-panel__title">并行流式推理看板 & 手动分析</h2>
       <div class="run">
         <NtInput v-model="symbol" placeholder="如 000001.SZ" class="run__symbol" @keydown.enter="runAnalysis" />
         <NtButton size="sm" :loading="analyzing" :disabled="!symbol.trim()" @click="runAnalysis">分析</NtButton>
@@ -297,10 +414,20 @@ onBeforeUnmount(() => {
         <div class="prog__track"><i class="prog__bar" :style="{ width: `${progPct}%` }" /></div>
         <span class="prog__text">{{ progDone }}/{{ progTotal }}</span>
       </div>
+      <!-- 固定行并行流式看板：每行严格 32px 固定高度，避免流式 token 推高页面导致回流 -->
+      <ul class="stream-board" aria-label="多 Agent 并行流式推理看板">
+        <li v-for="lane in streamLanes" :key="lane.id" class="stream-lane" :data-status="lane.status">
+          <span class="stream-lane__label">{{ lane.label }}</span>
+          <NtBadge :tone="laneStatusTone(lane.status)" dot>{{ laneStatusText(lane.status) }}</NtBadge>
+          <span class="stream-lane__excerpt" :title="lane.excerpt">{{ lane.excerpt }}</span>
+          <span class="stream-lane__score mono">{{ lane.score != null ? intText(lane.score) : '—' }}</span>
+          <span class="stream-lane__time mono">{{ lane.updatedAt || '—' }}</span>
+        </li>
+      </ul>
       <NtTimeline :items="progress" :empty="analyzing ? '等待推理进度推送…' : '暂无推理进度（WS brain 主题）'" />
     </section>
 
-    <section v-if="result" class="nt-panel">
+    <section v-if="result" class="nt-terminal-card bm-card">
       <h2 class="nt-panel__title result__title">
         <!-- §10-15：自制「代码+名称」双件统一 SymbolName(inline)，缺名显「名称未返回」 -->
         最近结果 · <SymbolName :code="result.symbol" mode="inline" />
@@ -334,6 +461,100 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.bm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  flex-wrap: nowrap;
+}
+
+.bm-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.bm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.stream-board {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stream-lane {
+  display: grid;
+  grid-template-columns: 76px 64px minmax(0, 1fr) 44px 62px;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-inset);
+  overflow: hidden;
+  font-size: var(--nt-fs-caption);
+}
+
+.stream-lane[data-status='running'] {
+  border-color: var(--nt-accent-border);
+}
+
+.stream-lane[data-status='error'] {
+  border-color: color-mix(in srgb, var(--nt-danger) 50%, var(--nt-border-1));
+}
+
+.stream-lane__label {
+  color: var(--nt-text-1);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.stream-lane__excerpt {
+  color: var(--nt-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.stream-lane__score {
+  text-align: right;
+  color: var(--nt-text-1);
+  font-weight: 600;
+}
+
+.stream-lane__time {
+  text-align: right;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 /* SymbolName 嵌进 h2：跟随标题字号、基线对齐。 */
 .result__title :deep(.sn) {
   font-size: inherit;

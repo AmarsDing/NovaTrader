@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
- * 四层全天候资金策略矩阵 & 免税 ETF 轮动 / 底仓 T+0 & 14:52 国债逆回购面板（V2-3D）：
+ * 四层全天候资金策略矩阵 & 免税 ETF 轮动 / 底仓 T+0 & 14:52 国债逆回购面板（Wave 2 Track D）：
  * - 调用 fetchPortfolioMatrix()、fetchEtfRotation()、fetchIntradayT0()；
  * - 支持周度「风险平价 × 60日卡玛 × 低相关 × 拥挤度折价」一键重配（rebalanceMatrixWeights，单子策略硬上限 ≤35%）；
+ * - 桥接重配与 ETF 轮动结果至 PortfolioPreview.vue 离散 A 股整手 / T+1 影子模拟（inline NtModal + @simulate-preview，零 Dock 弹出）；
  * - 支持 14:52–15:25 尾盘 GC001/R-001 逆回购干跑预览（previewCashRepoPlan）；
- * - 接入 offline-guard 有界收敛，后端离线立即落入结构化空态，严格遵守「没取到 ≠ 0」。
+ * - 双层 34px .nt-card-head + 28px .nt-card-subbar，接入 offline-guard，严格遵守「没取到 ≠ 0」。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getArenaLeaderboard, type ArenaEntry } from '@/api/arena'
@@ -28,11 +29,14 @@ import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
+import NtModal from '@/ui/NtModal.vue'
 import { useToast } from '@/ui/useToast'
 import { useAuthStore } from '@/stores/auth'
 import { useRegimeStore } from '@/stores/regime'
 import { asList, compactAmount, messageOf, num, pick, ratioPct, type RawRecord } from '@/utils/format'
 import { withOfflineSettlement, type SettlementStatus } from '@/utils/offline-guard'
+import PortfolioPreview from '@/view/PortfolioPreview.vue'
+import type { MatrixRebalanceBridge } from '@/view/risk-scenario'
 
 interface CanonicalLayerSpec {
   id: string
@@ -82,6 +86,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'loaded', snapshot: PortfolioMatrixSnapshot): void
+  (e: 'simulate-preview', bridge: MatrixRebalanceBridge): void
 }>()
 
 const auth = useAuthStore()
@@ -92,6 +97,7 @@ const status = ref<SettlementStatus>('idle')
 const offlineReason = ref('')
 const errorText = ref('')
 const activeSubTab = ref<'etf' | 't0repo' | 'weights'>('etf')
+const simModalOpen = ref(false)
 
 const CASH_REPO_SKIP_LABELS: Record<string, string> = {
   outside_repo_window: '当前不在 14:52–15:25 尾盘国债逆回购窗口内',
@@ -183,6 +189,32 @@ const topEtfRows = computed<EtfEvalRow[]>(() => {
 
 const activeWeights = computed(() => rebalanced.value ?? matrix.value?.activeAllocation ?? null)
 
+const bridgePayload = computed<MatrixRebalanceBridge>(() => {
+  const etfLayerWeight =
+    matrix.value?.budget.layers.find((l) => l.id === 'etf_rotation')?.effectiveWeight ?? 0.2
+  const symbolTargets = topEtfRows.value
+    .filter((r) => r.selected && r.targetWeight != null && r.targetWeight > 0)
+    .map((r) => ({
+      symbol: r.symbol,
+      targetWeight: r.targetWeight! * etfLayerWeight,
+      referencePrice: r.lastClose,
+    }))
+  return {
+    asOf: activeWeights.value?.asOf || matrix.value?.asOf || '',
+    book: props.book === 'LIVE' ? 'LIVE' : 'SIM',
+    totalEquity: matrix.value?.budget.totalEquity ?? null,
+    cashReserveCny: matrix.value?.budget.cashReserveCny ?? null,
+    allocation: activeWeights.value,
+    layers: matrix.value?.budget.layers ?? [],
+    symbolTargets: symbolTargets.length ? symbolTargets : undefined,
+  }
+})
+
+function openDiscreteSimulation() {
+  emit('simulate-preview', bridgePayload.value)
+  simModalOpen.value = true
+}
+
 /** 构造周度重配真实策略输入：优先沿用 activeAllocation（保留非 inactive 的活跃态），缺失时由赛马榜真实指标补全，绝不编造参数 */
 const rebalanceCandidates = computed<RebalanceStrategyInput[]>(() => {
   const existing = activeWeights.value?.weights ?? []
@@ -201,7 +233,6 @@ const rebalanceCandidates = computed<RebalanceStrategyInput[]>(() => {
   const fromArena: RebalanceStrategyInput[] = []
   for (const entry of arenaEntries.value) {
     if (!entry.id) continue
-    // 仅当存在真实年化收益与非零夏普时推导真实年化波动率；缺项留 null 交后端 Fail-Closed 排除
     const inferredVol =
       entry.annualReturn != null &&
       entry.sharpe != null &&
@@ -236,7 +267,7 @@ const statusBadge = computed<{ label: string; tone: BadgeTone }>(() => {
   if (status.value === 'error') return { label: '取数异常', tone: 'danger' }
   if (!matrix.value) return { label: '待核对', tone: 'neutral' }
   if (matrix.value.dataStatus === 'verified' && matrix.value.budget.dataComplete) {
-    return { label: '已核验', tone: 'success' }
+    return { label: '已核验', tone: 'neutral' }
   }
   return { label: '部分未核', tone: 'warn' }
 })
@@ -357,7 +388,6 @@ async function runCashRepoPreview(): Promise<void> {
   if (repoBusy.value) return
   repoBusy.value = true
   try {
-    // 主动尝试获取 204001.SH（GC001）与 131810.SZ（R-001）实时利率，仅透传真实正值，绝不编造利率
     const [gcRes, r001Res] = await Promise.all([
       withOfflineSettlement(() => getQuote('204001.SH'), { timeoutMs: 2000, fastFailIfOffline: false }),
       withOfflineSettlement(() => getQuote('131810.SZ'), { timeoutMs: 2000, fastFailIfOffline: false }),
@@ -419,11 +449,19 @@ defineExpose({ load })
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">四层全天候资金矩阵</h2>
         <NtHint
-          text="A 股全天候复利组合预算：层A 核心多因子（45–55%）+ 层B 超短线卫星（20–30%）+ 层C 免印花税 ETF 轮动（15–25%）+ 层D 底仓 T+0（14:40 必平）与 14:52–15:25 GC001/R-001 逆回购（零新增隔夜 Beta）。周度按「风险平价 × 60日卡玛 × 低相关 × 拥挤度折价」重配，单子策略硬上限 ≤35%。缺失指标严格展示 —，绝不填 0。"
+          text="A 股全天候复利组合预算：层A 核心多因子（45–55%）+ 层B 超短线卫星（20–30%）+ 层C 免印花税 ETF 轮动（15–25%）+ 层D 底仓 T+0（14:40 必平）与 14:52–15:25 GC001/R-001 逆回购（零新增隔夜 Beta）。周度按「风险平价 × 60日卡玛 × 低相关 × 拥挤度折价」重配，单子策略硬上限 ≤35%，支持一键桥接离散整手 / T+1 影子模拟。"
         />
         <NtBadge :tone="statusBadge.tone">{{ statusBadge.label }}</NtBadge>
       </div>
       <div class="nt-card-head__actions">
+        <NtButton
+          size="sm"
+          variant="quiet"
+          :disabled="status === 'offline' || !matrix"
+          @click="openDiscreteSimulation"
+        >
+          整手 T+1 模拟
+        </NtButton>
         <NtButton
           size="sm"
           variant="quiet"
@@ -437,6 +475,55 @@ defineExpose({ load })
         <NtButton size="sm" variant="quiet" :loading="status === 'loading'" @click="load(true)">刷新</NtButton>
       </div>
     </header>
+
+    <!-- 28px 副栏：子视图切换 + 模式提示 -->
+    <div class="nt-card-subbar pm__subbar">
+      <div class="nd-seg" role="tablist" aria-label="矩阵子模块">
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="activeSubTab === 'etf'"
+          @click="activeSubTab = 'etf'"
+        >
+          免税 ETF Top-3
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="activeSubTab === 't0repo'"
+          @click="activeSubTab = 't0repo'"
+        >
+          底仓 T+0 &amp; 14:52 逆回购
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="activeSubTab === 'weights'"
+          @click="activeSubTab = 'weights'"
+        >
+          周度重配<span class="nd-mono">{{ activeWeights?.eligibleCount ?? '—' }}</span>
+        </button>
+      </div>
+
+      <div class="pm__sub-meta">
+        <NtBadge v-if="activeSubTab === 'etf'" :tone="etf?.result?.defenseMode ? 'warn' : 'neutral'">
+          {{ etfModeLabel }}
+        </NtBadge>
+        <NtButton
+          v-else-if="activeSubTab === 't0repo'"
+          size="sm"
+          variant="quiet"
+          :loading="repoBusy"
+          @click="runCashRepoPreview"
+        >
+          逆回购干跑
+        </NtButton>
+        <span v-else class="nt-tabular t3 pm__cap-note">单策略 ≤ 35%</span>
+      </div>
+    </div>
 
     <div class="pm__body">
       <div v-if="status === 'offline' && compactOffline" class="pm__offline-inline" role="status" aria-live="polite">
@@ -452,271 +539,243 @@ defineExpose({ load })
       </div>
 
       <template v-else>
-      <div v-if="status === 'error'" class="pm__err" role="alert">
-        <span>{{ errorText }}</span>
-        <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
-      </div>
+        <div v-if="status === 'error'" class="pm__err" role="alert">
+          <span>{{ errorText }}</span>
+          <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
+        </div>
 
-      <!-- 4 格顶部预算 KPI（tabular-nums 等宽） -->
-      <div class="pm__kpis">
-        <div class="pm__kpi">
-          <span class="pm__k">有效风险上限</span>
-          <strong class="pm__v nt-tabular">{{ pctOrDash(matrix?.budget.effectiveRiskCap, 0) }}</strong>
-        </div>
-        <div class="pm__kpi">
-          <span class="pm__k">总权益 / 现金</span>
-          <strong class="pm__v nt-tabular">
-            {{ compactAmount(matrix?.budget.totalEquity) }}
-            <small class="t3">{{ pctOrDash(matrix?.budget.cashReserveWeight, 0) }}</small>
-          </strong>
-        </div>
-        <div class="pm__kpi">
-          <span class="pm__k">底仓 T+0 上限</span>
-          <strong class="pm__v nt-tabular">{{ compactAmount(matrix?.budget.t0OverlayCapCny) }}</strong>
-        </div>
-        <div class="pm__kpi">
-          <span class="pm__k">14:52 逆回购可用</span>
-          <strong class="pm__v nt-tabular">{{ compactAmount(matrix?.budget.cashRepoDeployableCny) }}</strong>
-        </div>
-      </div>
-
-      <!-- 四层目标带宽 vs 实际有效权重矩阵 -->
-      <div class="pm__table-wrap">
-        <table class="nd-tbl pm__tbl">
-          <thead>
-            <tr>
-              <th scope="col">资产层</th>
-              <th scope="col" class="r">目标带</th>
-              <th scope="col" class="r">策略目标</th>
-              <th scope="col" class="r">实际有效</th>
-              <th scope="col" class="pm__bar-th">配权对比</th>
-              <th scope="col" class="r">有效金额</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in layerRows" :key="row.id">
-              <td class="pm__layer-name">
-                <span>{{ row.shortName }}</span>
-                <NtBadge v-if="!row.addsOvernightBeta" tone="accent">0β</NtBadge>
-              </td>
-              <td class="r nt-tabular t3">{{ row.bandLabel }}</td>
-              <td class="r nt-tabular t2">{{ pctOrDash(row.policy, 1) }}</td>
-              <td class="r nt-tabular" :class="row.eff != null && !row.inBand ? 'warn' : ''">
-                {{ pctOrDash(row.eff, 1) }}
-              </td>
-              <td class="pm__bar-cell">
-                <div
-                  class="pm__meter"
-                  :title="row.delta != null ? `相对目标 ${signedPp(row.delta)}` : '实盘/模拟配权未核对'"
-                >
-                  <span
-                    v-if="row.addsOvernightBeta"
-                    class="pm__band"
-                    :style="{
-                      left: `${Math.round(row.bandMin * 100)}%`,
-                      width: `${Math.max(4, Math.round((row.bandMax - row.bandMin) * 100))}%`,
-                    }"
-                  />
-                  <i
-                    class="pm__fill"
-                    :class="!row.addsOvernightBeta ? 'is-accent' : row.inBand ? 'is-ok' : 'is-warn'"
-                    :style="{ width: barWidth(row.eff) }"
-                  />
-                </div>
-              </td>
-              <td class="r nt-tabular">{{ compactAmount(row.cny) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- 下部联动标签页：免税 ETF Top-3 / 底仓 T+0 & 14:52 逆回购 / 周度重配明细 -->
-      <div class="pm__sub">
-        <div class="pm__sub-head">
-          <div class="nd-seg" role="tablist" aria-label="矩阵子模块">
-            <button
-              type="button"
-              role="tab"
-              class="nd-seg__btn"
-              :aria-selected="activeSubTab === 'etf'"
-              @click="activeSubTab = 'etf'"
-            >
-              免税 ETF Top-3
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="nd-seg__btn"
-              :aria-selected="activeSubTab === 't0repo'"
-              @click="activeSubTab = 't0repo'"
-            >
-              底仓 T+0 &amp; 14:52 逆回购
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="nd-seg__btn"
-              :aria-selected="activeSubTab === 'weights'"
-              @click="activeSubTab = 'weights'"
-            >
-              周度重配<span class="nd-mono">{{ activeWeights?.eligibleCount ?? '—' }}</span>
-            </button>
+        <!-- 4 格顶部预算 KPI（tabular-nums 等宽） -->
+        <div class="pm__kpis">
+          <div class="pm__kpi">
+            <span class="pm__k">有效风险上限</span>
+            <strong class="pm__v nt-tabular">{{ pctOrDash(matrix?.budget.effectiveRiskCap, 0) }}</strong>
           </div>
-
-          <div class="pm__sub-meta">
-            <NtBadge v-if="activeSubTab === 'etf'" :tone="etf?.result?.defenseMode ? 'warn' : 'neutral'">
-              {{ etfModeLabel }}
-            </NtBadge>
-            <NtButton
-              v-else-if="activeSubTab === 't0repo'"
-              size="sm"
-              variant="quiet"
-              :loading="repoBusy"
-              @click="runCashRepoPreview"
-            >
-              逆回购干跑
-            </NtButton>
-            <span v-else class="nt-tabular t3 pm__cap-note">单策略 ≤ 35%</span>
+          <div class="pm__kpi">
+            <span class="pm__k">总权益 / 现金</span>
+            <strong class="pm__v nt-tabular">
+              {{ compactAmount(matrix?.budget.totalEquity) }}
+              <small class="t3">{{ pctOrDash(matrix?.budget.cashReserveWeight, 0) }}</small>
+            </strong>
+          </div>
+          <div class="pm__kpi">
+            <span class="pm__k">底仓 T+0 上限</span>
+            <strong class="pm__v nt-tabular">{{ compactAmount(matrix?.budget.t0OverlayCapCny) }}</strong>
+          </div>
+          <div class="pm__kpi">
+            <span class="pm__k">14:52 逆回购可用</span>
+            <strong class="pm__v nt-tabular">{{ compactAmount(matrix?.budget.cashRepoDeployableCny) }}</strong>
           </div>
         </div>
 
-        <!-- 子视图 1：免税 ETF Top-3 轮动 -->
-        <div v-if="activeSubTab === 'etf'" class="pm__panel">
-          <div v-if="topEtfRows.length" class="pm__etf-grid">
-            <article v-for="(item, idx) in topEtfRows" :key="item.symbol" class="pm__etf-tile">
-              <div class="pm__etf-top">
-                <span class="pm__rank nt-tabular">#{{ idx + 1 }}</span>
-                <span v-if="item.name" class="pm__etf-ident">
-                  <strong class="pm__etf-name">{{ item.name }}</strong>
-                  <span class="nt-tabular t3">{{ item.symbol.replace(/\.(SH|SZ|BJ)$/i, '') }}</span>
-                </span>
-                <SymbolName v-else :code="item.symbol" mode="inline" :clickable="false" />
-                <NtBadge v-if="item.isT0" tone="accent">T+0</NtBadge>
-                <NtBadge v-if="item.stampDutyFree" tone="success">免税</NtBadge>
-              </div>
-              <div class="pm__etf-nums nt-tabular">
-                <span>
-                  <small class="t3">趋势分</small>
-                  <strong :class="item.trendScore != null && item.trendScore > 0 ? 'up' : ''">
-                    {{ item.trendScore != null ? item.trendScore.toFixed(2) : '—' }}
-                  </strong>
-                </span>
-                <span>
-                  <small class="t3">目标权</small>
-                  <strong>{{ pctOrDash(item.targetWeight, 1) }}</strong>
-                </span>
-                <span>
-                  <small class="t3">MA20</small>
-                  <strong :class="item.aboveMa20 === true ? 'up' : item.aboveMa20 === false ? 'down' : 't3'">
-                    {{ item.aboveMa20 === true ? '站上' : item.aboveMa20 === false ? '破位' : '—' }}
-                  </strong>
-                </span>
-              </div>
-            </article>
-          </div>
-          <div v-else class="pm__empty-row">
-            <span>免税 ETF 9 标的轮动池：</span>
-            <NtMissing
-              label="—"
-              :reason="etf?.dataStatus === 'awaiting_market_data' ? '待行情同步' : '暂无入选标的'"
-            />
-            <span v-if="etf?.result?.moneyEtfWeight != null" class="nt-tabular t2">
-              · 货币 ETF 兜底 {{ pctOrDash(etf.result.moneyEtfWeight, 1) }}
-            </span>
-          </div>
-        </div>
-
-        <!-- 子视图 2：底仓 T+0 & 14:52 GC001/R-001 逆回购 -->
-        <div v-else-if="activeSubTab === 't0repo'" class="pm__panel pm__t0repo">
-          <div class="pm__strip">
-            <div class="pm__strip-item">
-              <span class="t3">14:40 强平门禁</span>
-              <NtBadge :tone="t0 ? (t0.forceFlatActive ? 'warn' : 'success') : 'neutral'">
-                {{ t0 ? (t0.forceFlatActive ? '强平窗口生效' : '日内监控中') : '—' }}
-              </NtBadge>
-            </div>
-            <div class="pm__strip-item">
-              <span class="t3">合格底仓 / 在途腿</span>
-              <strong class="nt-tabular">
-                {{ t0?.eligibleCount ?? '—' }} / {{ t0?.openLegsCount ?? '—' }}
-              </strong>
-            </div>
-            <div class="pm__strip-item">
-              <span class="t3">今日回转笔数</span>
-              <strong class="nt-tabular">{{ t0?.totalRoundTripsToday ?? '—' }}</strong>
-            </div>
-            <div class="pm__strip-item">
-              <span class="t3">新增隔夜 Beta</span>
-              <strong class="nt-tabular">
-                {{ t0?.overnightBetaAdded != null ? t0.overnightBetaAdded.toFixed(2) : '—' }}
-              </strong>
-            </div>
-          </div>
-
-          <div class="pm__repo-box">
-            <div class="pm__repo-head">
-              <span class="pm__repo-title">14:52–15:25 GC001 / R-001 尾盘国债逆回购预览</span>
-              <span class="nt-tabular t3">
-                可用 {{ compactAmount(repoPreview?.deployableCash ?? matrix?.budget.cashRepoDeployableCny) }}
-                <template v-if="repoPreview?.interestDays != null">
-                  · 计息 {{ repoPreview.interestDays }} 天
-                </template>
-              </span>
-            </div>
-
-            <div v-if="repoPreview?.legs.length" class="pm__repo-legs">
-              <div v-for="leg in repoPreview.legs" :key="leg.symbol" class="pm__repo-leg nt-tabular">
-                <span class="pm__repo-sym">{{ leg.symbol }}</span>
-                <span>本金 {{ compactAmount(leg.notionalCny) }}</span>
-                <span class="up">净年化 {{ leg.netAnnualizedPct != null ? `${leg.netAnnualizedPct.toFixed(2)}%` : '—' }}</span>
-                <span class="t2">预计净息 {{ leg.estimatedNetProfit != null ? `¥${leg.estimatedNetProfit.toFixed(2)}` : '—' }}</span>
-              </div>
-            </div>
-            <p v-else class="pm__repo-note">
-              <template v-if="repoPreview?.skippedReason">{{ cashRepoSkipLabel(repoPreview.skippedReason) }}</template>
-              <template v-else>点击「逆回购干跑」按当前可用现金、实时 GC001/R-001 报价与计息天数试算 204001.SH（10万整倍）/ 131810.SZ（1千整倍）出借单。</template>
-            </p>
-          </div>
-        </div>
-
-        <!-- 子视图 3：周度 Risk-Parity × Calmar 重配明细 -->
-        <div v-else class="pm__panel">
-          <table v-if="activeWeights?.weights.length" class="nd-tbl pm__tbl">
+        <!-- 四层目标带宽 vs 实际有效权重矩阵 -->
+        <div class="pm__table-wrap">
+          <table class="nd-tbl pm__tbl">
             <thead>
               <tr>
-                <th scope="col">子策略</th>
-                <th scope="col" class="r">年化波</th>
-                <th scope="col" class="r">60日Calmar</th>
-                <th scope="col" class="r">拥挤折价</th>
-                <th scope="col" class="r">终配权</th>
+                <th scope="col">资产层</th>
+                <th scope="col" class="r">目标带</th>
+                <th scope="col" class="r">策略目标</th>
+                <th scope="col" class="r">实际有效</th>
+                <th scope="col" class="pm__bar-th">配权对比</th>
+                <th scope="col" class="r">有效金额</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="w in activeWeights.weights.slice(0, 6)" :key="w.strategyId">
-                <td>
-                  <span>{{ w.name || w.strategyId }}</span>
-                  <NtBadge v-if="w.capped" tone="warn">封顶35%</NtBadge>
-                  <NtBadge v-else-if="!w.eligible" tone="neutral">排除</NtBadge>
+              <tr v-for="row in layerRows" :key="row.id">
+                <td class="pm__layer-name">
+                  <span>{{ row.shortName }}</span>
+                  <NtBadge v-if="!row.addsOvernightBeta" tone="accent">0β</NtBadge>
                 </td>
-                <td class="r nt-tabular">{{ pctOrDash(w.annualizedVol, 1) }}</td>
-                <td class="r nt-tabular">{{ w.calmar60d != null ? w.calmar60d.toFixed(2) : '—' }}</td>
-                <td class="r nt-tabular">{{ w.crowdingDiscount != null ? `×${w.crowdingDiscount.toFixed(2)}` : '—' }}</td>
-                <td class="r nt-tabular">{{ pctOrDash(w.finalWeight, 1) }}</td>
+                <td class="r nt-tabular t3">{{ row.bandLabel }}</td>
+                <td class="r nt-tabular t2">{{ pctOrDash(row.policy, 1) }}</td>
+                <td class="r nt-tabular" :class="row.eff != null && !row.inBand ? 'warn' : ''">
+                  {{ pctOrDash(row.eff, 1) }}
+                </td>
+                <td class="pm__bar-cell">
+                  <div
+                    class="pm__meter"
+                    :title="row.delta != null ? `相对目标 ${signedPp(row.delta)}` : '实盘/模拟配权未核对'"
+                  >
+                    <span
+                      v-if="row.addsOvernightBeta"
+                      class="pm__band"
+                      :style="{
+                        left: `${Math.round(row.bandMin * 100)}%`,
+                        width: `${Math.max(4, Math.round((row.bandMax - row.bandMin) * 100))}%`,
+                      }"
+                    />
+                    <i
+                      class="pm__fill"
+                      :class="!row.addsOvernightBeta ? 'is-accent' : row.inBand ? 'is-ok' : 'is-warn'"
+                      :style="{ width: barWidth(row.eff) }"
+                    />
+                  </div>
+                </td>
+                <td class="r nt-tabular">{{ compactAmount(row.cny) }}</td>
               </tr>
             </tbody>
           </table>
-          <div v-else class="pm__empty-row">
-            <span v-if="canRebalance">已就绪 {{ rebalanceCandidates.length }} 条策略指标，点击右上角「周度重配」按 Risk-Parity × 60日Calmar 演算配权。</span>
-            <span v-else>尚无已核验的策略波动率/卡玛样本，待赛马榜或矩阵回传实测指标后开放周度重配。</span>
+        </div>
+
+        <!-- 子视图内容 -->
+        <div class="pm__sub">
+          <!-- 子视图 1：免税 ETF Top-3 轮动 -->
+          <div v-if="activeSubTab === 'etf'" class="pm__panel">
+            <div v-if="topEtfRows.length" class="pm__etf-grid">
+              <article v-for="(item, idx) in topEtfRows" :key="item.symbol" class="pm__etf-tile">
+                <div class="pm__etf-top">
+                  <span class="pm__rank nt-tabular">#{{ idx + 1 }}</span>
+                  <span v-if="item.name" class="pm__etf-ident">
+                    <strong class="pm__etf-name">{{ item.name }}</strong>
+                    <span class="nt-tabular t3">{{ item.symbol.replace(/\.(SH|SZ|BJ)$/i, '') }}</span>
+                  </span>
+                  <SymbolName v-else :code="item.symbol" mode="inline" :clickable="false" />
+                  <NtBadge v-if="item.isT0" tone="accent">T+0</NtBadge>
+                  <NtBadge v-if="item.stampDutyFree" tone="success">免税</NtBadge>
+                </div>
+                <div class="pm__etf-nums nt-tabular">
+                  <span>
+                    <small class="t3">趋势分</small>
+                    <strong :class="item.trendScore != null && item.trendScore > 0 ? 'up' : ''">
+                      {{ item.trendScore != null ? item.trendScore.toFixed(2) : '—' }}
+                    </strong>
+                  </span>
+                  <span>
+                    <small class="t3">目标权</small>
+                    <strong>{{ pctOrDash(item.targetWeight, 1) }}</strong>
+                  </span>
+                  <span>
+                    <small class="t3">MA20</small>
+                    <strong :class="item.aboveMa20 === true ? 'up' : item.aboveMa20 === false ? 'down' : 't3'">
+                      {{ item.aboveMa20 === true ? '站上' : item.aboveMa20 === false ? '破位' : '—' }}
+                    </strong>
+                  </span>
+                </div>
+              </article>
+            </div>
+            <div v-else class="pm__empty-row">
+              <span>免税 ETF 9 标的轮动池：</span>
+              <NtMissing
+                label="—"
+                :reason="etf?.dataStatus === 'awaiting_market_data' ? '待行情同步' : '暂无入选标的'"
+              />
+              <span v-if="etf?.result?.moneyEtfWeight != null" class="nt-tabular t2">
+                · 货币 ETF 兜底 {{ pctOrDash(etf.result.moneyEtfWeight, 1) }}
+              </span>
+            </div>
+          </div>
+
+          <!-- 子视图 2：底仓 T+0 & 14:52 GC001/R-001 逆回购 -->
+          <div v-else-if="activeSubTab === 't0repo'" class="pm__panel pm__t0repo">
+            <div class="pm__strip">
+              <div class="pm__strip-item">
+                <span class="t3">14:40 强平门禁</span>
+                <NtBadge :tone="t0 ? (t0.forceFlatActive ? 'warn' : 'neutral') : 'neutral'">
+                  {{ t0 ? (t0.forceFlatActive ? '强平窗口生效' : '日内监控中') : '—' }}
+                </NtBadge>
+              </div>
+              <div class="pm__strip-item">
+                <span class="t3">合格底仓 / 在途腿</span>
+                <strong class="nt-tabular">
+                  {{ t0?.eligibleCount ?? '—' }} / {{ t0?.openLegsCount ?? '—' }}
+                </strong>
+              </div>
+              <div class="pm__strip-item">
+                <span class="t3">今日回转笔数</span>
+                <strong class="nt-tabular">{{ t0?.totalRoundTripsToday ?? '—' }}</strong>
+              </div>
+              <div class="pm__strip-item">
+                <span class="t3">新增隔夜 Beta</span>
+                <strong class="nt-tabular">
+                  {{ t0?.overnightBetaAdded != null ? t0.overnightBetaAdded.toFixed(2) : '—' }}
+                </strong>
+              </div>
+            </div>
+
+            <div class="pm__repo-box">
+              <div class="pm__repo-head">
+                <span class="pm__repo-title">14:52–15:25 GC001 / R-001 尾盘国债逆回购预览</span>
+                <span class="nt-tabular t3">
+                  可用 {{ compactAmount(repoPreview?.deployableCash ?? matrix?.budget.cashRepoDeployableCny) }}
+                  <template v-if="repoPreview?.interestDays != null">
+                    · 计息 {{ repoPreview.interestDays }} 天
+                  </template>
+                </span>
+              </div>
+
+              <div v-if="repoPreview?.legs.length" class="pm__repo-legs">
+                <div v-for="leg in repoPreview.legs" :key="leg.symbol" class="pm__repo-leg nt-tabular">
+                  <span class="pm__repo-sym">{{ leg.symbol }}</span>
+                  <span>本金 {{ compactAmount(leg.notionalCny) }}</span>
+                  <span class="up">净年化 {{ leg.netAnnualizedPct != null ? `${leg.netAnnualizedPct.toFixed(2)}%` : '—' }}</span>
+                  <span class="t2">预计净息 {{ leg.estimatedNetProfit != null ? `¥${leg.estimatedNetProfit.toFixed(2)}` : '—' }}</span>
+                </div>
+              </div>
+              <p v-else class="pm__repo-note">
+                <template v-if="repoPreview?.skippedReason">{{ cashRepoSkipLabel(repoPreview.skippedReason) }}</template>
+                <template v-else>点击「逆回购干跑」按当前可用现金、实时 GC001/R-001 报价与计息天数试算 204001.SH（10万整倍）/ 131810.SZ（1千整倍）出借单。</template>
+              </p>
+            </div>
+          </div>
+
+          <!-- 子视图 3：周度 Risk-Parity × Calmar 重配明细 -->
+          <div v-else class="pm__panel">
+            <table v-if="activeWeights?.weights.length" class="nd-tbl pm__tbl">
+              <thead>
+                <tr>
+                  <th scope="col">子策略</th>
+                  <th scope="col" class="r">年化波</th>
+                  <th scope="col" class="r">60日Calmar</th>
+                  <th scope="col" class="r">拥挤折价</th>
+                  <th scope="col" class="r">终配权</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="w in activeWeights.weights.slice(0, 6)" :key="w.strategyId">
+                  <td>
+                    <span>{{ w.name || w.strategyId }}</span>
+                    <NtBadge v-if="w.capped" tone="warn">封顶35%</NtBadge>
+                    <NtBadge v-else-if="!w.eligible" tone="neutral">排除</NtBadge>
+                  </td>
+                  <td class="r nt-tabular">{{ pctOrDash(w.annualizedVol, 1) }}</td>
+                  <td class="r nt-tabular">{{ w.calmar60d != null ? w.calmar60d.toFixed(2) : '—' }}</td>
+                  <td class="r nt-tabular">{{ w.crowdingDiscount != null ? `×${w.crowdingDiscount.toFixed(2)}` : '—' }}</td>
+                  <td class="r nt-tabular">{{ pctOrDash(w.finalWeight, 1) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="pm__empty-row">
+              <span v-if="canRebalance">已就绪 {{ rebalanceCandidates.length }} 条策略指标，点击右上角「周度重配」按 Risk-Parity × 60日Calmar 演算配权。</span>
+              <span v-else>尚无已核验的策略波动率/卡玛样本，待赛马榜或矩阵回传实测指标后开放周度重配。</span>
+            </div>
           </div>
         </div>
-      </div>
       </template>
     </div>
+
+    <!-- 离散整手 / T+1 影子模拟桥接弹窗（零 Dock 弹出，autoExecute: false） -->
+    <NtModal v-model:open="simModalOpen" title="矩阵重配 → 离散 A 股整手 / T+1 影子模拟" width="760px">
+      <PortfolioPreview :matrix-bridge="bridgePayload" />
+      <template #footer>
+        <NtButton size="sm" variant="quiet" @click="simModalOpen = false">关闭</NtButton>
+      </template>
+    </NtModal>
   </section>
 </template>
 
 <style scoped>
+.pm__subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--nt-sp-3);
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+}
+
 .pm__body {
   display: flex;
   flex-direction: column;
@@ -807,7 +866,7 @@ defineExpose({ load })
 }
 
 .pm__tbl td {
-  height: 32px;
+  height: 34px;
   font-size: var(--nt-fs-caption);
 }
 
@@ -815,12 +874,11 @@ defineExpose({ load })
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-weight: 500;
 }
 
 .pm__bar-th,
 .pm__bar-cell {
-  width: 96px;
+  width: 112px;
 }
 
 .pm__meter {
@@ -835,7 +893,7 @@ defineExpose({ load })
   position: absolute;
   top: 0;
   bottom: 0;
-  background: color-mix(in srgb, var(--nt-text-2) 22%, transparent);
+  background: color-mix(in srgb, var(--nt-text-3) 26%, transparent);
 }
 
 .pm__fill {
@@ -843,44 +901,42 @@ defineExpose({ load })
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--nt-success);
+  background: var(--nt-text-3);
 }
 
-.pm__fill.is-accent {
-  background: var(--nt-accent);
+.pm__fill.is-ok {
+  background: var(--nt-text-2);
 }
 
 .pm__fill.is-warn {
   background: var(--nt-warn);
 }
 
+.pm__fill.is-accent {
+  background: var(--nt-accent);
+}
+
 .pm__sub {
   display: flex;
   flex-direction: column;
   gap: var(--nt-sp-2);
-  padding: var(--nt-sp-2) 10px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-0);
-  background: var(--nt-data-inset);
-}
-
-.pm__sub-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--nt-sp-2);
-  flex-wrap: nowrap;
 }
 
 .pm__sub-meta {
   display: inline-flex;
   align-items: center;
-  gap: var(--nt-sp-2);
-  flex-shrink: 0;
+  gap: 6px;
 }
 
 .pm__cap-note {
   font-size: var(--nt-fs-micro);
+}
+
+.pm__panel {
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-data-bg);
+  padding: 10px 12px;
 }
 
 .pm__etf-grid {
@@ -893,19 +949,18 @@ defineExpose({ load })
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: var(--nt-sp-2);
+  padding: 8px 10px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-0);
-  background: var(--nt-data-bg);
+  background: var(--nt-data-inset);
   min-width: 0;
 }
 
 .pm__etf-top {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: wrap;
-  font-size: var(--nt-fs-caption);
 }
 
 .pm__rank {
@@ -922,38 +977,26 @@ defineExpose({ load })
 }
 
 .pm__etf-name {
-  font-weight: 600;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
-  white-space: nowrap;
 }
 
 .pm__etf-nums {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
   font-size: var(--nt-fs-micro);
 }
 
 .pm__etf-nums span {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .pm__etf-nums strong {
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
-}
-
-.pm__empty-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: var(--nt-sp-2) 4px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
 }
 
 .pm__t0repo {
@@ -971,11 +1014,7 @@ defineExpose({ load })
 .pm__strip-item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
-  background: var(--nt-data-bg);
+  gap: 2px;
   font-size: var(--nt-fs-micro);
 }
 
@@ -988,10 +1027,8 @@ defineExpose({ load })
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: var(--nt-sp-2);
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
-  background: var(--nt-data-bg);
+  padding-top: var(--nt-sp-2);
+  border-top: 1px solid var(--nt-border-0);
 }
 
 .pm__repo-head {
@@ -999,11 +1036,12 @@ defineExpose({ load })
   align-items: center;
   justify-content: space-between;
   gap: var(--nt-sp-2);
-  font-size: var(--nt-fs-caption);
+  flex-wrap: wrap;
+  font-size: var(--nt-fs-micro);
 }
 
 .pm__repo-title {
-  font-weight: 500;
+  font-weight: 600;
   color: var(--nt-text-1);
 }
 
@@ -1017,7 +1055,7 @@ defineExpose({ load })
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--nt-sp-2);
+  gap: 8px;
   padding: 4px 8px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset);
@@ -1029,22 +1067,11 @@ defineExpose({ load })
   color: var(--nt-accent);
 }
 
-.pm__repo-note {
+.pm__repo-note,
+.pm__empty-row {
   margin: 0;
-  font-size: var(--nt-fs-micro);
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
-}
-
-.t2 {
-  color: var(--nt-text-2);
-}
-
-.t3 {
-  color: var(--nt-text-3);
-}
-
-.warn {
-  color: var(--nt-warn);
 }
 
 .up {
@@ -1055,7 +1082,19 @@ defineExpose({ load })
   color: var(--nt-down);
 }
 
-@container nd-pane (max-width: 600px) {
+.warn {
+  color: var(--nt-warn);
+}
+
+.t2 {
+  color: var(--nt-text-2);
+}
+
+.t3 {
+  color: var(--nt-text-3);
+}
+
+@container nd-pane (max-width: 560px) {
   .pm__kpis,
   .pm__strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));

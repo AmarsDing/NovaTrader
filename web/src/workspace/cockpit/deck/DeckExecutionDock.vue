@@ -1,23 +1,29 @@
 <script setup lang="ts">
 /**
  * 作战航道 · 右侧随行执行舱（DeckExecutionDock · 曜石 Obsidian）：
- * - 统一承载选中信号票或任意标的快查头；
- * - 集成升级版 <NtDepthBoard>（五档盘口 + 委比委差条 + 盘口行内己方挂单徽标一键撤单 + 点价预填）；
- * - 规则定价 R 倍数标尺（NtPriceRuler）+ 5 道风控闸门灯（NtRiskGateStrip）；
- * - 底部收敛至唯一 <OrderTicketCore mode="dock">（支持全报单类型、↑/↓ 跳动、快捷价、M08 两段试算确认）。
+ * - 严格遵守 1440×900 下 ≤700px 首屏纵向预算，保证「② 确认下单」零滚动常驻首屏；
+ * - 定向收窄订阅 WS market 帧中的 compactDepth 实时五档，直连 <NtDepthBoard>（含上下文 0px 封单情报条与板块价格笼子边界线）；
+ * - 实时计算并传入 circMv / dayTurnover / cageUp / cageDown；
+ * - 实盘/模拟环境氛围框（.is-live -> --nt-danger / .is-sim -> --nt-warn，禁橙红）+ 断线撤单保护；
+ * - 底部收敛至唯一 <OrderTicketCore mode="dock">（支持 5 种真实 Wave 2A EMS 算法与完整 A 股价格笼子）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import type { QuoteView } from '@/api/market'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { QuoteLevel, QuoteView } from '@/api/market'
 import type { Order, Position } from '@/api/trade'
 import NtPriceRuler from '@/display/NtPriceRuler.vue'
 import NtRiskGateStrip, { type RiskGateLamp } from '@/display/NtRiskGateStrip.vue'
 import SymbolName from '@/display/SymbolName.vue'
+import { useAccountStore } from '@/stores/account'
+import { useSecurityStore } from '@/stores/security'
 import NtButton from '@/ui/NtButton.vue'
-import { canCancelOrder, pnlClass, ppText, price, sideLabel, strategyLabel } from '@/utils/format'
+import { canCancelOrder, pick, pnlClass, ppText, price, sideLabel, strategyLabel, type RawRecord } from '@/utils/format'
+import { calcPriceCage, limitPrices } from '@/utils/limit'
 import { laneRemainText, type DeskTicket } from '@/view/decision-desk'
-import type { SignalDraftContext } from '@/view/trade-draft'
+import { isCancellingOrderStatus, isNonTerminalOrderStatus, type SignalDraftContext } from '@/view/trade-draft'
 import NtDepthBoard, { type DepthActiveOrder, type DepthLevel } from '@/viz/NtDepthBoard.vue'
 import OrderTicketCore, { type OrderPrefillPatch } from '@/widgets/OrderTicketCore.vue'
+import { isLive, onPush, subscribe, type WsPushMessage } from '@/ws/hub'
+import type { CompactDepth } from '@/ws/topics'
 
 const props = defineProps<{
   selected: DeskTicket | null
@@ -46,6 +52,8 @@ const emit = defineEmits<{
   (e: 'quote-loaded', quote: QuoteView | null): void
 }>()
 
+const accountStore = useAccountStore()
+const securityStore = useSecurityStore()
 const ticketRef = ref<InstanceType<typeof OrderTicketCore> | null>(null)
 
 const activeSymbol = computed(() => props.selected?.symbol || props.manualSymbol)
@@ -53,13 +61,159 @@ const activeSide = computed<'buy' | 'sell'>(() =>
   props.selected ? (props.selected.side === 'sell' ? 'sell' : 'buy') : props.manualSide,
 )
 
+/* ---------- 定向收窄 WS compactDepth 实时五档流 ---------- */
+const wsDepth = ref<{ symbol: string; depth: CompactDepth } | null>(null)
+let unsubMarket: (() => void) | null = null
+let unsubPush: (() => void) | null = null
+
+function parseCompactLevels(pairs: [number, number][] | undefined): DepthLevel[] {
+  if (!Array.isArray(pairs)) return []
+  return pairs
+    .filter((item) => Array.isArray(item) && item.length >= 2)
+    .map(([px, vol]) => ({
+      price: typeof px === 'number' && Number.isFinite(px) && px > 0 ? px : null,
+      volume: typeof vol === 'number' && Number.isFinite(vol) && vol >= 0 ? vol : null,
+    }))
+    .filter((l) => l.price != null)
+}
+
+function handleWsMarketPush(msg: WsPushMessage) {
+  if (msg.topic !== 'market' || !msg.data || typeof msg.data !== 'object') return
+  const data = msg.data as RawRecord
+  const sym = String(pick<string>(data, 'symbol', 'code') ?? '').trim().toUpperCase()
+  const active = activeSymbol.value.trim().toUpperCase()
+  if (!active || (sym && sym !== active)) return
+  const rawDepth = (data.depth ?? data.compactDepth ?? data.compact_depth) as CompactDepth | undefined
+  if (!rawDepth || typeof rawDepth !== 'object') return
+  if (!Array.isArray(rawDepth.bids) && !Array.isArray(rawDepth.asks)) return
+  wsDepth.value = { symbol: active, depth: rawDepth }
+}
+
+function bindDepthSubscription() {
+  unsubMarket?.()
+  unsubMarket = null
+  const code = activeSymbol.value.trim().toUpperCase()
+  if (!code) return
+  unsubMarket = subscribe('market', { symbol: code })
+}
+
+watch(
+  activeSymbol,
+  () => {
+    wsDepth.value = null
+    bindDepthSubscription()
+  },
+  { immediate: true },
+)
+
+const matchedQuote = computed<QuoteView | null>(() => {
+  const sym = activeSymbol.value.trim().toUpperCase()
+  if (!sym || !props.manualQuote?.found) return null
+  return props.manualQuote.symbol.toUpperCase() === sym ? props.manualQuote : null
+})
+
+const activeWsDepth = computed<CompactDepth | null>(() => {
+  const sym = activeSymbol.value.trim().toUpperCase()
+  if (!sym || !wsDepth.value || wsDepth.value.symbol !== sym) return null
+  return wsDepth.value.depth
+})
+
+const depthAsks = computed<DepthLevel[]>(() => {
+  const live = activeWsDepth.value
+  if (live && (live.asks?.length || live.bids?.length)) {
+    return parseCompactLevels(live.asks)
+  }
+  return (matchedQuote.value?.ask ?? []).map((l) => ({
+    price: l.price > 0 ? l.price : null,
+    volume: l.volume >= 0 ? l.volume : null,
+  }))
+})
+
+const depthBids = computed<DepthLevel[]>(() => {
+  const live = activeWsDepth.value
+  if (live && (live.asks?.length || live.bids?.length)) {
+    return parseCompactLevels(live.bids)
+  }
+  return (matchedQuote.value?.bid ?? []).map((l) => ({
+    price: l.price > 0 ? l.price : null,
+    volume: l.volume >= 0 ? l.volume : null,
+  }))
+})
+
+/** 将实时 WS compactDepth 合并进传给 OrderTicketCore 的行情，确保笼子/对手价始终同步。 */
+const mergedTicketQuote = computed<QuoteView | null>(() => {
+  const base = matchedQuote.value
+  const live = activeWsDepth.value
+  if (!base) return null
+  if (!live) return base
+  const ask: QuoteLevel[] = live.asks?.length
+    ? parseCompactLevels(live.asks).map((l) => ({ price: l.price ?? 0, volume: l.volume ?? 0 }))
+    : base.ask
+  const bid: QuoteLevel[] = live.bids?.length
+    ? parseCompactLevels(live.bids).map((l) => ({ price: l.price ?? 0, volume: l.volume ?? 0 }))
+    : base.bid
+  return {
+    ...base,
+    ask,
+    bid,
+    limitUp: live.limit_up != null && live.limit_up > 0 ? live.limit_up : base.limitUp,
+    limitDown: live.limit_down != null && live.limit_down > 0 ? live.limit_down : base.limitDown,
+  }
+})
+
 const currentAnchorPrice = computed<number | null>(() => {
   if (props.selected) {
     if (props.selectedPosition?.lastPrice != null) return props.selectedPosition.lastPrice
     return props.selected.entry ?? props.selected.entryLow ?? null
   }
-  if (props.manualQuote?.found && props.manualQuote.last > 0) return props.manualQuote.last
+  if (matchedQuote.value && matchedQuote.value.last > 0) return matchedQuote.value.last
   return null
+})
+
+const preClosePrice = computed<number | null>(() => {
+  const pc = matchedQuote.value?.prevClose
+  return pc != null && Number.isFinite(pc) && pc > 0 ? pc : null
+})
+
+const circMv = computed<number | null>(() => {
+  if (matchedQuote.value && matchedQuote.value.circMv > 0) return matchedQuote.value.circMv
+  const sec = activeSymbol.value ? securityStore.get(activeSymbol.value) : null
+  return sec?.circMv != null && sec.circMv > 0 ? sec.circMv : null
+})
+
+const dayTurnover = computed<number | null>(() => {
+  return matchedQuote.value && matchedQuote.value.amount > 0 ? matchedQuote.value.amount : null
+})
+
+/* ---------- 板块价格笼子边界（与 backend/pkg/ashare/cage.go 同口径） ---------- */
+const cageBounds = computed<{ up: number | null; down: number | null }>(() => {
+  const sym = activeSymbol.value.trim()
+  if (!sym) return { up: null, down: null }
+  const ask1 = depthAsks.value[0]?.price ?? null
+  const bid1 = depthBids.value[0]?.price ?? null
+  const last = currentAnchorPrice.value
+  const prevClose = preClosePrice.value
+  const buyCage = calcPriceCage({ symbol: sym, side: 'buy', ask1, bid1, last, prevClose, now: props.nowTick })
+  const sellCage = calcPriceCage({ symbol: sym, side: 'sell', ask1, bid1, last, prevClose, now: props.nowTick })
+  return {
+    up: buyCage.active ? buyCage.upper : null,
+    down: sellCage.active ? sellCage.lower : null,
+  }
+})
+
+/** 涨跌停封死态判定（供封单情报与风控上下文参考，常态 0px 占位）。 */
+const limitSealState = computed<{ atLimitUp: boolean; atLimitDown: boolean }>(() => {
+  const bounds = limitPrices(preClosePrice.value, activeSymbol.value)
+  if (!bounds) return { atLimitUp: false, atLimitDown: false }
+  const eps = 1e-6
+  const ask1 = depthAsks.value[0]
+  const bid1 = depthBids.value[0]
+  const ask1Empty = !ask1 || ask1.price == null || (ask1.volume != null && ask1.volume <= 0)
+  const bid1Empty = !bid1 || bid1.price == null || (bid1.volume != null && bid1.volume <= 0)
+  return {
+    atLimitUp: bid1?.price != null && Math.abs(bid1.price - bounds.up) <= eps && ask1Empty,
+    atLimitDown: ask1?.price != null && Math.abs(ask1.price - bounds.down) <= eps && bid1Empty,
+  }
 })
 
 const signalContext = computed<SignalDraftContext | null>(() => {
@@ -75,26 +229,17 @@ const signalContext = computed<SignalDraftContext | null>(() => {
   }
 })
 
-/* ---------- 升级版五档盘口映射（真实五档 + 己方在途挂单徽标） ---------- */
-
-const depthAsks = computed<DepthLevel[]>(() =>
-  (props.manualQuote?.found && props.manualQuote.symbol.toUpperCase() === activeSymbol.value.toUpperCase()
-    ? props.manualQuote.ask
-    : []
-  ).map((l) => ({ price: l.price > 0 ? l.price : null, volume: l.volume >= 0 ? l.volume : null })),
-)
-
-const depthBids = computed<DepthLevel[]>(() =>
-  (props.manualQuote?.found && props.manualQuote.symbol.toUpperCase() === activeSymbol.value.toUpperCase()
-    ? props.manualQuote.bid
-    : []
-  ).map((l) => ({ price: l.price > 0 ? l.price : null, volume: l.volume >= 0 ? l.volume : null })),
-)
-
+/* ---------- 己方在途挂单徽标（保留 SUBMITTED / cancelling 非终态语义） ---------- */
 const symbolActiveOrders = computed<DepthActiveOrder[]>(() => {
   const sym = activeSymbol.value.toUpperCase()
   return props.activeOrders
-    .filter((o) => o.symbol.toUpperCase() === sym && canCancelOrder(o.status) && o.price != null && o.price > 0)
+    .filter(
+      (o) =>
+        o.symbol.toUpperCase() === sym &&
+        (canCancelOrder(o.status) || isNonTerminalOrderStatus(o.status)) &&
+        o.price != null &&
+        o.price > 0,
+    )
     .map((o) => ({
       id: o.id,
       side: o.side === 'sell' ? 'sell' : 'buy',
@@ -115,6 +260,7 @@ function onDepthPickPrice(px: number, side: 'buy' | 'sell') {
 }
 
 function onDepthCancelOrder(ord: DepthActiveOrder) {
+  if (!isLive() || isCancellingOrderStatus(ord.status)) return
   emit('cancel-order', ord.id)
 }
 
@@ -137,20 +283,48 @@ watch(
 )
 
 onMounted(() => {
+  unsubPush = onPush(handleWsMarketPush)
   syncSelectedToTicket()
 })
 
+onBeforeUnmount(() => {
+  unsubMarket?.()
+  unsubMarket = null
+  unsubPush?.()
+  unsubPush = null
+})
+
 function prefill(patch: OrderPrefillPatch) {
-  if (typeof ticketRef.value?.prefill === 'function') {
-    ticketRef.value.prefill(patch)
+  if (typeof ticketRef.value?.prefill !== 'function') return
+  const enriched: OrderPrefillPatch = { ...patch }
+  // 修复同标的 prefill-sell 未带价格时（如急跌诊断/尾盘减半试算），自动补齐持仓现价或盘口现价
+  if (enriched.price === undefined && enriched.symbol) {
+    const code = enriched.symbol.trim().toUpperCase()
+    const pos = accountStore.positions.find((p) => p.symbol.toUpperCase() === code)
+    if (pos?.lastPrice != null && pos.lastPrice > 0) {
+      enriched.price = pos.lastPrice
+    } else if (props.manualQuote?.found && props.manualQuote.symbol.toUpperCase() === code && props.manualQuote.last > 0) {
+      enriched.price = props.manualQuote.last
+    }
   }
+  ticketRef.value.prefill(enriched)
 }
 
-defineExpose({ prefill })
+function triggerManualTrial() {
+  return ticketRef.value?.triggerManualTrial?.()
+}
+
+defineExpose({ prefill, triggerManualTrial })
 </script>
 
 <template>
-  <aside class="cabin-shell" :class="{ 'is-session-focus': focused }" aria-label="随行决策与执行舱">
+  <aside
+    class="cabin-shell"
+    :class="[book === 'LIVE' ? 'is-live' : 'is-sim', { 'is-session-focus': focused }]"
+    :data-limit-up="limitSealState.atLimitUp ? 'true' : 'false'"
+    :data-limit-down="limitSealState.atLimitDown ? 'true' : 'false'"
+    aria-label="随行决策与执行舱"
+  >
     <!-- 顶部标的头：选中信号 vs 任意标的快查 -->
     <template v-if="selected">
       <header class="cabin-head">
@@ -159,6 +333,9 @@ defineExpose({ prefill })
             <SymbolName :code="selected.symbol" mode="inline" />
             <span class="side-pill" :class="selected.side === 'buy' ? 'up' : 'down'">
               {{ sideLabel(selected.side) }}
+            </span>
+            <span class="book-pill mono" :class="book === 'LIVE' ? 'is-live' : 'is-sim'">
+              {{ book }}
             </span>
           </div>
           <div class="cabin-meta mono">
@@ -198,6 +375,9 @@ defineExpose({ prefill })
             <span class="side-pill" :class="manualSide === 'buy' ? 'up' : 'down'">
               快查 · {{ sideLabel(manualSide) }}
             </span>
+            <span class="book-pill mono" :class="book === 'LIVE' ? 'is-live' : 'is-sim'">
+              {{ book }}
+            </span>
           </div>
           <form class="quick-lookup" @submit.prevent="emit('lookup')">
             <input
@@ -212,23 +392,23 @@ defineExpose({ prefill })
         </div>
 
         <div class="cabin-head__right">
-          <div class="hero-price mono" :class="manualQuote?.found ? pnlClass(manualQuote.pctChg) : ''">
-            {{ manualQuote?.found && manualQuote.last > 0 ? price(manualQuote.last, manualSymbol) : '—' }}
+          <div class="hero-price mono" :class="matchedQuote ? pnlClass(matchedQuote.pctChg) : ''">
+            {{ matchedQuote && matchedQuote.last > 0 ? price(matchedQuote.last, manualSymbol) : '—' }}
           </div>
-          <div class="score-sub mono" :class="manualQuote?.found ? pnlClass(manualQuote.pctChg) : ''">
-            <template v-if="manualQuote?.found && manualQuote.prevClose > 0">
-              {{ manualQuote.pctChg > 0 ? '+' : '' }}{{ ppText(manualQuote.pctChg, 2) }}
+          <div class="score-sub mono" :class="matchedQuote ? pnlClass(matchedQuote.pctChg) : ''">
+            <template v-if="matchedQuote && matchedQuote.prevClose > 0">
+              {{ matchedQuote.pctChg > 0 ? '+' : '' }}{{ ppText(matchedQuote.pctChg, 2) }}
             </template>
             <template v-else>无实时盘口</template>
           </div>
         </div>
       </header>
 
-      <div v-if="manualQuote?.found" class="quote-mini mono">
-        <span>涨停 <em class="up">{{ manualQuote.limitUp > 0 ? price(manualQuote.limitUp, manualSymbol) : '—' }}</em></span>
-        <span>跌停 <em class="down">{{ manualQuote.limitDown > 0 ? price(manualQuote.limitDown, manualSymbol) : '—' }}</em></span>
-        <span>换手 {{ manualQuote.turnoverRate > 0 ? `${manualQuote.turnoverRate.toFixed(2)}%` : '—' }}</span>
-        <span>量比 {{ manualQuote.volumeRatio != null ? manualQuote.volumeRatio.toFixed(2) : '—' }}</span>
+      <div v-if="matchedQuote" class="quote-mini mono">
+        <span>涨停 <em class="up">{{ matchedQuote.limitUp > 0 ? price(matchedQuote.limitUp, manualSymbol) : '—' }}</em></span>
+        <span>跌停 <em class="down">{{ matchedQuote.limitDown > 0 ? price(matchedQuote.limitDown, manualSymbol) : '—' }}</em></span>
+        <span>换手 {{ matchedQuote.turnoverRate > 0 ? `${matchedQuote.turnoverRate.toFixed(2)}%` : '—' }}</span>
+        <span>量比 {{ matchedQuote.volumeRatio != null ? matchedQuote.volumeRatio.toFixed(2) : '—' }}</span>
       </div>
 
       <div class="manual-controls">
@@ -257,7 +437,7 @@ defineExpose({ prefill })
       </div>
     </template>
 
-    <!-- 升级版五档盘口（累计深度 + 双侧同尺度 + 己方在途挂单徽标一键撤单 + 点价预填；去外盒免盒套盒） -->
+    <!-- 实时五档盘口（WS compactDepth 增量推送 + 0px 上下文封单情报条 + 价格笼子分割线 + 己方挂单徽标） -->
     <div class="depth-strip">
       <NtDepthBoard
         compact
@@ -265,7 +445,11 @@ defineExpose({ prefill })
         :bids="depthBids"
         :last-price="currentAnchorPrice"
         :symbol="activeSymbol"
-        :pre-close="manualQuote?.prevClose ?? null"
+        :pre-close="preClosePrice"
+        :circ-mv="circMv"
+        :day-turnover="dayTurnover"
+        :cage-up="cageBounds.up"
+        :cage-down="cageBounds.down"
         :active-orders="symbolActiveOrders"
         depth-mode="cumulative"
         shared-scale
@@ -278,7 +462,7 @@ defineExpose({ prefill })
 
     <NtRiskGateStrip compact :gates="riskGates" @inspect="(p) => emit('open-panel', p)" />
 
-    <!-- 唯一委托单内核（mode="dock"） -->
+    <!-- 唯一委托单内核（mode="dock"，700px 首屏预算内 ② 确认下单免滚直达） -->
     <div class="exec-dock-box">
       <OrderTicketCore
         ref="ticketRef"
@@ -286,7 +470,7 @@ defineExpose({ prefill })
         :book="book"
         :symbol="activeSymbol"
         :side="activeSide"
-        :external-quote="manualQuote"
+        :external-quote="mergedTicketQuote"
         :signal-stop="selected?.stop ?? null"
         :signal-position-pct="selected?.risk.requestedPct ?? null"
         :signal-context="signalContext"
@@ -305,6 +489,15 @@ defineExpose({ prefill })
   flex-direction: column;
   gap: 4px;
   padding: 6px 8px;
+  border-top: 2px solid transparent;
+}
+
+.cabin-shell.is-live {
+  border-top-color: var(--nt-danger);
+}
+
+.cabin-shell.is-sim {
+  border-top-color: var(--nt-warn);
 }
 
 .cabin-shell.is-session-focus {
@@ -328,7 +521,7 @@ defineExpose({ prefill })
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .cabin-head__left {
@@ -341,24 +534,25 @@ defineExpose({ prefill })
 .cabin-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  font-size: var(--nt-fs-title);
+  font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
-.side-pill {
+.side-pill,
+.book-pill {
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 8px;
+  height: 18px;
+  padding: 0 6px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
   color: var(--nt-text-2);
   font-size: var(--nt-fs-micro);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .side-pill.up {
@@ -371,12 +565,25 @@ defineExpose({ prefill })
   background: var(--nt-down-soft);
 }
 
+.book-pill.is-live {
+  color: var(--nt-danger);
+  background: var(--nt-danger-soft);
+}
+
+.book-pill.is-sim {
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+}
+
 .cabin-meta {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cabin-head__right {
@@ -388,7 +595,7 @@ defineExpose({ prefill })
   font-family: var(--nt-font-display, var(--nt-font-sans));
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-num-lg);
-  line-height: 22px;
+  line-height: 20px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--nt-text-0);
@@ -404,29 +611,29 @@ defineExpose({ prefill })
 
 .score-sub {
   margin-top: 1px;
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .quick-lookup {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .quick-lookup__in {
   flex: 1 1 auto;
   width: 0;
-  min-width: 92px;
-  max-width: 152px;
-  height: 26px;
+  min-width: 88px;
+  max-width: 148px;
+  height: 24px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--nt-radius-m);
   background: var(--nt-bg-0);
   box-shadow: inset 0 0 0 1px var(--nt-border-1);
   color: var(--nt-text-1);
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   outline: none;
 }
 
@@ -441,12 +648,12 @@ defineExpose({ prefill })
   display: grid;
   grid-template-columns: repeat(4, auto);
   justify-content: space-between;
-  gap: 4px 8px;
-  padding: 3px 8px;
-  border-radius: var(--nt-radius-m);
+  gap: 4px 6px;
+  padding: 2px 6px;
+  border-radius: var(--nt-radius-s);
   background: var(--nt-bg-0);
   font-size: var(--nt-fs-micro);
-  line-height: 1.3;
+  line-height: 1.25;
   color: var(--nt-text-3);
 }
 
@@ -471,14 +678,14 @@ defineExpose({ prefill })
 }
 
 .side-btn {
-  height: 22px;
-  padding: 0 12px;
+  height: 20px;
+  padding: 0 10px;
   border: 0;
   border-radius: var(--nt-radius-s);
   background: none;
   color: var(--nt-text-3);
   font: inherit;
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   font-weight: 600;
   cursor: pointer;
 }
@@ -489,13 +696,13 @@ defineExpose({ prefill })
 }
 
 .side-btn.active.up {
-  color: var(--nt-up);
-  background: var(--nt-up-soft);
+  color: var(--nt-on-up);
+  background: var(--nt-up);
 }
 
 .side-btn.active.down {
-  color: var(--nt-down);
-  background: var(--nt-down-soft);
+  color: var(--nt-on-down);
+  background: var(--nt-down);
 }
 
 .side-btn:focus-visible {
@@ -506,16 +713,16 @@ defineExpose({ prefill })
 .quick-links {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .depth-strip {
-  padding-top: 3px;
+  padding-top: 2px;
   border-top: 1px solid var(--nt-border-0);
 }
 
 .exec-dock-box {
-  padding-top: 4px;
+  padding-top: 3px;
   border-top: 1px solid var(--nt-border-0);
 }
 </style>

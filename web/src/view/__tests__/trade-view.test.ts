@@ -2,6 +2,7 @@ import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TradeView from '../TradeView.vue'
+import { resetReachabilityState } from '@/utils/offline-guard'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtInput from '@/ui/NtInput.vue'
@@ -11,6 +12,8 @@ import NtTable from '@/ui/NtTable.vue'
 const mock = vi.hoisted(() => ({
   account: vi.fn(), positions: vi.fn(), orders: vi.fn(), fills: vi.fn(), risk: vi.fn(),
   place: vi.fn(), getOrder: vi.fn(), signal: vi.fn(), confirm: vi.fn(), preview: vi.fn(), channel: vi.fn(),
+  liveTca: vi.fn(),
+  live: true,
   accountStore: { book: 'SIM', cash: 100_000, refresh: vi.fn() },
   admissionStore: { liveEnabled: false, ensureFresh: vi.fn(), startPolling: vi.fn() },
   params: null as null | ((params: Record<string, unknown>) => void),
@@ -20,6 +23,7 @@ vi.mock('@/api/trade', () => ({
   getAccount: mock.account, listPositions: mock.positions, listOrders: mock.orders, listFills: mock.fills,
   placeOrder: mock.place, getOrder: mock.getOrder, cancelOrder: vi.fn(), getChannelStatus: mock.channel,
 }))
+vi.mock('@/api/deep', () => ({ fetchLiveTca: mock.liveTca }))
 vi.mock('@/api/risk', () => ({ getRiskState: mock.risk, previewOrder: mock.preview }))
 vi.mock('@/api/market', () => ({ getQuote: vi.fn().mockResolvedValue({ found: false }) }))
 vi.mock('@/api/signals', () => ({ getSignal: mock.signal }))
@@ -37,7 +41,12 @@ vi.mock('@/workspace/panel-bus', () => ({
   consumePanelParams: () => undefined,
   onPanelParams: (_id: string, handler: typeof mock.params) => { mock.params = handler; return vi.fn() },
 }))
-vi.mock('@/ws/hub', () => ({ onPush: (handler: typeof mock.push) => { mock.push = handler; return vi.fn() }, onResync: () => vi.fn() }))
+vi.mock('@/ws/hub', () => ({
+  isLive: () => mock.live,
+  link: { health: 'ok', ws: 'open', sync: 'ready', error: '' },
+  onPush: (handler: typeof mock.push) => { mock.push = handler; return vi.fn() },
+  onResync: () => vi.fn(),
+}))
 
 let wrapper: VueWrapper | undefined
 function tableProps(index: number) {
@@ -81,14 +90,17 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-14T10:00:00+08:00'))
   vi.resetAllMocks()
+  resetReachabilityState()
   localStorage.clear()
   mock.accountStore.book = 'SIM'
+  mock.live = true
   mock.params = null
   mock.push = null
   mock.account.mockImplementation(async (account: string) => ({ account, cash: 100_000, equity: 100_000, paperDays: 27, openHalted: false, haltReason: '' }))
   mock.positions.mockResolvedValue([])
   mock.orders.mockResolvedValue([])
   mock.fills.mockResolvedValue([])
+  mock.liveTca.mockResolvedValue({ orders: [], count: 0 })
   mock.risk.mockResolvedValue({ mode: 'L1', killActive: false })
   // G7 干跑试算默认放行；各用例按需要覆盖为拦截/缩量/不可用。
   mock.preview.mockResolvedValue({ approved: true, blockRule: '', reason: '', volume: 100, adjusted: false, amount: 1000, fee: 5.05, cashDelta: -1005.05, hits: [] })
@@ -462,5 +474,36 @@ describe('trade view contracts', () => {
     const pill = channelBadge()
     expect(pill.text()).toBe('通道：未知')
     expect(pill.props('tone')).toBe('neutral')
+  })
+
+  it('W2-TH：委托表带 progress / 共享时钟挂龄 / 真实 TCA 滑点，并暴露显性行/工具栏按钮（零仅右键独占动作）', async () => {
+    mock.orders.mockResolvedValue([
+      {
+        id: 'ord-1',
+        account: 'SIM',
+        symbol: '600519.SH',
+        side: 'buy',
+        status: 'partial',
+        price: 100,
+        volume: 200,
+        filled: 50,
+        createdAt: '2026-10-14T09:58:00+08:00',
+        reason: '',
+      },
+    ])
+    mock.liveTca.mockResolvedValue({
+      count: 1,
+      orders: [{ clientOrderId: 'ord-1', vwapSlippageBps: -1.8 }],
+    })
+    await mountView()
+    const orderTable = wrapper!.findAllComponents(NtTable)[1]!
+    const rows = (orderTable.props() as { rows: Array<{ fillPct: number | null; age: string; vwapSlippageBps: number | null }> }).rows
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.fillPct).toBe(25)
+    expect(rows[0]!.age).toBe('2m00s')
+    expect(rows[0]!.vwapSlippageBps).toBe(-1.8)
+    // 工具栏显性导出 CSV 按钮可见
+    const csvButtons = wrapper!.findAllComponents({ name: 'NtButton' }).filter((b) => b.text().includes('导出 CSV'))
+    expect(csvButtons.length).toBeGreaterThanOrEqual(2)
   })
 })

@@ -7,15 +7,27 @@
  * - 时间不可解析的成交不放上 K 线（宁缺不摆错位）；色值由调用方注入主题色，纯函数不依赖主题。
  */
 import type { BacktestTrade } from '@/api/types/backtest'
+import type { JournalTrip } from '@/api/journal'
 import type { KlineLevel, KlineMarker } from '@/viz/NtKline.vue'
 import { formatDate } from '@/utils/time'
 import { fillSideTone, type FillSideTone } from './market-markers'
+
+/** K 线回放支持频率（日线 / 5 分钟 / 1 分钟）。 */
+export type ReplayFreq = '1m' | '5m' | '1d'
 
 /** 纯函数配色注入（避免本模块反向依赖主题单例，便于单测）。 */
 export interface ReplayColors {
   up: string
   down: string
   neutral: string
+  warn?: string
+  accent?: string
+}
+
+/** 回合级交易回放可选参考位（止损/止盈仅当真实记录存在时传入，严禁编造）。 */
+export interface JournalReplayRefs {
+  stopLoss?: number | null
+  takeProfit?: number | null
 }
 
 function toneColor(tone: FillSideTone, colors: ReplayColors): string {
@@ -104,4 +116,108 @@ export function tradeCostLines(trade: BacktestTrade, colors: ReplayColors): Klin
   if (p == null || !Number.isFinite(p) || p <= 0) return []
   const title = trade.side === 'buy' ? '买价' : trade.side === 'sell' ? '卖价' : '成交价'
   return [{ price: p, color: toneColor(fillSideTone(trade.side), colors), title, lineStyle: 'dashed' }]
+}
+
+/** 回合级交易（JournalTrip）的 K 线回放窗口：支持 1m / 5m / 1d。 */
+export function journalTripWindow(
+  trip: Pick<JournalTrip, 'openAt' | 'closeAt' | 'status'>,
+  freq: ReplayFreq = '1d',
+): { start: string; end: string } | null {
+  const openDay = formatDate(trip.openAt)
+  if (!openDay) return null
+  const closeDay = trip.status === 'closed' && trip.closeAt ? formatDate(trip.closeAt) : ''
+  const endAnchor = closeDay && closeDay >= openDay ? closeDay : openDay
+
+  if (freq === '1m') {
+    const startW = tradeWindow(openDay, 0, 0)
+    const endW = tradeWindow(endAnchor, 0, 0)
+    if (!startW || !endW) return null
+    return { start: startW.start, end: endW.end }
+  }
+  if (freq === '5m') {
+    const startW = tradeWindow(openDay, 1, 0)
+    const endW = tradeWindow(endAnchor, 0, 1)
+    if (!startW || !endW) return null
+    return { start: startW.start, end: endW.end }
+  }
+  const startW = tradeWindow(openDay, 20, 0)
+  const endW = tradeWindow(endAnchor, 0, 15)
+  if (!startW || !endW) return null
+  return { start: startW.start, end: endW.end }
+}
+
+/** 回合级交易的开/平仓 K 线标记（日线用 YYYY-MM-DD，分钟线尽量保留原始时间戳交由 NtKline 对齐）。 */
+export function journalTripMarkers(
+  trip: Pick<JournalTrip, 'openAt' | 'closeAt' | 'status' | 'pnlPct'>,
+  colors: ReplayColors,
+  freq: ReplayFreq = '1d',
+): KlineMarker[] {
+  const out: KlineMarker[] = []
+  const openDay = formatDate(trip.openAt)
+  if (openDay) {
+    out.push({
+      time: freq === '1d' ? openDay : trip.openAt || openDay,
+      position: 'belowBar',
+      color: colors.up,
+      shape: 'arrowUp',
+      text: '开仓',
+    })
+  }
+  if (trip.status === 'closed' && trip.closeAt) {
+    const closeDay = formatDate(trip.closeAt)
+    if (closeDay) {
+      const pctText =
+        trip.pnlPct != null && Number.isFinite(trip.pnlPct)
+          ? ` ${trip.pnlPct > 0 ? '+' : ''}${(trip.pnlPct * 100).toFixed(1)}%`
+          : ''
+      out.push({
+        time: freq === '1d' ? closeDay : trip.closeAt || closeDay,
+        position: 'aboveBar',
+        color: colors.down,
+        shape: 'arrowDown',
+        text: `平仓${pctText}`,
+      })
+    }
+  }
+  return out
+}
+
+/** 回合级交易水平参考线：入场/出场均价 + 真实 SL/TP（缺省不画）+ MFE/MAE 极值参考线。 */
+export function journalTripLevels(
+  trip: Pick<JournalTrip, 'avgEntry' | 'avgExit' | 'status' | 'mfe' | 'mae'>,
+  colors: ReplayColors,
+  refs: JournalReplayRefs = {},
+): KlineLevel[] {
+  const out: KlineLevel[] = []
+  if (Number.isFinite(trip.avgEntry) && trip.avgEntry > 0) {
+    out.push({ price: trip.avgEntry, color: colors.up, title: '入场均价', lineStyle: 'dashed' })
+  }
+  if (trip.status === 'closed' && trip.avgExit != null && Number.isFinite(trip.avgExit) && trip.avgExit > 0) {
+    out.push({ price: trip.avgExit, color: colors.down, title: '出场均价', lineStyle: 'dashed' })
+  }
+  if (refs.stopLoss != null && Number.isFinite(refs.stopLoss) && refs.stopLoss > 0) {
+    out.push({ price: refs.stopLoss, color: colors.warn || colors.down, title: '止损 SL', lineStyle: 'dotted' })
+  }
+  if (refs.takeProfit != null && Number.isFinite(refs.takeProfit) && refs.takeProfit > 0) {
+    out.push({ price: refs.takeProfit, color: colors.accent || colors.up, title: '止盈 TP', lineStyle: 'dotted' })
+  }
+  if (Number.isFinite(trip.avgEntry) && trip.avgEntry > 0) {
+    if (trip.mfe != null && Number.isFinite(trip.mfe) && trip.mfe > 0) {
+      out.push({
+        price: Number((trip.avgEntry * (1 + trip.mfe)).toFixed(3)),
+        color: colors.up,
+        title: `MFE +${(trip.mfe * 100).toFixed(1)}%`,
+        lineStyle: 'dotted',
+      })
+    }
+    if (trip.mae != null && Number.isFinite(trip.mae) && trip.mae < 0) {
+      out.push({
+        price: Number((trip.avgEntry * (1 + trip.mae)).toFixed(3)),
+        color: colors.down,
+        title: `MAE ${(trip.mae * 100).toFixed(1)}%`,
+        lineStyle: 'dotted',
+      })
+    }
+  }
+  return out
 }

@@ -1,16 +1,20 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Briefing } from '@/api/brain'
 import type {
   CallAuctionBoardReport,
   DropDiagnoseResponse,
   SectorRolesReport,
   SymbolMicrostructureReport,
 } from '@/api/deep'
+import type { LadderSummary, PremiumSummary } from '@/api/market'
 import type { ChainNode } from '@/display/NtChainSpine.vue'
+import { registerShellBridge, resetShellBridge } from '@/ui/shell-bridge'
 import { resetReachabilityState } from '@/utils/offline-guard'
 import type { DeskTicket } from '@/view/decision-desk'
 import type { HoldingRow } from '@/view/deck-pulse'
+import DeckBriefingCard from '../DeckBriefingCard.vue'
 import DeckChartWorkspace from '../DeckChartWorkspace.vue'
 import DeckOpsDrawer from '../DeckOpsDrawer.vue'
 import DeckScannerColumn from '../DeckScannerColumn.vue'
@@ -20,22 +24,38 @@ const mocks = vi.hoisted(() => ({
   getBars: vi.fn(),
   getIndicators: vi.fn(),
   getFactors: vi.fn(),
+  getChipDistribution: vi.fn(),
+  getRegRisk: vi.fn(),
   diagnoseIntradayDrop: vi.fn(),
+  fetchMicrostructure: vi.fn(),
+  fetchPlaybooks: vi.fn(),
+  listAlgoOrders: vi.fn(),
+  cancelAlgoOrder: vi.fn(),
+  fetchIntradayT0: vi.fn(),
   getDayPlan: vi.fn(),
+  saveDayPlan: vi.fn(),
 }))
 
 vi.mock('@/api/market', () => ({
   getBars: mocks.getBars,
   getIndicators: mocks.getIndicators,
   getFactors: mocks.getFactors,
+  getChipDistribution: mocks.getChipDistribution,
+  getRegRisk: mocks.getRegRisk,
 }))
 
 vi.mock('@/api/deep', () => ({
   diagnoseIntradayDrop: mocks.diagnoseIntradayDrop,
+  fetchMicrostructure: mocks.fetchMicrostructure,
+  fetchPlaybooks: mocks.fetchPlaybooks,
+  listAlgoOrders: mocks.listAlgoOrders,
+  cancelAlgoOrder: mocks.cancelAlgoOrder,
+  fetchIntradayT0: mocks.fetchIntradayT0,
 }))
 
 vi.mock('@/api/journal', () => ({
   getDayPlan: mocks.getDayPlan,
+  saveDayPlan: mocks.saveDayPlan,
 }))
 
 // Stub NtKline in unit tests (lightweight-charts canvas is covered by viz tests)
@@ -144,6 +164,11 @@ beforeEach(() => {
   ])
   mocks.getIndicators.mockResolvedValue([])
   mocks.getFactors.mockResolvedValue([])
+  mocks.getChipDistribution.mockResolvedValue({ symbol: '600519.SH', status: 'missing', reason: '', profit: null, avgCost: null, cost90Lo: null, cost90Hi: null, cost70Lo: null, cost70Hi: null, concentration90: null, concentration70: null, peakPrice: null, price: null, daysUsed: 0, cumTurnoverPct: 0, windowStart: '', windowEnd: '' })
+  mocks.getRegRisk.mockResolvedValue({ symbol: '600519.SH', board: 'MAIN', st: false, threshold: 20, dev3: 1, dev10: 5, nextUp: 15, nextDown: -15, status: 'normal', benchmark: 'index', benchmarkCode: '000001.SH', days: [] })
+  mocks.fetchPlaybooks.mockResolvedValue({ account: 'SIM', evaluatedAt: '', haltNewOpens: false, haltSatelliteBuys: false, activeCrisisTier: null, crisisRecovering: false, effectivePosCap: null, blockedBuySymbols: [], severeAnomalyHoldings: [], triggeredCount: 0, armedCount: 0, highestSeverity: 'info', playbooks: [], auditLogs: [] })
+  mocks.listAlgoOrders.mockResolvedValue([])
+  mocks.fetchIntradayT0.mockResolvedValue({ account: 'SIM', asOf: '', shanghaiTime: '', forceFlatCutoff: '14:40', forceFlatActive: false, overnightBetaAdded: 0, eligibleCount: 0, openLegsCount: 0, totalRoundTripsToday: 0, mandatoryFlatSignals: [], positions: [] })
   mocks.getDayPlan.mockResolvedValue({
     date: '2026-12-24',
     found: false,
@@ -159,6 +184,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  resetShellBridge()
 })
 
 describe('DeckTelemetryStrip', () => {
@@ -210,14 +236,141 @@ describe('DeckTelemetryStrip', () => {
     // Offline KPI honesty: renders —, never 0%
     expect(wrapper.findAll('.tstrip__kpi-v').every((el) => el.text().trim() === '—')).toBe(true)
 
-    // Click chain button toggles popover; Esc closes it
+    // Click chain button toggles popover; useOverlay() Esc on window closes it
     await wrapper.find('.tstrip__chain-btn').trigger('click')
     expect(wrapper.find('.tstrip__popover').exists()).toBe(true)
     expect(wrapper.find('.tstrip__popover').text()).toContain('今日链路')
 
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(wrapper.find('.tstrip__popover').exists()).toBe(false)
+  })
+
+  it('surfaces degraded chain node name in aria-label/chip, contextual 09:20 lock countdown only in 09:15-09:25, and ladder promotion + loss effect in popover', async () => {
+    const nodes = makeSpineNodes()
+    nodes[1] = { id: 'brain', en: 'Brain', cn: '研判', metric: '降级', note: '走规则分', status: 'warn' }
+    const ladder: LadderSummary = {
+      days: [
+        { tradeDate: '2026-12-24', steps: [{ fromHeight: 1, sample: 20, succeeded: 6, rate: 0.3 }] },
+        { tradeDate: '2026-12-23', steps: [{ fromHeight: 1, sample: 20, succeeded: 4, rate: 0.2 }] },
+      ],
+      total: [{ fromHeight: 1, sample: 40, succeeded: 10, rate: 0.25 }],
+    }
+    const premium: PremiumSummary = {
+      tradeDate: '2026-12-24',
+      found: true,
+      live: false,
+      summary: { tradeDate: '2026-12-24', baseDate: '2026-12-23', sample: 4, limitAgain: 1, openAvg: 0.02, closeAvg: -0.01, closeWin: 0.5, highAvg: 0.04, hasClose: true },
+      days: [],
+      rows: [
+        { symbol: '600519.SH', name: 'A', tradeDate: '2026-12-24', baseDate: '2026-12-23', consecutive: 1, baseClose: 10, open: 10, close: 9.2, openPremium: 0, closePremium: -0.08, highPremium: 0, limitAgain: false, hasClose: true, source: '' },
+        { symbol: '000001.SZ', name: 'B', tradeDate: '2026-12-24', baseDate: '2026-12-23', consecutive: 1, baseClose: 10, open: 10, close: 10.3, openPremium: 0, closePremium: 0.03, highPremium: 0, limitAgain: false, hasClose: true, source: '' },
+      ],
+      asOf: '2026-12-24T15:00:00+08:00',
+    }
+
+    wrapper = mount(DeckTelemetryStrip, {
+      props: {
+        nowMs: new Date('2026-12-24T09:19:55+08:00').getTime(),
+        override: 'post',
+        asOf: '09:19:55',
+        book: 'SIM',
+        accountOk: true,
+        heroLabel: '今日盈亏',
+        heroPnl: 12500,
+        realized: 5000,
+        unrealized: 7500,
+        equity: 1_000_000,
+        cash: 400_000,
+        daySplitOk: false,
+        daySplit: null,
+        spineNodes: nodes,
+        verdict: { tone: 'ok', label: '可以交易' },
+        gapWarnings: ['模型降级'],
+        gapBlockers: [],
+        phase: 'WARM',
+        positionScale: 0.8,
+        up: 3100,
+        down: 1200,
+        brokenRate: 0.22,
+        marketReady: true,
+        briefing: null,
+        ladder,
+        premium,
+        offline: false,
+      },
+    })
+
+    // Degraded chain node name in aria-label and chip
+    expect(wrapper.find('.tstrip__chain-btn').attributes('aria-label')).toContain('研判(降级)')
+    expect(wrapper.find('[data-testid="chain-issue-chip"]').text()).toContain('研判·降级')
+
+    // Contextual 09:20 lock countdown present during 09:15–09:25
+    expect(wrapper.find('[data-testid="auction-lock-countdown"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="auction-lock-countdown"]').text()).toContain('09:20 锁单')
+
+    // Auto reset emits BOTH update:override '' and focus-session 'auction'
+    await wrapper.find('.tstrip__reset').trigger('click')
+    expect(wrapper.emitted('update:override')?.[0]).toEqual([''])
+    expect(wrapper.emitted('focus-session')?.[0]).toEqual(['auction'])
+
+    // Open popover -> shows 连板天梯晋级率 & 亏钱效应
+    await wrapper.find('.tstrip__chain-btn').trigger('click')
+    const popText = wrapper.find('.tstrip__popover').text()
+    expect(popText).toContain('连板天梯晋级率')
+    expect(popText).toContain('1 进 2')
+    expect(popText).toContain('30%')
+    expect(popText).toContain('亏钱效应')
+    expect(popText).toContain('1/2 (50%)')
+
+    // Outside 09:15–09:25 -> 09:20 lock countdown hidden
+    await wrapper.setProps({ nowMs: new Date('2026-12-24T10:15:00+08:00').getTime() })
+    expect(wrapper.find('[data-testid="auction-lock-countdown"]').exists()).toBe(false)
+  })
+})
+
+describe('DeckBriefingCard', () => {
+  it('renders up to 3 P1/P2 catalysts alongside marketView and routes SymbolName clicks via Cockpit handler without Dock ejection', async () => {
+    const openSymbolSpy = vi.fn()
+    registerShellBridge({ openSymbol: openSymbolSpy })
+
+    const briefing: Briefing = {
+      date: '2026-12-24',
+      degraded: false,
+      headline: '主线聚焦AI算力与机器人',
+      marketView: '指数缩量震荡，主线轮动加速，控制追高节奏。',
+      risks: [],
+      watchlist: [],
+      positions: [],
+      news: [
+        { id: 'n1', title: 'P1 政策催化落地', importance: 1, symbol: '300750.SZ' },
+        { id: 'n2', title: 'P2 业绩预增翻倍', importance: 2, symbol: '600519.SH' },
+        { id: 'n3', title: 'P2 重大订单中标', importance: 2, symbol: '002475.SZ' },
+        { id: 'n4', title: 'P2 第四条应截断至3条', importance: 2, symbol: '000001.SZ' },
+        { id: 'n5', title: 'P3 普通快讯', importance: 3, symbol: '600000.SH' },
+      ],
+      reason: '',
+      evidence: [],
+      omittedCount: 0,
+      schemaVersion: 1,
+      createdAt: '2026-12-24T08:30:00+08:00',
+      summary: '',
+      items: [],
+      generatedAt: '',
+      stale: false,
+    }
+
+    wrapper = mount(DeckBriefingCard, { props: { briefing } })
+    expect(wrapper.text()).toContain('指数缩量震荡')
+    const items = wrapper.findAll('.brief-news li')
+    expect(items).toHaveLength(3)
+    expect(wrapper.text()).toContain('P1 政策催化落地')
+    expect(wrapper.text()).not.toContain('P2 第四条应截断至3条')
+
+    // Click symbol inside catalyst -> emits select-symbol for Cockpit and NEVER calls shellBridge.openSymbol (Dock ejection!)
+    await wrapper.find('.brief-sym-btn').trigger('click')
+    expect(wrapper.emitted('select-symbol')?.[0]).toEqual(['300750.SZ'])
+    expect(openSymbolSpy).not.toHaveBeenCalled()
   })
 })
 
@@ -465,6 +618,179 @@ describe('DeckScannerColumn', () => {
     expect(wrapper.text()).toContain('算力光模块')
     expect(wrapper.text()).toContain('四角色服务离线')
   })
+
+  it('fixes explosionRatio=1.8 -> 180% hot highlight, renders live quote distances/chase/unmasked objections/compact evidence, no-cancel pill, sector regime/补涨, ARIA listbox & j/k/virtualization', async () => {
+    const tickets = [
+      makeTicket({
+        id: 'sig-hot',
+        symbol: '300750.SZ',
+        side: 'buy',
+        score: 88,
+        ruleScore: 84,
+        degraded: true,
+        entry: 100,
+        entryLow: 99,
+        entryHigh: 101,
+        stop: 95,
+        take: 115,
+        votes: [
+          { key: 'technical', label: '技术面', score: 85, against: false, comment: '' },
+          { key: 'news', label: '消息面', score: 40, against: true, comment: '利空传闻' },
+        ],
+        objections: ['消息面 40 分，反对', '模型降级，只有规则分'],
+        reasons: ['量价齐升突破平台'],
+      }),
+      makeTicket({
+        id: 'sig-2nd',
+        symbol: '600519.SH',
+        side: 'buy',
+        score: 82,
+      }),
+    ]
+
+    const auctionReport: CallAuctionBoardReport = {
+      tradeDate: '2026-12-24',
+      asOf: '2026-12-24T09:21:00+08:00',
+      found: true,
+      stale: false,
+      degraded: false,
+      window: { code: 'W0', name: '集合竞价', timeRange: '09:15-09:25', semantics: '', riskBias: 'high_alpha', windowIndex: 0 },
+      totalCount: 1,
+      superExpectedCount: 1,
+      underperformingTrapCount: 0,
+      fakeSpoofTrapCount: 0,
+      items: [
+        {
+          symbol: '300750.SZ',
+          name: '宁德时代',
+          classification: 'SuperExpectedWeakToStrong',
+          todayGap: 5.1,
+          expectedGap: 2.0,
+          gapSurprise: 3.1,
+          withdrawTrapRatio: 0.06,
+          bidDepthWithdrawRatio: 0.04,
+          askWithdrawRatio: 0.12,
+          rampSlope: 0.55,
+          explosionRatio: 1.8,
+          weakToStrongScore: 86,
+          auctionAmount: 3.6e8,
+          auctionTurnover: 2.1,
+          auctionVolRatio: 5.0,
+          auctionUnmatched: 25000,
+          prevSealType: '回封',
+          prevConsecutive: 2,
+          prevTurnover: 14,
+          limitUp: false,
+          trapFlags: [],
+          reasons: [],
+          degraded: false,
+          asOf: '2026-12-24T09:21:00+08:00',
+        },
+      ],
+    }
+
+    const sectorRoles: SectorRolesReport = {
+      tradeDate: '2026-12-24',
+      asOf: '2026-12-24T10:00:00+08:00',
+      found: true,
+      stale: false,
+      count: 1,
+      rotationRegime: 'FastRotation',
+      jaccardChurnRate: 0.65,
+      avgJaccardChurn5d: 0.52,
+      sectors: [
+        {
+          sectorCode: 'BK08',
+          sectorName: '商业航天',
+          spaceLeaderSymbol: '300750.SZ',
+          avgContagionTe: 0.41,
+          memberCount: 2,
+          heatDelta: 14.5,
+          rankDelta: 3,
+          rotationAccel: 0.42,
+          spaceLeaders: [],
+          turnoverLeaders: [],
+          capacityCores: [],
+          followers: [],
+          members: [
+            { symbol: '300750.SZ', name: '龙一', role: 'SpaceLeader', roleCn: '空间龙', score: 92, pctChg: 10.0, amount: 1e9, floatMv: 1e10, turnoverRate: 8, consecutive: 4, upStatus: 'SEALED', oneWord: true, contagionTe: 0.51, netContagionTe: 0.4, normalizedTe: 0.51, reasons: [], warnings: [] },
+            { symbol: '002475.SZ', name: '补涨一', role: 'CatchUp', roleCn: '补涨', score: 78, pctChg: 6.5, amount: 5e8, floatMv: 8e9, turnoverRate: 6, consecutive: 1, upStatus: 'SEALED', oneWord: false, contagionTe: 0.28, netContagionTe: 0.2, normalizedTe: 0.28, reasons: [], warnings: [] },
+          ],
+        },
+      ],
+    }
+
+    wrapper = mount(DeckScannerColumn, {
+      props: {
+        activeTab: 'signals',
+        deckTab: 'pending',
+        radarFilter: 'all',
+        signalReady: true,
+        pendingCount: 2,
+        executedCount: 0,
+        tabTickets: tickets,
+        missed: [],
+        selectedId: 'sig-hot',
+        activeSymbol: '300750.SZ',
+        nowTick: new Date('2026-12-24T09:21:00+08:00').getTime(),
+        liveQuotes: { '300750.SZ': { last: 104.5, pctChg: 4.5 } },
+        auctionReport,
+        auctionLoading: false,
+        auctionOffline: false,
+        sectorRoles,
+        sectorRolesLoading: false,
+        sectorRolesOffline: false,
+        offline: true,
+      },
+    })
+
+    // Signal row: live price, chase risk, separate unmasked objection + degraded badges, 1-line thesis & compact evidence
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true)
+    expect(wrapper.findAll('[role="option"]').length).toBe(2)
+    expect(wrapper.find('[data-testid="sig-live-price"]').text()).toContain('104.50')
+    expect(wrapper.find('[data-testid="sig-chase-badge"]').text()).toContain('追高')
+    expect(wrapper.find('[data-testid="sig-objection-badge"]').text()).toContain('异议 1')
+    expect(wrapper.find('[data-testid="sig-degraded-badge"]').text()).toContain('规则分')
+    expect(wrapper.find('.sig-thesis').text()).toContain('量价齐升突破平台')
+    expect(wrapper.find('.evi-compact').exists()).toBe(true)
+
+    // 1-click 预填买单 emits stage-buy with autoExecute: false
+    await wrapper.find('.scan-stage-btn').trigger('click')
+    expect(wrapper.emitted('stage-buy')?.[0]?.[0]).toMatchObject({ symbol: '300750.SZ', ticketId: 'sig-hot', autoExecute: false })
+
+    // Scoped j/k navigation
+    await wrapper.find('.scanner').trigger('keydown', { key: 'j' })
+    expect(wrapper.emitted('select-ticket')?.[0]).toEqual(['sig-2nd'])
+
+    // Tab 2: Auction -> explosionRatio=1.8 renders 180% with .is-accent, loud 不可撤单 pill, auctionAmount, weakToStrongScore, bid/ask withdraw
+    await wrapper.setProps({ activeTab: 'auction' })
+    expect(wrapper.find('[data-testid="auction-nocancel-pill"]').text()).toContain('不可撤单')
+    expect(wrapper.find('.auc-m strong.is-accent').text()).toBe('180%')
+    expect(wrapper.text()).toContain('3.60 亿')
+    expect(wrapper.text()).toContain('86')
+    expect(wrapper.text()).toContain('4.0%/12.0%')
+    expect(wrapper.find('.auc-list').attributes('role')).toBe('listbox')
+
+    // Tab 3: Sectors -> rotationRegime, jaccardChurnRate, heatDelta, rankDelta, rotationAccel, 补涨 role, consecutive board badge
+    await wrapper.setProps({ activeTab: 'sectors' })
+    expect(wrapper.find('[data-testid="sector-regime-bar"]').text()).toContain('快速轮动')
+    expect(wrapper.find('[data-testid="sector-regime-bar"]').text()).toContain('65.0%')
+    expect(wrapper.text()).toContain('Δ热 +14.5')
+    expect(wrapper.text()).toContain('位 +3')
+    expect(wrapper.text()).toContain('速 +0.42')
+    expect(wrapper.text()).toContain('补涨')
+    expect(wrapper.text()).toContain('4板')
+    expect(wrapper.text()).toContain('一字')
+    expect(wrapper.find('.sec-groups').attributes('role')).toBe('listbox')
+
+    // Virtualization activates when rows > 80
+    const manyTickets = Array.from({ length: 95 }, (_, idx) =>
+      makeTicket({ id: `sig-${idx}`, symbol: `${String(600000 + idx)}.SH`, score: 90 - (idx % 10) }),
+    )
+    await wrapper.setProps({ activeTab: 'signals', tabTickets: manyTickets, selectedId: 'sig-0' })
+    await flushPromises()
+    expect(wrapper.findAll('.sig-row').length).toBeLessThan(95)
+  })
 })
 
 describe('DeckOpsDrawer', () => {
@@ -606,10 +932,10 @@ describe('DeckOpsDrawer', () => {
     expect(wrapper.text()).toContain('个股独立派发')
     expect(wrapper.text()).toContain('91.0%')
 
-    // Click deterministic prefill sell button
+    // Click deterministic prefill sell button (includes holding lastPrice 1470)
     const prefillBtn = wrapper.findAll('.diag-card button').find((b) => b.text().includes('预填卖单试算'))!
     await prefillBtn.trigger('click')
-    expect(wrapper.emitted('prefill-sell')?.[0]).toEqual([{ symbol: '600519.SH', shares: 200 }])
+    expect(wrapper.emitted('prefill-sell')?.[0]).toEqual([{ symbol: '600519.SH', shares: 200, price: 1470 }])
 
     // Switch to Tab 3: Plan & BOCPD / Fake-Breakout alerts
     await wrapper.setProps({ activeTab: 'plan' })

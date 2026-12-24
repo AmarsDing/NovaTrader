@@ -36,6 +36,21 @@ type NodeStatus = 'ok' | 'warn' | 'down' | 'off' | 'unknown'
 type EdgeState = 'serving' | 'standby' | 'tripped' | 'half_open'
 type StatusFilter = 'all' | 'ok' | 'issue' | 'off'
 type DomainGroup = 'all' | 'market' | 'intel' | 'flow_risk'
+export type TopoViewMode = 'graph' | 'flow' | 'heat'
+
+export interface TopoSelectPayload {
+  kind: 'source' | 'domain' | 'engine'
+  id: string
+  label: string
+  status: NodeStatus
+  statusText: string
+  why?: string
+}
+
+const emit = defineEmits<{
+  (e: 'select-node', payload: TopoSelectPayload): void
+  (e: 'collect-domain', domain: string): void
+}>()
 
 interface TopoNode {
   id: string
@@ -59,6 +74,7 @@ interface TopoEdge {
 
 const isOffline = computed(() => Boolean(props.offline || props.hubOffline))
 
+const viewMode = ref<TopoViewMode>('graph')
 const statusFilter = ref<StatusFilter>('all')
 const domainGroup = ref<DomainGroup>('all')
 const zoom = ref(1)
@@ -183,21 +199,47 @@ const allDomainEntries = computed(() => {
   }))
 })
 
-const ROW_STEP_SRC = 36
-const ROW_STEP_DOM = 36
 const NODE_H = 28
 const ENG_H = 38
+const ROW_STEP_BASE = 36
+
+const filteredSourceIds = computed(() => allSourceIds.value.filter((id) => matchesStatusFilter(aggStatus(id))))
+
+const filteredDomainBases = computed(() =>
+  allDomainEntries.value
+    .filter((d) => domainGroup.value === 'all' || domainGroupOf(d.name) === domainGroup.value)
+    .map((d) => {
+      const status = domainChainStatus(d.defaultChain)
+      return {
+        id: d.name,
+        label: datahubDomainLabel(d.name),
+        status,
+        statusText: statusLabelOf(status),
+      }
+    })
+    .filter((d) => matchesStatusFilter(d.status)),
+)
+
+const contentHeight = computed(() => {
+  const maxRows = Math.max(filteredSourceIds.value.length, filteredDomainBases.value.length, 3)
+  return Math.max(220, maxRows * ROW_STEP_BASE + 44)
+})
 
 const sourceNodes = computed<TopoNode[]>(() => {
-  const filtered = allSourceIds.value.filter((id) => matchesStatusFilter(aggStatus(id)))
-  return filtered.map((id, idx) => {
+  const list = filteredSourceIds.value
+  const n = list.length
+  const usable = contentHeight.value - 52 - NODE_H
+  const step = n > 1 ? Math.min(54, Math.max(ROW_STEP_BASE, Math.floor(usable / (n - 1)))) : ROW_STEP_BASE
+  const totalSpan = n > 1 ? step * (n - 1) + NODE_H : NODE_H
+  const startY = Math.max(28, Math.floor((contentHeight.value - totalSpan) / 2))
+  return list.map((id, idx) => {
     const st = aggStatus(id)
     return {
       id,
       label: id,
       status: st,
       statusText: statusLabelOf(st),
-      y: 28 + idx * ROW_STEP_SRC,
+      y: startY + idx * step,
     }
   })
 })
@@ -223,22 +265,15 @@ function domainChainStatus(chain: string[]): NodeStatus {
 }
 
 const domainNodes = computed<TopoNode[]>(() => {
-  const list = allDomainEntries.value
-    .filter((d) => domainGroup.value === 'all' || domainGroupOf(d.name) === domainGroup.value)
-    .map((d) => {
-      const status = domainChainStatus(d.defaultChain)
-      return {
-        id: d.name,
-        label: datahubDomainLabel(d.name),
-        status,
-        statusText: statusLabelOf(status),
-      }
-    })
-    .filter((d) => matchesStatusFilter(d.status))
-
+  const list = filteredDomainBases.value
+  const n = list.length
+  const usable = contentHeight.value - 52 - NODE_H
+  const step = n > 1 ? Math.min(54, Math.max(ROW_STEP_BASE, Math.floor(usable / (n - 1)))) : ROW_STEP_BASE
+  const totalSpan = n > 1 ? step * (n - 1) + NODE_H : NODE_H
+  const startY = Math.max(28, Math.floor((contentHeight.value - totalSpan) / 2))
   return list.map((d, idx) => ({
     ...d,
-    y: 28 + idx * ROW_STEP_DOM,
+    y: startY + idx * step,
   }))
 })
 
@@ -270,13 +305,6 @@ function probeEngineHealth(gateNames: string[], requiredGateNames: string[]): { 
     why: reasons.join('；') || '所有关联就绪闸门通过',
   }
 }
-
-const contentHeight = computed(() => {
-  const srcH = sourceNodes.value.length * ROW_STEP_SRC + 40
-  const domH = domainNodes.value.length * ROW_STEP_DOM + 40
-  const engH = 3 * 64 + 60
-  return Math.max(220, srcH, domH, engH)
-})
 
 const engineNodes = computed<TopoNode[]>(() => {
   const h = contentHeight.value
@@ -418,9 +446,77 @@ const domToEngEdges = computed<TopoEdge[]>(() => {
   return edges
 })
 
-function toggleFocus(key: string) {
+function toggleFocus(key: string, payload?: TopoSelectPayload) {
   focusKey.value = focusKey.value === key ? '' : key
+  if (payload) {
+    emit('select-node', payload)
+  }
 }
+
+const focusedInfo = computed<TopoSelectPayload | null>(() => {
+  if (!focusKey.value) return null
+  if (focusKey.value.startsWith('s:')) {
+    const id = focusKey.value.slice(2)
+    const node = sourceNodes.value.find((n) => n.id === id)
+    if (!node) return null
+    return { kind: 'source', id: node.id, label: node.label, status: node.status, statusText: node.statusText }
+  }
+  if (focusKey.value.startsWith('d:')) {
+    const id = focusKey.value.slice(2)
+    const node = domainNodes.value.find((n) => n.id === id)
+    if (!node) return null
+    return { kind: 'domain', id: node.id, label: node.label, status: node.status, statusText: node.statusText }
+  }
+  if (focusKey.value.startsWith('e:')) {
+    const id = focusKey.value.slice(2)
+    const node = engineNodes.value.find((n) => n.id === id)
+    if (!node) return null
+    return { kind: 'engine', id: node.id, label: node.label, status: node.status, statusText: node.statusText, why: node.why }
+  }
+  return null
+})
+
+interface HeatCellSummary {
+  state: EdgeState | 'none'
+  latencyText: string
+  rateText: string
+}
+
+const heatMatrix = computed(() => {
+  const cols = sourceNodes.value
+  const rows = domainNodes.value
+  const chainMap = new Map<string, Set<string>>(allDomainEntries.value.map((d) => [d.name, new Set(d.defaultChain)]))
+  const edgeMap = new Map<string, TopoEdge>()
+  for (const e of srcToDomEdges.value) {
+    edgeMap.set(`${e.fromId}->${e.toId}`, e)
+  }
+  return rows.map((dom) => ({
+    domain: dom,
+    cells: cols.map((src): HeatCellSummary => {
+      const inChain = chainMap.get(dom.id)?.has(src.id) ?? false
+      const edge = edgeMap.get(`s:${src.id}->d:${dom.id}`)
+      const rec = props.sources.find((r) => r.name === src.id && domainOfSource(r) === dom.id)
+      if (!inChain && !rec) {
+        return { state: 'none', latencyText: '—', rateText: '—' }
+      }
+      const latencyText =
+        rec?.latencyMs != null && Number.isFinite(rec.latencyMs) ? `${Math.round(rec.latencyMs)}ms` : '—'
+      const rateText =
+        rec?.successRate != null && Number.isFinite(rec.successRate) ? `${Math.round(rec.successRate * 100)}%` : '—'
+      return {
+        state: edge?.state ?? 'standby',
+        latencyText,
+        rateText,
+      }
+    }),
+  }))
+})
+
+const activeServingEdges = computed(() =>
+  [...srcToDomEdges.value, ...domToEngEdges.value].filter((e) => e.state === 'serving'),
+)
+
+const allCorridorTracks = computed(() => [...srcToDomEdges.value, ...domToEngEdges.value])
 
 const connectedKeys = computed<Set<string>>(() => {
   if (!focusKey.value) return new Set()
@@ -475,6 +571,11 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
     <!-- 紧凑单行筛选与缩放工具栏 -->
     <div class="topo-bar">
       <div class="topo-bar__left">
+        <div class="nd-seg" role="group" aria-label="拓扑视图模式">
+          <button type="button" class="nd-seg__btn" :aria-pressed="viewMode === 'graph'" @click="viewMode = 'graph'">GRAPH</button>
+          <button type="button" class="nd-seg__btn" :aria-pressed="viewMode === 'flow'" @click="viewMode = 'flow'">FLOW</button>
+          <button type="button" class="nd-seg__btn" :aria-pressed="viewMode === 'heat'" @click="viewMode = 'heat'">HEAT</button>
+        </div>
         <div class="nd-seg" role="group" aria-label="拓扑状态筛选">
           <button type="button" class="nd-seg__btn" :disabled="!allSourceIds.length" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">全部</button>
           <button type="button" class="nd-seg__btn" :disabled="!allSourceIds.length" :aria-pressed="statusFilter === 'ok'" @click="statusFilter = 'ok'">在线</button>
@@ -524,96 +625,184 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
 
       <p v-else-if="!sourceNodes.length && !domainNodes.length" class="topo-empty">当前筛选条件下没有匹配的源或数据域。</p>
 
-      <svg
-        v-else
-        :viewBox="`0 0 960 ${contentHeight}`"
-        :style="{ width: `${svgWidthPx}px`, height: `${svgHeightPx}px` }"
-        class="topo-svg"
-        role="img"
-        aria-label="数据源与域降级链全量拓扑"
-      >
-        <text :x="COL_X[0]" y="16" class="col-title">1. 外部数据源 / 边车 ({{ sourceNodes.length }})</text>
-        <text :x="COL_X[1]" y="16" class="col-title">2. DataHub 域降级链 ({{ domainNodes.length }})</text>
-        <text :x="COL_X[2]" y="16" class="col-title">3. 决策与执行消费层（实测就绪）</text>
+      <div v-else class="topo-view-stage" :data-view-mode="viewMode">
+        <div v-if="viewMode === 'heat'" class="topo-heat" role="region" aria-label="源×域链路热力矩阵">
+          <table class="topo-heat__tbl">
+            <thead>
+              <tr>
+                <th>数据域</th>
+                <th v-for="src in sourceNodes" :key="`hc-${src.id}`" class="mono">{{ src.label }}</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in heatMatrix" :key="`hr-${row.domain.id}`">
+                <td>
+                  <button
+                    type="button"
+                    class="topo-heat__dom"
+                    @click="toggleFocus(`d:${row.domain.id}`, { kind: 'domain', id: row.domain.id, label: row.domain.label, status: row.domain.status, statusText: row.domain.statusText })"
+                  >
+                    {{ row.domain.label }}
+                  </button>
+                </td>
+                <td v-for="(cell, ci) in row.cells" :key="`hd-${row.domain.id}-${ci}`">
+                  <span class="topo-heat__cell mono" :class="`is-${cell.state}`">
+                    {{ cell.state === 'none' ? '—' : cell.latencyText !== '—' ? cell.latencyText : cell.rateText }}
+                  </span>
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    class="topo-ctl"
+                    @click="emit('collect-domain', row.domain.id)"
+                  >
+                    补采
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
-        <path
-          v-for="(e, i) in srcToDomEdges"
-          :key="`sd-${i}`"
-          :d="curve(e)"
-          class="edge"
-          :class="[`edge--${e.state}`, { active: e.active, dimmed: isEdgeDimmed(e) }]"
-          :data-edge-state="e.state"
-        />
-        <path
-          v-for="(e, i) in domToEngEdges"
-          :key="`de-${i}`"
-          :d="curve(e)"
-          class="edge edge--eng"
-          :class="[`edge--${e.state}`, { active: e.active, dimmed: isEdgeDimmed(e) }]"
-          :data-edge-state="e.state"
-        />
-
-        <g
-          v-for="n in sourceNodes"
-          :key="`s-${n.id}`"
-          class="node node--interactive"
-          :class="[`node--${n.status}`, { dimmed: isNodeDimmed(`s:${n.id}`), focused: focusKey === `s:${n.id}` }]"
-          tabindex="0"
-          role="button"
-          :aria-pressed="focusKey === `s:${n.id}`"
-          :aria-label="`数据源 ${n.label}，状态 ${n.statusText}`"
-          @click="toggleFocus(`s:${n.id}`)"
-          @keydown.enter.prevent="toggleFocus(`s:${n.id}`)"
-          @keydown.space.prevent="toggleFocus(`s:${n.id}`)"
+        <svg
+          v-else
+          :viewBox="`0 0 960 ${contentHeight}`"
+          :style="{ width: `${svgWidthPx}px`, height: `${svgHeightPx}px` }"
+          class="topo-svg"
+          :class="{ 'is-flow-mode': viewMode === 'flow' }"
+          role="img"
+          aria-label="数据源与域降级链全量拓扑"
         >
-          <title>{{ n.label }} · {{ n.statusText }}</title>
-          <rect :x="COL_X[0]" :y="n.y" :width="NODE_W" :height="NODE_H" rx="6" class="node__box" />
-          <circle :cx="COL_X[0] + 12" :cy="n.y + NODE_H / 2" r="3.5" class="node__dot" />
-          <text :x="COL_X[0] + 22" :y="n.y + 18" class="node__lbl mono">{{ n.label }}</text>
-          <text :x="COL_X[0] + NODE_W - 8" :y="n.y + 18" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
-        </g>
+          <text :x="COL_X[0]" y="16" class="col-title">1. 外部数据源 / 边车 ({{ sourceNodes.length }})</text>
+          <text :x="COL_X[1]" y="16" class="col-title">2. DataHub 域降级链 ({{ domainNodes.length }})</text>
+          <text :x="COL_X[2]" y="16" class="col-title">3. 决策与执行消费层（实测就绪）</text>
 
-        <g
-          v-for="n in domainNodes"
-          :key="`d-${n.id}`"
-          class="node node--interactive"
-          :class="[`node--${n.status}`, { dimmed: isNodeDimmed(`d:${n.id}`), focused: focusKey === `d:${n.id}` }]"
-          tabindex="0"
-          role="button"
-          :aria-pressed="focusKey === `d:${n.id}`"
-          :aria-label="`数据域 ${n.label}，状态 ${n.statusText}`"
-          @click="toggleFocus(`d:${n.id}`)"
-          @keydown.enter.prevent="toggleFocus(`d:${n.id}`)"
-          @keydown.space.prevent="toggleFocus(`d:${n.id}`)"
-        >
-          <title>{{ n.label }} ({{ n.id }}) · {{ n.statusText }}</title>
-          <rect :x="COL_X[1]" :y="n.y" :width="NODE_W" :height="NODE_H" rx="6" class="node__box" />
-          <circle :cx="COL_X[1] + 12" :cy="n.y + NODE_H / 2" r="3.5" class="node__dot" />
-          <text :x="COL_X[1] + 22" :y="n.y + 18" class="node__lbl">{{ n.label }}</text>
-          <text :x="COL_X[1] + NODE_W - 8" :y="n.y + 18" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
-        </g>
+          <!-- Layer 1: Token-driven standby corridor tracks (var(--nt-border-0)) -->
+          <g class="topo-layer-tracks" aria-hidden="true">
+            <path
+              v-for="(e, i) in allCorridorTracks"
+              :key="`tr-${i}`"
+              :d="curve(e)"
+              class="corridor-track"
+              :class="{ dimmed: isEdgeDimmed(e) }"
+            />
+          </g>
 
-        <g
-          v-for="n in engineNodes"
-          :key="`e-${n.id}`"
-          class="node node--engine node--interactive"
-          :class="[`node--${n.status}`, { dimmed: isNodeDimmed(`e:${n.id}`), focused: focusKey === `e:${n.id}` }]"
-          :data-engine-status="n.status"
-          tabindex="0"
-          role="button"
-          :aria-pressed="focusKey === `e:${n.id}`"
-          :aria-label="`${n.label}，状态 ${n.statusText}`"
-          @click="toggleFocus(`e:${n.id}`)"
-          @keydown.enter.prevent="toggleFocus(`e:${n.id}`)"
-          @keydown.space.prevent="toggleFocus(`e:${n.id}`)"
-        >
-          <title>{{ n.label }} · {{ n.statusText }}{{ n.why ? `（${n.why}）` : '' }}</title>
-          <rect :x="COL_X[2]" :y="n.y" :width="ENG_W" :height="ENG_H" rx="6" class="node__box" />
-          <circle :cx="COL_X[2] + 13" :cy="n.y + ENG_H / 2" r="3.5" class="node__dot" />
-          <text :x="COL_X[2] + 24" :y="n.y + 23" class="node__lbl">{{ n.label }}</text>
-          <text :x="COL_X[2] + ENG_W - 10" :y="n.y + 23" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
-        </g>
-      </svg>
+          <!-- Layer 2 & 3: 1.5px serving backbone + degraded/failover cables -->
+          <g class="topo-layer-edges">
+            <path
+              v-for="(e, i) in srcToDomEdges"
+              :key="`sd-${i}`"
+              :d="curve(e)"
+              class="edge"
+              :class="[`edge--${e.state}`, { active: e.active, dimmed: isEdgeDimmed(e) }]"
+              :data-edge-state="e.state"
+            />
+            <path
+              v-for="(e, i) in domToEngEdges"
+              :key="`de-${i}`"
+              :d="curve(e)"
+              class="edge edge--eng"
+              :class="[`edge--${e.state}`, { active: e.active, dimmed: isEdgeDimmed(e) }]"
+              :data-edge-state="e.state"
+            />
+          </g>
+
+          <!-- Layer 4: Animated r=2px packet dots on active serving edges only (suppressed in eco/reduced) -->
+          <g class="topo-layer-packets" aria-hidden="true">
+            <circle
+              v-for="(e, i) in activeServingEdges"
+              :key="`pkt-${i}`"
+              r="2"
+              class="topo-packet"
+              :class="{ dimmed: isEdgeDimmed(e) }"
+            >
+              <animateMotion
+                :dur="viewMode === 'flow' ? '1.8s' : '2.8s'"
+                repeatCount="indefinite"
+                :path="curve(e)"
+              />
+            </circle>
+          </g>
+
+          <g
+            v-for="n in sourceNodes"
+            :key="`s-${n.id}`"
+            class="node node--interactive"
+            :class="[`node--${n.status}`, { dimmed: isNodeDimmed(`s:${n.id}`), focused: focusKey === `s:${n.id}` }]"
+            tabindex="0"
+            role="button"
+            :aria-pressed="focusKey === `s:${n.id}`"
+            :aria-label="`数据源 ${n.label}，状态 ${n.statusText}`"
+            @click="toggleFocus(`s:${n.id}`, { kind: 'source', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+            @keydown.enter.prevent="toggleFocus(`s:${n.id}`, { kind: 'source', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+            @keydown.space.prevent="toggleFocus(`s:${n.id}`, { kind: 'source', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+          >
+            <title>{{ n.label }} · {{ n.statusText }}</title>
+            <rect :x="COL_X[0]" :y="n.y" :width="NODE_W" :height="NODE_H" rx="6" class="node__box" />
+            <circle :cx="COL_X[0] + 12" :cy="n.y + NODE_H / 2" r="3.5" class="node__dot" />
+            <text :x="COL_X[0] + 22" :y="n.y + 18" class="node__lbl mono">{{ n.label }}</text>
+            <text :x="COL_X[0] + NODE_W - 8" :y="n.y + 18" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
+          </g>
+
+          <g
+            v-for="n in domainNodes"
+            :key="`d-${n.id}`"
+            class="node node--interactive"
+            :class="[`node--${n.status}`, { dimmed: isNodeDimmed(`d:${n.id}`), focused: focusKey === `d:${n.id}` }]"
+            tabindex="0"
+            role="button"
+            :aria-pressed="focusKey === `d:${n.id}`"
+            :aria-label="`数据域 ${n.label}，状态 ${n.statusText}`"
+            @click="toggleFocus(`d:${n.id}`, { kind: 'domain', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+            @keydown.enter.prevent="toggleFocus(`d:${n.id}`, { kind: 'domain', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+            @keydown.space.prevent="toggleFocus(`d:${n.id}`, { kind: 'domain', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+          >
+            <title>{{ n.label }} ({{ n.id }}) · {{ n.statusText }}</title>
+            <rect :x="COL_X[1]" :y="n.y" :width="NODE_W" :height="NODE_H" rx="6" class="node__box" />
+            <circle :cx="COL_X[1] + 12" :cy="n.y + NODE_H / 2" r="3.5" class="node__dot" />
+            <text :x="COL_X[1] + 22" :y="n.y + 18" class="node__lbl">{{ n.label }}</text>
+            <text :x="COL_X[1] + NODE_W - 8" :y="n.y + 18" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
+          </g>
+
+          <g
+            v-for="n in engineNodes"
+            :key="`e-${n.id}`"
+            class="node node--engine node--interactive"
+            :class="[`node--${n.status}`, { dimmed: isNodeDimmed(`e:${n.id}`), focused: focusKey === `e:${n.id}` }]"
+            :data-engine-status="n.status"
+            tabindex="0"
+            role="button"
+            :aria-pressed="focusKey === `e:${n.id}`"
+            :aria-label="`${n.label}，状态 ${n.statusText}`"
+            @click="toggleFocus(`e:${n.id}`, { kind: 'engine', id: n.id, label: n.label, status: n.status, statusText: n.statusText, why: n.why })"
+            @keydown.enter.prevent="toggleFocus(`e:${n.id}`, { kind: 'engine', id: n.id, label: n.label, status: n.status, statusText: n.statusText, why: n.why })"
+            @keydown.space.prevent="toggleFocus(`e:${n.id}`, { kind: 'engine', id: n.id, label: n.label, status: n.status, statusText: n.statusText, why: n.why })"
+          >
+            <title>{{ n.label }} · {{ n.statusText }}{{ n.why ? `（${n.why}）` : '' }}</title>
+            <rect :x="COL_X[2]" :y="n.y" :width="ENG_W" :height="ENG_H" rx="6" class="node__box" />
+            <circle :cx="COL_X[2] + 13" :cy="n.y + ENG_H / 2" r="3.5" class="node__dot" />
+            <text :x="COL_X[2] + 24" :y="n.y + 23" class="node__lbl">{{ n.label }}</text>
+            <text :x="COL_X[2] + ENG_W - 10" :y="n.y + 23" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
+          </g>
+        </svg>
+
+        <div v-if="focusedInfo" class="topo-inspector" role="region" aria-label="节点检查栏">
+          <span class="topo-inspector__kind mono">{{ focusedInfo.kind.toUpperCase() }}</span>
+          <strong class="topo-inspector__title">{{ focusedInfo.label }}</strong>
+          <span class="topo-inspector__status mono" :class="`is-${focusedInfo.status}`">{{ focusedInfo.statusText }}</span>
+          <span v-if="focusedInfo.why" class="topo-inspector__why">{{ focusedInfo.why }}</span>
+          <button
+            v-if="focusedInfo.kind === 'domain'"
+            type="button"
+            class="topo-ctl"
+            @click="emit('collect-domain', focusedInfo.id)"
+          >
+            补采该域
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -809,9 +998,19 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
   font-weight: 600;
 }
 
+.topo-view-stage {
+  transition: opacity 150ms var(--nt-ease, ease);
+}
+
+.corridor-track {
+  fill: none;
+  stroke: var(--nt-border-0);
+  stroke-width: 1;
+}
+
 .edge {
   fill: none;
-  stroke: var(--nt-border-2);
+  stroke: var(--nt-border-0);
   stroke-width: 1;
   transition: opacity var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
@@ -819,30 +1018,156 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
 .edge--serving,
 .edge.active {
   stroke: var(--nt-accent);
-  stroke-width: 1.35;
+  stroke-width: 1.5;
   stroke-dasharray: none;
-  opacity: 0.82;
+  opacity: 0.88;
 }
 
 .edge--standby {
-  stroke: var(--nt-border-2);
+  stroke: var(--nt-border-0);
   stroke-width: 1;
   stroke-dasharray: none;
-  opacity: 0.65;
+  opacity: 0.9;
+}
+
+.is-flow-mode .edge--standby {
+  opacity: 0.28;
 }
 
 .edge--half_open {
   stroke: var(--nt-warn);
-  stroke-width: 1.25;
+  stroke-width: 1.5;
   stroke-dasharray: 5 3;
-  opacity: 0.88;
+  opacity: 0.92;
 }
 
 .edge--tripped {
   stroke: var(--nt-danger);
-  stroke-width: 1.25;
+  stroke-width: 1.5;
   stroke-dasharray: 4 3;
-  opacity: 0.88;
+  opacity: 0.92;
+}
+
+.topo-packet {
+  fill: var(--nt-accent);
+  opacity: 0.92;
+}
+
+.topo-packet.dimmed {
+  opacity: 0.12;
+}
+
+.topo-heat {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.topo-heat__tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--nt-fs-micro);
+}
+
+.topo-heat__tbl th,
+.topo-heat__tbl td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--nt-border-0);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.topo-heat__tbl th {
+  color: var(--nt-text-3);
+  font-weight: 600;
+}
+
+.topo-heat__dom {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--nt-text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.topo-heat__dom:hover {
+  color: var(--nt-accent);
+}
+
+.topo-heat__dom:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.topo-heat__cell {
+  display: inline-block;
+  min-width: 44px;
+  padding: 1px 6px;
+  border-radius: var(--nt-radius-s);
+  text-align: center;
+  color: var(--nt-text-3);
+  background: var(--nt-data-inset);
+}
+
+.topo-heat__cell.is-serving {
+  color: var(--nt-accent);
+  background: var(--nt-accent-soft);
+}
+
+.topo-heat__cell.is-standby {
+  color: var(--nt-text-2);
+  background: var(--nt-bg-2);
+}
+
+.topo-heat__cell.is-half_open {
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+}
+
+.topo-heat__cell.is-tripped {
+  color: var(--nt-danger);
+  background: var(--nt-danger-soft);
+}
+
+.topo-inspector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-1);
+  border-radius: var(--nt-radius-s);
+  font-size: var(--nt-fs-micro);
+}
+
+.topo-inspector__kind {
+  padding: 1px 6px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
+}
+
+.topo-inspector__title {
+  color: var(--nt-text-1);
+}
+
+.topo-inspector__status.is-ok {
+  color: var(--nt-success);
+}
+
+.topo-inspector__status.is-warn {
+  color: var(--nt-warn);
+}
+
+.topo-inspector__status.is-down {
+  color: var(--nt-danger);
+}
+
+.topo-inspector__why {
+  color: var(--nt-text-3);
+  margin-right: auto;
 }
 
 .edge.dimmed,
@@ -864,8 +1189,15 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
 }
 
 :global(:root[data-motion='reduced']) .edge,
-:global(:root[data-visual-quality='eco']) .edge {
+:global(:root[data-visual-quality='eco']) .edge,
+:global(:root[data-motion='reduced']) .topo-view-stage,
+:global(:root[data-visual-quality='eco']) .topo-view-stage {
   transition: none;
+}
+
+:global(:root[data-motion='reduced']) .topo-layer-packets,
+:global(:root[data-visual-quality='eco']) .topo-layer-packets {
+  display: none;
 }
 
 .node__box {

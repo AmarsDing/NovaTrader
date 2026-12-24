@@ -1,19 +1,44 @@
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 import type {
   BacktestReport as BaseBacktestReport,
   BacktestTask,
   BacktestTaskDetail,
-  BacktestTrade,
+  BacktestTrade as BaseBacktestTrade,
   ReportMetrics,
   StrategyMeta,
   TrustBar,
 } from './types/backtest'
 
+export interface BacktestRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: BacktestRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: BacktestRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
+
+export interface BacktestTrade extends BaseBacktestTrade {
+  decisionId?: string
+  signalId?: string
+}
+
 export type {
   BacktestTask,
   BacktestTaskDetail,
-  BacktestTrade,
   EquityPoint,
   ReportMetrics,
   StrategyMeta,
@@ -101,21 +126,21 @@ export interface BacktestReport extends BaseBacktestReport {
   walkForward?: WalkForwardSummary | null
 }
 
-export async function listStrategies(): Promise<StrategyMeta[]> {
-  const data = await request('/api/backtest/strategies')
+export async function listStrategies(opts?: BacktestRequestOptions): Promise<StrategyMeta[]> {
+  const data = await callReq('/api/backtest/strategies', undefined, opts)
   return asList(data, 'strategies').map((raw) => ({
     name: pick<string>(raw, 'name') || '',
     title: pick<string>(raw, 'title') || pick<string>(raw, 'name') || '',
   }))
 }
 
-export async function listTasks(): Promise<BacktestTask[]> {
-  const data = await request('/api/backtest/tasks', { query: { limit: 30 } })
+export async function listTasks(opts?: BacktestRequestOptions): Promise<BacktestTask[]> {
+  const data = await callReq('/api/backtest/tasks', { query: { limit: 30 } }, opts)
   return asList(data, 'tasks').map(normalizeTask)
 }
 
-export function createTask(body: Record<string, unknown>): Promise<unknown> {
-  return request('/api/backtest/tasks', { method: 'POST', json: body })
+export function createTask(body: Record<string, unknown>, opts?: BacktestRequestOptions): Promise<unknown> {
+  return callReq('/api/backtest/tasks', { method: 'POST', json: body }, opts)
 }
 
 function normalizeReportMetrics(raw: unknown): ReportMetrics {
@@ -190,7 +215,8 @@ export function normalizeWalkForward(raw: unknown): WalkForwardSummary | null {
   return {
     purgeDays: num(pick(r, 'purge_days', 'purgeDays')),
     embargoDays: num(pick(r, 'embargo_days', 'embargoDays')),
-    oosSharpeRatio: num(pick(r, 'oos_sharpe_ratio', 'oosSharpeRatio', 'oos_sharpe', 'oosSharpe')) ?? combined?.sharpe ?? null,
+    oosSharpeRatio:
+      num(pick(r, 'oos_sharpe_ratio', 'oosSharpeRatio', 'oos_sharpe', 'oosSharpe')) ?? combined?.sharpe ?? null,
     meanIsSharpe: num(pick(r, 'mean_is_sharpe', 'meanIsSharpe')),
     sharpeDecay: num(pick(r, 'sharpe_decay', 'sharpeDecay')),
     stitchedDsr: num(pick(r, 'stitched_dsr', 'stitchedDsr')),
@@ -211,8 +237,8 @@ export function normalizeWalkForward(raw: unknown): WalkForwardSummary | null {
   }
 }
 
-export async function getReport(id: string): Promise<BacktestReport> {
-  const data = await request(`/api/backtest/tasks/${encodeURIComponent(id)}/report`)
+export async function getReport(id: string, opts?: BacktestRequestOptions): Promise<BacktestReport> {
+  const data = await callReq(`/api/backtest/tasks/${encodeURIComponent(id)}/report`, undefined, opts)
   const record = (data && typeof data === 'object' ? data : {}) as RawRecord
   const report = (record.report && typeof record.report === 'object' ? record.report : record) as RawRecord
   const equity = Array.isArray(report.equity) ? (report.equity as RawRecord[]) : []
@@ -267,8 +293,8 @@ export function normalizeTrustBar(raw?: RawRecord | null): TrustBar {
 }
 
 /** 详情读口：信任条判据+原始参数随 GetTask 下发（列表读口不付判据，见 W8c 注记）。 */
-export async function getTask(id: string): Promise<BacktestTaskDetail> {
-  const data = await request(`/api/backtest/tasks/${encodeURIComponent(id)}`)
+export async function getTask(id: string, opts?: BacktestRequestOptions): Promise<BacktestTaskDetail> {
+  const data = await callReq(`/api/backtest/tasks/${encodeURIComponent(id)}`, undefined, opts)
   const raw = (data && typeof data === 'object' ? data : {}) as RawRecord
   const base = normalizeTask(raw)
   const trustBar = normalizeTrustBar(pick<RawRecord>(raw, 'trustBar', 'trust_bar'))
@@ -276,19 +302,32 @@ export async function getTask(id: string): Promise<BacktestTaskDetail> {
   return { ...base, trustBar, config: config && typeof config === 'object' ? (config as RawRecord) : null }
 }
 
-export async function listTrades(id: string): Promise<BacktestTrade[]> {
-  const data = await request(`/api/backtest/tasks/${encodeURIComponent(id)}/trades`, { query: { limit: 200 } })
-  return asList(data, 'trades').map((raw) => ({
-    seq: num(pick(raw, 'seq')),
-    symbol: pick<string>(raw, 'symbol') || '',
-    side: pick<string>(raw, 'side') || '',
-    time: pick<string>(raw, 'time') || '',
-    price: num(pick(raw, 'price')),
-    quantity: num(pick(raw, 'quantity')),
-    amount: num(pick(raw, 'amount')),
-    pnl: num(pick(raw, 'pnl')),
-    reason: pick<string>(raw, 'reason') || '',
-  }))
+export async function listTrades(id: string, opts?: BacktestRequestOptions): Promise<BacktestTrade[]> {
+  const data = await callReq(
+    `/api/backtest/tasks/${encodeURIComponent(id)}/trades`,
+    { query: { limit: 200 } },
+    opts,
+  )
+  return asList(data, 'trades').map((raw) => {
+    const decisionRaw = pick<string | number>(raw, 'decisionId', 'decision_id')
+    const signalRaw = pick<string | number>(raw, 'signalId', 'signal_id')
+    const decisionId =
+      decisionRaw != null && String(decisionRaw).trim() !== '' ? String(decisionRaw).trim() : undefined
+    const signalId = signalRaw != null && String(signalRaw).trim() !== '' ? String(signalRaw).trim() : undefined
+    return {
+      seq: num(pick(raw, 'seq')),
+      symbol: pick<string>(raw, 'symbol') || '',
+      side: pick<string>(raw, 'side') || '',
+      time: pick<string>(raw, 'time') || '',
+      price: num(pick(raw, 'price')),
+      quantity: num(pick(raw, 'quantity')),
+      amount: num(pick(raw, 'amount')),
+      pnl: num(pick(raw, 'pnl')),
+      reason: pick<string>(raw, 'reason') || '',
+      ...(decisionId !== undefined ? { decisionId } : {}),
+      ...(signalId !== undefined ? { signalId } : {}),
+    }
+  })
 }
 
 function normalizeTask(raw: RawRecord): BacktestTask {
@@ -339,10 +378,10 @@ export interface ShadowStats {
   buckets: ShadowBucket[]
 }
 
-export async function getShadowStats(): Promise<ShadowStats> {
+export async function getShadowStats(opts?: BacktestRequestOptions): Promise<ShadowStats> {
   // 哨兵钉死（P3-10c）：horizon 是后端常量表（shadowHorizons=1/3/5）逐档恒发射，proto 非 optional，
   // ?? 0 是从不触发的冗余哨兵（伪造的 T+0 在结构上被堵死）；count/avgReturn/winRate 已 number|null 贯通缺失。
-  const data = await request('/api/backtest/shadow/stats')
+  const data = await callReq('/api/backtest/shadow/stats', undefined, opts)
   const raw = (data && typeof data === 'object' ? data : {}) as RawRecord
   return {
     total: num(pick(raw, 'total')),
@@ -382,10 +421,10 @@ export interface Introspection {
   createdAt: string
 }
 
-export async function listIntrospections(): Promise<Introspection[]> {
+export async function listIntrospections(opts?: BacktestRequestOptions): Promise<Introspection[]> {
   // 哨兵钉死（P3-10c）：attribution map 值来自后端归因计数器（只在 ++ 时开键，恒 ≥1 真计数），
   // proto3 map 条目恒发射，num(v) ?? 0 不可达；missedCount 恒有值（0=漏选确实 0 只）。
-  const data = await request('/api/backtest/introspections')
+  const data = await callReq('/api/backtest/introspections', undefined, opts)
   return asList<RawRecord>(data, 'items', 'introspections').map((raw) => ({
     id: String(pick(raw, 'id') ?? ''),
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -407,8 +446,8 @@ export async function listIntrospections(): Promise<Introspection[]> {
   }))
 }
 
-export function runIntrospection(): Promise<unknown> {
-  return request('/api/backtest/introspections/run', { method: 'POST', json: {} })
+export function runIntrospection(opts?: BacktestRequestOptions): Promise<unknown> {
+  return callReq('/api/backtest/introspections/run', { method: 'POST', json: {} }, opts)
 }
 
 /** 进化提案（approve/reject 需 owner）。 */
@@ -448,8 +487,8 @@ function structMap(raw: RawRecord, ...keys: string[]): Record<string, unknown> {
   return src && typeof src === 'object' ? src : {}
 }
 
-export async function listProposals(): Promise<Proposal[]> {
-  const data = await request('/api/backtest/proposals')
+export async function listProposals(opts?: BacktestRequestOptions): Promise<Proposal[]> {
+  const data = await callReq('/api/backtest/proposals', undefined, opts)
   return asList(data, 'items', 'proposals').map((raw) => ({
     id: pick<string>(raw, 'id') || '',
     title: pick<string>(raw, 'title', 'subject') || '',
@@ -466,12 +505,20 @@ export async function listProposals(): Promise<Proposal[]> {
   }))
 }
 
-export function approveProposal(id: string, reason = ''): Promise<unknown> {
-  return request(`/api/backtest/proposals/${encodeURIComponent(id)}/approve`, { method: 'POST', json: { reason } })
+export function approveProposal(id: string, reason = '', opts?: BacktestRequestOptions): Promise<unknown> {
+  return callReq(
+    `/api/backtest/proposals/${encodeURIComponent(id)}/approve`,
+    { method: 'POST', json: { reason } },
+    opts,
+  )
 }
 
-export function rejectProposal(id: string, reason = ''): Promise<unknown> {
-  return request(`/api/backtest/proposals/${encodeURIComponent(id)}/reject`, { method: 'POST', json: { reason } })
+export function rejectProposal(id: string, reason = '', opts?: BacktestRequestOptions): Promise<unknown> {
+  return callReq(
+    `/api/backtest/proposals/${encodeURIComponent(id)}/reject`,
+    { method: 'POST', json: { reason } },
+    opts,
+  )
 }
 
 /** 模拟盘 20 交易日准入检查表。 */
@@ -490,8 +537,8 @@ export interface Admission {
   items: AdmissionItem[]
 }
 
-export async function getAdmission(strategy = ''): Promise<Admission> {
-  const data = await request('/api/backtest/admission', { query: strategy ? { strategy } : {} })
+export async function getAdmission(strategy = '', opts?: BacktestRequestOptions): Promise<Admission> {
+  const data = await callReq('/api/backtest/admission', { query: strategy ? { strategy } : {} }, opts)
   const record = (data && typeof data === 'object' ? data : {}) as RawRecord
   const items = Array.isArray(record.items) ? record.items : Array.isArray(record.checks) ? record.checks : []
   const mapped = (items as RawRecord[]).map((r) => {
@@ -567,8 +614,16 @@ export interface PeriodReport {
   proposals: PeriodProposal[]
 }
 
-export async function getPeriodReport(period: 'week' | 'month', date = ''): Promise<PeriodReport> {
-  const data = await request('/api/backtest/reports/period', { query: { period, date: date || undefined } })
+export async function getPeriodReport(
+  period: 'week' | 'month',
+  date = '',
+  opts?: BacktestRequestOptions,
+): Promise<PeriodReport> {
+  const data = await callReq(
+    '/api/backtest/reports/period',
+    { query: { period, date: date || undefined } },
+    opts,
+  )
   const raw = (data ?? {}) as RawRecord
   const rep = (raw.report && typeof raw.report === 'object' ? raw.report : {}) as RawRecord
   return {

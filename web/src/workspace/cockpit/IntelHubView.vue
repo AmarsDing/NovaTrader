@@ -12,7 +12,7 @@
  *   指标严格显示 `—`（绝不伪造 0），零无限骨架屏；
  * - 切页「价格追踪与晨报」完整保留事件与价格 K 线锚点、和我有关、涨停题材、情报聚类、智脑晨报、热词、日历与席位追踪。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getBriefing, runBriefing, type Briefing } from '@/api/brain'
 import {
   analyzeEventImpact,
@@ -24,6 +24,7 @@ import {
   overrideCausalEdge,
   queryCausalGraph,
   runPolicyDiff,
+  seedCausalGraph,
   type CausalEdge,
   type CausalGraphResponse,
   type CausalNode,
@@ -37,31 +38,51 @@ import {
   type PolicyDiffRequest,
   type PropagationHit,
 } from '@/api/causal'
-import { hotWords, lagMinutes, SOURCE_TIER_LABEL, timeline, type HotWord, type IntelItem } from '@/api/intel'
-import { getBars, type Bar } from '@/api/market'
+import {
+  CALENDAR_KIND_LABEL,
+  getEventStudy,
+  hotWords,
+  lagMinutes,
+  listCalendar,
+  SOURCE_TIER_LABEL,
+  timeline,
+  type EventStudyStats as ParametricEventStudyStats,
+  type HorizonCarStats as ParametricHorizonCarStats,
+  type HotWord,
+  type IntelItem,
+} from '@/api/intel'
+import { getBars, getRegRisk, getSeatStats, type Bar, type RegRisk, type SeatStatsReply } from '@/api/market'
 import { listLhbSeatProfiles, type LhbSeatProfile, type LhbSeatTag } from '@/api/regime'
 import SymbolName from '@/display/SymbolName.vue'
 import IntelCalendar from '@/workspace/cockpit/IntelCalendar.vue'
 import IntelLimitThemes from '@/workspace/cockpit/IntelLimitThemes.vue'
 import IntelMine from '@/workspace/cockpit/IntelMine.vue'
 import IntelSeats from '@/workspace/cockpit/IntelSeats.vue'
-import HoldingShockCard from '@/workspace/cockpit/intel/HoldingShockCard.vue'
+import HoldingShockCard, { type HoldingMinefieldEntry } from '@/workspace/cockpit/intel/HoldingShockCard.vue'
 import LhbSeatEcologyCard from '@/workspace/cockpit/intel/LhbSeatEcologyCard.vue'
 import NarrativeRadarPanel from '@/workspace/cockpit/intel/NarrativeRadarPanel.vue'
 import PolicySemanticDiffCard from '@/workspace/cockpit/intel/PolicySemanticDiffCard.vue'
-import { detectEcologyTrapAlerts } from '@/workspace/cockpit/intel/lhb-seat-ecology'
+import {
+  detectEcologyTrapAlerts,
+  mergeLhbSeatsWithStats,
+  type UnifiedLhbSeatRow,
+} from '@/workspace/cockpit/intel/lhb-seat-ecology'
 import {
   buildRadarItems,
   CALIBRATION_PRESETS,
+  resolvePrimaryPropagationSymbol,
   sortAndPartitionRadar,
   type CalibrationPresetKey,
   type NarrativeRadarItem,
   type RadarSortMode,
 } from '@/workspace/cockpit/intel/narrative-metrics'
+import { classifyPolicyDelta, derivePolicyDocTitle, extractPolicyLinkHints } from '@/workspace/cockpit/intel/policy-diff-metrics'
+import { useAccountStore } from '@/stores/account'
 import { useAiRequestStore } from '@/stores/ai-request'
 import { useAuthStore } from '@/stores/auth'
 import { useF10Store } from '@/stores/f10'
 import { useSymbolStore } from '@/stores/symbol'
+import { getShellBridge } from '@/ui/shell-bridge'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -73,13 +94,21 @@ import NtModal from '@/ui/NtModal.vue'
 import NtSegmented, { type SegmentOption } from '@/ui/NtSegmented.vue'
 import NtSelect, { type SelectOption } from '@/ui/NtSelect.vue'
 import { useToast } from '@/ui/useToast'
-import NtCarBoxplot, { type CarHorizonKey } from '@/viz/NtCarBoxplot.vue'
+import NtCarBoxplot, { type CarHorizonKey, type CarStudyInput } from '@/viz/NtCarBoxplot.vue'
 import NtCausalGraph, { type CausalHopLimit, type CausalPathSelection } from '@/viz/NtCausalGraph.vue'
 import NtIntelPriceTrack from '@/viz/NtIntelPriceTrack.vue'
 import NtSparkline from '@/viz/NtSparkline.vue'
 import { clock, hotWordLabel, intelKindLabel, messageOf } from '@/utils/format'
 import { useBackendReachability, type SettlementStatus } from '@/utils/offline-guard'
+import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
+import { formatDate } from '@/utils/time'
+import { rangeStart } from '@/view/panorama'
+
+const emit = defineEmits<{
+  (e: 'inspect-symbol', symbol: string): void
+  (e: 'navigate', target: 'command' | 'intel' | 'autopilot' | 'pipeline' | 'review'): void
+}>()
 
 const WORKSPACE_MODES: SegmentOption[] = [
   { value: 'causal', label: '因果叙事台' },
@@ -94,13 +123,22 @@ const PIT_OPTIONS: SelectOption[] = [
 ]
 
 const SETTLE_TIMEOUT_MS = 900
+const MINEFIELD_RE = /问询|关注函|监管函|立案|处罚|减持|解禁|质押|退市|警示|违规|停牌|预亏|下修/
 
+const account = useAccountStore()
 const auth = useAuthStore()
 const f10 = useF10Store()
 const symbolStore = useSymbolStore()
 const aiRequest = useAiRequestStore()
 const toast = useToast()
 const reachability = useBackendReachability()
+
+const primaryLimitRef = ref<InstanceType<typeof IntelLimitThemes> | null>(null)
+const trackMineRef = ref<InstanceType<typeof IntelMine> | null>(null)
+const trackLimitRef = ref<InstanceType<typeof IntelLimitThemes> | null>(null)
+const trackCalRef = ref<InstanceType<typeof IntelCalendar> | null>(null)
+const trackSeatRef = ref<InstanceType<typeof IntelSeats> | null>(null)
+const unmountCtrl = new AbortController()
 
 const activeMode = ref<'causal' | 'track'>('causal')
 const codeInput = ref(symbolStore.code || '600519.SH')
@@ -115,6 +153,9 @@ const selectedRadarKey = ref('')
 const radarStatus = ref<SettlementStatus>('idle')
 const radarOfflineReason = ref('')
 const calibratingKey = ref('')
+const generatingKey = ref('')
+const seedingGraph = ref(false)
+const eventStudyByProfileId = ref<Record<number, ParametricEventStudyStats>>({})
 
 const causalGraph = ref<CausalGraphResponse>({
   asOf: '',
@@ -148,11 +189,20 @@ const holdingShock = ref<HoldingShockReport | null>(null)
 const shockBook = ref('')
 const shockStatus = ref<SettlementStatus>('idle')
 const shockOfflineReason = ref('')
+const minefieldBySymbol = ref<Record<string, HoldingMinefieldEntry>>({})
+const minefieldStatus = ref<SettlementStatus>('idle')
+const minefieldError = ref('')
 
 const lhbSeats = ref<LhbSeatProfile[]>([])
+const lhbSeatStats = ref<SeatStatsReply | null>(null)
 const seatTagFilter = ref<LhbSeatTag | ''>('')
 const seatStatus = ref<SettlementStatus>('idle')
 const seatOfflineReason = ref('')
+
+const unifiedLhbSeats = computed<UnifiedLhbSeatRow[]>(() =>
+  mergeLhbSeatsWithStats(lhbSeats.value, lhbSeatStats.value),
+)
+const lhbTradeDate = computed(() => lhbSeatStats.value?.tradeDate || '')
 
 const radarLoading = computed(() => radarStatus.value === 'loading')
 const graphLoading = computed(() => graphStatus.value === 'loading')
@@ -206,10 +256,13 @@ const alertsModalOpen = ref(false)
 const briefing = ref<Briefing | null>(null)
 const briefingBusy = ref(false)
 const trackBusy = ref(false)
+const trackStatus = ref<SettlementStatus>('idle')
+const trackOfflineReason = ref('')
 const bars = ref<Bar[]>([])
 const intel = ref<IntelItem[]>([])
 const intelSentiment = ref<number | null>(null)
 const words = ref<HotWord[]>([])
+const hotWordsStatus = ref<SettlementStatus>('idle')
 let trackLoaded = false
 
 /* ── 雷达派生视图 ────────────────────────────────────────────────────────── */
@@ -226,14 +279,40 @@ const selectedRadarItem = computed<NarrativeRadarItem | null>(() => {
 
 const selectedProfile = computed<EventImpactProfile | null>(() => selectedRadarItem.value?.profile ?? null)
 
-/** 聚合高风险告警：高泄密叙事 + 持仓冲击高危旗标 + 龙虎榜量化/拉萨陷阱，收敛为顶栏紧凑计数按钮 + 弹框（AGENTS §6 #19）。 */
+const activeEventStudy = computed<ParametricEventStudyStats | null>(() => {
+  const prof = selectedProfile.value
+  if (!prof) return null
+  if (prof.id != null && eventStudyByProfileId.value[prof.id]) {
+    return eventStudyByProfileId.value[prof.id]!
+  }
+  return prof.eventStudy ? (prof.eventStudy as ParametricEventStudyStats) : null
+})
+
+const carStudyForChart = computed<CarStudyInput | null>(() => {
+  const st = activeEventStudy.value
+  if (!st) return null
+  return {
+    sampleN: st.sampleN,
+    insufficientSample: st.insufficientSample,
+    note: st.note,
+    pValue: st.t5?.pValue ?? st.t1?.pValue ?? st.t20?.pValue ?? null,
+    tStat: st.t5?.tStat ?? st.t1?.tStat ?? st.t20?.tStat ?? null,
+    significant: Boolean(st.t5?.significant || st.t1?.significant || st.t20?.significant),
+    t1: st.t1,
+    t5: st.t5,
+    t20: st.t20,
+  }
+})
+
+/** 聚合高风险告警：高泄密叙事 + 持仓冲击高危旗标 + 龙虎榜量化/拉萨陷阱 + 持仓监管异动/ST/公告排雷/7–30日日历，收敛为顶栏紧凑计数按钮 + 弹框（AGENTS §6 #19）。 */
 interface DiagnosticAlert {
   id: string
-  category: 'leakage' | 'holding' | 'seat'
+  category: 'leakage' | 'holding' | 'seat' | 'regulatory' | 'minefield' | 'calendar'
   title: string
   detail: string
   targetKey?: string
   symbol?: string
+  f10Tab?: 'quote' | 'announce'
   seatTag?: LhbSeatTag
 }
 
@@ -260,6 +339,43 @@ const diagnosticAlerts = computed<DiagnosticAlert[]>(() => {
           item.riskFlags.join(' · ') ||
           `净冲击 ${item.netShockScore !== null ? item.netShockScore.toFixed(1) : '—'}`,
         symbol: item.symbol,
+      })
+    }
+  }
+  for (const mf of Object.values(minefieldBySymbol.value)) {
+    const reg = mf.regRisk
+    if (reg && (reg.st || reg.status === 'near' || reg.status === 'abnormal' || reg.status === 'severe')) {
+      const parts: string[] = []
+      if (reg.st) parts.push('ST 风险警示')
+      if (reg.dev3 != null && Number.isFinite(reg.dev3)) parts.push(`3日偏离 ${reg.dev3 > 0 ? '+' : ''}${reg.dev3.toFixed(1)}%`)
+      if (reg.dev10 != null && Number.isFinite(reg.dev10)) parts.push(`10日偏离 ${reg.dev10 > 0 ? '+' : ''}${reg.dev10.toFixed(1)}%`)
+      out.push({
+        id: `reg-${mf.symbol}`,
+        category: 'regulatory',
+        title: `${mf.symbol} 监管异动监控`,
+        detail: parts.join(' · ') || `状态 ${reg.status}`,
+        symbol: mf.symbol,
+        f10Tab: 'quote',
+      })
+    }
+    for (const ann of mf.mineAnnouncements.slice(0, 2)) {
+      out.push({
+        id: `ann-${mf.symbol}-${ann.id || ann.title}`,
+        category: 'minefield',
+        title: `${mf.symbol} 公告排雷`,
+        detail: ann.title,
+        symbol: mf.symbol,
+        f10Tab: 'announce',
+      })
+    }
+    for (const ev of mf.calendarEvents.slice(0, 2)) {
+      out.push({
+        id: `cal-${mf.symbol}-${ev.id}`,
+        category: 'calendar',
+        title: `${mf.symbol} ${CALENDAR_KIND_LABEL[ev.kind] || ev.kind}`,
+        detail: `${ev.date}（${ev.inDays === 0 ? '今日' : `${ev.inDays}天后`}）· ${ev.title}`,
+        symbol: mf.symbol,
+        f10Tab: 'quote',
       })
     }
   }
@@ -439,16 +555,43 @@ const effectiveGraph = computed<{
 
 const activeNarrativeTitle = computed(() => selectedRadarItem.value?.title || '')
 
+/** 显式小数比率转带符号百分数（禁幅度猜测，严格遵守 0.数据纪律.md）。 */
 function formatRatioPctSigned(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—'
-  const pct = Math.abs(val) <= 1.5 ? val * 100 : val
+  const pct = val * 100
   return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
 }
 
+/** 显式小数比率胜率转百分数（0.75 -> 75%，禁幅度猜测）。 */
 function formatWinPct(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—'
-  const pct = val >= 0 && val <= 1 ? val * 100 : val
-  return `${pct.toFixed(0)}%`
+  return `${(val * 100).toFixed(0)}%`
+}
+
+function formatPValue(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—'
+  if (val < 0.001) return '<0.001**'
+  const stars = val < 0.01 ? '**' : val < 0.05 ? '*' : ''
+  return `${val.toFixed(3)}${stars}`
+}
+
+function formatTStat(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—'
+  return `${val > 0 ? '+' : ''}${val.toFixed(2)}`
+}
+
+function formatCi95(low: number | null | undefined, high: number | null | undefined): string {
+  if (
+    low === null ||
+    low === undefined ||
+    !Number.isFinite(low) ||
+    high === null ||
+    high === undefined ||
+    !Number.isFinite(high)
+  ) {
+    return '—'
+  }
+  return `[${formatRatioPctSigned(low)}, ${formatRatioPctSigned(high)}]`
 }
 
 /** 因果路径检视器（点击节点或边展开路径、累计权重、滞后天数及历史 CAR）。 */
@@ -535,12 +678,13 @@ const inspectedCausalPath = computed(() => {
   }
 })
 
-/** 选中 CAR 窗口时的行内统计与盈亏非对称比 |P75/P25| 拆解。 */
+/** 选中 CAR 窗口时的行内统计、参数显著性（t-stat / p-value / 95% CI）与盈亏非对称比 |P75/P25| 拆解。 */
 const selectedHorizonSummary = computed(() => {
+  const study = activeEventStudy.value
+  if (!study) return null
   const key = selectedCarHorizon.value
-  const study = selectedProfile.value?.eventStudy
-  if (!key || !study) return null
-  const pt = study[key]
+  if (!key) return null
+  const pt = study[key] as ParametricHorizonCarStats
   const label = key === 't1' ? 'T+1' : key === 't5' ? 'T+5' : 'T+20'
   const blocked = study.insufficientSample || pt.insufficientSample || (pt.sampleN !== null && pt.sampleN < 3)
   const iqrSpread =
@@ -575,8 +719,31 @@ const selectedHorizonSummary = computed(() => {
     winRateText: blocked ? '—' : formatWinPct(pt.winRate),
     iqrSpread,
     asymmetry,
+    tStatText: blocked ? '—' : formatTStat(pt.tStat),
+    pValueText: blocked ? '—' : formatPValue(pt.pValue),
+    ci95Text: blocked ? '—' : formatCi95(pt.ci95Low, pt.ci95High),
+    significant: !blocked && Boolean(pt.significant || (pt.pValue != null && pt.pValue < 0.05)),
     nodeCarText: nodeCarRaw !== null ? formatRatioPctSigned(nodeCarRaw) : null,
     nodeName: nodeHit?.targetName || '',
+  }
+})
+
+/** 默认常显参数检验摘要条（T+5 为默认主观察窗；仅当存在真实 t-stat / p-value / 95% CI 时展示）。 */
+const parametricSummary = computed(() => {
+  const study = activeEventStudy.value
+  if (!study || study.insufficientSample) return null
+  const key: CarHorizonKey = selectedCarHorizon.value ?? 't5'
+  const pt = study[key] as ParametricHorizonCarStats | undefined
+  if (!pt || pt.insufficientSample || (pt.sampleN !== null && pt.sampleN < 3)) return null
+  const hasAny =
+    pt.tStat != null || pt.pValue != null || (pt.ci95Low != null && pt.ci95High != null)
+  if (!hasAny) return null
+  return {
+    label: key === 't1' ? 'T+1' : key === 't5' ? 'T+5' : 'T+20',
+    tStatText: formatTStat(pt.tStat),
+    pValueText: formatPValue(pt.pValue),
+    ci95Text: formatCi95(pt.ci95Low, pt.ci95High),
+    significant: Boolean(pt.significant || (pt.pValue != null && pt.pValue < 0.05)),
   }
 })
 
@@ -587,6 +754,8 @@ let graphSeq = 0
 let policySeq = 0
 let shockSeq = 0
 let seatSeq = 0
+let studySeq = 0
+let minefieldSeq = 0
 let trackSeq = 0
 
 function profileBelongsToItem(profile: EventImpactProfile, item: NarrativeRadarItem): boolean {
@@ -604,6 +773,150 @@ function indexProfile(profile: EventImpactProfile, verifiedKey?: string) {
   if (profile.threadId != null) next[`thread-${profile.threadId}`] = profile
   if (profile.id != null) next[`profile-${profile.id}`] = profile
   profilesByKey.value = next
+}
+
+/** 按当前选中事件画像 ID 拉取完整参数化事件研究统计（t-stat / p-value / 95% CI）。 */
+async function loadEventStudyForProfile(profileId: number | null | undefined, force = false) {
+  if (profileId == null || profileId <= 0) return
+  if (!force && eventStudyByProfileId.value[profileId]) return
+  if (typeof getEventStudy !== 'function') return
+  const seq = ++studySeq
+  const res = await reachability.settle(
+    (signal) => getEventStudy(profileId, { asOf: activeAsOfIso.value, signal }),
+    {
+      timeoutMs: SETTLE_TIMEOUT_MS,
+      fastFailIfOffline: !force,
+      signal: unmountCtrl.signal,
+    },
+  )
+  if (seq !== studySeq || unmountCtrl.signal.aborted) return
+  if (res.ok && res.data) {
+    eventStudyByProfileId.value = {
+      ...eventStudyByProfileId.value,
+      [profileId]: res.data,
+    }
+  }
+}
+
+/**
+ * 扫描全部持仓标的的监管偏离（dev3/dev10 + ST）、问询/减持/解禁公告与未来 7–30 日日历事件，
+ * 严格区分离线/接口异常与确实无雷。
+ */
+async function loadHoldingMinefields(force = false) {
+  const heldSet = new Set<string>()
+  for (const pos of account.positions) {
+    const code = normalizeCode(pos.symbol)
+    if (code) heldSet.add(code)
+  }
+  for (const item of holdingShock.value?.items ?? []) {
+    const code = normalizeCode(item.symbol)
+    if (code) heldSet.add(code)
+  }
+  const syms = [...heldSet].slice(0, 12)
+  if (!syms.length) {
+    minefieldBySymbol.value = {}
+    minefieldStatus.value = 'ready'
+    minefieldError.value = ''
+    return
+  }
+
+  const seq = ++minefieldSeq
+  minefieldStatus.value = 'loading'
+  minefieldError.value = ''
+  const todayStr = formatDate(serverNow())
+  const endStr = rangeStart(todayStr, -30)
+
+  const [calRes, regResults, tlResults] = await Promise.all([
+    typeof listCalendar === 'function'
+      ? reachability.settle(
+          (signal) => listCalendar({ start: todayStr, end: endStr, signal }),
+          { timeoutMs: SETTLE_TIMEOUT_MS, fastFailIfOffline: !force, signal: unmountCtrl.signal },
+        )
+      : Promise.resolve({ ok: true as const, status: 'ready' as const, data: [], offline: false as const, timedOut: false as const, error: null, reason: '' }),
+    Promise.all(
+      syms.map((sym) =>
+        typeof getRegRisk === 'function'
+          ? reachability.settle((signal) => getRegRisk(sym, { signal }), {
+              timeoutMs: SETTLE_TIMEOUT_MS,
+              fastFailIfOffline: !force,
+              signal: unmountCtrl.signal,
+            })
+          : Promise.resolve({ ok: false as const, status: 'error' as const, data: null, offline: false, timedOut: false, error: null, reason: '' }),
+      ),
+    ),
+    Promise.all(
+      syms.map((sym) =>
+        reachability.settle((signal) => timeline(sym, { limit: 15, signal }), {
+          timeoutMs: SETTLE_TIMEOUT_MS,
+          fastFailIfOffline: !force,
+          signal: unmountCtrl.signal,
+        }),
+      ),
+    ),
+  ])
+
+  if (seq !== minefieldSeq || unmountCtrl.signal.aborted) return
+
+  const allFailed =
+    !calRes.ok &&
+    regResults.every((r) => !r.ok) &&
+    tlResults.every((r) => !r.ok)
+
+  if (allFailed) {
+    const anyOffline = calRes.offline || regResults.some((r) => r.offline) || tlResults.some((r) => r.offline)
+    minefieldStatus.value = anyOffline ? 'offline' : 'error'
+    minefieldError.value = calRes.reason || regResults.find((r) => r.reason)?.reason || '排雷接口返回异常'
+    return
+  }
+
+  const calEvents = calRes.ok ? calRes.data : []
+  const nextMap: Record<string, HoldingMinefieldEntry> = {}
+
+  syms.forEach((sym, idx) => {
+    const regRes = regResults[idx]
+    const regRisk: RegRisk | null = regRes?.ok ? regRes.data : null
+    const tlRes = tlResults[idx]
+    const mineAnnouncements = (tlRes?.ok ? tlRes.data.items : [])
+      .filter((it) => {
+        const evt = (it.eventType || '').toLowerCase()
+        if (['holding_decrease', 'unlock', 'litigation', 'pledge', 'suspension'].includes(evt)) return true
+        return MINEFIELD_RE.test(it.title || '')
+      })
+      .slice(0, 4)
+      .map((it) => ({
+        id: it.id,
+        title: it.title,
+        time: it.time,
+        kind: it.kind,
+      }))
+
+    const calendarEvents = calEvents
+      .filter((ev) => ev.symbol && normalizeCode(ev.symbol) === sym)
+      .map((ev) => ({
+        id: ev.id,
+        date: ev.date,
+        kind: ev.kind,
+        title: ev.title,
+        inDays: Math.round((Date.parse(ev.date) - Date.parse(todayStr)) / 86_400_000),
+      }))
+      .filter((ev) => ev.inDays >= 0 && ev.inDays <= 30)
+      .sort((a, b) => a.inDays - b.inDays)
+
+    nextMap[sym] = {
+      symbol: sym,
+      regRisk,
+      mineAnnouncements,
+      calendarEvents,
+    }
+  })
+
+  minefieldBySymbol.value = nextMap
+  const anyError =
+    (!calRes.ok && !calRes.offline) ||
+    regResults.some((r) => !r.ok && !r.offline && r.error != null) ||
+    tlResults.some((r) => !r.ok && !r.offline && r.error != null)
+  minefieldStatus.value = anyError ? 'error' : 'ready'
+  minefieldError.value = anyError ? '部分排雷子源返回异常' : ''
 }
 
 /**
@@ -636,9 +949,10 @@ async function hydrateProfiles(shock: HoldingShockReport | null, graph?: CausalG
   if (!targetIds.length) return
   const results = await Promise.all(
     targetIds.map((id) =>
-      reachability.settle(() => getEventImpact(id, { asOf: activeAsOfIso.value }), {
+      reachability.settle((signal) => getEventImpact(id, { asOf: activeAsOfIso.value, signal }), {
         timeoutMs: 2500,
         fastFailIfOffline: true,
+        signal: unmountCtrl.signal,
       }),
     ),
   )
@@ -664,10 +978,14 @@ async function fetchNarrativesList(seq: number, force = false): Promise<boolean>
   radarStatus.value = 'loading'
   radarOfflineReason.value = ''
   const res = await reachability.settle(
-    () => listNarratives(activeAsOfIso.value ? { limit: 40, asOf: activeAsOfIso.value } : { limit: 40 }),
+    (signal) =>
+      listNarratives(
+        activeAsOfIso.value ? { limit: 40, asOf: activeAsOfIso.value, signal } : { limit: 40, signal },
+      ),
     {
       timeoutMs: SETTLE_TIMEOUT_MS,
       fastFailIfOffline: !force,
+      signal: unmountCtrl.signal,
     },
   )
   if (seq !== radarSeq) return false
@@ -693,6 +1011,9 @@ async function loadNarrativesAndProfiles(force = false) {
   if (seq !== radarSeq) return
   selectDefaultRadarKey()
   radarStatus.value = 'ready'
+  if (selectedProfile.value?.id != null) {
+    void loadEventStudyForProfile(selectedProfile.value.id, force)
+  }
 }
 
 async function loadCausalGraph(root?: string, force = false) {
@@ -705,9 +1026,10 @@ async function loadCausalGraph(root?: string, force = false) {
     limit: 120,
   }
   if (activeAsOfIso.value) query.asOf = activeAsOfIso.value
-  const res = await reachability.settle(() => queryCausalGraph(query), {
+  const res = await reachability.settle((signal) => queryCausalGraph({ ...query, signal }), {
     timeoutMs: SETTLE_TIMEOUT_MS,
     fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
   })
   if (seq !== graphSeq) return
   if (res.ok) {
@@ -729,13 +1051,37 @@ async function loadCausalGraph(root?: string, force = false) {
   if (!error.value) error.value = messageOf(res.error)
 }
 
+async function onSeedCausalGraph() {
+  if (auth.isViewer() || seedingGraph.value) return
+  seedingGraph.value = true
+  try {
+    const res = await reachability.settle((signal) => seedCausalGraph({ signal }), {
+      timeoutMs: 3000,
+      fastFailIfOffline: false,
+      signal: unmountCtrl.signal,
+    })
+    if (res.ok) {
+      toast.success(
+        '种子因果图谱已初始化',
+        `节点 ${res.data.nodesUpserted ?? '—'} · 边 ${res.data.edgesUpserted ?? '—'}`,
+      )
+      await loadCausalGraph(undefined, true)
+    } else {
+      toast.error('初始化种子图谱失败', res.reason)
+    }
+  } finally {
+    seedingGraph.value = false
+  }
+}
+
 async function loadPolicyDiffs(force = false) {
   const seq = ++policySeq
   policyStatus.value = 'loading'
   policyOfflineReason.value = ''
-  const res = await reachability.settle(() => listPolicyDiffs(12), {
+  const res = await reachability.settle((signal) => listPolicyDiffs(12, { signal }), {
     timeoutMs: SETTLE_TIMEOUT_MS,
     fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
   })
   if (seq !== policySeq) return
   if (res.ok) {
@@ -762,14 +1108,16 @@ async function loadHoldingShock(bookOverride?: string, force = false) {
     lookbackHours: 72,
   }
   if (activeAsOfIso.value) req.asOf = activeAsOfIso.value
-  const res = await reachability.settle(() => getHoldingShock(req), {
+  const res = await reachability.settle((signal) => getHoldingShock({ ...req, signal }), {
     timeoutMs: SETTLE_TIMEOUT_MS,
     fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
   })
   if (seq !== shockSeq) return
   if (res.ok) {
     holdingShock.value = res.data
     shockStatus.value = 'ready'
+    void loadHoldingMinefields(force)
     return
   }
   // 瞬态离线时保留已有缓存数据（避免重连瞬间清空持仓与事件水合）；仅切换账本且失败时清空旧账本缓存
@@ -788,18 +1136,31 @@ async function loadLhbSeats(force = false) {
   const seq = ++seatSeq
   seatStatus.value = 'loading'
   seatOfflineReason.value = ''
-  // 全量拉取四维席位并在客户端按 seatTagFilter 过滤，保证四维概览与陷阱告警始终完整
-  const res = await reachability.settle(
-    () =>
-      listLhbSeatProfiles({
-        limit: 120,
-      }),
-    {
-      timeoutMs: SETTLE_TIMEOUT_MS,
-      fastFailIfOffline: !force,
-    },
-  )
+  // 全量拉取四维席位并在客户端按 seatTagFilter 过滤，同步并行拉取 60 日 T+5 席位统计以统一口径
+  const [res, statsRes] = await Promise.all([
+    reachability.settle(
+      () =>
+        listLhbSeatProfiles({
+          limit: 120,
+        }),
+      {
+        timeoutMs: SETTLE_TIMEOUT_MS,
+        fastFailIfOffline: !force,
+        signal: unmountCtrl.signal,
+      },
+    ),
+    typeof getSeatStats === 'function'
+      ? reachability.settle((signal) => getSeatStats('', 50, { signal }), {
+          timeoutMs: SETTLE_TIMEOUT_MS,
+          fastFailIfOffline: !force,
+          signal: unmountCtrl.signal,
+        })
+      : Promise.resolve({ ok: false as const, status: 'error' as const, data: null, offline: false, timedOut: false, error: null, reason: '' }),
+  ])
   if (seq !== seatSeq) return
+  if (statsRes.ok) {
+    lhbSeatStats.value = statsRes.data
+  }
   if (res.ok) {
     lhbSeats.value = res.data.items
     seatStatus.value = 'ready'
@@ -830,6 +1191,12 @@ async function refreshCausalWorkbench(force = false) {
     if (seq !== radarSeq) return
     selectDefaultRadarKey()
     radarStatus.value = 'ready'
+    if (selectedProfile.value?.id != null) {
+      void loadEventStudyForProfile(selectedProfile.value.id, force)
+    }
+  }
+  if (force) {
+    void primaryLimitRef.value?.refresh?.()
   }
 }
 
@@ -843,9 +1210,10 @@ async function onSelectRadarItem(item: NarrativeRadarItem) {
   selectedCarHorizon.value = null
   const targetId = item.profileId ?? item.clusterId
   if (!item.profile && targetId != null && targetId > 0) {
-    const res = await reachability.settle(() => getEventImpact(targetId), {
+    const res = await reachability.settle((signal) => getEventImpact(targetId, { asOf: activeAsOfIso.value, signal }), {
       timeoutMs: 2500,
       fastFailIfOffline: true,
+      signal: unmountCtrl.signal,
     })
     // 防快速切换竞态：若用户已点选其他叙事，忽略过期响应
     if (selectedRadarKey.value !== item.key) return
@@ -854,12 +1222,53 @@ async function onSelectRadarItem(item: NarrativeRadarItem) {
     }
   }
   if (selectedRadarKey.value !== item.key) return
+  if (selectedProfile.value?.id != null) {
+    void loadEventStudyForProfile(selectedProfile.value.id)
+  }
   const rootHint =
     selectedProfile.value?.propagations[0]?.causalPath[0]?.srcKey ||
     item.taxonomyCode ||
     ''
   if (rootHint) {
     void loadCausalGraph(rootHint)
+  }
+}
+
+/** 按需懒生成 9 维事件画像与因果传导路径（仅由用户显式触发，绝不误用于非法校准）。 */
+async function onGenerateNarrativeProfile(item: NarrativeRadarItem) {
+  if (auth.isViewer() || generatingKey.value) return
+  generatingKey.value = item.key
+  try {
+    const res = await reachability.settle(
+      (signal) =>
+        analyzeEventImpact(
+          {
+            title: item.title,
+            thread_key: item.threadKey || undefined,
+            cluster_id: item.clusterId != null && item.clusterId > 0 ? item.clusterId : undefined,
+          },
+          { signal },
+        ),
+      {
+        timeoutMs: 4000,
+        fastFailIfOffline: false,
+        signal: unmountCtrl.signal,
+      },
+    )
+    if (!res.ok) {
+      toast.error('事件画像生成失败', res.reason)
+      return
+    }
+    indexProfile(res.data, item.key)
+    selectedRadarKey.value = item.key
+    toast.success('事件画像已生成', item.title)
+    if (res.data.id != null) {
+      void loadEventStudyForProfile(res.data.id, true)
+    }
+    const rootHint = res.data.propagations[0]?.causalPath[0]?.srcKey || res.data.taxonomyCode || ''
+    if (rootHint) void loadCausalGraph(rootHint)
+  } finally {
+    generatingKey.value = ''
   }
 }
 
@@ -1026,6 +1435,38 @@ function onSeatTagChange(tag: LhbSeatTag | '') {
   seatTagFilter.value = tag
 }
 
+function drillToCommand(symbol: string) {
+  const code = normalizeCode(symbol) || symbol
+  if (!code) return
+  codeInput.value = code
+  symbolStore.setSymbol(code, 'intel-hub')
+  emit('inspect-symbol', code)
+  emit('navigate', 'command')
+  getShellBridge().openSymbol?.(code, { source: 'intel-hub' })
+}
+
+function stageToCommand(payload: { symbol: string; side?: 'buy' | 'sell'; price?: number | null; autoExecute?: false }) {
+  const code = normalizeCode(payload.symbol) || payload.symbol
+  if (!code) return
+  codeInput.value = code
+  symbolStore.setSymbol(code, 'intel-hub')
+  emit('inspect-symbol', code)
+  emit('navigate', 'command')
+  getShellBridge().openSymbol?.(code, { source: 'intel-hub' })
+  void nextTick(() => {
+    window.dispatchEvent(
+      new CustomEvent('nt:cockpit-order', {
+        detail: {
+          side: payload.side ?? 'buy',
+          symbol: code,
+          price: payload.price ?? undefined,
+          autoExecute: false,
+        },
+      }),
+    )
+  })
+}
+
 function inspectSymbolInTrack(symbol: string) {
   const code = normalizeCode(symbol) || symbol
   if (!code) return
@@ -1035,14 +1476,56 @@ function inspectSymbolInTrack(symbol: string) {
   void loadTrack(code)
 }
 
-function openF10(symbol: string) {
+function openF10(symbol: string, tab: 'quote' | 'announce' = 'quote') {
   const code = normalizeCode(symbol) || symbol
   if (!code) return
-  f10.openFor(code, 'quote')
+  f10.openFor(code, tab)
 }
 
+/** 将选中传播标的（而非无关默认 codeInput）传入智脑事件推演上下文（autoExecute: false）。 */
 function askAiAboutNarrative(item: NarrativeRadarItem) {
-  aiRequest.ask('event', codeInput.value, item.title)
+  const nodeCode = selectedNodeKey.value ? normalizeCode(selectedNodeKey.value) : ''
+  const selectedStock = nodeCode && /^\d{6}\.(SH|SZ|BJ)$/.test(nodeCode) ? nodeCode : ''
+  const propagatedStock = resolvePrimaryPropagationSymbol(item)
+  const targetSymbol = selectedStock || propagatedStock
+  const targets = (item.profile?.propagations ?? [])
+    .slice(0, 3)
+    .map((p) => p.targetName || p.targetKey)
+    .filter(Boolean)
+  const context = targets.length ? `${item.title}（传导目标：${targets.join('、')}）` : item.title
+  aiRequest.ask('event', targetSymbol, context)
+}
+
+/** 政策语义 Diff 联动叙事雷达与因果传导图谱。 */
+function onLinkPolicyToCausal(diff: PolicyDiffRecord) {
+  const { rootHint, keywords } = extractPolicyLinkHints(diff)
+  const matchedNarrative =
+    radarItems.value.find((it) => {
+      const hay = `${it.title} ${it.taxonomyCode}`.toLowerCase()
+      return keywords.some((kw) => hay.includes(kw.toLowerCase()))
+    }) ??
+    radarItems.value.find((it) => /^(MACRO|POLICY)/i.test(it.taxonomyCode)) ??
+    null
+
+  if (matchedNarrative) {
+    void onSelectRadarItem(matchedNarrative)
+  }
+  if (rootHint) {
+    void loadCausalGraph(rootHint)
+  }
+  toast.info('已联动叙事与因果图谱', derivePolicyDocTitle(diff))
+}
+
+/** 将政策通稿语义 Diff 交给智脑深度解读（仅解读，绝不自动交易）。 */
+function askAiAboutPolicyDiff(diff: PolicyDiffRecord) {
+  const title = derivePolicyDocTitle(diff)
+  const deltaMeta = classifyPolicyDelta(diff.hawkishDovishDelta)
+  const parts = [title]
+  if (deltaMeta) parts.push(`立场变化：${deltaMeta.text}`)
+  if (diff.addedPhrases.length) parts.push(`新增：${diff.addedPhrases.slice(0, 4).join('、')}`)
+  if (diff.removedPhrases.length) parts.push(`删去：${diff.removedPhrases.slice(0, 4).join('、')}`)
+  if (diff.pathSurpriseNote) parts.push(diff.pathSurpriseNote)
+  aiRequest.ask('event', '', parts.join('；'))
 }
 
 function askAiAboutHolding(item: HoldingShockItem) {
@@ -1062,12 +1545,35 @@ function handleDiagnosticClick(alert: DiagnosticAlert) {
       activeMode.value = 'causal'
       void onSelectRadarItem(hit)
     }
+  } else if (alert.f10Tab && alert.symbol) {
+    openF10(alert.symbol, alert.f10Tab)
   } else if (alert.symbol) {
     inspectSymbolInTrack(alert.symbol)
   } else if (alert.seatTag) {
     activeMode.value = 'causal'
     onSeatTagChange(alert.seatTag)
   }
+}
+
+function diagnosticCategoryLabel(cat: DiagnosticAlert['category']): string {
+  switch (cat) {
+    case 'leakage':
+      return '泄密预警'
+    case 'seat':
+      return '席位陷阱'
+    case 'regulatory':
+      return '监管异动'
+    case 'minefield':
+      return '公告排雷'
+    case 'calendar':
+      return '近30日日历'
+    default:
+      return '持仓冲击'
+  }
+}
+
+function diagnosticCategoryTone(cat: DiagnosticAlert['category']): 'danger' | 'warn' {
+  return cat === 'leakage' || cat === 'seat' || cat === 'regulatory' || cat === 'minefield' ? 'danger' : 'warn'
 }
 
 /* ── 价格追踪与晨报逻辑（完整保留） ─────────────────────────────────────── */
@@ -1121,12 +1627,14 @@ function verdictLabel(v: string): string {
   return v || '—'
 }
 
-async function loadBriefing() {
-  try {
-    briefing.value = await getBriefing('')
-  } catch {
-    briefing.value = null
-  }
+async function loadBriefing(force = false) {
+  const res = await reachability.settle(() => getBriefing(''), {
+    timeoutMs: SETTLE_TIMEOUT_MS,
+    fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
+  })
+  if (unmountCtrl.signal.aborted) return
+  briefing.value = res.ok ? res.data : null
 }
 
 async function generateBriefing() {
@@ -1142,44 +1650,85 @@ async function generateBriefing() {
   }
 }
 
-async function loadTrack(rawCode?: string) {
+async function loadTrack(rawCode?: string, force = false) {
   const code = normalizeCode(rawCode ?? codeInput.value) || codeInput.value.trim()
   if (!code) return
   const seq = ++trackSeq
   codeInput.value = code
   symbolStore.setSymbol(code, 'intel-hub')
   trackBusy.value = true
+  trackStatus.value = 'loading'
+  trackOfflineReason.value = ''
   error.value = ''
-  const [barRes, tlRes] = await Promise.allSettled([getBars(code, '1d', { limit: 40 }), timeline(code)])
-  if (seq !== trackSeq) return
-  bars.value = barRes.status === 'fulfilled' ? barRes.value : []
-  if (tlRes.status === 'fulfilled') {
-    intel.value = tlRes.value.items
-    intelSentiment.value = tlRes.value.sentiment
+  const [barRes, tlRes] = await Promise.all([
+    reachability.settle((signal) => getBars(code, '1d', { limit: 40 }, { signal }), {
+      timeoutMs: SETTLE_TIMEOUT_MS,
+      fastFailIfOffline: !force,
+      signal: unmountCtrl.signal,
+    }),
+    reachability.settle((signal) => timeline(code, { signal }), {
+      timeoutMs: SETTLE_TIMEOUT_MS,
+      fastFailIfOffline: !force,
+      signal: unmountCtrl.signal,
+    }),
+  ])
+  if (seq !== trackSeq || unmountCtrl.signal.aborted) return
+  bars.value = barRes.ok ? barRes.data : []
+  if (tlRes.ok) {
+    intel.value = tlRes.data.items
+    intelSentiment.value = tlRes.data.sentiment
   } else {
     intel.value = []
     intelSentiment.value = null
   }
-  if (barRes.status === 'rejected' && tlRes.status === 'rejected') {
-    error.value = messageOf(tlRes.reason)
+  if (!barRes.ok && !tlRes.ok) {
+    if (barRes.offline || tlRes.offline) {
+      trackStatus.value = 'offline'
+      trackOfflineReason.value = barRes.reason || tlRes.reason
+    } else {
+      trackStatus.value = 'error'
+      error.value = messageOf(tlRes.error)
+    }
+  } else {
+    trackStatus.value = 'ready'
   }
   trackBusy.value = false
 }
 
-async function loadHotWords() {
-  try {
-    words.value = await hotWords(WORD_BUCKETS)
-  } catch {
-    words.value = []
+async function loadHotWords(force = false) {
+  hotWordsStatus.value = 'loading'
+  const res = await reachability.settle((signal) => hotWords(WORD_BUCKETS, { signal }), {
+    timeoutMs: SETTLE_TIMEOUT_MS,
+    fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
+  })
+  if (unmountCtrl.signal.aborted) return
+  if (res.ok) {
+    words.value = res.data
+    hotWordsStatus.value = 'ready'
+    return
   }
+  words.value = []
+  hotWordsStatus.value = res.offline ? 'offline' : 'error'
+}
+
+function refreshTrackWorkbench(force = true) {
+  trackLoaded = true
+  void loadBriefing(force)
+  void loadHotWords(force)
+  void loadTrack(codeInput.value, force)
+  void trackMineRef.value?.refresh?.()
+  void trackLimitRef.value?.refresh?.()
+  void trackCalRef.value?.refresh?.()
+  void trackSeatRef.value?.refresh?.()
 }
 
 function ensureTrackData() {
   if (trackLoaded) return
   trackLoaded = true
-  void loadBriefing()
-  void loadHotWords()
-  void loadTrack(codeInput.value)
+  void loadBriefing(false)
+  void loadHotWords(false)
+  void loadTrack(codeInput.value, false)
 }
 
 watch(activeMode, (mode) => {
@@ -1198,6 +1747,10 @@ watch(
 
 onMounted(() => {
   void refreshCausalWorkbench()
+})
+
+onBeforeUnmount(() => {
+  unmountCtrl.abort()
 })
 </script>
 
@@ -1257,15 +1810,15 @@ onMounted(() => {
           <NtButton size="sm" variant="primary" :loading="trackBusy" @click="inspectSymbolInTrack(codeInput)">
             追踪
           </NtButton>
+          <NtButton size="sm" variant="quiet" @click="drillToCommand(codeInput)">作战</NtButton>
           <NtButton size="sm" variant="quiet" @click="openF10(codeInput)">全景</NtButton>
           <NtButton
-            v-if="activeMode === 'causal'"
             size="sm"
             variant="quiet"
-            aria-label="刷新因果情报工作台"
-            title="刷新因果情报工作台"
-            :loading="radarLoading || graphLoading || shockLoading || seatLoading"
-            @click="refreshCausalWorkbench(true)"
+            :aria-label="activeMode === 'causal' ? '刷新因果情报工作台' : '刷新价格追踪与晨报'"
+            :title="activeMode === 'causal' ? '刷新因果情报工作台' : '刷新价格追踪与晨报'"
+            :loading="activeMode === 'causal' ? (radarLoading || graphLoading || shockLoading || seatLoading) : trackBusy"
+            @click="activeMode === 'causal' ? refreshCausalWorkbench(true) : refreshTrackWorkbench(true)"
           >
             <NtIcon name="refresh" :size="14" />
           </NtButton>
@@ -1277,219 +1830,288 @@ onMounted(() => {
       <NtErrorGuide :error="error" />
     </div>
 
-    <!-- 主模式：三栏高密度 Bento 事件驱动与席位生态终端 -->
-    <div v-if="activeMode === 'causal'" class="bento-grid" aria-label="三栏因果情报与席位生态工作台">
-      <!-- 左栏：上 叙事线程冲击雷达 / 下 政策语义 Diff 引擎 -->
-      <div class="bento-col bento-col--left">
-        <NarrativeRadarPanel
-          :items="radarItems"
-          :selected-key="selectedRadarItem?.key || ''"
-          :sort-mode="radarSort"
-          :loading="radarLoading"
-          :offline="radarStatus === 'offline'"
-          :offline-reason="radarOfflineReason"
-          :calibrating-key="calibratingKey"
-          :readonly="auth.isViewer()"
-          @select="onSelectRadarItem"
-          @update:sort-mode="radarSort = $event"
-          @calibrate="onCalibrateNarrative"
-          @ask-ai="askAiAboutNarrative"
-          @refresh="loadNarrativesAndProfiles(true)"
-          @retry="refreshCausalWorkbench(true)"
-        />
+    <!-- 主模式：三栏高密度 Bento 事件驱动与席位生态终端 + A股连板梯队/炸板池主雷达 -->
+    <template v-if="activeMode === 'causal'">
+      <div class="bento-grid" aria-label="三栏因果情报与席位生态工作台">
+        <!-- 左栏：上 叙事线程冲击雷达 / 下 政策语义 Diff 引擎 -->
+        <div class="bento-col bento-col--left">
+          <NarrativeRadarPanel
+            :items="radarItems"
+            :selected-key="selectedRadarItem?.key || ''"
+            :sort-mode="radarSort"
+            :loading="radarLoading"
+            :offline="radarStatus === 'offline'"
+            :offline-reason="radarOfflineReason"
+            :calibrating-key="calibratingKey"
+            :generating-key="generatingKey"
+            :readonly="auth.isViewer()"
+            @select="onSelectRadarItem"
+            @update:sort-mode="radarSort = $event"
+            @calibrate="onCalibrateNarrative"
+            @generate-profile="onGenerateNarrativeProfile"
+            @ask-ai="askAiAboutNarrative"
+            @refresh="loadNarrativesAndProfiles(true)"
+            @retry="refreshCausalWorkbench(true)"
+          />
 
-        <PolicySemanticDiffCard
-          :diffs="policyDiffs"
-          :loading="policyLoading"
-          :offline="policyStatus === 'offline'"
-          :offline-reason="policyOfflineReason"
-          :submitting="policySubmitting"
-          :readonly="auth.isViewer()"
-          @run-diff="onRunPolicyDiff"
-          @retry="refreshCausalWorkbench(true)"
-        />
-      </div>
-
-      <!-- 中栏：上 1–3 跳因果传导图谱 / 下 龙虎榜四维席位生态画像表 -->
-      <div class="bento-col bento-col--center">
-        <div class="bento-slot bento-slot--graph">
-          <section
-            v-if="graphStatus === 'offline' && !effectiveGraph.nodes.length"
-            class="offline-panel"
-            aria-label="因果传导图谱"
-          >
-            <header class="offline-panel__head">
-              <div class="offline-panel__title-wrap">
-                <h2 class="offline-panel__title">因果传导图谱</h2>
-                <NtHint text="展示事件 1–3 跳因果传导路径：红边=受益、绿边=受损、紫边=外溢。右键边支持人工覆写。" />
-                <NtBadge tone="warn" dot>离线</NtBadge>
-              </div>
-              <span class="offline-panel__meta mono">节点 — · 边 — · {{ graphMaxHops }}跳</span>
-            </header>
-            <div class="bento-offline-slot offline-panel__body" role="status">
-              <span class="bento-offline-slot__title">暂无数据 · 离线</span>
-              <span class="bento-offline-slot__meta">{{ graphOfflineReason || '后端因果图谱服务离线，无法拉取 1–3 跳传导拓扑' }}</span>
-            </div>
-          </section>
-
-          <div v-else class="graph-shell">
-            <NtCausalGraph
-              class="bento-viz"
-              title="因果传导图谱"
-              :nodes="effectiveGraph.nodes"
-              :edges="effectiveGraph.edges"
-              :propagations="effectiveGraph.propagations"
-              :root-key="effectiveGraph.rootKey"
-              :selected-node-key="selectedNodeKey"
-              :max-hops="graphMaxHops"
-              :readonly="auth.isViewer()"
-              :loading="graphLoading && !effectiveGraph.nodes.length"
-              height="100%"
-              @select-node="onSelectGraphNode"
-              @select-edge="onSelectGraphEdge"
-              @select-path="onSelectGraphPath"
-              @override-edge="onOverrideGraphEdge"
-              @update:max-hops="onHopLimitChange"
-            />
-            <div
-              v-if="activeNarrativeTitle || effectiveGraph.hasIsolatedSeeds || graphStatus === 'offline'"
-              class="graph-focus-strip"
-              :title="activeNarrativeTitle"
-            >
-              <span class="graph-focus-strip__k">当前焦点</span>
-              <span class="graph-focus-strip__v">{{ activeNarrativeTitle || '种子传导图谱' }}</span>
-              <NtBadge v-if="graphStatus === 'offline'" tone="warn" dot>离线缓存</NtBadge>
-              <button
-                v-if="effectiveGraph.hasIsolatedSeeds"
-                type="button"
-                class="graph-scope-btn"
-                @click="graphScopeMode = graphScopeMode === 'focus' ? 'all' : 'focus'"
-              >
-                {{ graphScopeMode === 'focus' ? '全量图谱' : '聚焦子图' }}
-              </button>
-            </div>
-            <div v-if="inspectedCausalPath" class="graph-inspector mono" role="region" aria-label="因果路径检视器">
-              <span class="graph-inspector__chain" :title="inspectedCausalPath.chainText">
-                {{ inspectedCausalPath.chainText }}
-              </span>
-              <span class="graph-inspector__kv">权 {{ inspectedCausalPath.cumWeightText }}</span>
-              <span class="graph-inspector__kv">滞 {{ inspectedCausalPath.lagText }}</span>
-              <span class="graph-inspector__kv">T1 {{ inspectedCausalPath.carT1 }}</span>
-              <span class="graph-inspector__kv">T5 {{ inspectedCausalPath.carT5 }}</span>
-              <span class="graph-inspector__kv">T20 {{ inspectedCausalPath.carT20 }}</span>
-              <button
-                v-if="inspectedCausalPath.stockCode"
-                type="button"
-                class="graph-inspector__act"
-                @click="inspectSymbolInTrack(inspectedCausalPath.stockCode)"
-              >
-                K线
-              </button>
-              <button
-                type="button"
-                class="graph-inspector__close"
-                aria-label="关闭路径检视"
-                @click="clearGraphInspection"
-              >
-                ×
-              </button>
-            </div>
-          </div>
+          <PolicySemanticDiffCard
+            :diffs="policyDiffs"
+            :loading="policyLoading"
+            :offline="policyStatus === 'offline'"
+            :offline-reason="policyOfflineReason"
+            :submitting="policySubmitting"
+            :readonly="auth.isViewer()"
+            @run-diff="onRunPolicyDiff"
+            @link-causal="onLinkPolicyToCausal"
+            @ask-ai="askAiAboutPolicyDiff"
+            @retry="refreshCausalWorkbench(true)"
+          />
         </div>
 
-        <LhbSeatEcologyCard
-          :items="lhbSeats"
-          :active-tag="seatTagFilter"
-          :loading="seatLoading"
-          :offline="seatStatus === 'offline'"
-          :offline-reason="seatOfflineReason"
-          @update:active-tag="onSeatTagChange"
-          @refresh="loadLhbSeats(true)"
-          @retry="refreshCausalWorkbench(true)"
-        />
-      </div>
-
-      <!-- 右栏：上 历史事件 CAR 分布 / 下 持仓事件冲击透视 -->
-      <div class="bento-col bento-col--right">
-        <div class="bento-slot bento-slot--car">
-          <section
-            v-if="radarStatus === 'offline' && !selectedProfile"
-            class="offline-panel"
-            aria-label="历史事件 CAR 分布"
-          >
-            <header class="offline-panel__head">
-              <div class="offline-panel__title-wrap">
-                <h2 class="offline-panel__title">历史事件 CAR 分布</h2>
-                <NtHint text="基于 pgvector 召回相似历史事件计算 T+1 / T+5 / T+20 累计超额收益分布与胜率，样本 N<3 强制守卫。" />
-                <NtBadge tone="warn" dot>离线</NtBadge>
-              </div>
-              <span class="offline-panel__meta mono">样本 N=—</span>
-            </header>
-            <div class="car-offline-kpis mono">
-              <div class="car-offline-kpi"><span>T+1</span><strong><NtMissing label="—" /></strong></div>
-              <div class="car-offline-kpi"><span>T+5</span><strong><NtMissing label="—" /></strong></div>
-              <div class="car-offline-kpi"><span>T+20</span><strong><NtMissing label="—" /></strong></div>
-            </div>
-            <div class="bento-offline-slot offline-panel__body" role="status">
-              <span class="bento-offline-slot__title">暂无数据 · 离线</span>
-              <span class="bento-offline-slot__meta">{{ radarOfflineReason || '后端事件研究服务离线 · 胜率 —' }}</span>
-            </div>
-          </section>
-
-          <div v-else class="car-shell">
-            <NtCarBoxplot
-              class="bento-viz"
-              :study="selectedProfile?.eventStudy ?? null"
-              title="历史事件 CAR 分布"
-              height="100%"
-              :loading="radarLoading && !selectedProfile"
-              @select-horizon="onSelectCarHorizon"
-            />
-            <div
-              v-if="selectedHorizonSummary || radarStatus === 'offline'"
-              class="car-horizon-strip mono"
-              role="region"
-              aria-label="CAR 窗口细项"
+        <!-- 中栏：上 1–3 跳因果传导图谱 / 下 龙虎榜四维席位生态画像表 -->
+        <div class="bento-col bento-col--center">
+          <div class="bento-slot bento-slot--graph">
+            <section
+              v-if="graphStatus === 'offline' && !effectiveGraph.nodes.length"
+              class="offline-panel"
+              aria-label="因果传导图谱"
             >
-              <template v-if="selectedHorizonSummary">
-                <span class="car-horizon-strip__tag">{{ selectedHorizonSummary.label }}</span>
-                <span>N={{ selectedHorizonSummary.sampleN ?? '—' }}</span>
-                <span>IQR {{ selectedHorizonSummary.iqrSpread }}</span>
-                <span>胜 {{ selectedHorizonSummary.winRateText }}</span>
-                <span title="盈亏非对称比 |P75 / P25|">非对称 {{ selectedHorizonSummary.asymmetry }}</span>
-                <span v-if="selectedHorizonSummary.nodeCarText" class="car-horizon-strip__node">
-                  {{ selectedHorizonSummary.nodeName }} {{ selectedHorizonSummary.nodeCarText }}
+              <header class="offline-panel__head nt-card-head">
+                <div class="offline-panel__title-wrap">
+                  <h2 class="offline-panel__title">因果传导图谱</h2>
+                  <NtHint text="展示事件 1–3 跳因果传导路径：红边=受益、绿边=受损、紫边=外溢。右键边支持人工覆写。" />
+                  <NtBadge tone="warn" dot>离线</NtBadge>
+                </div>
+                <span class="offline-panel__meta mono">节点 — · 边 — · {{ graphMaxHops }}跳</span>
+              </header>
+              <div class="bento-offline-slot offline-panel__body" role="status">
+                <span class="bento-offline-slot__title">暂无数据 · 离线</span>
+                <span class="bento-offline-slot__meta">{{ graphOfflineReason || '后端因果图谱服务离线，无法拉取 1–3 跳传导拓扑' }}</span>
+              </div>
+            </section>
+
+            <section
+              v-else-if="graphStatus === 'ready' && !effectiveGraph.nodes.length"
+              class="offline-panel"
+              aria-label="因果传导图谱空态"
+            >
+              <header class="offline-panel__head nt-card-head">
+                <div class="offline-panel__title-wrap">
+                  <h2 class="offline-panel__title">因果传导图谱</h2>
+                  <NtHint text="展示事件 1–3 跳因果传导路径：红边=受益、绿边=受损、紫边=外溢。尚未写入种子节点时可一键初始化。" />
+                </div>
+                <span class="offline-panel__meta mono">0 节点 · {{ graphMaxHops }}跳</span>
+              </header>
+              <div class="bento-offline-slot offline-panel__body" role="status">
+                <span class="bento-offline-slot__title">因果传导图谱尚未初始化</span>
+                <span class="bento-offline-slot__meta">点击下方按钮写入 A 股宏观/板块/龙头种子因果拓扑，即可展开 1–3 跳传导推演。</span>
+                <NtButton
+                  v-if="!auth.isViewer()"
+                  size="sm"
+                  variant="primary"
+                  class="seed-graph-btn"
+                  :loading="seedingGraph"
+                  @click="onSeedCausalGraph"
+                >
+                  初始化种子图谱
+                </NtButton>
+              </div>
+            </section>
+
+            <div v-else class="graph-shell">
+              <NtCausalGraph
+                class="bento-viz"
+                title="因果传导图谱"
+                :nodes="effectiveGraph.nodes"
+                :edges="effectiveGraph.edges"
+                :propagations="effectiveGraph.propagations"
+                :root-key="effectiveGraph.rootKey"
+                :selected-node-key="selectedNodeKey"
+                :max-hops="graphMaxHops"
+                :readonly="auth.isViewer()"
+                :loading="graphLoading && !effectiveGraph.nodes.length"
+                height="100%"
+                @select-node="onSelectGraphNode"
+                @select-edge="onSelectGraphEdge"
+                @select-path="onSelectGraphPath"
+                @override-edge="onOverrideGraphEdge"
+                @update:max-hops="onHopLimitChange"
+              />
+              <div
+                v-if="activeNarrativeTitle || effectiveGraph.hasIsolatedSeeds || graphStatus === 'offline'"
+                class="graph-focus-strip"
+                :title="activeNarrativeTitle"
+              >
+                <span class="graph-focus-strip__k">当前焦点</span>
+                <span class="graph-focus-strip__v">{{ activeNarrativeTitle || '种子传导图谱' }}</span>
+                <NtBadge v-if="graphStatus === 'offline'" tone="warn" dot>离线缓存</NtBadge>
+                <button
+                  v-if="effectiveGraph.hasIsolatedSeeds"
+                  type="button"
+                  class="graph-scope-btn"
+                  @click="graphScopeMode = graphScopeMode === 'focus' ? 'all' : 'focus'"
+                >
+                  {{ graphScopeMode === 'focus' ? '全量图谱' : '聚焦子图' }}
+                </button>
+              </div>
+              <div v-if="inspectedCausalPath" class="graph-inspector mono" role="region" aria-label="因果路径检视器">
+                <span class="graph-inspector__chain" :title="inspectedCausalPath.chainText">
+                  {{ inspectedCausalPath.chainText }}
                 </span>
+                <span class="graph-inspector__kv">权 {{ inspectedCausalPath.cumWeightText }}</span>
+                <span class="graph-inspector__kv">滞 {{ inspectedCausalPath.lagText }}</span>
+                <span class="graph-inspector__kv">T1 {{ inspectedCausalPath.carT1 }}</span>
+                <span class="graph-inspector__kv">T5 {{ inspectedCausalPath.carT5 }}</span>
+                <span class="graph-inspector__kv">T20 {{ inspectedCausalPath.carT20 }}</span>
+                <button
+                  v-if="inspectedCausalPath.stockCode"
+                  type="button"
+                  class="graph-inspector__act"
+                  @click="drillToCommand(inspectedCausalPath.stockCode)"
+                >
+                  作战
+                </button>
+                <button
+                  v-if="inspectedCausalPath.stockCode"
+                  type="button"
+                  class="graph-inspector__act"
+                  @click="inspectSymbolInTrack(inspectedCausalPath.stockCode)"
+                >
+                  K线
+                </button>
                 <button
                   type="button"
                   class="graph-inspector__close"
-                  aria-label="收起窗口细项"
-                  @click="selectedCarHorizon = null"
+                  aria-label="关闭路径检视"
+                  @click="clearGraphInspection"
                 >
                   ×
                 </button>
-              </template>
-              <NtBadge v-if="radarStatus === 'offline'" tone="warn" dot>离线缓存</NtBadge>
+              </div>
             </div>
           </div>
+
+          <LhbSeatEcologyCard
+            :items="unifiedLhbSeats"
+            :active-tag="seatTagFilter"
+            :trade-date="lhbTradeDate"
+            :loading="seatLoading"
+            :offline="seatStatus === 'offline'"
+            :offline-reason="seatOfflineReason"
+            @update:active-tag="onSeatTagChange"
+            @inspect-symbol="drillToCommand"
+            @refresh="loadLhbSeats(true)"
+            @retry="refreshCausalWorkbench(true)"
+          />
         </div>
 
-        <HoldingShockCard
-          :report="holdingShock"
-          :book="shockBook"
-          :loading="shockLoading"
-          :offline="shockStatus === 'offline'"
-          :offline-reason="shockOfflineReason"
-          @update:book="onBookChange"
-          @refresh="loadHoldingShock(undefined, true)"
-          @retry="refreshCausalWorkbench(true)"
-          @inspect-symbol="inspectSymbolInTrack"
-          @open-f10="openF10"
-          @ask-ai="askAiAboutHolding"
-          @select-driver="onSelectShockDriver"
-        />
+        <!-- 右栏：上 历史事件 CAR 分布 / 下 持仓事件冲击透视 -->
+        <div class="bento-col bento-col--right">
+          <div class="bento-slot bento-slot--car">
+            <section
+              v-if="radarStatus === 'offline' && !selectedProfile"
+              class="offline-panel"
+              aria-label="历史事件 CAR 分布"
+            >
+              <header class="offline-panel__head nt-card-head">
+                <div class="offline-panel__title-wrap">
+                  <h2 class="offline-panel__title">历史事件 CAR 分布</h2>
+                  <NtHint text="基于 pgvector 召回相似历史事件计算 T+1 / T+5 / T+20 累计超额收益分布与胜率，样本 N<3 强制守卫。" />
+                  <NtBadge tone="warn" dot>离线</NtBadge>
+                </div>
+                <span class="offline-panel__meta mono">样本 N=—</span>
+              </header>
+              <div class="car-offline-kpis mono">
+                <div class="car-offline-kpi"><span>T+1</span><strong><NtMissing label="—" /></strong></div>
+                <div class="car-offline-kpi"><span>T+5</span><strong><NtMissing label="—" /></strong></div>
+                <div class="car-offline-kpi"><span>T+20</span><strong><NtMissing label="—" /></strong></div>
+              </div>
+              <div class="bento-offline-slot offline-panel__body" role="status">
+                <span class="bento-offline-slot__title">暂无数据 · 离线</span>
+                <span class="bento-offline-slot__meta">{{ radarOfflineReason || '后端事件研究服务离线 · 胜率 —' }}</span>
+              </div>
+            </section>
+
+            <div v-else class="car-shell">
+              <NtCarBoxplot
+                class="bento-viz"
+                :study="carStudyForChart"
+                title="历史事件 CAR 分布"
+                height="100%"
+                :loading="radarLoading && !selectedProfile"
+                @select-horizon="onSelectCarHorizon"
+              />
+              <div
+                v-if="selectedHorizonSummary || parametricSummary || radarStatus === 'offline'"
+                class="car-horizon-strip mono"
+                role="region"
+                aria-label="CAR 窗口细项与参数显著性"
+              >
+                <template v-if="selectedHorizonSummary">
+                  <span class="car-horizon-strip__tag">{{ selectedHorizonSummary.label }}</span>
+                  <span>N={{ selectedHorizonSummary.sampleN ?? '—' }}</span>
+                  <span>IQR {{ selectedHorizonSummary.iqrSpread }}</span>
+                  <span>胜 {{ selectedHorizonSummary.winRateText }}</span>
+                  <span title="盈亏非对称比 |P75 / P25|">非对称 {{ selectedHorizonSummary.asymmetry }}</span>
+                  <span v-if="selectedHorizonSummary.tStatText !== '—'">t={{ selectedHorizonSummary.tStatText }}</span>
+                  <span v-if="selectedHorizonSummary.pValueText !== '—'" :class="{ 'is-sig': selectedHorizonSummary.significant }">
+                    p={{ selectedHorizonSummary.pValueText }}
+                  </span>
+                  <span v-if="selectedHorizonSummary.ci95Text !== '—'">95%CI {{ selectedHorizonSummary.ci95Text }}</span>
+                  <span v-if="selectedHorizonSummary.nodeCarText" class="car-horizon-strip__node">
+                    {{ selectedHorizonSummary.nodeName }} {{ selectedHorizonSummary.nodeCarText }}
+                  </span>
+                  <button
+                    type="button"
+                    class="graph-inspector__close"
+                    aria-label="收起窗口细项"
+                    @click="selectedCarHorizon = null"
+                  >
+                    ×
+                  </button>
+                </template>
+                <template v-else-if="parametricSummary">
+                  <span class="car-horizon-strip__tag">{{ parametricSummary.label }} 参数检验</span>
+                  <span>t={{ parametricSummary.tStatText }}</span>
+                  <span :class="{ 'is-sig': parametricSummary.significant }">p={{ parametricSummary.pValueText }}</span>
+                  <span>95%CI {{ parametricSummary.ci95Text }}</span>
+                </template>
+                <NtBadge v-if="radarStatus === 'offline'" tone="warn" dot>离线缓存</NtBadge>
+              </div>
+            </div>
+          </div>
+
+          <HoldingShockCard
+            :report="holdingShock"
+            :book="shockBook"
+            :loading="shockLoading"
+            :offline="shockStatus === 'offline'"
+            :offline-reason="shockOfflineReason"
+            :minefield-by-symbol="minefieldBySymbol"
+            :minefield-status="minefieldStatus"
+            :minefield-error="minefieldError"
+            @update:book="onBookChange"
+            @refresh="loadHoldingShock(undefined, true)"
+            @retry="refreshCausalWorkbench(true)"
+            @inspect-symbol="inspectSymbolInTrack"
+            @drill-command="drillToCommand"
+            @open-f10="openF10"
+            @ask-ai="askAiAboutHolding"
+            @select-driver="onSelectShockDriver"
+          />
+        </div>
       </div>
-    </div>
+
+      <!-- 主雷达内置 A 股连板梯队 / 炸板池 / 跌停池 / 涨停题材生态带 -->
+      <IntelLimitThemes
+        ref="primaryLimitRef"
+        default-tab="ladder"
+        compact
+        @inspect-symbol="drillToCommand"
+        @stage-order="stageToCommand"
+        @open-f10="openF10"
+      />
+    </template>
 
     <!-- 扩展模式：事件与价格 K 线锚点 + 智脑晨报 + 热词 + 日历 + 席位 -->
     <div v-else class="nd-deck nd-deck--split">
@@ -1501,14 +2123,19 @@ onMounted(() => {
             <span v-if="intelSentiment != null" class="nd-sec__hint">
               综合情感 <span class="nd-mono">{{ intelSentiment.toFixed(2) }}</span>
             </span>
+            <NtBadge v-if="trackStatus === 'offline'" tone="warn" dot>离线</NtBadge>
           </header>
-          <div class="track">
+          <div v-if="trackStatus === 'offline' && !bars.length" class="nd-blank track-offline" role="status">
+            <span>暂无数据 · 离线（{{ trackOfflineReason || '后端不可达' }}）</span>
+            <NtButton size="sm" variant="quiet" @click="loadTrack(codeInput, true)">重试</NtButton>
+          </div>
+          <div v-else class="track">
             <NtIntelPriceTrack :symbol="codeInput" :bars="bars" :intel="intel" :loading="trackBusy" />
           </div>
         </section>
 
-        <IntelMine />
-        <IntelLimitThemes />
+        <IntelMine ref="trackMineRef" @inspect-symbol="drillToCommand" @open-f10="openF10" />
+        <IntelLimitThemes ref="trackLimitRef" default-tab="themes" @inspect-symbol="drillToCommand" @stage-order="stageToCommand" @open-f10="openF10" />
 
         <section class="nd-sec" aria-label="情报聚类">
           <header class="nd-sec__head">
@@ -1636,7 +2263,9 @@ onMounted(() => {
           <ul class="nd-list">
             <li v-for="n in briefing.news.slice(0, 12)" :key="n.id || n.title" class="nd-list__row">
               <span class="nd-tag">P{{ n.importance ?? '—' }}</span>
-              <SymbolName v-if="n.symbol" :code="n.symbol" mode="inline" @click="loadTrack(n.symbol)" />
+              <button v-if="n.symbol" type="button" class="sym-link" @click="loadTrack(n.symbol)">
+                <SymbolName :code="n.symbol" mode="inline" :clickable="false" />
+              </button>
               <span class="it-title">{{ n.title }}</span>
             </li>
           </ul>
@@ -1672,7 +2301,9 @@ onMounted(() => {
             <li v-for="(w, i) in topWords" :key="w.type + w.target" class="words__row">
               <span class="nd-mono words__rank">{{ i + 1 }}</span>
               <span class="words__name">
-                <SymbolName v-if="w.type === 'stock'" :code="w.target" mode="inline" @click="loadTrack(w.target)" />
+                <button v-if="w.type === 'stock'" type="button" class="sym-link" @click="loadTrack(w.target)">
+                  <SymbolName :code="w.target" mode="inline" :clickable="false" />
+                </button>
                 <template v-else>{{ hotWordLabel(w.target, w.type) }}</template>
               </span>
               <NtSparkline
@@ -1692,21 +2323,22 @@ onMounted(() => {
               <span class="nd-mono words__val">{{ wordValue(w) != null ? Math.round(wordValue(w) as number) : '—' }}</span>
             </li>
           </ul>
+          <p v-else-if="hotWordsStatus === 'offline'" class="nd-blank">热词离线暂不可达。</p>
           <p v-else class="nd-blank">热词还没返回。</p>
         </section>
 
-        <IntelCalendar @pick="loadTrack" />
-        <IntelSeats />
+        <IntelCalendar ref="trackCalRef" @pick="loadTrack" />
+        <IntelSeats ref="trackSeatRef" @inspect-symbol="drillToCommand" />
       </aside>
     </div>
 
-    <!-- 紧凑预警列表弹框（收敛泄密预警与持仓冲击风险） -->
-    <NtModal v-model:open="alertsModalOpen" title="情报与持仓风险预警" width="520px">
+    <!-- 紧凑预警列表弹框（统一收敛泄密预警、持仓冲击、席位陷阱、监管异动、公告排雷与近30日日历） -->
+    <NtModal v-model:open="alertsModalOpen" title="情报与持仓风险预警" width="560px">
       <ul class="diag-list">
         <li v-for="a in diagnosticAlerts" :key="a.id" class="diag-item">
           <div class="diag-item__head">
-            <NtBadge :tone="a.category === 'leakage' ? 'danger' : a.category === 'seat' ? 'danger' : 'warn'">
-              {{ a.category === 'leakage' ? '泄密预警' : a.category === 'seat' ? '席位陷阱' : '持仓冲击' }}
+            <NtBadge :tone="diagnosticCategoryTone(a.category)">
+              {{ diagnosticCategoryLabel(a.category) }}
             </NtBadge>
             <strong class="diag-item__title">{{ a.title }}</strong>
             <NtButton size="sm" variant="quiet" @click="handleDiagnosticClick(a)">定位</NtButton>
@@ -1740,7 +2372,13 @@ onMounted(() => {
   border: 1px solid var(--nt-border-1);
   background: var(--nt-bg-1);
   flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   flex-shrink: 0;
+}
+
+.hub-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .hub-bar__left,
@@ -1867,6 +2505,54 @@ onMounted(() => {
 .bento-viz {
   flex: 1 1 0;
   min-height: 0;
+}
+
+/* Row-1 Bento 卡片壳体像素级对齐：统一 NtCausalGraph & NtCarBoxplot 与 NarrativeRadarPanel 的 8px 12px 10px 内边距、--nt-radius-m 圆角与 34px nowrap 顶栏 */
+.bento-viz.nt-causal,
+.bento-viz.nt-car {
+  padding: 8px 12px 10px;
+  border-radius: var(--nt-radius-m);
+  gap: 8px;
+}
+
+.bento-viz :deep(.nt-causal__head),
+.bento-viz :deep(.nt-car__head) {
+  min-height: 32px;
+  height: var(--nt-card-head-h, 34px);
+  max-height: 34px;
+  padding: 0 0 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.is-sig {
+  color: var(--nt-up);
+  font-weight: 600;
+}
+
+.sym-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nt-text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sym-link:hover {
+  color: var(--nt-accent);
+}
+
+.track-offline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.seed-graph-btn {
+  margin-top: 4px;
 }
 
 .graph-focus-strip {
@@ -2019,8 +2705,9 @@ onMounted(() => {
   gap: 8px;
   min-height: 32px;
   height: var(--nt-card-head-h, 34px);
-  max-height: 36px;
-  padding-bottom: 6px;
+  max-height: 34px;
+  padding: 0 0 6px;
+  background: transparent;
   border-bottom: 1px solid var(--nt-border-0);
   flex-wrap: nowrap;
   flex-shrink: 0;
@@ -2107,11 +2794,23 @@ onMounted(() => {
   .bento-grid {
     grid-template-columns: repeat(2, minmax(300px, 1fr));
   }
+
+  .bento-col--right {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(300px, 1fr));
+    grid-template-rows: minmax(300px, auto);
+  }
 }
 
 @media (max-width: 860px) {
   .bento-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bento-col--right {
+    grid-column: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
   }
 }
 

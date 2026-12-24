@@ -19,6 +19,9 @@
         } catch (e) {
           /* 损坏偏好回默认 */
         }
+        window.addEventListener('contextmenu', function (ev) {
+          ev.preventDefault()
+        })
       })()
     </script>
     <style>

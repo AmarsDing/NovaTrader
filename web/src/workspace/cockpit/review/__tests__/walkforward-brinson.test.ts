@@ -214,4 +214,103 @@ describe('2C-Hub-Review · WalkForwardCockpitCard & BrinsonAttributionCard 组�
     expect(w.text()).toContain('Brinson 选股效应')
     w.unmount()
   })
+
+  it('computeBenchmarkRelative 锚定精确对齐首末日期，buildPostTradeWaterfall 带显式 Residual 对平项', () => {
+    // 组合覆盖 12-01~12-05，基准仅覆盖 12-02~12-04：必须按 12-02~12-04 精确对齐计算超额，不跨窗错配
+    const navDays = [
+      { date: '2026-12-01', equity: 100, ret: null, drawdown: 0 },
+      { date: '2026-12-02', equity: 110, ret: 0.1, drawdown: 0 },
+      { date: '2026-12-03', equity: 115.5, ret: 0.05, drawdown: 0 },
+      { date: '2026-12-04', equity: 121, ret: 0.047619, drawdown: 0 },
+      { date: '2026-12-05', equity: 130, ret: 0.07438, drawdown: 0 },
+    ]
+    const benchBars = [
+      { time: '2026-12-02', close: 4000 },
+      { time: '2026-12-03', close: 4080 },
+      { time: '2026-12-04', close: 4200 },
+    ]
+    const bm = computeBenchmarkRelative(navDays, benchBars, '000300.SH')
+    expect(bm.alignedStartDate).toBe('2026-12-02')
+    expect(bm.alignedEndDate).toBe('2026-12-04')
+    expect(bm.portfolioReturn).toBeCloseTo(121 / 110 - 1, 6)
+    expect(bm.benchmarkReturn).toBeCloseTo(4200 / 4000 - 1, 6)
+    expect(bm.excessAlpha).toBeCloseTo(0.1 - 0.05, 6)
+
+    const br = computeBrinsonAttribution([
+      { sector: '半导体', portfolioWeight: 0.6, benchmarkWeight: 0.3, portfolioReturn: 0.12, benchmarkReturn: 0.08 },
+      { sector: '银行', portfolioWeight: 0.4, benchmarkWeight: 0.7, portfolioReturn: 0.03, benchmarkReturn: 0.02 },
+    ])
+    const steps = buildPostTradeWaterfall({
+      brinson: br,
+      tca: {
+        asOf: '', strategy: '', taskId: null, source: 'all', degraded: false, note: '',
+        delayBps: 2, slippageBps: 10, opportunityBps: 0, feesBps: 5, totalIsBps: 17, fillRate: 1,
+        excursion: { basis: '', sampleCount: null, skippedCount: null, avgMfe: null, medianMfe: null, avgMae: null, medianMae: null, avgExitEfficiency: null, medianExitEfficiency: null, avgGiveback: null, edgeRatio: null, diagnosticTags: [] },
+        diagnosticTags: [], buckets: [], matchRuleByBucket: {},
+      },
+    })
+    const residual = steps.find((s) => s.key === 'residual')!
+    const net = steps.find((s) => s.key === 'net_active')!
+    const partsSum = steps
+      .filter((s) => s.category !== 'net' && s.value != null)
+      .reduce((acc, s) => acc + s.value!, 0)
+    expect(residual.value).not.toBeNull()
+    expect(partsSum).toBeCloseTo(net.value!, 6)
+  })
+
+  it('WalkForwardCockpitCard 渲染真实 Monte Carlo 分位数与 Purged CV P/E 守卫，BrinsonAttributionCard 优先消费 reportBrinson', () => {
+    setActivePinia(createPinia())
+    const wfNoPe = parseWalkForwardReport({
+      report: {
+        walk_forward: {
+          purge_days: 0,
+          embargo_days: 0,
+          combined: { total_return: 0.08, sharpe: 1.2 },
+          windows: [
+            { train_start: '2026-01-01', train_end: '2026-03-01', test_start: '2026-03-02', test_end: '2026-05-01', train: { total_return: 0.1, sharpe: 1.5 }, test: { total_return: 0.08, sharpe: 1.2 } },
+          ],
+        },
+      },
+    })
+    const wWf = mount(WalkForwardCockpitCard, {
+      props: {
+        summary: wfNoPe,
+        monteCarlo: {
+          runs: 1000, block: 5, method: 'stationary_bootstrap',
+          returnP2_5: -0.05, returnP5: -0.02, returnP50: 0.14, returnP95: 0.31, returnP97_5: 0.35,
+          drawdownP2_5: 0.01, drawdownP5: 0.02, drawdownP50: 0.06, drawdownP95: 0.12, drawdownP97_5: 0.14, drawdownP99: 0.16,
+          drawdownCVaR95: 0.135, lossProb: 0.12, ddThreshold: 0.1, ddBreach: 0.18,
+        },
+      },
+      global: { stubs: { NtEChart: true, NtEquityCurve: true } },
+    })
+    expect(wWf.find('[data-testid="wf-pe-guard"]').text()).toContain('未启用 Purge/Embargo')
+    const mcText = wWf.find('[data-testid="wf-monte-carlo"]').text()
+    expect(mcText).toContain('1000 次')
+    expect(mcText).toContain('+14.0%')
+    expect(mcText).toContain('-13.50%')
+    expect(mcText).toContain('12.0%')
+    expect(mcText).toContain('18.0%')
+    wWf.unmount()
+
+    // BrinsonAttributionCard 优先 reportBrinson
+    const emptyJournal = computeBrinsonAttribution([])
+    const wBr = mount(BrinsonAttributionCard, {
+      props: {
+        brinson: emptyJournal,
+        reportBrinson: {
+          portfolioReturn: 0.1, benchmarkReturn: 0.04, excessReturn: 0.06,
+          allocation: 0.02, selection: 0.035, interaction: 0.005, residual: 0,
+          sectors: [
+            { sector: '机器人', portfolioWeight: 0.5, benchmarkWeight: 0.2, activeWeight: 0.3, portfolioReturn: 0.16, benchmarkReturn: 0.06, allocation: 0.01, selection: 0.02, interaction: 0.03, totalEffect: 0.06 },
+          ],
+        },
+        waterfall: [],
+      },
+    })
+    expect(wBr.text()).toContain('报告完整 BHB')
+    expect(wBr.text()).toContain('机器人')
+    expect(wBr.text()).toContain('+2.00%')
+    wBr.unmount()
+  })
 })

@@ -138,6 +138,52 @@ describe('ensure 批量补齐', () => {
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(sec.resolve('600519').hasName).toBe(false)
   })
+
+  it('W1-T2 basicsLoaded 水合修复：quote/alert 回填 name 后 ensure() 绝不短路，且后续 quote 回填不覆写 basicsLoaded', async () => {
+    const sec = useSecurityStore()
+    const fetcher = vi.fn(async () => [
+      {
+        code: '600519.SH',
+        name: '贵州茅台',
+        industry: '白酒',
+        peTtm: 22.4,
+        pb: 8.1,
+        circMv: 1_900_000_000_000,
+        freeFloatMv: 850_000_000_000,
+        basicsLoaded: true,
+      },
+    ])
+    sec.registerBasicsFetcher(fetcher)
+
+    // 先由行情/异动顺手回填 name（无 basicsLoaded）
+    sec.put([{ code: '600519.SH', name: '贵州茅台', market: 'SH' }])
+    expect(sec.get('600519.SH')?.basicsLoaded).toBe(false)
+    expect(sec.get('600519.SH')?.industry).toBeUndefined()
+
+    // ensure() 必须继续请求 fetchSecurityBasics，绝不能因已有 name 而短路
+    sec.ensure(['600519.SH'])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(sec.get('600519.SH')).toMatchObject({
+      industry: '白酒',
+      peTtm: 22.4,
+      pb: 8.1,
+      circMv: 1_900_000_000_000,
+      freeFloatMv: 850_000_000_000,
+      basicsLoaded: true,
+    })
+
+    // 后续 quote 回填只刷新局部快照，绝不把 basicsLoaded 覆盖回 false
+    sec.put([{ code: '600519.SH', name: '贵州茅台', peTtm: 23.0 }])
+    expect(sec.get('600519.SH')?.basicsLoaded).toBe(true)
+    expect(sec.get('600519.SH')?.peTtm).toBe(23.0)
+    expect(sec.get('600519.SH')?.industry).toBe('白酒')
+
+    // 此时再次 ensure() 才真正去重短路
+    sec.ensure(['600519.SH'])
+    await vi.advanceTimersByTimeAsync(500)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('LRU 与持久化', () => {

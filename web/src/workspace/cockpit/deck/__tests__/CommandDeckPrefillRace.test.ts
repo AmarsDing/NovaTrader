@@ -2,12 +2,16 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { QuoteView } from '@/api/market'
+import { useSignalsStore } from '@/stores/signals'
+import { useSymbolStore } from '@/stores/symbol'
 import { resetReachabilityState } from '@/utils/offline-guard'
 import CommandDeckView from '../../CommandDeckView.vue'
 
 const mocks = vi.hoisted(() => ({
   getQuote: vi.fn(),
   getIntradayAlerts: vi.fn(),
+  getLadder: vi.fn(),
+  getLimitPremium: vi.fn(),
   fetchAuctionBoard: vi.fn(),
   fetchMicrostructure: vi.fn(),
   fetchSectorRoles: vi.fn(),
@@ -15,16 +19,22 @@ const mocks = vi.hoisted(() => ({
   getConfigValues: vi.fn(),
   listSources: vi.fn(),
   getRiskReport: vi.fn(),
+  previewOrder: vi.fn(),
   listCandidates: vi.fn(),
   getDayPnl: vi.fn(),
+  subscribe: vi.fn(),
+  onPush: vi.fn(),
   probe: vi.fn(),
   prefillSpy: vi.fn(),
   chartRefreshSpy: vi.fn(),
+  wsPushHandler: null as ((msg: unknown) => void) | null,
 }))
 
 vi.mock('@/api/market', () => ({
   getQuote: mocks.getQuote,
   getIntradayAlerts: mocks.getIntradayAlerts,
+  getLadder: mocks.getLadder,
+  getLimitPremium: mocks.getLimitPremium,
 }))
 
 vi.mock('@/api/deep', () => ({
@@ -36,11 +46,16 @@ vi.mock('@/api/deep', () => ({
 vi.mock('@/api/brain', () => ({ getBriefing: mocks.getBriefing }))
 vi.mock('@/api/config', () => ({ getConfigValues: mocks.getConfigValues }))
 vi.mock('@/api/datahub', () => ({ listSources: mocks.listSources }))
-vi.mock('@/api/risk', () => ({ getRiskReport: mocks.getRiskReport }))
+vi.mock('@/api/risk', () => ({ getRiskReport: mocks.getRiskReport, previewOrder: mocks.previewOrder }))
 vi.mock('@/api/strategy', () => ({ listCandidates: mocks.listCandidates }))
 vi.mock('@/api/trade', () => ({ cancelOrder: vi.fn(), getDayPnl: mocks.getDayPnl }))
 vi.mock('@/api/automation', () => ({ createPlan: vi.fn() }))
-vi.mock('@/ws/hub', () => ({ isLive: () => true, link: { health: 'ok', ws: 'open', sync: 'ready', error: '' } }))
+vi.mock('@/ws/hub', () => ({
+  isLive: () => true,
+  link: { health: 'ok', ws: 'open', sync: 'ready', error: '' },
+  subscribe: mocks.subscribe,
+  onPush: mocks.onPush,
+}))
 
 vi.mock('@/utils/offline-guard', async () => {
   const actual = await vi.importActual<typeof import('@/utils/offline-guard')>('@/utils/offline-guard')
@@ -73,14 +88,21 @@ const ChartWsStub = {
 
 const OpsDrawerStub = {
   name: 'DeckOpsDrawer',
-  emits: ['prefill-sell', 'update:activeTab'],
+  emits: ['pick-holding', 'prefill-sell', 'update:activeTab'],
   template: '<div class="ops-drawer-stub" />',
 }
 
 const TelemetryStub = {
   name: 'DeckTelemetryStrip',
-  emits: ['refresh', 'update:override', 'focus-session', 'select-node', 'open-intel'],
+  emits: ['refresh', 'update:override', 'focus-session', 'select-node', 'select-symbol', 'open-intel'],
   template: '<div class="telemetry-stub" />',
+}
+
+const ScannerStub = {
+  name: 'DeckScannerColumn',
+  props: ['activeTab', 'activeSymbol', 'selectedId', 'liveQuotes'],
+  emits: ['update:activeTab', 'select-ticket', 'select-symbol', 'stage-buy', 'refresh-scanner'],
+  template: '<div class="scanner-stub" :data-tab="activeTab" :data-sym="activeSymbol" />',
 }
 
 const EvidenceDockStub = {
@@ -135,6 +157,8 @@ beforeEach(() => {
   mocks.probe.mockResolvedValue(true)
   mocks.getQuote.mockImplementation(async (sym: string) => makeQuote(sym, 212.5))
   mocks.getIntradayAlerts.mockResolvedValue([])
+  mocks.getLadder.mockResolvedValue({ days: [], total: [] })
+  mocks.getLimitPremium.mockResolvedValue({ tradeDate: '2026-12-24', found: false, live: false, summary: null, days: [], rows: [], asOf: '' })
   mocks.fetchAuctionBoard.mockResolvedValue({ found: false, items: [] })
   mocks.fetchMicrostructure.mockResolvedValue({ found: false })
   mocks.fetchSectorRoles.mockResolvedValue({ found: false, sectors: [] })
@@ -142,11 +166,21 @@ beforeEach(() => {
   mocks.getConfigValues.mockResolvedValue({})
   mocks.listSources.mockResolvedValue([])
   mocks.getRiskReport.mockResolvedValue({ rejected: 0 })
+  mocks.previewOrder.mockResolvedValue({ approved: true, adjusted: false, volume: 100, reason: '', blockRule: '' })
   mocks.listCandidates.mockResolvedValue([])
   mocks.getDayPnl.mockResolvedValue(null)
+  mocks.subscribe.mockImplementation(() => () => {})
+  mocks.wsPushHandler = null
+  mocks.onPush.mockImplementation((fn: (msg: unknown) => void) => {
+    mocks.wsPushHandler = fn
+    return () => {
+      mocks.wsPushHandler = null
+    }
+  })
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   wrapper?.unmount()
   wrapper = undefined
 })
@@ -262,5 +296,415 @@ describe('CommandDeckView prefill & recovery regressions', () => {
     wrapper.findComponent(OpsDrawerStub).vm.$emit('prefill-sell', { symbol: '300750.SZ', shares: 300 })
     await flushPromises()
     expect(rightTabs[0]!.classes()).toContain('is-active')
+  })
+
+  it('resets manualSide to buy on selectSymbol after inspecting a holding and supports 1-click stage-buy (autoExecute=false)', async () => {
+    wrapper = mount(CommandDeckView, {
+      global: {
+        stubs: {
+          DeckExecutionDock: ExecDockStub,
+          DeckChartWorkspace: ChartWsStub,
+          DeckOpsDrawer: OpsDrawerStub,
+          DeckTelemetryStrip: TelemetryStub,
+          DeckScannerColumn: ScannerStub,
+          DeckEvidenceDock: true,
+        },
+      },
+    })
+    await flushPromises()
+    mocks.prefillSpy.mockClear()
+
+    // Inspect holding -> manualSide becomes 'sell'
+    wrapper.findComponent(OpsDrawerStub).vm.$emit('pick-holding', '600519.SH')
+    await flushPromises()
+    expect(mocks.prefillSpy).toHaveBeenLastCalledWith(expect.objectContaining({ symbol: '600519.SH', side: 'sell' }))
+
+    // Click bullish auction / sector leader -> selectSymbol MUST reset manualSide back to 'buy'
+    mocks.prefillSpy.mockClear()
+    wrapper.findComponent(ScannerStub).vm.$emit('select-symbol', '300750.SZ')
+    await flushPromises()
+    expect(mocks.prefillSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ symbol: '300750.SZ', side: 'buy', price: 212.5, volume: 100 }),
+    )
+
+    // 1-click stage-buy on scanner row -> switches to exec & prefills buy without auto-executing
+    mocks.prefillSpy.mockClear()
+    wrapper.findComponent(ScannerStub).vm.$emit('stage-buy', { symbol: '002475.SZ', price: 32.5, autoExecute: false })
+    await flushPromises()
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: '002475.SZ', side: 'buy', price: 32.5, volume: 100 }),
+    )
+  })
+
+  it('switches cleanly into manualMode on external symbolStore jump even when a signal is selected, while suppressing self-echo', async () => {
+    const sigStore = useSignalsStore()
+    vi.spyOn(sigStore, 'refresh').mockResolvedValue(true)
+    sigStore.ready = true
+    sigStore.items = [
+      {
+        id: 'sig-900',
+        book: 'paper',
+        strategyVersionId: 'v1',
+        symbol: '600519.SH',
+        name: '贵州茅台',
+        side: 'buy',
+        strategy: 'first_board_weak2strong',
+        entry: 1500,
+        entryLow: 1495,
+        entryHigh: 1505,
+        stop: 1450,
+        take: 1620,
+        score: 88,
+        ruleScore: 84,
+        aiScore: 90,
+        degraded: false,
+        highValue: true,
+        evidence: [],
+        reason: '突破',
+        status: 'approved',
+        dims: {},
+        time: '2026-12-24T09:35:00+08:00',
+        tradeDate: '2026-12-24',
+        atr: 20,
+        positionPct: 0.1,
+        validUntil: '2026-12-24T14:30:00+08:00',
+        holdDaysMax: 3,
+        exitKind: '',
+        exitPrice: null,
+        pnlPct: null,
+        hasPnl: false,
+        holdingDays: null,
+        traceId: 't-900',
+        closedAt: '',
+      },
+    ]
+
+    wrapper = mount(CommandDeckView, {
+      global: {
+        stubs: {
+          DeckExecutionDock: ExecDockStub,
+          DeckChartWorkspace: ChartWsStub,
+          DeckOpsDrawer: OpsDrawerStub,
+          DeckTelemetryStrip: TelemetryStub,
+          DeckScannerColumn: ScannerStub,
+          DeckEvidenceDock: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent(ScannerStub).props('selectedId')).toBe('sig-900')
+
+    // External jump from CommandPalette / F10 / Lane 2 while sig-900 is selected
+    const symStore = useSymbolStore()
+    symStore.setSymbol('300750.SZ', 'command-palette')
+    await flushPromises()
+
+    expect(wrapper.findComponent(ScannerStub).props('selectedId')).toBe('')
+    expect(wrapper.findComponent(ScannerStub).props('activeSymbol')).toBe('300750.SZ')
+
+    // Self-echo from command-deck with forceSelfRefetch: false does not refetch
+    mocks.getQuote.mockClear()
+    symStore.setSymbol('300750.SZ', 'command-deck', undefined, false)
+    await flushPromises()
+    expect(mocks.getQuote).not.toHaveBeenCalled()
+  })
+
+  it('handles nt:prefill-order-trial with entry/stop/take + M08 dry-run preview (never auto-executes) and subscribes narrowed WS symbols', async () => {
+    const sigStore = useSignalsStore()
+    vi.spyOn(sigStore, 'refresh').mockResolvedValue(true)
+    sigStore.ready = true
+    sigStore.items = [
+      {
+        id: 'sig-1',
+        book: 'paper',
+        strategyVersionId: 'v1',
+        symbol: '002475.SZ',
+        name: '立讯精密',
+        side: 'buy',
+        strategy: 'pullback_dip',
+        entry: 30,
+        entryLow: 29.8,
+        entryHigh: 30.2,
+        stop: 28.5,
+        take: 34,
+        score: 85,
+        ruleScore: 82,
+        aiScore: 88,
+        degraded: false,
+        highValue: true,
+        evidence: [],
+        reason: '回踩确认',
+        status: 'approved',
+        dims: {},
+        time: '2026-12-24T09:40:00+08:00',
+        tradeDate: '2026-12-24',
+        atr: 1.2,
+        positionPct: 0.1,
+        validUntil: '2026-12-24T14:30:00+08:00',
+        holdDaysMax: 3,
+        exitKind: '',
+        exitPrice: null,
+        pnlPct: null,
+        hasPnl: false,
+        holdingDays: null,
+        traceId: 't-1',
+        closedAt: '',
+      },
+    ]
+
+    wrapper = mount(CommandDeckView, {
+      global: {
+        stubs: {
+          DeckExecutionDock: ExecDockStub,
+          DeckChartWorkspace: ChartWsStub,
+          DeckOpsDrawer: OpsDrawerStub,
+          DeckTelemetryStrip: TelemetryStub,
+          DeckScannerColumn: ScannerStub,
+          DeckEvidenceDock: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // Narrowed WS subscription contains active + queued symbols + signal topic
+    expect(mocks.subscribe).toHaveBeenCalledWith(
+      'market',
+      expect.objectContaining({ symbols: expect.arrayContaining(['002475.SZ']) }),
+    )
+    expect(mocks.subscribe).toHaveBeenCalledWith('signal')
+
+    // Dispatch nt:prefill-order-trial (AI / F10 prefill)
+    mocks.prefillSpy.mockClear()
+    mocks.previewOrder.mockClear()
+    window.dispatchEvent(
+      new CustomEvent('nt:prefill-order-trial', {
+        detail: {
+          symbol: '300750.SZ',
+          side: 'buy',
+          entryPrice: 215.5,
+          stopLoss: 205.0,
+          takeProfit: 240.0,
+          triggerTrial: true,
+          readOnlyPrefill: true,
+          autoExecute: false,
+        },
+      }),
+    )
+    await flushPromises()
+
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: '300750.SZ',
+        side: 'buy',
+        price: 215.5,
+        stopLoss: 205.0,
+        takeProfit: 240.0,
+        volume: 100,
+      }),
+    )
+    expect(mocks.previewOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: '300750.SZ',
+        side: 'buy',
+        price: 215.5,
+        volume: 100,
+      }),
+    )
+  })
+
+  it('refreshes BOTH active quote and active chart on 30s fallback timer and routes brain spine node to Intel (mode-aware)', async () => {
+    vi.useFakeTimers()
+    mocks.getBriefing.mockResolvedValue({
+      date: '2026-12-24',
+      degraded: true,
+      headline: '降级晨报',
+      marketView: '谨慎观察',
+      risks: [],
+      watchlist: [],
+      positions: [],
+      news: [],
+      reason: '',
+      evidence: [],
+      omittedCount: null,
+      schemaVersion: 1,
+      createdAt: '2026-12-24T08:30:00+08:00',
+      summary: '',
+      items: [],
+      generatedAt: '',
+      stale: false,
+    })
+
+    wrapper = mount(CommandDeckView, {
+      props: { workspaceMode: 'cockpit' },
+      global: {
+        stubs: {
+          DeckExecutionDock: ExecDockStub,
+          DeckChartWorkspace: ChartWsStub,
+          DeckOpsDrawer: OpsDrawerStub,
+          DeckTelemetryStrip: TelemetryStub,
+          DeckScannerColumn: ScannerStub,
+          DeckEvidenceDock: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // Even when briefing is degraded, clicking 'brain' spine node routes to Intel lane (mode-aware!)
+    wrapper.findComponent(TelemetryStub).vm.$emit('select-node', 'brain')
+    expect(wrapper.emitted('navigate')?.[0]).toEqual(['intel'])
+
+    await wrapper.setProps({ workspaceMode: 'dock' })
+    wrapper.findComponent(TelemetryStub).vm.$emit('select-node', 'brain')
+    expect(wrapper.emitted('open-panel')?.[0]).toEqual(['intel'])
+
+    // 30s fallback timer refreshes BOTH active quote AND active chart
+    mocks.getQuote.mockClear()
+    mocks.chartRefreshSpy.mockClear()
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushPromises()
+    expect(mocks.getQuote).toHaveBeenCalled()
+    expect(mocks.chartRefreshSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates cross-track price/volume/preserveSignal across DeckOpsDrawer, DeckChartWorkspace, and IntelHubView', async () => {
+    const sigStore = useSignalsStore()
+    vi.spyOn(sigStore, 'refresh').mockResolvedValue(true)
+    sigStore.ready = true
+    sigStore.items = [
+      {
+        id: 'sig-cross-1',
+        book: 'paper',
+        strategyVersionId: 'v1',
+        symbol: '600519.SH',
+        name: '贵州茅台',
+        side: 'buy',
+        strategy: 'first_board_weak2strong',
+        entry: 1500,
+        entryLow: 1495,
+        entryHigh: 1505,
+        stop: 1450,
+        take: 1620,
+        score: 88,
+        ruleScore: 84,
+        aiScore: 90,
+        degraded: false,
+        highValue: true,
+        evidence: [],
+        reason: '突破',
+        status: 'approved',
+        dims: {},
+        time: '2026-12-24T09:35:00+08:00',
+        tradeDate: '2026-12-24',
+        atr: 20,
+        positionPct: 0.1,
+        validUntil: '2026-12-24T14:30:00+08:00',
+        holdDaysMax: 3,
+        exitKind: '',
+        exitPrice: null,
+        pnlPct: null,
+        hasPnl: false,
+        holdingDays: null,
+        traceId: 't-cross-1',
+        closedAt: '',
+      },
+    ]
+
+    wrapper = mount(CommandDeckView, {
+      global: {
+        stubs: {
+          DeckExecutionDock: ExecDockStub,
+          DeckChartWorkspace: ChartWsStub,
+          DeckOpsDrawer: OpsDrawerStub,
+          DeckTelemetryStrip: TelemetryStub,
+          DeckScannerColumn: ScannerStub,
+          DeckEvidenceDock: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent(ScannerStub).props('selectedId')).toBe('sig-cross-1')
+
+    // 1. DeckChartWorkspace entry-line drag (preserveSignal: true) keeps selected signal intact
+    mocks.prefillSpy.mockClear()
+    window.dispatchEvent(
+      new CustomEvent('nt:quick-price', {
+        detail: {
+          symbol: '600519.SH',
+          price: 1502.5,
+          side: 'buy',
+          preserveSignal: true,
+          autoExecute: false,
+        },
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.findComponent(ScannerStub).props('selectedId')).toBe('sig-cross-1')
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: '600519.SH',
+        side: 'buy',
+        price: 1502.5,
+        preserveSignal: true,
+      }),
+    )
+
+    // 2. DeckChartWorkspace SL/TP drag forwards explicit sellable volume without clobbering to minBuyLot
+    mocks.prefillSpy.mockClear()
+    window.dispatchEvent(
+      new CustomEvent('nt:quick-price', {
+        detail: {
+          symbol: '300750.SZ',
+          price: 208.5,
+          side: 'sell',
+          volume: 500,
+          autoExecute: false,
+        },
+      }),
+    )
+    await flushPromises()
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: '300750.SZ',
+        side: 'sell',
+        price: 208.5,
+        volume: 500,
+      }),
+    )
+
+    // 3. DeckOpsDrawer prefill-sell propagates optional price alongside shares
+    mocks.prefillSpy.mockClear()
+    wrapper
+      .findComponent(OpsDrawerStub)
+      .vm.$emit('prefill-sell', { symbol: '300750.SZ', shares: 400, price: 211.2 })
+    await flushPromises()
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: '300750.SZ',
+        side: 'sell',
+        price: 211.2,
+        volume: 400,
+      }),
+    )
+
+    // 4. IntelHubView stageToCommand nt:cockpit-order propagates price
+    mocks.prefillSpy.mockClear()
+    window.dispatchEvent(
+      new CustomEvent('nt:cockpit-order', {
+        detail: {
+          symbol: '002475.SZ',
+          side: 'buy',
+          price: 33.4,
+          autoExecute: false,
+        },
+      }),
+    )
+    await flushPromises()
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: '002475.SZ',
+        side: 'buy',
+        price: 33.4,
+      }),
+    )
   })
 })

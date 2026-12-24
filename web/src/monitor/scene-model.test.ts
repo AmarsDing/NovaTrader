@@ -293,4 +293,29 @@ describe('牌面', () => {
     )
     expect(cards[0]).toMatchObject({ id: 'symbol:600000', tone: 'up' })
   })
+
+  it('移除 12 节点静默截断：超过 12 个数据源与质量节点全部完整保留', () => {
+    const items = Array.from({ length: 16 }, (_, idx) => ({
+      id: `daily_bar:src${idx + 1}`,
+      name: `src${idx + 1}`,
+      status: 'ok',
+      detail: 'ok',
+      lastAt: '',
+    }))
+    const graph = buildScene(
+      {
+        ...emptyInput(),
+        sources: { ok: true, items },
+        quality: {
+          ok: true,
+          items: [{ id: 'q1', domain: 'daily_bar', checkName: 'gap', symbol: '600519.SH', tradeDate: '2026-12-24', severity: 'high', source: 'src1', otherSource: '', message: 'gap', hits: 1, lastSeen: '' }],
+        },
+      },
+      1_000_000,
+    )
+    const sourceNodes = graph.nodes.filter((n) => n.ring === 'source')
+    expect(sourceNodes).toHaveLength(17) // 16 sources + 1 source:quality
+    expect(sourceNodes.some((n) => n.id === 'source:quality')).toBe(true)
+    expect(graph.truncated).toBe(false)
+  })
 })

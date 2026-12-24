@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
  * 政策/央行通稿语义 Diff 检视卡（曜石 Obsidian）：
- * - 新增措辞使用 --nt-up 语义芯片，删除措辞使用 --nt-down 语义芯片；
- * - 展示鹰鸽立场边际变化（hawkishDovishDelta）与逐句变更对照；
+ * - 文本增删与多空极性解耦：新增措辞使用中性 --nt-accent 语义芯片，删去措辞使用中性 --nt-text-2 + 删除线；
+ * - 仅在 Path Factor 鹰鸽立场边际变化（hawkishDovishDelta）使用偏鸽 --nt-up / 偏鹰 --nt-down 语义极性；
+ * - 自动提炼机构级通稿标题，支持一键联动叙事雷达/因果图谱与「AI 解读」（autoExecute: false）；
  * - 支持弹窗手动输入当期/上期文本即时执行 /api/intel/policy-diff。
  */
 import { computed, ref, watch } from 'vue'
@@ -15,8 +16,7 @@ import NtMissing from '@/ui/NtMissing.vue'
 import NtModal from '@/ui/NtModal.vue'
 import NtSelect, { type SelectOption } from '@/ui/NtSelect.vue'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
-import { clock } from '@/utils/format'
-import { classifyPolicyDelta, policyDeltaBarPct } from './policy-diff-metrics'
+import { classifyPolicyDelta, derivePolicyDocTitle, policyDeltaBarPct } from './policy-diff-metrics'
 
 const props = withDefaults(
   defineProps<{
@@ -38,6 +38,9 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'run-diff', payload: PolicyDiffRequest): void
+  (e: 'select-diff', diff: PolicyDiffRecord): void
+  (e: 'link-causal', diff: PolicyDiffRecord): void
+  (e: 'ask-ai', diff: PolicyDiffRecord): void
   (e: 'retry'): void
 }>()
 
@@ -59,9 +62,14 @@ watch(
 
 watch(activeIdx, () => {
   showAllPairs.value = false
+  if (activeDiff.value) emit('select-diff', activeDiff.value)
 })
 
 const activeDiff = computed<PolicyDiffRecord | null>(() => props.diffs[activeIdx.value] ?? null)
+
+const activeDocTitle = computed(() =>
+  activeDiff.value ? derivePolicyDocTitle(activeDiff.value, activeIdx.value) : '',
+)
 
 const visiblePairs = computed(() => {
   const pairs = activeDiff.value?.changedPairs ?? []
@@ -77,7 +85,7 @@ function formatSimilarityPct(val: number | null | undefined): string | null {
 const diffOptions = computed<SelectOption[]>(() =>
   props.diffs.map((d, idx) => ({
     value: idx,
-    label: `#${d.id ?? idx + 1} · ${clock(d.createdAt) || '记录'}`,
+    label: derivePolicyDocTitle(d, idx),
   })),
 )
 
@@ -111,11 +119,11 @@ function openDiffModal() {
 
 <template>
   <section class="pdiff" aria-label="政策语义 Diff">
-    <header class="pdiff__head">
+    <header class="pdiff__head nt-card-head">
       <div class="pdiff__title-wrap">
         <h2 class="pdiff__title">政策语义 Diff</h2>
         <NtHint
-          text="对政治局会议、中央经济工作会议、央行例会及 FOMC 通稿与上期做左右对照语义 Diff：新增措辞（--nt-up）与删去措辞（--nt-down）并排展示，并量化 Path Factor 鹰鸽边际变化。"
+          text="对政治局会议、中央经济工作会议、央行例会及 FOMC 通稿与上期做左右对照语义 Diff：文本增删采用中性高亮（新增青色 / 删去中性灰删除线），多空极性仅用于 Path Factor 鹰鸽立场判断；支持联动叙事雷达与因果图谱及一键 AI 解读。"
         />
         <NtBadge v-if="offline && diffs.length" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
@@ -130,6 +138,16 @@ function openDiffModal() {
           aria-label="选择政策比对记录"
           @update:model-value="activeIdx = Number($event)"
         />
+        <NtButton
+          v-if="activeDiff"
+          size="sm"
+          variant="quiet"
+          class="pdiff__ai-btn"
+          title="将当前通稿语义变更交给智脑深度解读（仅分析不下单）"
+          @click="emit('ask-ai', activeDiff)"
+        >
+          AI 解读
+        </NtButton>
         <NtButton
           v-if="!readonly"
           size="sm"
@@ -178,6 +196,18 @@ function openDiffModal() {
     />
 
     <div v-else class="pdiff__body">
+      <div class="pdiff__docbar nt-card-subbar">
+        <span class="pdiff__doc-title" :title="activeDocTitle">{{ activeDocTitle }}</span>
+        <button
+          type="button"
+          class="pdiff__link-btn"
+          title="按该政策主题联动聚焦叙事雷达与因果传导图谱"
+          @click="emit('link-causal', activeDiff)"
+        >
+          联动图谱
+        </button>
+      </div>
+
       <div class="pdiff__metrics mono">
         <div class="pdiff__kv">
           <span>当期立场</span>
@@ -234,7 +264,7 @@ function openDiffModal() {
         {{ activeDiff.pathSurpriseNote }}
       </p>
 
-      <!-- 左右并排语义 Diff：左删去（--nt-down） / 右新增（--nt-up） -->
+      <!-- 左右并排中性文本 Diff：左删去（中性 --nt-text-2 删除线） / 右新增（中性 --nt-accent） -->
       <div class="pdiff__side-by-side">
         <div class="pdiff__pane pdiff__pane--rem">
           <div class="pdiff__pane-head">
@@ -353,8 +383,9 @@ function openDiffModal() {
   gap: 8px;
   min-height: 32px;
   height: var(--nt-card-head-h, 34px);
-  max-height: 36px;
-  padding-bottom: 6px;
+  max-height: 34px;
+  padding: 0 0 6px;
+  background: transparent;
   border-bottom: 1px solid var(--nt-border-0);
   flex-wrap: nowrap;
   flex-shrink: 0;
@@ -391,19 +422,73 @@ function openDiffModal() {
 }
 
 .pdiff__select {
-  max-width: 96px;
+  max-width: 132px;
   min-width: 0;
 }
 
 .pdiff__select :deep(select) {
   width: 100%;
-  max-width: 96px;
+  max-width: 132px;
   height: 26px;
   min-height: 26px;
   padding: 0 22px 0 8px;
   font-size: var(--nt-fs-caption);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pdiff__ai-btn {
+  color: var(--nt-ai);
+}
+
+.pdiff__docbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+  flex-shrink: 0;
+}
+
+.pdiff__doc-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--nt-fs-caption);
+  font-weight: 500;
+  color: var(--nt-text-1);
+}
+
+.pdiff__link-btn {
+  padding: 0 6px;
+  height: 20px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-accent-border);
+  background: var(--nt-accent-soft);
+  color: var(--nt-accent);
+  font-family: var(--nt-font-sans);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pdiff__link-btn:hover {
+  color: var(--nt-text-0);
+  border-color: var(--nt-accent);
+}
+
+.pdiff__link-btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .pdiff__offline-slot {
@@ -564,11 +649,11 @@ function openDiffModal() {
 }
 
 .pdiff__pane--rem {
-  border-top: 2px solid color-mix(in srgb, var(--nt-down) 65%, transparent);
+  border-top: 2px solid var(--nt-border-2);
 }
 
 .pdiff__pane--add {
-  border-top: 2px solid color-mix(in srgb, var(--nt-up) 65%, transparent);
+  border-top: 2px solid var(--nt-accent);
 }
 
 .pdiff__pane-head {
@@ -607,15 +692,15 @@ function openDiffModal() {
 }
 
 .pdiff__chip--add {
-  color: color-mix(in srgb, var(--nt-up) 82%, var(--nt-text-0));
-  background: var(--nt-up-soft);
-  border-color: color-mix(in srgb, var(--nt-up) 35%, transparent);
+  color: color-mix(in srgb, var(--nt-accent) 82%, var(--nt-text-0));
+  background: var(--nt-accent-soft);
+  border-color: var(--nt-accent-border);
 }
 
 .pdiff__chip--rem {
-  color: color-mix(in srgb, var(--nt-down) 82%, var(--nt-text-0));
-  background: var(--nt-down-soft);
-  border-color: color-mix(in srgb, var(--nt-down) 35%, transparent);
+  color: var(--nt-text-2);
+  background: var(--nt-bg-2);
+  border-color: var(--nt-border-1);
   text-decoration: line-through;
 }
 
@@ -686,11 +771,12 @@ function openDiffModal() {
 }
 
 .pdiff__pair-line--rem {
-  color: var(--nt-down);
+  color: var(--nt-text-2);
+  text-decoration: line-through;
 }
 
 .pdiff__pair-line--add {
-  color: var(--nt-up);
+  color: var(--nt-accent);
 }
 
 .pdiff-form {

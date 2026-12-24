@@ -1,21 +1,37 @@
 <script setup lang="ts">
-export type StatTone = 'neutral' | 'up' | 'down' | 'accent' | 'warn' | 'danger'
+/**
+ * NtStatCard（W1-T3 精修）：
+ * 发丝线三段式解剖（Head 标签+提示 / Value 主数值 / Sub 辅说明）；
+ * 支持 variant="hairline" 无外框发丝矩阵单元与默认 card 卡片两态，严格等宽 tabular-nums。
+ */
+import NtHint from '@/ui/NtHint.vue'
+
+export type StatTone = 'neutral' | 'up' | 'down' | 'accent' | 'warn' | 'danger' | 'success'
 
 withDefaults(
   defineProps<{
     label: string
     value: string
     sub?: string
+    hint?: string
     tone?: StatTone
     hero?: boolean
+    /** 'card' 独立发丝边框卡（默认，兼容存量）；'hairline' 矩阵单元格（消除盒子套盒子）。 */
+    variant?: 'card' | 'hairline'
   }>(),
-  { sub: '', tone: 'neutral', hero: false },
+  { sub: '', hint: '', tone: 'neutral', hero: false, variant: 'card' },
 )
 </script>
 
 <template>
-  <article class="nt-stat" :class="{ 'nt-stat--hero': hero }">
-    <p class="nt-stat__k">{{ label }}</p>
+  <article
+    class="nt-stat"
+    :class="[`nt-stat--${variant}`, { 'nt-stat--hero': hero }]"
+  >
+    <header class="nt-stat__head">
+      <p class="nt-stat__k">{{ label }}</p>
+      <NtHint v-if="hint" :text="hint" />
+    </header>
     <p class="nt-stat__v" :class="[tone, { 'nt-holo-num': hero }]">{{ value }}</p>
     <p v-if="sub" class="nt-stat__s">{{ sub }}</p>
     <slot />
@@ -24,31 +40,53 @@ withDefaults(
 
 <style scoped>
 .nt-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
   padding: 12px;
-  background: var(--nt-bg-1);
+  background: var(--nt-data-bg, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
+}
+
+.nt-stat--hairline {
+  padding: 8px 12px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+
+.nt-stat__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .nt-stat__k {
   margin: 0;
   font-size: var(--nt-fs-micro);
+  line-height: 1.3;
   color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nt-stat__v {
-  margin: 4px 0 0;
+  margin: 0;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--nt-fs-num-lg); /* 收编自 19px 裸值（§5.3 num-lg 档，17px） */
+  font-size: var(--nt-fs-num-lg);
+  line-height: 1.25;
   font-weight: 700;
   color: var(--nt-text-1);
 }
 
 .nt-stat--hero .nt-stat__v {
-  font-size: var(--nt-fs-hero); /* 收编自 24px 裸值（§5.3 hero 档，同值） */
-  /* hero 档（方案 §5.1/§5.2-4 第 2 处：权益/当日盈亏大数字）；须排在本文件 tone 规则之前，
-     等优先级下后写者胜，涨跌等语义色仍压过 hero 档（红涨绿跌纪律）。 */
+  font-size: var(--nt-fs-hero);
+  /* hero 档须排在 tone 规则之前，涨跌等语义色仍压过 hero 档 */
   color: var(--nt-text-0, var(--nt-text-1));
 }
 
@@ -72,9 +110,16 @@ withDefaults(
   color: var(--nt-danger);
 }
 
+.nt-stat__v.success {
+  color: var(--nt-success);
+}
+
 .nt-stat__s {
-  margin: 4px 0 0;
+  margin: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-micro);
+  line-height: 1.35;
   color: var(--nt-text-2);
 }
 </style>

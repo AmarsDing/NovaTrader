@@ -1,5 +1,7 @@
 <script setup lang="ts">
 /**
+ * @deprecated V1 宽表信号队列已被左栏 `DeckScannerColumn.vue` 替代；保留文件以防历史外部引用断裂。
+ *
  * 作战航道 · 信号队列（待执行 / 已执行 / 漏选 + 表格 / 雷达 / 连板溢价三视图）。
  * 紧凑单行标题栏（36px 高度），保留 DeckSignalEvidence 行内五格证据展开。
  */

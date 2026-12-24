@@ -23,10 +23,16 @@ describe('桌定义完整性', () => {
     ])
   })
 
-  it('竞价桌预绑行情 000001（参数走 panel-bus 通道）', () => {
+  it('竞价桌移除硬编码 000001 并纳入盘中异动面板；复盘桌纳入情绪复盘面板', () => {
     const auction = getDesk('auction')
     const market = auction?.panels.find((p) => p.id === 'market')
-    expect(market?.params).toEqual({ symbol: '000001' })
+    expect(market?.params).toBeUndefined()
+    expect(auction?.panels.map((p) => p.id)).toContain('intraday-alerts')
+
+    const review = getDesk('review')
+    expect(review?.panels.map((p) => p.id)).toContain('emotion-review')
+
+    expect(DESKS.map((d) => d.shortTitle)).toEqual(['盘前', '竞价', '盘中', '盘后'])
   })
 
   it('打板桌底条为下单条、右列挂行情侧栏（贸易动线落位；桌不开 popout）', () => {

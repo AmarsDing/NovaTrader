@@ -1,38 +1,84 @@
 <script setup lang="ts">
 /**
- * G2 F1 独立帮助浮层：彭博式「当前功能卡 + 全目录 + 全局热键」。
- * - 打开瞬间按聚焦面板定格当前卡（截 later 切换不追踪）；无卡面板明示，不杜撰；
- * - 目录行点击 = 打开该面板并关浮层（与助记符同一条 openPanel 通道）；
- * - Esc 走 useOverlay 栈（嵌在配置层之上时也先关自己）。
+ * G2 F1 独立帮助浮层：彭博式「当前航道/功能卡 + 命令语法示例 + 全局热键 + 全目录」。
+ * - 驾驶舱模式下默认呈现当前航道卡（含新鲜度口径与航道热键）；专家多屏模式按聚焦面板定格；
+ * - 键盘全通：↑↓ 在目录行间移动并自动滚入视口，Enter 执行，Esc 经 useOverlay 栈关闭并回焦；
+ * - 模式感知跳转：发射 select-panel / select-lane 事件，不再在驾驶舱里盲目踢去 Dock。
  */
-import { computed, nextTick, ref } from 'vue'
+import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue'
 import { useOverlay } from '@/ui/useOverlay'
 import { getWorkbench } from './inject'
-import { listPanels } from './panel-registry'
-import { cardOf, HOTKEY_ROWS, usageOf } from './function-index'
+import { canPopout, listPanels } from './panel-registry'
+import {
+  cardOf,
+  COCKPIT_LANE_CARDS,
+  cockpitLaneOf,
+  HOTKEY_ROWS,
+  SYNTAX_EXAMPLES,
+  usageOf,
+  WINDOW_POLICY_NOTES,
+  type CockpitLaneCard,
+} from './function-index'
 import { functionIndex, type FunctionCard } from './command-grammar'
+import { isComposingEvent } from './shortcut-registry'
 import NtInput from '@/ui/NtInput.vue'
 
-const overlay = useOverlay(() => overlay.close())
+const props = withDefaults(
+  defineProps<{
+    workspaceMode?: 'cockpit' | 'dock'
+    missionTab?: string
+  }>(),
+  { workspaceMode: 'cockpit', missionTab: 'command' },
+)
+
+const emit = defineEmits<{
+  (e: 'select-panel', panelId: string): void
+  (e: 'select-lane', laneId: CockpitLaneCard['id']): void
+}>()
+
+const instance = getCurrentInstance()
+const overlay = useOverlay(() => close())
 
 /** 当前卡快照：只在 open 时取一次（聚焦面板可能随后切换，卡随操作定格）。 */
 const currentCard = ref<FunctionCard | null>(null)
+const currentLane = ref<CockpitLaneCard | null>(null)
 /** 区块标签快照：与定格卡同源——显式带卡（palette 帮助入口）且非聚焦面板时不再自称「当前面板」。 */
 const pinnedLabel = ref('当前面板')
 const filter = ref('')
+const activeIndex = ref(0)
 const dialog = ref<HTMLElement | null>(null)
+let previousFocus: HTMLElement | null = null
 
 function open(panelId?: string) {
-  // palette「帮助 <助记符>」显式带卡；否则沿用 F1 定格语义（聚焦面板快照）。
-  currentCard.value = cardOf(panelId ?? getWorkbench()?.activePanelId())
-  pinnedLabel.value = panelId && currentCard.value && currentCard.value.id !== getWorkbench()?.activePanelId()
-    ? '定格功能卡'
-    : '当前面板'
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (panelId) {
+    currentCard.value = cardOf(panelId)
+    currentLane.value = null
+    pinnedLabel.value =
+      currentCard.value && currentCard.value.id !== getWorkbench()?.activePanelId() ? '定格功能卡' : '当前面板'
+  } else if (props.workspaceMode === 'cockpit') {
+    currentCard.value = null
+    currentLane.value = cockpitLaneOf(props.missionTab) ?? COCKPIT_LANE_CARDS[0] ?? null
+    pinnedLabel.value = '当前航道（五航道驾驶舱）'
+  } else {
+    currentCard.value = cardOf(getWorkbench()?.activePanelId())
+    currentLane.value = null
+    pinnedLabel.value = '当前面板（专家多屏）'
+  }
   filter.value = ''
+  activeIndex.value = 0
   overlay.open()
-  // 与同栈 NtModal/CommandPalette 同纪律：打开即把焦点送入对话框（直达过滤框）。
   void nextTick(() => dialog.value?.querySelector('input')?.focus())
 }
+
+function close(restoreFocus = true) {
+  overlay.close()
+  if (restoreFocus && previousFocus && typeof previousFocus.focus === 'function') {
+    previousFocus.focus()
+  }
+  previousFocus = null
+}
+
 const visible = overlay.visible
 
 const cards = computed(() => functionIndex())
@@ -43,75 +89,181 @@ const filtered = computed<FunctionCard[]>(() => {
   return cards.value.filter(
     (c) =>
       c.prefix.includes(kw) ||
-      c.title.includes(kw) ||
+      c.title.toUpperCase().includes(kw) ||
+      c.description.toUpperCase().includes(kw) ||
       c.aliases.some((a) => a.toUpperCase().includes(kw)),
   )
 })
 
+watch(filtered, () => {
+  activeIndex.value = 0
+})
+
+watch(activeIndex, (idx) => {
+  void nextTick(() => {
+    const el = dialog.value?.querySelector(`[data-help-idx="${idx}"]`)
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' })
+    }
+  })
+})
+
 function openPanelAndClose(card: FunctionCard) {
+  close(false)
+  if (instance?.vnode.props?.onSelectPanel) {
+    emit('select-panel', card.id)
+    return
+  }
   getWorkbench()?.openPanel(card.id)
-  overlay.close()
 }
 
-// 面板数量行放回顶层呈现（含未挂助记符面板名，目录不影响其可达性）。
+function selectLaneAndClose(lane: CockpitLaneCard) {
+  close(false)
+  emit('select-lane', lane.id)
+}
+
+function onDialogKeydown(event: KeyboardEvent) {
+  if (isComposingEvent(event)) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (filtered.value.length) activeIndex.value = (activeIndex.value + 1) % filtered.value.length
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    if (filtered.value.length) activeIndex.value = (activeIndex.value - 1 + filtered.value.length) % filtered.value.length
+  } else if (event.key === 'Enter') {
+    const target = event.target as HTMLElement | null
+    if (target?.tagName.toLowerCase() === 'button') return
+    const card = filtered.value[activeIndex.value]
+    if (card) {
+      event.preventDefault()
+      openPanelAndClose(card)
+    }
+  }
+}
+
 const panelCount = computed(() => listPanels().length)
 
-defineExpose({ open })
+defineExpose({ open, close })
 </script>
 
 <template>
-  <div v-if="visible" class="help-mask" :style="{ zIndex: overlay.zIndex.value }" @mousedown.self="overlay.close()">
-    <div ref="dialog" class="help" role="dialog" aria-modal="true" aria-label="功能卡索引">
-      <header class="help__head">
-        <h2 class="nt-title">功能卡索引</h2>
-        <span class="help__meta">{{ panelCount }} 面板 · F1 随聚焦面板定格 · Esc 关闭</span>
-      </header>
+  <Teleport to="body">
+    <div v-if="visible" class="help-mask" :style="{ zIndex: overlay.zIndex.value }" @mousedown.self="close()">
+      <div
+        ref="dialog"
+        class="help"
+        role="dialog"
+        aria-modal="true"
+        aria-label="功能卡索引与热键速查"
+        @keydown="onDialogKeydown"
+      >
+        <header class="help__head">
+          <h2 class="nt-title">功能卡与热键索引</h2>
+          <span class="help__meta">
+            {{ props.workspaceMode === 'cockpit' ? '五航道驾驶舱' : '专家多屏' }} · {{ panelCount }} 面板 · ↑↓ 选择 · Enter 直达 · Esc 关闭
+          </span>
+        </header>
 
-      <section v-if="currentCard" class="help__current">
-        <p class="help__label">{{ pinnedLabel }}</p>
-        <div class="card">
-          <div class="card__titleline">
-            <span class="prefix">{{ currentCard.prefix }}</span>
-            <span v-for="alias in currentCard.aliases" :key="alias" class="prefix alias">{{ alias }}</span>
-            <b class="card__title">{{ currentCard.title }}</b>
-            <span class="usage">{{ usageOf(currentCard) }}</span>
+        <section v-if="currentCard" class="help__current">
+          <p class="help__label">{{ pinnedLabel }}</p>
+          <div class="card">
+            <div class="card__titleline">
+              <span class="prefix">{{ currentCard.prefix }}</span>
+              <span v-for="alias in currentCard.aliases" :key="alias" class="prefix alias">{{ alias }}</span>
+              <b class="card__title">{{ currentCard.title }}</b>
+              <span class="policy-tag">{{ canPopout(currentCard.id) ? '支持副屏弹出' : '主窗固定（安全域）' }}</span>
+              <span class="usage">{{ usageOf(currentCard) }}</span>
+            </div>
+            <p class="card__desc">{{ currentCard.description || '（注册表未填写描述）' }}</p>
           </div>
-          <p class="card__desc">{{ currentCard.description || '（注册表未填写描述）' }}</p>
-        </div>
-      </section>
+        </section>
 
-      <section v-else class="help__current">
-        <p class="help__label">{{ pinnedLabel }}</p>
-        <p class="help__nocard">本面板未挂助记符，从下方目录开启任意功能。</p>
-      </section>
+        <section v-else-if="currentLane" class="help__current">
+          <p class="help__label">{{ pinnedLabel }}</p>
+          <div class="card">
+            <div class="card__titleline">
+              <span class="prefix">键 {{ currentLane.key }}</span>
+              <b class="card__title">{{ currentLane.title }}</b>
+              <span class="prefix alias">{{ currentLane.en }}</span>
+              <span class="usage">{{ currentLane.freshness }}</span>
+            </div>
+            <p class="card__desc">{{ currentLane.description }}</p>
+            <div class="lane-pills">
+              <span v-for="hk in currentLane.panelHotkeys" :key="hk" class="lane-pill">{{ hk }}</span>
+            </div>
+            <div class="lane-switch">
+              <button
+                v-for="lane in COCKPIT_LANE_CARDS"
+                :key="lane.id"
+                type="button"
+                class="lane-btn"
+                :class="{ active: lane.id === currentLane.id }"
+                @click="selectLaneAndClose(lane)"
+              >
+                <span class="lane-btn__k">{{ lane.key }}</span>
+                <span>{{ lane.title }}</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
-      <section class="help__hotkeys">
-        <p class="help__label">全局热键</p>
-        <ul class="hotkeys">
-          <li v-for="row in HOTKEY_ROWS" :key="row.keys">
-            <span class="keys">{{ row.keys }}</span>
-            <span class="action">{{ row.action }}</span>
-          </li>
-        </ul>
-      </section>
+        <section v-else class="help__current">
+          <p class="help__label">{{ pinnedLabel }}</p>
+          <p class="help__nocard">本面板未挂助记符，从下方目录开启任意功能。</p>
+        </section>
 
-      <section class="help__index">
-        <p class="help__label">功能目录</p>
-        <NtInput v-model="filter" placeholder="按助记符 / 标题过滤" type="search" />
-        <ul class="index">
-          <li v-for="card in filtered" :key="card.id">
-            <button type="button" class="index__row" @click="openPanelAndClose(card)">
-              <span class="prefix">{{ card.prefix }}</span>
-              <span class="index__title">{{ card.title }}</span>
-              <span class="index__usage">{{ usageOf(card) }}</span>
-              <span class="index__desc">{{ card.description }}</span>
-            </button>
-          </li>
-          <li v-if="!filtered.length" class="index__empty">无匹配助记符</li>
-        </ul>
-      </section>
+        <section class="help__syntax">
+          <p class="help__label">命令面板语法示例（Ctrl+K 或 /）</p>
+          <ul class="syntax-grid">
+            <li v-for="ex in SYNTAX_EXAMPLES" :key="ex.syntax">
+              <code class="syntax-code">{{ ex.syntax }}</code>
+              <span class="syntax-meaning">{{ ex.meaning }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="help__hotkeys">
+          <p class="help__label">全局热键</p>
+          <ul class="hotkeys">
+            <li v-for="row in HOTKEY_ROWS" :key="row.keys">
+              <span class="keys">{{ row.keys }}</span>
+              <span class="action">{{ row.action }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="help__policy">
+          <p class="help__label">桌面窗口与安全策略</p>
+          <ul class="policy-list">
+            <li v-for="note in WINDOW_POLICY_NOTES" :key="note">{{ note }}</li>
+          </ul>
+        </section>
+
+        <section class="help__index">
+          <p class="help__label">功能目录</p>
+          <NtInput v-model="filter" placeholder="按助记符 / 标题 / 描述过滤（↑↓ 移动，Enter 打开）" type="search" />
+          <ul class="index" role="listbox" aria-label="功能目录列表">
+            <li v-for="(card, index) in filtered" :key="card.id" role="option" :aria-selected="index === activeIndex">
+              <button
+                type="button"
+                class="index__row"
+                :class="{ 'is-active': index === activeIndex }"
+                :data-help-idx="index"
+                @mousemove="activeIndex = index"
+                @click="openPanelAndClose(card)"
+              >
+                <span class="prefix">{{ card.prefix }}</span>
+                <span class="index__title">{{ card.title }}</span>
+                <span class="index__usage">{{ usageOf(card) }}</span>
+                <span class="index__desc">{{ card.description }}</span>
+              </button>
+            </li>
+            <li v-if="!filtered.length" class="index__empty">无匹配助记符</li>
+          </ul>
+        </section>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -126,16 +278,16 @@ defineExpose({ open })
 }
 
 .help {
-  width: min(680px, 92vw);
-  max-height: 82vh;
+  width: min(740px, 94vw);
+  max-height: 84vh;
   overflow: auto;
   padding: 16px;
   border: 1px solid var(--nt-overlay-border);
   border-radius: var(--nt-radius-l);
-  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  background: var(--nt-overlay-bg);
   -webkit-backdrop-filter: var(--nt-overlay-filter);
   backdrop-filter: var(--nt-overlay-filter);
-  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth); /* §7 glow 白名单：阅读型浮层不发光，glow-soft 删 */
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -144,7 +296,7 @@ defineExpose({ open })
 .help__nocard {
   margin: 0;
   padding: 12px;
-  border: 1px dashed var(--nt-border-2);
+  border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   color: var(--nt-text-3);
   font-size: var(--nt-fs-body);
@@ -153,7 +305,9 @@ defineExpose({ open })
 .help__head {
   display: flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .help__meta {
@@ -197,6 +351,14 @@ defineExpose({ open })
   border-color: var(--nt-border-1);
 }
 
+.policy-tag {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  padding: 0 4px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+}
+
 .card__title {
   font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
@@ -213,7 +375,96 @@ defineExpose({ open })
   margin: 8px 0 0;
   font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
-  line-height: 1.6;
+  line-height: 1.5;
+}
+
+.lane-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 8px;
+}
+
+.lane-pill {
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
+  padding: 2px 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  border: 1px solid var(--nt-border-1);
+}
+
+.lane-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nt-border-1);
+}
+
+.lane-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  color: var(--nt-text-2);
+  font: inherit;
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+}
+
+.lane-btn:hover,
+.lane-btn.active {
+  border-color: var(--nt-accent-border);
+  color: var(--nt-text-0);
+  background: var(--nt-bg-2);
+}
+
+.lane-btn__k {
+  font-family: var(--nt-font-mono);
+  color: var(--nt-accent);
+  font-weight: 600;
+}
+
+.syntax-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.syntax-grid li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--nt-fs-caption);
+  min-width: 0;
+}
+
+.syntax-code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  border: 1px solid var(--nt-border-1);
+  color: var(--nt-accent);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+}
+
+.syntax-meaning {
+  color: var(--nt-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hotkeys {
@@ -234,7 +485,7 @@ defineExpose({ open })
 
 .hotkeys .keys {
   flex: none;
-  min-width: 118px;
+  min-width: 132px;
   font-family: var(--nt-font-mono);
   color: var(--nt-accent);
 }
@@ -243,11 +494,22 @@ defineExpose({ open })
   color: var(--nt-text-2);
 }
 
+.policy-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+  line-height: 1.45;
+}
+
 .index {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
-  max-height: 34vh;
+  max-height: 32vh;
   overflow: auto;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
@@ -261,7 +523,7 @@ defineExpose({ open })
   width: 100%;
   padding: 8px 12px;
   border: none;
-  border-bottom: 1px solid var(--nt-border-1);
+  border-bottom: 1px solid var(--nt-border-0);
   background: none;
   font: inherit;
   font-size: var(--nt-fs-caption);
@@ -273,7 +535,8 @@ defineExpose({ open })
   border-bottom: none;
 }
 
-.index__row:hover {
+.index__row:hover,
+.index__row.is-active {
   background: var(--nt-accent-soft);
 }
 

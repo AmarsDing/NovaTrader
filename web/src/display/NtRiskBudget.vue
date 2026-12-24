@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 风险预算（业务深度方案第一期 D1，2026-12-07）：回答「还能加仓吗」。
- * 每项一行：名称、已用 / 上限、剩余额度、一条用量条；≥70% 预警色，≥90% 危险色，没算出来显示缺失。
- * 纯展示，行数据由 view/deck-pulse.ts 的 buildBudgetRows 生成。
+ * 风险预算（业务深度方案第一期 D1 + W1-T3 精修）：回答「还能加仓吗」。
+ * - ratio === 0 或缺失时严格返回 0%（不画虚假 2% 绿条）；仅 ratio > 0 时保底 2% 可见细丝；
+ * - 紧凑操作按钮 min-height: 0 防全局 button 32px 膨胀。
  */
 import type { BudgetRow } from '@/view/deck-pulse'
 import NtHint from '@/ui/NtHint.vue'
@@ -11,7 +11,7 @@ withDefaults(defineProps<{ rows: BudgetRow[]; ready?: boolean }>(), { ready: tru
 const emit = defineEmits<{ (e: 'more'): void }>()
 
 function width(r: BudgetRow): string {
-  if (r.ratio == null) return '0%'
+  if (r.ratio == null || !Number.isFinite(r.ratio) || r.ratio <= 0) return '0%'
   return `${Math.max(2, Math.min(100, r.ratio * 100))}%`
 }
 </script>
@@ -56,6 +56,10 @@ function width(r: BudgetRow): string {
 
 .budget__more {
   margin-left: auto;
+  min-height: 0;
+  height: 22px;
+  padding: 0 8px;
+  line-height: 1;
 }
 
 .budget__list {

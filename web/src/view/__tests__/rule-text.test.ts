@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exprText, extractRule, rulePrompt } from '@/view/rule-text'
+import { exprText, extractRule, parseLocalRule, RULE_PRESETS, rulePrompt } from '@/view/rule-text'
 
 describe('一句话选股规则文本', () => {
   const def = {
@@ -37,5 +37,16 @@ describe('一句话选股规则文本', () => {
     expect(p).toContain('vol_ratio量比')
     expect(p.length).toBeLessThanOrEqual(500)
     expect(rulePrompt('x'.repeat(400)).length).toBeLessThanOrEqual(500)
+  })
+
+  it('本地确定性解析常见中文选股句式且未命中时不伪造', () => {
+    const r = parseLocalRule('量比大于 3、换手率 5% 到 15% 的首板')
+    expect(r).not.toBeNull()
+    expect(exprText(r!.def.filter)).toContain('连板数 = 1')
+    expect(exprText(r!.def.filter)).toContain('量比 > 3')
+    expect(exprText(r!.def.filter)).toContain('换手率(%) ≥ 5')
+    expect(exprText(r!.def.filter)).toContain('换手率(%) ≤ 15')
+    expect(parseLocalRule('帮我随便推荐一只好股票')).toBeNull()
+    expect(RULE_PRESETS.length).toBeGreaterThanOrEqual(4)
   })
 })

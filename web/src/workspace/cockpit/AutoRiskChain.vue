@@ -1,69 +1,42 @@
 <script setup lang="ts">
 /**
- * 自动交易与风控 ·「风控链 R01–R17」机构级守卫面板（Wave 2）：
- * - 显式前置五大机构级护栏：
- *   1) R14 2025 合规三红线（阈值未核对时严格显示 —，绝不伪造 40%/3s/5%）；
- *   2) R17 四级危机降仓（Lv0–Lv3，离线/未核对时不展示虚假后缀）；
- *   3) 公司行动避雷器（08:30 强检联动 PB4）；
- *   4) VaR / CVaR (95%/99%) & HHI 集中度（对标 R15 熔断线，未核对显示 —）；
- *   5) PB3 严重异动停牌空间微仪表（10日+100% / 30日+200%，<8% 警戒 / <4% 50% 尾盘减半）；
- * - 支持 compactOffline 模式：嵌入中枢时折叠为紧致发丝线状态行，零重复虚线框；
- * - 降低容器查询断点至 560px，确保 1440px 下限额与 7 日拦截趋势左右并排不塌缩。
+ * 自动交易与风控 ·「风控链 R01–R19」机构级守卫面板（Wave 2 Track D）：
+ * - 完整对齐后端 R01–R19 风控规则链（导入 @/api/risk 的 RISK_RULE_CATALOG 与 RISK_DEFAULTS）；
+ * - 真实读取 getRiskLimits() 的 risk.max_stock_hhi (0.15) / risk.max_sector_hhi (0.25) / risk.max_portfolio_cvar (2.5%)，
+ *   严守「没取到 ≠ 0」（null / <0 一律展示 —，彻底移除危险的 0.35 / 0.50 硬编码漂移）；
+ * - 呈现个股 HHI + 板块 HHI + R19 CVaR(95%) 三条实时利用率条、R04 ±2% 价格笼子与 R09 分板块敞口拆解；
+ * - 渲染 PB3 全部 severeAnomalyHoldings 持仓行（绝不截断为 list[0]）；
+ * - 任何限额行、R01–R19 规则卡或拦截记录均可点击在卡片内抽屉下钻明细（零 Dock 弹出）；
+ * - 遵循 90-8-2 静默至越界原则（健康态中性静默，仅警戒与越界点亮）及双层 34px 标题 + 28px 副栏。
  */
 import { computed, ref } from 'vue'
 import type { PlaybookPosture } from '@/api/deep'
-import type { RejectRecordItem, RejectTrend, RiskLimitItem } from '@/api/risk'
+import {
+  getRiskRuleMeta,
+  RISK_DEFAULTS,
+  RISK_RULE_CATALOG,
+  type RejectRecordItem,
+  type RejectTrend,
+  type RiskLimitItem,
+} from '@/api/risk'
+import type { Position } from '@/api/types/trade'
 import SymbolName from '@/display/SymbolName.vue'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
+import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import { budgetTone, limitValueText } from '@/view/deck-pulse'
 import {
+  buildSectorExposure,
+  buildStress,
   extractPb3Headroom,
   groupRejects,
   type PendingExposure,
   type PortfolioTailRisk,
+  type SevereAnomalyHeadroomView,
 } from '@/view/risk-scenario'
-import { clock, ratioPct } from '@/utils/format'
+import { amount, clock, ratioPct } from '@/utils/format'
 
-interface RuleCatalogRow {
-  code: string
-  name: string
-  effect: string
-  summary: string
-  highlight?: boolean
-}
-
-const R01_R17_CATALOG: RuleCatalogRow[] = [
-  { code: 'R01', name: '授权与急停', effect: '阻断', summary: '模式与准入放行；急停仅放行人工卖出' },
-  { code: 'R02', name: '行情与快照新鲜', effect: '阻断', summary: '行情延迟与账户快照时效硬闸门' },
-  { code: 'R03', name: '可交易与公司行动', effect: '阻断', summary: '停牌/ST/上市天数 + 08:30 公司行动避雷黑名单' },
-  { code: 'R04', name: '涨跌停与价格笼子', effect: '阻断', summary: '当日涨跌停与沪深京 2% 价格笼子钳位' },
-  { code: 'R05', name: '手数规整', effect: '阻断', summary: '100 股整数倍与科创/北交最小申报单位' },
-  { code: 'R06', name: '可卖与 T+1', effect: '阻断', summary: '卖出不超持仓可用，严守 T+1 锁定' },
-  { code: 'R07', name: '单票仓位上限', effect: '缩量', summary: '单票市值 ≤ 权益 × max_single_pct' },
-  { code: 'R08', name: '总仓与情绪系数', effect: '缩量', summary: '总持仓+在途 ≤ 权益 × max_total_pct' },
-  { code: 'R09', name: '板块集中度', effect: '缩量', summary: '单板块 ≤ 权益 × max_sector_pct' },
-  { code: 'R10', name: '当日开仓笔数', effect: '阻断', summary: '当日买入笔数 ≤ max_daily_buys' },
-  { code: 'R11', name: '流动性参与率', effect: '缩量', summary: '成交额下限与日内参与率控制' },
-  { code: 'R12', name: '可用资金校验', effect: '缩量', summary: '委托金额 ≤ 可用资金（扣在途）' },
-  { code: 'R13', name: '禁止自成交', effect: '阻断', summary: '同账户同代码反向活动挂单拦截' },
-  {
-    code: 'R14',
-    name: '2025 合规三红线',
-    effect: '阻断',
-    summary: '300笔/s·2万笔/日 + 撤单≤40% / 留存≥3s / 量比≤5%',
-    highlight: true,
-  },
-  { code: 'R15', name: '日内亏损熔断', effect: '阻断', summary: '账户当日亏损锁存或市场熔断禁开仓' },
-  { code: 'R16', name: '连亏保护锁定', effect: '阻断', summary: '同标的连亏或平仓冷却期内自动买单锁定' },
-  {
-    code: 'R17',
-    name: '危机四级降仓',
-    effect: '降仓',
-    summary: '跌停≥50/微盘踩踏/贴水扩/DTL 触发 Lv1(60%)→Lv2(40%)→Lv3(≤20%)',
-    highlight: true,
-  },
-]
+const R01_R19_CATALOG = RISK_RULE_CATALOG.filter((item) => item.code !== 'R00')
 
 const props = withDefaults(
   defineProps<{
@@ -80,6 +53,9 @@ const props = withDefaults(
     riskParams?: Record<string, unknown>
     tailRisk?: PortfolioTailRisk | null
     dailyLossLimit?: number | null
+    positions?: Position[]
+    equity?: number | null
+    sectorMap?: Record<string, string | undefined>
   }>(),
   {
     offline: false,
@@ -89,12 +65,16 @@ const props = withDefaults(
     riskParams: () => ({}),
     tailRisk: null,
     dailyLossLimit: null,
+    positions: () => [],
+    equity: null,
+    sectorMap: () => ({}),
   },
 )
 
 const emit = defineEmits<{ (e: 'open-panel', id: string): void }>()
 
-const viewTab = ref<'live' | 'catalog'>('live')
+const viewTab = ref<'live' | 'catalog' | 'cage_sector'>('live')
+const drillRuleCode = ref<string>('')
 
 const byRule = computed(() => groupRejects(props.rejects))
 const ruleCount = computed(() => new Map(byRule.value.map((g) => [g.rule, g.count])))
@@ -103,12 +83,48 @@ function ruleOf(it: RiskLimitItem): string {
   return /R\d{2}/.exec(it.note)?.[0] ?? /R\d{2}/.exec(it.key.toUpperCase())?.[0] ?? ''
 }
 
+function formatLimitVal(v: number, unit: string): string {
+  if (unit === 'HHI') return v.toFixed(2)
+  return limitValueText(v, unit)
+}
+
+function findLimitByKey(key: string): RiskLimitItem | undefined {
+  return props.limits.find((it) => it.key === key)
+}
+
+function findLimit(patterns: RegExp[]): RiskLimitItem | undefined {
+  return props.limits.find((it) => patterns.some((re) => re.test(it.key) || re.test(it.name) || re.test(it.note)))
+}
+
+function readParamNum(key: string): number | null {
+  const params = props.riskParams || {}
+  const raw = params[key] ?? params[`risk.${key}`]
+  if (raw == null || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function validNonNeg(v: number | null | undefined): number | null {
+  if (v == null || !Number.isFinite(v) || v < 0) return null
+  return v
+}
+
+function validPos(v: number | null | undefined): number | null {
+  if (v == null || !Number.isFinite(v) || v <= 0) return null
+  return v
+}
+
 const rows = computed(() =>
   props.limits
     .map((it) => {
-      const unknown = it.used === -1 || it.limit <= 0
-      const profitDay = it.unit === '%' && it.used < 0 && it.used !== -1
-      const ratio = profitDay ? 0 : it.ratio >= 0 ? it.ratio : null
+      const usedVal = it.used
+      const limitVal = it.limit
+      const ratioVal = it.ratio
+      const usedKnown = usedVal != null && usedVal !== -1 && (it.unit === '%' || usedVal >= 0)
+      const limitKnown = limitVal != null && limitVal > 0
+      const unknown = !usedKnown || !limitKnown
+      const profitDay = it.unit === '%' && usedKnown && usedVal < 0
+      const ratio = profitDay ? 0 : ratioVal != null && ratioVal >= 0 ? ratioVal : null
       const rule = ruleOf(it)
       return {
         key: it.key,
@@ -117,8 +133,8 @@ const rows = computed(() =>
         rule,
         ratio,
         tone: budgetTone(ratio),
-        used: unknown ? '—' : profitDay ? '今日盈利' : limitValueText(it.used, it.unit),
-        limit: it.limit > 0 ? limitValueText(it.limit, it.unit) : '—',
+        used: unknown ? '—' : profitDay ? '今日盈利' : formatLimitVal(usedVal, it.unit),
+        limit: limitKnown ? formatLimitVal(limitVal, it.unit) : '—',
         hits: props.rejectsReady ? (ruleCount.value.get(rule) ?? 0) : null,
       }
     })
@@ -139,19 +155,11 @@ const isCompactOfflineCollapsed = computed(
     viewTab.value === 'live',
 )
 
+const totalRejectsToday = computed<number | null>(() =>
+  props.rejectsReady ? props.rejects.length : null,
+)
+
 /* ── R14 2025 合规三红线实时读数（严守 没取到 ≠ 0，未核对阈值一律展示 —） ─── */
-function findLimit(patterns: RegExp[]): RiskLimitItem | undefined {
-  return props.limits.find((it) => patterns.some((re) => re.test(it.key) || re.test(it.name) || re.test(it.note)))
-}
-
-function readParamNum(key: string): number | null {
-  const params = props.riskParams || {}
-  const raw = params[key] ?? params[`risk.${key}`]
-  if (raw == null || raw === '') return null
-  const n = Number(raw)
-  return Number.isFinite(n) ? n : null
-}
-
 const r14Metrics = computed(() => {
   const cancelLim = findLimit([/cancel.*ratio/i, /撤单率/])
   const restLim = findLimit([/rest.*sec|min_order_rest/i, /留存/])
@@ -160,38 +168,44 @@ const r14Metrics = computed(() => {
   const dayLim = findLimit([/max_orders_per_day/i, /当日下单/])
   const r14Hits = props.rejectsReady ? (ruleCount.value.get('R14') ?? 0) : null
 
-  const cancelMax = readParamNum('max_cancel_ratio') ?? (cancelLim && cancelLim.limit > 0 ? cancelLim.limit : null)
-  const restMin = readParamNum('min_order_rest_sec') ?? (restLim && restLim.limit > 0 ? restLim.limit : null)
-  const partMax = readParamNum('max_minute_participation') ?? (partLim && partLim.limit > 0 ? partLim.limit : null)
-  const secMax = readParamNum('max_orders_per_sec') ?? (secLim && secLim.limit > 0 ? secLim.limit : null)
-  const dayMax = readParamNum('max_orders_per_day') ?? (dayLim && dayLim.limit > 0 ? dayLim.limit : null)
+  const cancelMax = readParamNum('max_cancel_ratio') ?? validPos(cancelLim?.limit)
+  const restMin = readParamNum('min_order_rest_sec') ?? validPos(restLim?.limit)
+  const partMax = readParamNum('max_minute_participation') ?? validPos(partLim?.limit)
+  const secMax = readParamNum('max_orders_per_sec') ?? validPos(secLim?.limit)
+  const dayMax = readParamNum('max_orders_per_day') ?? validPos(dayLim?.limit)
 
   const fmtUsed = (it: RiskLimitItem | undefined, fallbackUnit: string): string => {
-    if (!it || it.used < 0) return '—'
-    return limitValueText(it.used, it.unit || fallbackUnit)
+    const u = validNonNeg(it?.used)
+    if (u == null) return '—'
+    return formatLimitVal(u, it?.unit || fallbackUnit)
   }
 
   const fmtCount = (it: RiskLimitItem | undefined, cap: number | null): string => {
-    const u = it && it.used >= 0 ? String(Math.round(it.used)) : '—'
+    const uVal = validNonNeg(it?.used)
+    const u = uVal != null ? String(Math.round(uVal)) : '—'
     const c = cap != null ? String(Math.round(cap)) : '—'
     return `${u}/${c}`
   }
 
-  const badgeTone: BadgeTone = r14Hits == null ? 'neutral' : r14Hits > 0 ? 'danger' : 'success'
+  // 90-8-2 静默至越界：未核对与 0 拦截均保持中性，仅真实拦截点亮
+  const badgeTone: BadgeTone = r14Hits != null && r14Hits > 0 ? 'danger' : 'neutral'
+  const cancelRatio = validNonNeg(cancelLim?.ratio)
+  const partRatio = validNonNeg(partLim?.ratio)
 
   return {
     cancelLabel: cancelMax != null ? `撤单≤${ratioPct(cancelMax, 0)}` : '撤单≤—',
     restLabel: restMin != null ? `留存≥${Math.round(restMin)}s` : '留存≥—',
     partLabel: partMax != null ? `量比≤${ratioPct(partMax, 0)}` : '量比≤—',
     cancelUsed: fmtUsed(cancelLim, '%'),
-    cancelTone: cancelLim && cancelLim.ratio >= 0 ? budgetTone(cancelLim.ratio) : 'ok',
+    cancelTone: cancelRatio != null ? budgetTone(cancelRatio) : 'unknown',
     restUsed: fmtUsed(restLim, 's'),
     partUsed: fmtUsed(partLim, '%'),
-    partTone: partLim && partLim.ratio >= 0 ? budgetTone(partLim.ratio) : 'ok',
+    partTone: partRatio != null ? budgetTone(partRatio) : 'unknown',
     speedSecText: fmtCount(secLim, secMax),
     speedDayText: fmtCount(dayLim, dayMax),
     hits: r14Hits,
     badgeTone,
+    alerted: (r14Hits ?? 0) > 0 || (cancelRatio ?? 0) >= 0.7 || (partRatio ?? 0) >= 0.7,
   }
 })
 
@@ -209,7 +223,8 @@ const r17Meta = computed<{ label: string; capText: string; tone: BadgeTone; tier
   if (tier == null) {
     return { label: props.offline ? '离线' : '未核对', capText: '—', tone: 'neutral', tier: null }
   }
-  if (tier === 0) return { label: 'Lv0 常态', capText: cap != null ? ratioPct(cap, 0) : '100%', tone: 'success', tier: 0 }
+  // 90-8-2：Lv0 常态走中性静默，仅 Lv1/Lv2/Lv3 危机降仓点亮
+  if (tier === 0) return { label: 'Lv0 常态', capText: cap != null ? ratioPct(cap, 0) : '100%', tone: 'neutral', tier: 0 }
   if (tier === 1) return { label: 'Lv1 警戒', capText: cap != null ? ratioPct(cap, 0) : '60%', tone: 'warn', tier: 1 }
   if (tier === 2) return { label: 'Lv2 收缩', capText: cap != null ? ratioPct(cap, 0) : '40%', tone: 'danger', tier: 2 }
   return { label: `Lv${tier} 防御`, capText: cap != null ? ratioPct(cap, 0) : '≤20%', tone: 'danger', tier: 3 }
@@ -248,185 +263,251 @@ const corpActionMeta = computed<{ label: string; tone: BadgeTone; blockedCount: 
   }
   return {
     label: '08:30 清朗',
-    tone: 'success',
+    tone: 'neutral',
     blockedCount: cnt,
     detail: '配股 / 高红利税 / 面值退市 / 大额解禁均安全',
   }
 })
 
-/* ── VaR / CVaR & HHI 集中度护栏 ──────────────────────────────────────────── */
-const varGuard = computed<{
+/* ── R18 HHI（个股 0.15 / 板块 0.25） & R19 CVaR(95%)（2.5%）利用率仪表 ───────── */
+interface UtilMeter {
+  key: string
+  rule: string
+  label: string
+  usedText: string
+  limitText: string
+  ratio: number | null
+  pctWidth: string
+  tone: 'ok' | 'warn' | 'danger' | 'unknown'
+}
+
+const r18R19Meters = computed<{
   label: string
   tone: BadgeTone
+  meters: UtilMeter[]
   var95Text: string
   cvar95Text: string
   var99Text: string
-  hhiText: string
-  hhiTone: 'ok' | 'warn' | 'danger'
 }>(() => {
-  const tr = props.tailRisk
-  const hhi = tr?.hhi ?? null
-  const hhiTone: 'ok' | 'warn' | 'danger' =
-    hhi == null ? 'ok' : hhi >= 0.5 ? 'danger' : hhi >= 0.35 ? 'warn' : 'ok'
+  const stockLim = findLimitByKey('risk.max_stock_hhi')
+  const sectorLim = findLimitByKey('risk.max_sector_hhi')
+  const cvarLim = findLimitByKey('risk.max_portfolio_cvar')
 
-  if (!tr || props.offline) {
-    return {
-      label: props.offline ? '离线' : '未核对',
-      tone: 'neutral',
-      var95Text: '—',
-      cvar95Text: '—',
-      var99Text: '—',
-      hhiText: hhi != null ? hhi.toFixed(2) : '—',
-      hhiTone,
-    }
+  const stockLimitVal =
+    validPos(stockLim?.limit) ?? readParamNum('max_stock_hhi') ?? (props.limitsReady ? RISK_DEFAULTS.maxStockHhi : null)
+  const sectorLimitVal =
+    validPos(sectorLim?.limit) ?? readParamNum('max_sector_hhi') ?? (props.limitsReady ? RISK_DEFAULTS.maxSectorHhi : null)
+  const cvarLimitVal =
+    validPos(cvarLim?.limit) ?? readParamNum('max_portfolio_cvar') ?? (props.limitsReady ? RISK_DEFAULTS.maxPortfolioCvar : null)
+
+  // 用量严格优先后端 limits（null / <0 为未知），个股 HHI 其次回退 tailRisk.hhi，板块 HHI 回退 sectorExposure.sectorHhi
+  const stockUsed = validNonNeg(stockLim?.used) ?? (props.offline ? null : (props.tailRisk?.hhi ?? null))
+  const sectorUsed = validNonNeg(sectorLim?.used) ?? (props.offline ? null : sectorSummary.value.sectorHhi)
+  const cvarUsed = validNonNeg(cvarLim?.used) ?? (props.offline ? null : (props.tailRisk?.cvar95 ?? null))
+
+  const calcRatio = (limItem: RiskLimitItem | undefined, used: number | null, limit: number | null): number | null => {
+    const r = validNonNeg(limItem?.ratio)
+    if (r != null) return r
+    if (used != null && limit != null && limit > 0) return used / limit
+    return null
   }
 
-  let label = '未核对'
+  const mkMeter = (
+    key: string,
+    rule: string,
+    label: string,
+    used: number | null,
+    limit: number | null,
+    ratio: number | null,
+    fmt: (v: number) => string,
+  ): UtilMeter => ({
+    key,
+    rule,
+    label,
+    usedText: used != null ? fmt(used) : '—',
+    limitText: limit != null ? fmt(limit) : '—',
+    ratio,
+    pctWidth: ratio != null ? `${Math.max(4, Math.min(100, Math.round(ratio * 100)))}%` : '0%',
+    tone: budgetTone(ratio),
+  })
+
+  const stockRatio = calcRatio(stockLim, stockUsed, stockLimitVal)
+  const sectorRatio = calcRatio(sectorLim, sectorUsed, sectorLimitVal)
+  const cvarRatio = calcRatio(cvarLim, cvarUsed, cvarLimitVal)
+
+  const meters: UtilMeter[] = [
+    mkMeter('stock_hhi', 'R18', '个股 HHI', stockUsed, stockLimitVal, stockRatio, (v) => v.toFixed(2)),
+    mkMeter('sector_hhi', 'R18', '板块 HHI', sectorUsed, sectorLimitVal, sectorRatio, (v) => v.toFixed(2)),
+    mkMeter('portfolio_cvar', 'R19', 'CVaR(95%)', cvarUsed, cvarLimitVal, cvarRatio, (v) => ratioPct(v, 2)),
+  ]
+
+  let label = props.offline ? '离线' : '待核对'
   let tone: BadgeTone = 'neutral'
-  if (tr.var95 != null) {
-    if (tr.breachR15) {
-      label = '越 R15 线'
+  const anyDanger = meters.some((m) => m.tone === 'danger') || Boolean(props.tailRisk?.breachR15)
+  const anyWarn = meters.some((m) => m.tone === 'warn')
+  const anyVerified = meters.some((m) => m.ratio != null)
+
+  if (!props.offline) {
+    if (anyDanger) {
+      label = '预算告警'
       tone = 'danger'
-    } else if (tr.r15Util95 != null && tr.r15Util95 >= 0.7) {
-      label = '近 R15 线'
+    } else if (anyWarn) {
+      label = '近红线'
       tone = 'warn'
-    } else {
-      label = tr.method === 'empirical' ? '经验合规' : '参数合规'
-      tone = 'success'
+    } else if (anyVerified) {
+      label = '合规'
+      tone = 'neutral'
     }
-  } else if (hhi != null) {
-    label = hhiTone === 'danger' ? '集中度高' : hhiTone === 'warn' ? '集中度偏高' : '持仓分散'
-    tone = hhiTone === 'danger' ? 'danger' : hhiTone === 'warn' ? 'warn' : 'success'
   }
 
   return {
     label,
     tone,
-    var95Text: tr.var95 != null ? ratioPct(tr.var95, 2) : '—',
-    cvar95Text: tr.cvar95 != null ? ratioPct(tr.cvar95, 2) : '—',
-    var99Text: tr.var99 != null ? ratioPct(tr.var99, 2) : '—',
-    hhiText: hhi != null ? hhi.toFixed(2) : '—',
-    hhiTone,
+    meters,
+    var95Text: !props.offline && props.tailRisk?.var95 != null ? ratioPct(props.tailRisk.var95, 2) : '—',
+    cvar95Text: !props.offline && cvarUsed != null ? ratioPct(cvarUsed, 2) : '—',
+    var99Text: !props.offline && props.tailRisk?.var99 != null ? ratioPct(props.tailRisk.var99, 2) : '—',
   }
 })
 
-/* ── PB3 严重异动停牌空间微仪表（10日+100% / 30日+200%，<8% 警戒 / <4% 50%减半） ── */
-const pb3Gauge = computed<{
+/* ── PB3 严重异动停牌空间：渲染全部 severeAnomalyHoldings 行（绝不截断 list[0]） ── */
+const pb3AllRows = computed<SevereAnomalyHeadroomView[]>(() =>
+  props.offline ? [] : extractPb3Headroom(props.playbookPosture),
+)
+
+const pb3Summary = computed<{
   label: string
   tone: BadgeTone
-  headroomPct: number | null
-  barWidth: string
-  symbol: string
-  detail: string
   level: 'ok' | 'warn' | 'danger' | 'neutral'
 }>(() => {
-  const list = extractPb3Headroom(props.playbookPosture)
-  const tightest = list[0] ?? null
-  if (!tightest || props.offline) {
-    return {
-      label: props.offline ? '离线' : '未核对',
-      tone: 'neutral',
-      headroomPct: null,
-      barWidth: '0%',
-      symbol: '',
-      detail: '10日+100% / 30日+200% · <8%警戒 <4%减半',
-      level: 'neutral',
-    }
+  if (props.offline || !pb3AllRows.value.length) {
+    return { label: props.offline ? '离线' : '未核对', tone: 'neutral', level: 'neutral' }
   }
-  const h = tightest.regNextUpHeadroomPct
-  const c10 = tightest.cumReturn10dPct != null ? `+${tightest.cumReturn10dPct.toFixed(1)}%` : '—'
-  const c30 = tightest.cumReturn30dPct != null ? `+${tightest.cumReturn30dPct.toFixed(1)}%` : '—'
-  const trimNote = tightest.trimShares != null && tightest.trimShares > 0 ? ` · 减半 ${tightest.trimShares}股` : ''
-  const proximity = h != null ? Math.max(0, Math.min(20, 20 - h)) : 0
-  const barWidth = h != null ? `${Math.max(6, Math.round((proximity / 20) * 100))}%` : '0%'
+  const hasTriggered = pb3AllRows.value.some(
+    (x) => x.status === 'triggered' || (x.regNextUpHeadroomPct != null && x.regNextUpHeadroomPct < 4),
+  )
+  if (hasTriggered) return { label: '50% 减半触发', tone: 'danger', level: 'danger' }
+  const hasArmed = pb3AllRows.value.some(
+    (x) => x.status === 'armed' || (x.regNextUpHeadroomPct != null && x.regNextUpHeadroomPct < 8),
+  )
+  if (hasArmed) return { label: '异动警戒', tone: 'warn', level: 'warn' }
+  return { label: `监控 ${pb3AllRows.value.length} 标的`, tone: 'neutral', level: 'ok' }
+})
 
-  if (tightest.status === 'triggered' || (h != null && h < 4)) {
-    return {
-      label: '50% 减半触发',
-      tone: 'danger',
-      headroomPct: h,
-      barWidth,
-      symbol: tightest.symbol,
-      detail: `10D ${c10} / 30D ${c30}${trimNote}`,
-      level: 'danger',
-    }
-  }
-  if (tightest.status === 'armed' || (h != null && h < 8)) {
-    return {
-      label: '异动警戒',
-      tone: 'warn',
-      headroomPct: h,
-      barWidth,
-      symbol: tightest.symbol,
-      detail: `10D ${c10} / 30D ${c30}`,
-      level: 'warn',
-    }
-  }
-  return {
-    label: h != null ? '安全裕度' : '待核对',
-    tone: h != null ? 'success' : 'neutral',
-    headroomPct: h,
-    barWidth,
-    symbol: tightest.symbol,
-    detail: `10D ${c10} / 30D ${c30}`,
-    level: h != null ? 'ok' : 'neutral',
-  }
+function pb3RowLevel(item: SevereAnomalyHeadroomView): 'ok' | 'warn' | 'danger' | 'neutral' {
+  const h = item.regNextUpHeadroomPct
+  if (item.status === 'triggered' || (h != null && h < 4)) return 'danger'
+  if (item.status === 'armed' || (h != null && h < 8)) return 'warn'
+  return h != null ? 'ok' : 'neutral'
+}
+
+function pb3BarWidth(h: number | null): string {
+  if (h == null || !Number.isFinite(h)) return '0%'
+  const proximity = Math.max(0, Math.min(20, 20 - h))
+  return `${Math.max(6, Math.round((proximity / 20) * 100))}%`
+}
+
+/* ── R04 ±2% 价格笼子 & R09 分板块敞口拆解 ────────────────────────────────── */
+const r04Hits = computed<number | null>(() => (props.rejectsReady ? (ruleCount.value.get('R04') ?? 0) : null))
+const r09Hits = computed<number | null>(() => (props.rejectsReady ? (ruleCount.value.get('R09') ?? 0) : null))
+const r09LimitCny = computed<number | null>(() => validPos(findLimitByKey('risk.max_sector_pct')?.limit))
+
+const sectorSummary = computed(() => {
+  const stress = buildStress(props.positions, props.equity, props.dailyLossLimit)
+  return buildSectorExposure(stress.exposures, props.sectorMap, props.equity, r09LimitCny.value)
 })
 
 const catalogRows = computed(() =>
-  R01_R17_CATALOG.map((item) => ({
+  R01_R19_CATALOG.map((item) => ({
     ...item,
     hits: props.rejectsReady ? (ruleCount.value.get(item.code) ?? 0) : null,
   })),
 )
+
+/* ── 内联规则 / 拒单下钻抽屉（零 Dock 弹出） ─────────────────────────────── */
+function openRuleDrill(code: string) {
+  const norm = code.trim().toUpperCase()
+  if (!norm) return
+  drillRuleCode.value = drillRuleCode.value === norm ? '' : norm
+}
+
+const drillMeta = computed(() => (drillRuleCode.value ? getRiskRuleMeta(drillRuleCode.value) ?? null : null))
+const drillLimits = computed(() =>
+  drillRuleCode.value ? rows.value.filter((r) => r.rule === drillRuleCode.value) : [],
+)
+const drillRejects = computed(() =>
+  drillRuleCode.value
+    ? props.rejects.filter((r) => (r.rule || '').toUpperCase() === drillRuleCode.value)
+    : [],
+)
 </script>
 
 <template>
-  <section class="rc-card nt-terminal-card" aria-label="风控链 R01–R17">
+  <section class="rc-card nt-terminal-card" aria-label="风控链 R01–R19">
+    <!-- 一层 34px 标题栏 -->
     <header class="nt-card-head">
       <div class="nt-card-head__left">
-        <h2 class="nt-card-head__title">风控链 R01–R17</h2>
+        <h2 class="nt-card-head__title">风控链 R01–R19</h2>
         <NtHint
-          text="Fail-Closed 确定性 Go 风控链（R01–R17）：大模型与 Kronos 永不绕过风控直接下单。显式涵盖 R14 2025 程序化交易合规三红线、R17 极端流动性四级阶梯降仓、08:30 公司行动避雷器、VaR/CVaR+HHI 集中度与 PB3 严重异动停牌空间（<8% 警戒 / <4% 尾盘减半）。"
+          text="Fail-Closed 确定性 Go 风控链（R01–R19）：大模型与 Kronos 永不绕过风控直接下单。涵盖 R04 ±2% 价格笼子、R09 板块集中度、R14 2025 合规三红线、R17 四级危机降仓、R18 个股(≤0.15)/板块(≤0.25) HHI 集中度与 R19 组合 CVaR(95% ≤2.5%) 预算，以及 PB3 严重异动停牌空间。"
         />
         <NtBadge v-if="offline" tone="warn">离线</NtBadge>
+        <NtBadge v-else-if="(totalRejectsToday ?? 0) > 0" tone="warn">
+          今日拦截 {{ totalRejectsToday }}
+        </NtBadge>
       </div>
       <div class="nt-card-head__actions">
-        <div class="nd-seg" role="tablist" aria-label="风控链视图">
-          <button
-            type="button"
-            role="tab"
-            class="nd-seg__btn"
-            :aria-selected="viewTab === 'live'"
-            @click="viewTab = 'live'"
-          >
-            限额与拦截
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="nd-seg__btn"
-            :aria-selected="viewTab === 'catalog'"
-            @click="viewTab = 'catalog'"
-          >
-            R01–R17 全景
-          </button>
-        </div>
-        <button type="button" class="nd-link" @click="emit('open-panel', 'risk-chain')">规则</button>
+        <button type="button" class="nd-link" @click="emit('open-panel', 'risk-chain')">参数</button>
         <button type="button" class="nd-link" @click="emit('open-panel', 'risk-report')">日报</button>
       </div>
     </header>
 
+    <!-- 二层 28px 副栏：视图切换与 R18/R19 快览 -->
+    <div class="nt-card-subbar rc-subbar">
+      <div class="nd-seg" role="tablist" aria-label="风控链视图">
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="viewTab === 'live'"
+          @click="viewTab = 'live'"
+        >
+          限额与拦截
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="viewTab === 'catalog'"
+          @click="viewTab = 'catalog'"
+        >
+          R01–R19 全景
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="viewTab === 'cage_sector'"
+          @click="viewTab = 'cage_sector'"
+        >
+          R04 笼子 &amp; R09 板块
+        </button>
+      </div>
+      <span class="nt-tabular t3 rc-subbar__meta">
+        点击规则或拒单可在内联抽屉下钻明细
+      </span>
+    </div>
+
     <div class="rc-card__body">
       <div v-if="isCompactOfflineCollapsed" class="rc__offline-inline" role="status" aria-live="polite">
-        <span class="t2">风控链 R01–R17 实时限额、拦截趋势与护栏未连接（均按 — 处理）</span>
-        <span class="nt-tabular t3">R14 — · R17 — · VaR — · PB3 —</span>
+        <span class="t2">风控链 R01–R19 实时限额、拦截趋势与护栏未连接（均按 — 处理）</span>
+        <span class="nt-tabular t3">R14 — · R17 — · R18 HHI — · R19 CVaR —</span>
       </div>
 
       <template v-else>
-        <!-- 机构级五大硬护栏矩阵：上排 R14 / R17 / CA，下排 VaR+HHI / PB3 停牌空间 -->
-        <div class="guards" aria-label="R14合规划线、R17危机降仓、公司行动避雷、VaR集中度与PB3停牌空间">
-          <article class="guard">
+        <!-- 机构级五大硬护栏矩阵（90-8-2 静默至越界） -->
+        <div class="guards" aria-label="R14合规划线、R17危机降仓、公司行动避雷、R18/R19集中度与尾部预算、PB3停牌空间">
+          <article class="guard" :class="{ 'is-alert': r14Metrics.alerted }" @click="openRuleDrill('R14')">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R14</span>
               <strong class="guard__title">2025 合规三红线</strong>
@@ -458,7 +539,7 @@ const catalogRows = computed(() =>
             </div>
           </article>
 
-          <article class="guard">
+          <article class="guard" :class="{ 'is-alert': (r17Meta.tier ?? 0) >= 1 }" @click="openRuleDrill('R17')">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R17</span>
               <strong class="guard__title">四级危机降仓</strong>
@@ -484,9 +565,13 @@ const catalogRows = computed(() =>
             </div>
           </article>
 
-          <article class="guard">
+          <article
+            class="guard"
+            :class="{ 'is-alert': corpActionMeta.tone === 'warn' || corpActionMeta.tone === 'danger' }"
+            @click="openRuleDrill('R03')"
+          >
             <div class="guard__head">
-              <span class="guard__code nt-tabular">CA</span>
+              <span class="guard__code nt-tabular">R03</span>
               <strong class="guard__title">公司行动避雷器</strong>
               <NtBadge :tone="corpActionMeta.tone">{{ corpActionMeta.label }}</NtBadge>
             </div>
@@ -495,58 +580,83 @@ const catalogRows = computed(() =>
             </div>
           </article>
 
-          <article class="guard guard--wide" aria-label="VaR/CVaR 与 HHI 集中度">
+          <!-- R18 HHI (0.15 / 0.25) + R19 CVaR (2.5%) 利用率条 -->
+          <article
+            class="guard guard--wide"
+            :class="{ 'is-alert': r18R19Meters.tone === 'warn' || r18R19Meters.tone === 'danger' }"
+            aria-label="R18 HHI 集中度与 R19 CVaR 预算"
+          >
             <div class="guard__head">
-              <span class="guard__code nt-tabular">VaR</span>
-              <strong class="guard__title">VaR/CVaR &amp; HHI 集中度</strong>
-              <NtBadge :tone="varGuard.tone">{{ varGuard.label }}</NtBadge>
+              <span class="guard__code nt-tabular">R18/R19</span>
+              <strong class="guard__title">HHI 集中度 &amp; VaR/CVaR 预算</strong>
+              <NtBadge :tone="r18R19Meters.tone">{{ r18R19Meters.label }}</NtBadge>
             </div>
-            <div class="guard__var-row nt-tabular">
-              <span>
-                <small class="t3">95% VaR</small>
-                <strong :class="tailRisk?.breachR15 ? 'danger' : ''">{{ varGuard.var95Text }}</strong>
-              </span>
-              <span>
-                <small class="t3">95% CVaR</small>
-                <strong :class="tailRisk?.breachR15 ? 'danger' : ''">{{ varGuard.cvar95Text }}</strong>
-              </span>
-              <span>
-                <small class="t3">99% VaR</small>
-                <strong>{{ varGuard.var99Text }}</strong>
-              </span>
-              <span>
-                <small class="t3">HHI</small>
-                <strong :class="varGuard.hhiTone === 'danger' ? 'danger' : varGuard.hhiTone === 'warn' ? 'warn' : ''">
-                  {{ varGuard.hhiText }}
-                </strong>
-              </span>
+            <div class="hhi-meters">
+              <button
+                v-for="m in r18R19Meters.meters"
+                :key="m.key"
+                type="button"
+                class="hhi-meter"
+                :class="`is-${m.tone}`"
+                @click="openRuleDrill(m.rule)"
+              >
+                <span class="hhi-meter__top nt-tabular">
+                  <span class="t3">{{ m.label }}</span>
+                  <strong>{{ m.usedText }} <small class="t3">/ {{ m.limitText }}</small></strong>
+                </span>
+                <span class="ubar" :aria-label="`${m.label} 利用率 ${m.ratio != null ? ratioPct(m.ratio, 0) : '未知'}`">
+                  <i :style="{ width: m.pctWidth }" />
+                </span>
+              </button>
+            </div>
+            <div class="guard__var-foot nt-tabular t3">
+              <span>95% VaR {{ r18R19Meters.var95Text }}</span>
+              <span>95% CVaR {{ r18R19Meters.cvar95Text }}</span>
+              <span>99% VaR {{ r18R19Meters.var99Text }}</span>
             </div>
           </article>
 
-          <article class="guard guard--wide" :class="`is-pb3-${pb3Gauge.level}`" aria-label="PB3 严重异动停牌空间">
+          <!-- PB3 严重异动停牌空间：渲染全部 severeAnomalyHoldings 行 -->
+          <article class="guard guard--wide" :class="`is-pb3-${pb3Summary.level}`" aria-label="PB3 严重异动停牌空间">
             <div class="guard__head">
               <span class="guard__code nt-tabular">PB3</span>
               <strong class="guard__title">严重异动停牌空间</strong>
-              <NtBadge :tone="pb3Gauge.tone">{{ pb3Gauge.label }}</NtBadge>
+              <NtBadge :tone="pb3Summary.tone">{{ pb3Summary.label }}</NtBadge>
             </div>
-            <div class="guard__pb3">
-              <div class="guard__pb3-top nt-tabular">
-                <span v-if="pb3Gauge.symbol" class="guard__pb3-sym">{{ pb3Gauge.symbol }}</span>
-                <span class="t3 guard__pb3-detail" :title="pb3Gauge.detail">{{ pb3Gauge.detail }}</span>
-                <strong
-                  class="guard__pb3-pct"
-                  :class="pb3Gauge.level === 'danger' ? 'danger' : pb3Gauge.level === 'warn' ? 'warn' : ''"
-                >
-                  {{ pb3Gauge.headroomPct != null ? `余 ${pb3Gauge.headroomPct.toFixed(1)}%` : '—' }}
-                </strong>
-              </div>
+            <div v-if="pb3AllRows.length" class="pb3-list">
               <div
-                class="pb3-bar"
-                role="img"
-                :aria-label="`PB3 距 10日+100% / 30日+200% 停牌剩余空间 ${pb3Gauge.headroomPct != null ? `${pb3Gauge.headroomPct.toFixed(1)}%` : '未知'}`"
+                v-for="item in pb3AllRows"
+                :key="item.symbol"
+                class="pb3-item"
+                :class="`is-${pb3RowLevel(item)}`"
               >
-                <i :style="{ width: pb3Gauge.barWidth }" />
+                <div class="guard__pb3-top nt-tabular">
+                  <span class="guard__pb3-sym">{{ item.symbol }}</span>
+                  <span class="t3 guard__pb3-detail">
+                    10D {{ item.cumReturn10dPct != null ? `+${item.cumReturn10dPct.toFixed(1)}%` : '—' }}
+                    / 30D {{ item.cumReturn30dPct != null ? `+${item.cumReturn30dPct.toFixed(1)}%` : '—' }}
+                    <template v-if="item.trimShares != null && item.trimShares > 0">
+                      · 减半 {{ item.trimShares }}股
+                    </template>
+                  </span>
+                  <strong
+                    class="guard__pb3-pct"
+                    :class="pb3RowLevel(item) === 'danger' ? 'danger' : pb3RowLevel(item) === 'warn' ? 'warn' : ''"
+                  >
+                    {{ item.regNextUpHeadroomPct != null ? `余 ${item.regNextUpHeadroomPct.toFixed(1)}%` : '—' }}
+                  </strong>
+                </div>
+                <div
+                  class="pb3-bar"
+                  role="img"
+                  :aria-label="`${item.symbol} 距停牌剩余空间 ${item.regNextUpHeadroomPct != null ? `${item.regNextUpHeadroomPct.toFixed(1)}%` : '未知'}`"
+                >
+                  <i :style="{ width: pb3BarWidth(item.regNextUpHeadroomPct) }" />
+                </div>
               </div>
+            </div>
+            <div v-else class="guard__ca-detail">
+              10日+100% / 30日+200% · &lt;8%警戒 &lt;4%尾盘减半（当前：{{ offline ? '离线' : '无异动持仓' }}）
             </div>
           </article>
         </div>
@@ -564,7 +674,14 @@ const catalogRows = computed(() =>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="r in rows" :key="r.key" :class="`is-${r.tone}`">
+                <tr
+                  v-for="r in rows"
+                  :key="r.key"
+                  :class="[`is-${r.tone}`, { 'is-selected-row': drillRuleCode && r.rule === drillRuleCode }]"
+                  tabindex="0"
+                  @click="r.rule && openRuleDrill(r.rule)"
+                  @keydown.enter.prevent="r.rule && openRuleDrill(r.rule)"
+                >
                   <td :title="r.note">{{ r.name }} <span v-if="r.rule" class="t3 nd-mono">{{ r.rule }}</span></td>
                   <td class="r nd-mono">{{ r.used }}<span class="t3"> / {{ r.limit }}</span></td>
                   <td class="bar-col">
@@ -613,18 +730,32 @@ const catalogRows = computed(() =>
             </p>
 
             <ul v-if="byRule.length" class="rules">
-              <li v-for="g in byRule.slice(0, 4)" :key="g.rule">
+              <li
+                v-for="g in byRule.slice(0, 5)"
+                :key="g.rule"
+                class="rules__item"
+                tabindex="0"
+                @click="openRuleDrill(g.rule)"
+                @keydown.enter.prevent="openRuleDrill(g.rule)"
+              >
                 <span class="nd-mono t3">{{ g.rule }}</span>
                 <span>{{ g.name }}</span>
                 <span class="nd-mono warn">{{ g.count }}</span>
                 <span class="rules__syms t3">{{ g.symbols.slice(0, 3).join('、') }}</span>
               </li>
             </ul>
-            <p v-else-if="rejectsReady" class="rc__empty-mini">今日 R01–R17 无拦截记录。</p>
+            <p v-else-if="rejectsReady" class="rc__empty-mini">今日 R01–R19 无拦截记录。</p>
             <p v-else class="rc__empty-mini">今日拦截记录：—（未返回）</p>
 
             <ul v-if="latest.length" class="recent">
-              <li v-for="(r, i) in latest" :key="`${r.clientOrderId}-${i}`">
+              <li
+                v-for="(r, i) in latest"
+                :key="`${r.clientOrderId}-${i}`"
+                class="recent__item"
+                tabindex="0"
+                @click="openRuleDrill(r.rule)"
+                @keydown.enter.prevent="openRuleDrill(r.rule)"
+              >
                 <span class="nd-mono t3">{{ clock(r.createdAt) }}</span>
                 <SymbolName :code="r.symbol" mode="inline" :clickable="false" />
                 <span class="t2">{{ r.ruleName || r.rule }}</span>
@@ -634,14 +765,20 @@ const catalogRows = computed(() =>
           </div>
         </div>
 
-        <!-- 视图 2：R01–R17 全景规则矩阵 -->
-        <div v-else class="catalog-grid" aria-label="R01至R17完整规则链">
-          <div
+        <!-- 视图 2：R01–R19 全景规则矩阵（可点击内联下钻） -->
+        <div v-else-if="viewTab === 'catalog'" class="catalog-grid" aria-label="R01至R19完整规则链">
+          <button
             v-for="item in catalogRows"
             :key="item.code"
+            type="button"
             class="cat-row"
-            :class="{ 'is-highlight': item.highlight, 'is-hit': (item.hits ?? 0) > 0 }"
+            :class="{
+              'is-hit': (item.hits ?? 0) > 0,
+              'is-selected': drillRuleCode === item.code,
+            }"
+            :aria-pressed="drillRuleCode === item.code"
             :title="item.summary"
+            @click="openRuleDrill(item.code)"
           >
             <span class="cat-row__code nt-tabular">{{ item.code }}</span>
             <span class="cat-row__name">{{ item.name }}</span>
@@ -649,14 +786,138 @@ const catalogRows = computed(() =>
             <span class="cat-row__hit nt-tabular" :class="(item.hits ?? 0) > 0 ? 'warn' : 't3'">
               {{ item.hits == null ? '—' : item.hits }}
             </span>
-          </div>
+          </button>
         </div>
+
+        <!-- 视图 3：R04 ±2% 价格笼子 & R09 分板块敞口拆解 -->
+        <div v-else class="rc-split" aria-label="R04价格笼子与R09分板块敞口">
+          <section class="rc-panel">
+            <div class="rc-panel__head">
+              <strong class="rc-panel__title">R04 涨跌停 &amp; ±2% 价格笼子</strong>
+              <NtBadge :tone="(r04Hits ?? 0) > 0 ? 'danger' : 'neutral'">
+                今日拦截 {{ r04Hits ?? '—' }}
+              </NtBadge>
+            </div>
+            <div class="cage-grid nt-tabular">
+              <div class="cage-cell">
+                <span class="t3">沪深主板 / 创业 / 科创</span>
+                <strong>连续竞价 ±2%（买 ≤ 卖一×1.02 · 卖 ≥ 买一×0.98）</strong>
+              </div>
+              <div class="cage-cell">
+                <span class="t3">北交所（.BJ）</span>
+                <strong>连续竞价 ±5%（不低于基准价 ±10 个最小价位）</strong>
+              </div>
+              <div class="cage-cell">
+                <span class="t3">保护机制</span>
+                <strong>Go EMS 强制钳位 · 越界报单阻断防乌龙指与废单</strong>
+              </div>
+            </div>
+            <div class="rc-panel__foot">
+              <button type="button" class="nd-link" @click="openRuleDrill('R04')">查看 R04 拦截明细</button>
+            </div>
+          </section>
+
+          <section class="rc-panel">
+            <div class="rc-panel__head">
+              <strong class="rc-panel__title">R09 分板块敞口（HHI {{ sectorSummary.sectorHhi != null ? sectorSummary.sectorHhi.toFixed(2) : '—' }}）</strong>
+              <NtBadge :tone="(r09Hits ?? 0) > 0 ? 'warn' : 'neutral'">
+                今日拦截 {{ r09Hits ?? '—' }}
+              </NtBadge>
+            </div>
+            <table v-if="sectorSummary.rows.length" class="nd-tbl rc__tbl">
+              <thead>
+                <tr>
+                  <th scope="col">板块</th>
+                  <th scope="col" class="r">标的数</th>
+                  <th scope="col" class="r">市值</th>
+                  <th scope="col" class="r">占权益</th>
+                  <th scope="col" class="bar-col">R09 用量</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="sec in sectorSummary.rows" :key="sec.sector" :class="`is-${budgetTone(sec.limitRatio)}`">
+                  <td>{{ sec.sector }}</td>
+                  <td class="r nt-tabular">{{ sec.count }}</td>
+                  <td class="r nt-tabular">{{ amount(sec.value) }}</td>
+                  <td class="r nt-tabular">{{ ratioPct(sec.equityWeight, 1) }}</td>
+                  <td class="bar-col">
+                    <span class="ubar">
+                      <i :style="{ width: sec.limitRatio != null ? `${Math.max(4, Math.min(100, sec.limitRatio * 100))}%` : '0%' }" />
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="rc__empty-mini">当前账本无有效计价持仓板块敞口。</p>
+          </section>
+        </div>
+
+        <!-- 内联规则 / 拒单下钻抽屉（零 Dock 弹出） -->
+        <aside v-if="drillRuleCode" class="rc-drawer" aria-label="规则与拒单下钻抽屉">
+          <div class="rc-drawer__head">
+            <div class="rc-drawer__title">
+              <span class="guard__code nt-tabular">{{ drillRuleCode }}</span>
+              <strong>{{ drillMeta?.name || '风控规则详情' }}</strong>
+              <NtBadge v-if="drillMeta" tone="neutral">{{ drillMeta.effect }}</NtBadge>
+              <NtBadge :tone="drillRejects.length > 0 ? 'warn' : 'neutral'">
+                命中 {{ rejectsReady ? drillRejects.length : '—' }}
+              </NtBadge>
+            </div>
+            <NtButton size="sm" variant="quiet" @click="drillRuleCode = ''">收起</NtButton>
+          </div>
+          <p v-if="drillMeta?.summary" class="rc-drawer__sum">{{ drillMeta.summary }}</p>
+          <div v-if="drillLimits.length" class="rc-drawer__lims nt-tabular">
+            <span v-for="lim in drillLimits" :key="lim.key" class="rc-drawer__lim">
+              {{ lim.name }}：{{ lim.used }} / {{ lim.limit }}
+            </span>
+          </div>
+          <div v-if="drillRejects.length" class="rc-drawer__table-wrap">
+            <table class="nd-tbl rc__tbl">
+              <thead>
+                <tr>
+                  <th scope="col">时间</th>
+                  <th scope="col">标的</th>
+                  <th scope="col" class="r">申报/放行</th>
+                  <th scope="col">拦截原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(rj, idx) in drillRejects.slice(0, 12)" :key="`${rj.clientOrderId}-${idx}`">
+                  <td class="nt-tabular t3">{{ clock(rj.createdAt) }}</td>
+                  <td><SymbolName :code="rj.symbol" mode="inline" :clickable="false" /></td>
+                  <td class="r nt-tabular">{{ rj.volumeReq }} → {{ rj.volumeFinal }}</td>
+                  <td class="recent__why" :title="rj.reason">{{ rj.reason || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="rc__empty-mini">今日 {{ drillRuleCode }} 暂无拒单记录。</p>
+        </aside>
       </template>
     </div>
   </section>
 </template>
 
 <style scoped>
+.rc-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--nt-sp-3);
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+}
+
+.rc-subbar__meta {
+  font-size: var(--nt-fs-micro);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .rc-card__body {
   display: flex;
   flex-direction: column;
@@ -689,15 +950,25 @@ const catalogRows = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-border-0);
   background: var(--nt-data-bg);
   min-width: 0;
+  cursor: pointer;
+}
+
+.guard:hover {
+  border-color: var(--nt-border-2);
 }
 
 .guard--wide {
   grid-column: span 3;
+  cursor: default;
+}
+
+.guard.is-alert {
+  border-color: color-mix(in srgb, var(--nt-warn) 44%, var(--nt-border-0));
 }
 
 .guard.is-pb3-warn {
@@ -719,8 +990,17 @@ const catalogRows = computed(() =>
 .guard__code {
   font-size: var(--nt-fs-micro);
   font-weight: 600;
-  color: var(--nt-accent);
+  color: var(--nt-text-2);
   flex-shrink: 0;
+}
+
+.guard.is-alert .guard__code,
+.guard.is-pb3-warn .guard__code {
+  color: var(--nt-warn);
+}
+
+.guard.is-pb3-danger .guard__code {
+  color: var(--nt-danger);
 }
 
 .guard__title {
@@ -741,34 +1021,23 @@ const catalogRows = computed(() =>
   font-size: var(--nt-fs-micro);
 }
 
-.guard__metrics span,
-.guard__var-row span {
+.guard__metrics span {
   display: flex;
   flex-direction: column;
   gap: 1px;
   min-width: 0;
 }
 
-.guard__metrics strong,
-.guard__var-row strong {
+.guard__metrics strong {
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
 }
 
-.guard__var-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  font-size: var(--nt-fs-micro);
-}
-
-.guard__metrics strong.warn,
-.guard__var-row strong.warn {
+.guard__metrics strong.warn {
   color: var(--nt-warn);
 }
 
-.guard__metrics strong.danger,
-.guard__var-row strong.danger {
+.guard__metrics strong.danger {
   color: var(--nt-danger);
 }
 
@@ -802,7 +1071,7 @@ const catalogRows = computed(() =>
 }
 
 .r17-steps i.is-on.is-lv0 {
-  background: var(--nt-success);
+  background: var(--nt-text-3);
 }
 
 .r17-steps i.is-on.is-lv1 {
@@ -831,10 +1100,75 @@ const catalogRows = computed(() =>
   white-space: nowrap;
 }
 
-.guard__pb3 {
+/* R18 HHI & R19 CVaR 三条利用率微条 */
+.hhi-meters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hhi-meter {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hhi-meter:hover {
+  border-color: var(--nt-border-2);
+}
+
+.hhi-meter__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: var(--nt-fs-micro);
+}
+
+.hhi-meter__top strong {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
+}
+
+.hhi-meter.is-warn .hhi-meter__top strong {
+  color: var(--nt-warn);
+}
+
+.hhi-meter.is-danger .hhi-meter__top strong {
+  color: var(--nt-danger);
+}
+
+.guard__var-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-micro);
+}
+
+/* PB3 全部持仓行 */
+.pb3-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.pb3-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .guard__pb3-top {
@@ -875,14 +1209,14 @@ const catalogRows = computed(() =>
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--nt-success);
+  background: var(--nt-text-3);
 }
 
-.guard.is-pb3-warn .pb3-bar > i {
+.pb3-item.is-warn .pb3-bar > i {
   background: var(--nt-warn);
 }
 
-.guard.is-pb3-danger .pb3-bar > i {
+.pb3-item.is-danger .pb3-bar > i {
   background: var(--nt-danger);
 }
 
@@ -920,6 +1254,10 @@ const catalogRows = computed(() =>
   font-size: var(--nt-fs-caption);
 }
 
+.rc__tbl tr.is-selected-row {
+  background: var(--nt-bg-3);
+}
+
 .rc__offline {
   margin: var(--nt-sp-2);
 }
@@ -936,11 +1274,12 @@ const catalogRows = computed(() =>
   background: var(--nt-bg-3);
 }
 
+/* 90-8-2 静默至越界：正常态中性灰，仅 warn / danger 点亮 */
 .ubar > i {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--nt-success);
+  background: var(--nt-text-3);
 }
 
 .is-warn .ubar > i {
@@ -1019,11 +1358,19 @@ const catalogRows = computed(() =>
   font-size: var(--nt-fs-micro);
 }
 
-.rules li {
+.rules__item {
   display: grid;
   grid-template-columns: 32px minmax(0, auto) 28px minmax(0, 1fr);
   gap: 6px;
   align-items: baseline;
+  padding: 2px 4px;
+  border-radius: var(--nt-radius-s);
+  cursor: pointer;
+}
+
+.rules__item:hover,
+.recent__item:hover {
+  background: var(--nt-bg-2);
 }
 
 .rules__syms,
@@ -1034,11 +1381,14 @@ const catalogRows = computed(() =>
   white-space: nowrap;
 }
 
-.recent li {
+.recent__item {
   display: grid;
   grid-template-columns: 56px minmax(0, auto) minmax(0, auto) minmax(0, 1fr);
   gap: 6px;
   align-items: baseline;
+  padding: 2px 4px;
+  border-radius: var(--nt-radius-s);
+  cursor: pointer;
 }
 
 .catalog-grid {
@@ -1049,19 +1399,28 @@ const catalogRows = computed(() =>
 
 .cat-row {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto 24px;
+  grid-template-columns: 32px minmax(0, 1fr) auto 24px;
   gap: 6px;
   align-items: center;
   padding: 6px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-0);
   background: var(--nt-data-bg);
+  color: inherit;
+  font: inherit;
   font-size: var(--nt-fs-micro);
+  text-align: left;
+  cursor: pointer;
 }
 
-.cat-row.is-highlight {
+.cat-row:hover {
+  border-color: var(--nt-border-2);
+  background: var(--nt-bg-2);
+}
+
+.cat-row.is-selected {
   border-color: var(--nt-accent-border);
-  background: color-mix(in srgb, var(--nt-accent) 6%, var(--nt-data-bg));
+  background: var(--nt-accent-soft);
 }
 
 .cat-row.is-hit {
@@ -1070,7 +1429,11 @@ const catalogRows = computed(() =>
 
 .cat-row__code {
   font-weight: 600;
-  color: var(--nt-accent);
+  color: var(--nt-text-2);
+}
+
+.cat-row.is-hit .cat-row__code {
+  color: var(--nt-warn);
 }
 
 .cat-row__name {
@@ -1087,6 +1450,118 @@ const catalogRows = computed(() =>
 .cat-row__hit {
   text-align: right;
   font-weight: 600;
+}
+
+/* R04 笼子 & R09 板块视图 */
+.rc-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--nt-sp-2);
+}
+
+.rc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nt-sp-2);
+  padding: 10px 12px;
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-data-bg);
+  min-width: 0;
+}
+
+.rc-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+}
+
+.rc-panel__title {
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.rc-panel__foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.cage-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cage-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-inset);
+  border: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-micro);
+}
+
+.cage-cell strong {
+  color: var(--nt-text-1);
+  font-weight: 500;
+}
+
+/* 内联下钻抽屉 */
+.rc-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nt-sp-2);
+  padding: 10px 12px;
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-accent-border);
+  background: var(--nt-data-inset);
+}
+
+.rc-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+}
+
+.rc-drawer__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
+}
+
+.rc-drawer__sum {
+  margin: 0;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
+}
+
+.rc-drawer__lims {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-1);
+}
+
+.rc-drawer__lim {
+  padding: 2px 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-bg);
+  border: 1px solid var(--nt-border-0);
+}
+
+.rc-drawer__table-wrap {
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-bg);
+  overflow-x: auto;
 }
 
 .t2 {
@@ -1106,7 +1581,8 @@ const catalogRows = computed(() =>
 }
 
 @container nd-pane (max-width: 560px) {
-  .rc {
+  .rc,
+  .rc-split {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1121,6 +1597,10 @@ const catalogRows = computed(() =>
   .guard,
   .guard--wide {
     grid-column: span 1;
+  }
+
+  .hhi-meters {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

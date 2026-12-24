@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /**
- * ⑤ 复盘与绩效（2C-Hub-Review 机构级盘后归因与复盘工作站）：
- * - 顶带 40px 作用域工具栏：Book (SIM/LIVE) + 基准 (000300/000905/000852/399006) + 复盘日 + 窗口 (20D/60D/90D) + 导出 MD/PNG + 刷新；
- * - 单一顶栏后端可达性收敛带（useBackendReachability），彻底消除子卡重复离线框堆叠；
- * - 上半区全部统一为曜石 .nt-terminal-card Bento 卡片（36px 标题栏 + 4 槽固定 KPI 骨架 + NtMissing，严守「没取到 ≠ 空 / 0」）；
- * - 完整接入后端 fetchMetrics28()、listTasks()/getReport()/getTask()（Walk-Forward + 28 项深水指标 + 信任条）、
- *   WalkForwardCockpitCard + BrinsonAttributionCard 对称双栏、LiveArena、Override Alpha、What-If、TCA、Regime；
- * - 底部横贯 ReviewPerformance / ReviewJournal / ReviewReplay，全链路响应 SIM/LIVE 账本主权与请求去重。
+ * ⑤ 复盘与绩效（Wave 2 机构级 Tear Sheet 工作站重构）：
+ * - 顶部固定单行 nowrap `.scope-bar`（SIM/LIVE + NtSelect 基准 + 复盘日 + 窗口 + 导出 MD/PNG + 刷新）；
+ * - 紧凑 4 标志机构准入门禁条（20日 SIM 准入 / OOS 样本外 / 未来函数自检 / CSCV PBO）；
+ * - 发丝线矩阵 `InstitutionalMetricsStrip`（单卡至多 1 枚 --nt-text-0 焦点大字）；
+ * - 3 渐进子页签（0ms 切换）：「绩效与归因」/「样本外与演化」/「交易日志与回放」，告别 >4500px 瀑布长墙；
+ * - 独立 `extrasSeq` 竞态守卫，全链路透传 `activeBook`、`selectedWindow`、`selectedWfTaskId` / `activeStrategy`；
+ * - 净值回撤谷底日点击跨链直达「交易日志与回放」→ `ReviewReplay`。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ArenaEntry, WhatIfResult } from '@/api/arena'
 import {
   getReport,
@@ -69,6 +69,7 @@ import {
   computeBrinsonAttribution,
   downloadMarkdownSnapshot,
   exportReviewPngSnapshot,
+  normalizeBackendBrinson,
   parseWalkForwardReport,
   type BenchmarkRelativeMetrics,
   type ReviewExportPayload,
@@ -79,6 +80,8 @@ import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
+import NtSelect, { type SelectOption } from '@/ui/NtSelect.vue'
+import NtTabs, { type TabItem } from '@/ui/NtTabs.vue'
 import { useToast } from '@/ui/useToast'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
@@ -100,6 +103,19 @@ const activeBook = computed<ReviewBook>(() => (account.book === 'LIVE' ? 'LIVE' 
 const selectedBenchmark = ref<BenchmarkCode>('000300.SH')
 const selectedWindow = ref<ReviewWindowDays>(90)
 
+type ReviewSubTab = 'perf' | 'oos' | 'journal'
+const activeSubTab = ref<ReviewSubTab>('perf')
+const subTabItems: TabItem[] = [
+  { value: 'perf', label: '绩效与归因' },
+  { value: 'oos', label: '样本外与演化' },
+  { value: 'journal', label: '交易日志与回放' },
+]
+
+const benchmarkSelectOptions: SelectOption[] = BENCHMARK_OPTIONS.map((bm) => ({
+  value: bm.code,
+  label: `${bm.short} ${bm.label}`,
+}))
+
 const loading = ref(false)
 const offline = ref(false)
 const offlineReason = ref('')
@@ -107,6 +123,7 @@ const genBusy = ref(false)
 const error = ref('')
 const reviewDate = ref(formatDate(new Date()))
 const reviewKind = ref<ReviewKind>('program')
+const replayTargetDate = ref('')
 
 const frozen = ref<FrozenEmotion | null>(null)
 const review = ref<ProgramReview | null>(null)
@@ -115,7 +132,6 @@ const premium = ref<PremiumSummary | null>(null)
 const checks = ref<PredictionCheck[]>([])
 const perf = ref<StrategyPerformance | null>(null)
 
-// 机构级观测与归因数据源（各路独立降级，与子组件共享去重缓存）
 const shadowStats = ref<ShadowStats | null>(null)
 const regimeHistory = ref<RegimeSnapshot[]>([])
 const navDays = ref<Array<{ date: string; ret: number | null }>>([])
@@ -138,13 +154,23 @@ const journalTrips = ref<JournalTrip[]>([])
 const benchmarkMetrics = ref<BenchmarkRelativeMetrics | null>(null)
 
 let loadAllSeq = 0
+let extrasSeq = 0
 let sliceSeq = 0
 let wfSeq = 0
+let disposed = false
 
 const effectiveOffline = computed(() => offline.value || reachability.isOffline.value)
 const effectiveOfflineReason = computed(
   () => offlineReason.value || reachability.reason.value || '后端 admin 未连接，复盘指标均以 — 占位，绝不拿 0 顶替',
 )
+
+const activeWfTask = computed(() => walkForwardTasks.value.find((t) => t.id === selectedWfTaskId.value) ?? null)
+const activeStrategy = computed(() => activeWfTask.value?.strategy || metrics28.value?.strategy || '')
+const activeTaskIdNum = computed<number | undefined>(() => {
+  const n = Number(selectedWfTaskId.value)
+  if (Number.isSafeInteger(n) && n > 0) return n
+  return metrics28.value?.taskId ?? undefined
+})
 
 const institutionalSnapshot = computed(() =>
   buildInstitutionalSnapshot({
@@ -164,6 +190,8 @@ const institutionalSnapshot = computed(() =>
 )
 
 const brinsonAttribution = computed(() => {
+  const fromReport = normalizeBackendBrinson(latestReport.value?.brinsonAttribution)
+  if (fromReport) return fromReport
   const inputs = buildBrinsonInputsFromJournal(journalTrips.value)
   return computeBrinsonAttribution(inputs, {
     benchmarkTotalReturn: benchmarkMetrics.value?.benchmarkReturn ?? null,
@@ -181,8 +209,68 @@ const postTradeWaterfall = computed(() =>
 )
 
 const currentBenchmarkLabel = computed(() => benchmarkLabel(selectedBenchmark.value))
-
 const latestCheck = computed(() => checks.value[0] ?? null)
+
+/** 紧凑 4 标志机构准入门禁条（严守「没取到 ≠ 过闸」）。 */
+interface AdmissionGateFlag {
+  key: string
+  label: string
+  value: string
+  tone: 'success' | 'warn' | 'danger' | 'neutral'
+}
+
+const admissionFlags = computed<AdmissionGateFlag[]>(() => {
+  // 1. 20日 SIM 准入
+  const topArena = arenaEntries.value[0] ?? null
+  const simDone = topArena?.simAdmission.completedDays ?? null
+  const simReq = topArena?.simAdmission.requiredDays ?? 20
+  const simReady = topArena?.simAdmission.ready ?? false
+  const simFlag: AdmissionGateFlag =
+    simDone != null
+      ? {
+          key: 'sim',
+          label: '20日 SIM 准入',
+          value: simReady ? `通过 (${simDone}/${simReq}d)` : `${simDone}/${simReq}d`,
+          tone: simReady ? 'success' : 'warn',
+        }
+      : { key: 'sim', label: '20日 SIM 准入', value: '—', tone: 'neutral' }
+
+  // 2. OOS 样本外门禁
+  const wf = walkForwardSummary.value
+  const oosFlag: AdmissionGateFlag = wf
+    ? wf.hasOosDecay
+      ? { key: 'oos', label: '样本外 OOS', value: '样本外衰减', tone: 'danger' }
+      : wf.sharpeEfficiencyRatio != null && wf.sharpeEfficiencyRatio >= 0.7
+        ? { key: 'oos', label: '样本外 OOS', value: `稳健 ${ratioPct(wf.sharpeEfficiencyRatio, 0)}`, tone: 'success' }
+        : { key: 'oos', label: '样本外 OOS', value: '观察中', tone: 'warn' }
+    : { key: 'oos', label: '样本外 OOS', value: '—', tone: 'neutral' }
+
+  // 3. 未来函数自检
+  const lh = institutionalSnapshot.value.extra.lookaheadPass
+  const lhFlag: AdmissionGateFlag =
+    lh === true
+      ? { key: 'lookahead', label: '未来函数自检', value: 'PASS', tone: 'success' }
+      : lh === false
+        ? { key: 'lookahead', label: '未来函数自检', value: 'FAIL', tone: 'danger' }
+        : { key: 'lookahead', label: '未来函数自检', value: '—', tone: 'neutral' }
+
+  // 4. CSCV / PBO 门禁
+  const pboItem = institutionalSnapshot.value.metrics.find((m) => m.key === 'pbo')
+  const pboVal = typeof pboItem?.value === 'number' ? pboItem.value : null
+  const pboFlag: AdmissionGateFlag =
+    pboVal != null
+      ? {
+          key: 'pbo',
+          label: 'CSCV / PBO',
+          value: ratioPct(pboVal, 1),
+          tone: pboVal < 0.3 ? 'success' : pboVal < 0.5 ? 'warn' : 'danger',
+        }
+      : latestTrustBar.value?.pboVerified
+        ? { key: 'pbo', label: 'CSCV / PBO', value: '已过闸', tone: 'success' }
+        : { key: 'pbo', label: 'CSCV / PBO', value: '—', tone: 'neutral' }
+
+  return [simFlag, oosFlag, lhFlag, pboFlag]
+})
 
 interface ThemeTag {
   name: string
@@ -273,12 +361,22 @@ function selectBook(next: ReviewBook) {
   account.book = next
 }
 
+function onSelectBenchmark(val: string | number) {
+  selectedBenchmark.value = String(val) as BenchmarkCode
+}
+
 function onJournalLoaded(journal: Journal) {
   journalTrips.value = journal.trips
 }
 
 function onBenchmarkComputed(metrics: BenchmarkRelativeMetrics) {
   benchmarkMetrics.value = metrics
+}
+
+function onSelectTroughDate(date: string) {
+  if (!date) return
+  replayTargetDate.value = date
+  activeSubTab.value = 'journal'
 }
 
 function buildExportPayload(): ReviewExportPayload {
@@ -317,7 +415,7 @@ async function loadDateSlices(day: string, kind: ReviewKind = reviewKind.value, 
     withOfflineSettlement(() => getFrozenEmotion(day), opts),
     withOfflineSettlement(() => getProgramReview(day, kind), opts),
   ])
-  if (seq !== sliceSeq) return seq
+  if (disposed || seq !== sliceSeq) return seq
   frozen.value = frozRes.ok ? frozRes.data : null
   review.value = revRes.ok ? revRes.data : null
   if (frozRes.ok || revRes.ok) {
@@ -339,7 +437,7 @@ async function loadWalkForwardTask(task: BacktestTask, force = false) {
     () => request(`/api/backtest/tasks/${encodeURIComponent(task.id)}/report`),
     opts,
   )
-  if (seq !== wfSeq) return
+  if (disposed || seq !== wfSeq) return
   wfLoading.value = false
   if (rawRes.ok) {
     walkForwardSummary.value = parseWalkForwardReport(rawRes.data, {
@@ -357,7 +455,9 @@ async function onSelectWfTask(taskId: string) {
   if (found) await loadWalkForwardTask(found, false)
 }
 
-async function loadInstitutionalExtras(seq: number, force = false) {
+/** 独立 extrasSeq 竞态守卫：book/window 切换与全量刷新互不覆盖乱序。 */
+async function loadInstitutionalExtras(force = false) {
+  const seq = ++extrasSeq
   const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
   const book = activeBook.value
   const win = selectedWindow.value
@@ -370,7 +470,7 @@ async function loadInstitutionalExtras(seq: number, force = false) {
     withOfflineSettlement(() => fetchMetrics28(), opts),
     withOfflineSettlement(() => listTasks(), opts),
   ])
-  if (seq !== loadAllSeq) return
+  if (disposed || seq !== extrasSeq) return
 
   if (shadRes.status === 'fulfilled' && shadRes.value.ok) shadowStats.value = shadRes.value.data
   if (regRes.status === 'fulfilled' && regRes.value.ok) regimeHistory.value = regRes.value.data.items
@@ -384,9 +484,8 @@ async function loadInstitutionalExtras(seq: number, force = false) {
     const wfList = completed.filter((t) => t.kind.toLowerCase().includes('walk'))
     walkForwardTasks.value = wfList
 
-    const primaryTask =
-      completed.find((t) => t.kind === 'single') ?? completed[0] ?? null
-    const wfTask = wfList[0] ?? null
+    const primaryTask = completed.find((t) => t.kind === 'single') ?? completed[0] ?? null
+    const wfTask = wfList.find((t) => t.id === selectedWfTaskId.value) ?? wfList[0] ?? null
 
     const followUps: Promise<unknown>[] = []
     if (primaryTask) {
@@ -396,7 +495,7 @@ async function loadInstitutionalExtras(seq: number, force = false) {
           withOfflineSettlement(() => getTask(primaryTask.id), opts),
           withOfflineSettlement(() => request(`/api/backtest/tasks/${encodeURIComponent(primaryTask.id)}/report`), opts),
         ]).then(([repRes, taskDetRes, rawRes]) => {
-          if (seq !== loadAllSeq) return
+          if (disposed || seq !== extrasSeq) return
           if (repRes.ok) latestReport.value = repRes.data
           if (taskDetRes.ok) latestTrustBar.value = taskDetRes.data.trustBar
           if (rawRes.ok && rawRes.data && typeof rawRes.data === 'object') {
@@ -424,7 +523,7 @@ async function loadAll(explicitDate?: string, force = false) {
   if (force) clearReviewDedupCache()
   const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
 
-  const extrasPromise = loadInstitutionalExtras(seq, force)
+  const extrasPromise = loadInstitutionalExtras(force)
   const primaryPromise = Promise.all([
     withOfflineSettlement(() => getLadder(5), opts),
     withOfflineSettlement(() => getLimitPremium(5, 16), opts),
@@ -433,7 +532,7 @@ async function loadAll(explicitDate?: string, force = false) {
   ])
 
   const [primaryRes] = await Promise.allSettled([primaryPromise])
-  if (seq !== loadAllSeq) return
+  if (disposed || seq !== loadAllSeq) return
 
   if (primaryRes.status === 'fulfilled') {
     const [ladRes, premRes, chkRes, perfRes] = primaryRes.value
@@ -448,7 +547,7 @@ async function loadAll(explicitDate?: string, force = false) {
       offline.value = true
       offlineReason.value = ladRes.reason || premRes.reason
       await Promise.allSettled([extrasPromise])
-      if (seq === loadAllSeq) loading.value = false
+      if (!disposed && seq === loadAllSeq) loading.value = false
       return
     }
     if (anyOnline) {
@@ -457,14 +556,13 @@ async function loadAll(explicitDate?: string, force = false) {
     }
   }
 
-  // 非交易日（如周末）自动定位到最近一个有行情/复盘定稿的交易日，避免首屏落空 404。
   const targetDay =
     explicitDate ||
     (availableDates.value.includes(reviewDate.value) ? reviewDate.value : availableDates.value[0] || reviewDate.value)
   reviewDate.value = targetDay
 
   await Promise.allSettled([loadDateSlices(targetDay, reviewKind.value, force), extrasPromise])
-  if (seq === loadAllSeq) loading.value = false
+  if (!disposed && seq === loadAllSeq) loading.value = false
 }
 
 async function switchDate(day: string) {
@@ -472,7 +570,7 @@ async function switchDate(day: string) {
   reviewDate.value = day
   loading.value = true
   const expectedSeq = await loadDateSlices(day, reviewKind.value, false)
-  if (expectedSeq === sliceSeq) loading.value = false
+  if (!disposed && expectedSeq === sliceSeq) loading.value = false
 }
 
 async function switchKind(kind: ReviewKind) {
@@ -483,7 +581,7 @@ async function switchKind(kind: ReviewKind) {
   const settled = await withOfflineSettlement(() => getProgramReview(reviewDate.value, kind), {
     timeoutMs: 1200,
   })
-  if (seq !== sliceSeq) return
+  if (disposed || seq !== sliceSeq) return
   review.value = settled.ok ? settled.data : null
   if (settled.offline) {
     offline.value = true
@@ -508,13 +606,18 @@ async function triggerAIReview() {
   }
 }
 
-// 响应账本（SIM/LIVE）与观察窗口切换，自动刷新净值与体制对齐数据
 watch([activeBook, selectedWindow], () => {
-  const seq = loadAllSeq
-  void loadInstitutionalExtras(seq, false)
+  void loadInstitutionalExtras(false)
 })
 
 onMounted(() => void loadAll())
+onBeforeUnmount(() => {
+  disposed = true
+  loadAllSeq += 1
+  extrasSeq += 1
+  sliceSeq += 1
+  wfSeq += 1
+})
 </script>
 
 <template>
@@ -523,7 +626,7 @@ onMounted(() => void loadAll())
       <NtErrorGuide :error="error" retry="重新加载" :retry-loading="loading" @retry="loadAll(reviewDate, true)" />
     </div>
 
-    <!-- 1. 40px 统一机构作用域工具栏（Book / 基准 / 复盘日 / 窗口 / 导出 / 刷新） -->
+    <!-- 1. 固定单行 nowrap 作用域工具栏（Book / NtSelect 基准 / 复盘日 / 窗口 / 导出 / 刷新） -->
     <header class="scope-bar" aria-label="复盘作用域与操作工具栏">
       <div class="scope-bar__left">
         <div class="nd-seg" role="group" aria-label="交易账本">
@@ -535,14 +638,15 @@ onMounted(() => void loadAll())
           </button>
         </div>
 
-        <label class="scope-select">
+        <div class="scope-bm">
           <span class="scope-select__k">基准</span>
-          <select v-model="selectedBenchmark" class="scope-select__ctrl nd-mono" aria-label="选择对比基准指数">
-            <option v-for="bm in BENCHMARK_OPTIONS" :key="bm.code" :value="bm.code">
-              {{ bm.short }} {{ bm.label }}
-            </option>
-          </select>
-        </label>
+          <NtSelect
+            :model-value="selectedBenchmark"
+            :options="benchmarkSelectOptions"
+            aria-label="选择对比基准指数"
+            @update:model-value="onSelectBenchmark"
+          />
+        </div>
 
         <div class="scope-dates">
           <span class="scope-dates__k">复盘日</span>
@@ -585,8 +689,8 @@ onMounted(() => void loadAll())
       </div>
     </header>
 
-    <!-- 2. 唯一顶栏后端可达性收敛带（彻底取代子卡 9 处堆叠离线框） -->
-    <div v-if="effectiveOffline" class="reach-banner" role="status" data-testid="review-unified-offline-banner">
+    <!-- 2. 唯一顶栏后端可达性收敛带 -->
+    <div v-if="effectiveOffline" class="reach-banner" role="status" aria-live="polite" data-testid="review-unified-offline-banner">
       <div class="reach-banner__info">
         <NtBadge tone="warn">离线待同步</NtBadge>
         <span class="reach-banner__text nd-mono">{{ effectiveOfflineReason }}</span>
@@ -594,335 +698,366 @@ onMounted(() => void loadAll())
       <NtButton size="sm" variant="quiet" :loading="loading" @click="loadAll(reviewDate, true)">手动重试</NtButton>
     </div>
 
-    <!-- 3. 上半区统一曜石 Bento 卡片（2 列对称网格，彻底消灭裸文本 .nd-blank） -->
-    <div class="top-bento" data-testid="review-top-bento">
-      <!-- 卡片 A：收盘定稿 -->
-      <section class="nt-terminal-card top-card" aria-label="收盘定稿">
-        <header class="nt-card-head">
-          <div class="nt-card-head__left">
-            <h2 class="nt-card-head__title">收盘定稿</h2>
-            <span class="nt-card-head__meta">{{ reviewDate }}</span>
-            <NtBadge v-if="frozen?.partial" tone="warn">部分字段缺失</NtBadge>
-            <NtBadge v-else-if="effectiveOffline && !frozen" tone="warn">离线待同步</NtBadge>
-          </div>
-          <div class="nt-card-head__actions">
-            <NtHint text="收盘定稿严格遵循「没取到 ≠ 空」：离线或无存档日保留 4 槽固定结构并以 — 占位，绝不混写空态文案。" />
-          </div>
-        </header>
+    <!-- 3. 紧凑 4 标志机构准入门禁条 -->
+    <div class="gate-strip" data-testid="review-admission-gates" aria-label="机构准入门禁总览">
+      <div v-for="flag in admissionFlags" :key="flag.key" class="gate-item">
+        <span class="gate-item__k">{{ flag.label }}</span>
+        <NtBadge :tone="flag.tone">{{ flag.value }}</NtBadge>
+      </div>
+    </div>
 
-        <div class="top-card__body">
-          <div class="kpi-4">
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">涨停 / 跌停</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="frozen && (frozen.upCount != null || frozen.downCount != null)">
-                  <span :class="{ up: frozen.upCount != null }">{{ frozen.upCount ?? '—' }}</span>
-                  <small>/</small>
-                  <span :class="{ down: frozen.downCount != null }">{{ frozen.downCount ?? '—' }}</span>
-                </template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">封板率</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="frozen?.sealRate != null">{{ sealRateFmt(frozen.sealRate) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-              <span class="kpi-slot__s nd-mono">炸板 {{ frozen?.brokenCount ?? '—' }} 家</span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">空间最高板</span>
-              <span class="kpi-slot__v nd-mono accent">
-                <template v-if="frozen?.maxHeight != null">{{ frozen.maxHeight }}<small>板</small></template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">一封 / 回封 / 早盘封</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="sealQuality.oneSeal != null || sealQuality.reSeal != null || sealQuality.morningSeal != null">
-                  {{ sealQuality.oneSeal ?? '—' }} / {{ sealQuality.reSeal ?? '—' }} / {{ sealQuality.morningSeal ?? '—' }}
-                </template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-          </div>
+    <!-- 4. 固定发丝线矩阵 28 项机构级指标带 -->
+    <InstitutionalMetricsStrip
+      :snapshot="institutionalSnapshot"
+      :loading="loading"
+      :offline="effectiveOffline"
+      :show-regime-matrix="false"
+    />
 
-          <div v-if="ladder?.total.length" class="promo">
-            <div class="promo__head">
-              <span class="promo__title">连板晋级率</span>
-              <span class="promo__hint">近 5 个交易日</span>
+    <!-- 5. 3 渐进子页签（0ms 切换，重构 >4500px 瀑布墙为机构 Tear Sheet） -->
+    <div class="rh-tabs" data-testid="review-subtabs">
+      <NtTabs v-model="activeSubTab" :items="subTabItems" />
+    </div>
+
+    <!-- ── 页签 1：绩效与归因 ───────────────────────────────────────────── -->
+    <div v-show="activeSubTab === 'perf'" class="rh-pane" data-testid="review-tab-perf">
+      <!-- 顶部 5 卡盘后定稿与绩效 Bento（每卡至多 1 枚 --nt-text-0 焦点数字） -->
+      <div class="top-bento" data-testid="review-top-bento">
+        <!-- 卡片 A：收盘定稿 -->
+        <section class="nt-terminal-card top-card" aria-label="收盘定稿">
+          <header class="nt-card-head">
+            <div class="nt-card-head__left">
+              <h2 class="nt-card-head__title">收盘定稿</h2>
+              <span class="nt-card-head__meta">{{ reviewDate }}</span>
+              <NtBadge v-if="frozen?.partial" tone="warn">部分字段缺失</NtBadge>
+              <NtBadge v-else-if="effectiveOffline && !frozen" tone="warn">离线待同步</NtBadge>
             </div>
-            <div class="promo__grid">
-              <div v-for="step in ladder.total" :key="step.fromHeight" class="promo__cell">
-                <span class="promo__k">{{ step.fromHeight }} → {{ step.fromHeight + 1 }} 板</span>
-                <strong class="nd-mono">{{ step.sample > 0 ? ratioPct(step.rate, 1) : '—' }}</strong>
-                <span class="nd-bar">
-                  <i :style="{ width: `${step.sample > 0 ? Math.max(2, Math.round(step.rate * 100)) : 0}%` }" />
+            <div class="nt-card-head__actions">
+              <NtHint text="收盘定稿严格遵循「没取到 ≠ 空」：离线或无存档日保留 4 槽固定结构并以 — 占位。" />
+            </div>
+          </header>
+
+          <div class="top-card__body">
+            <div class="kpi-4">
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">涨停 / 跌停</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="frozen && (frozen.upCount != null || frozen.downCount != null)">
+                    <span :class="{ up: frozen.upCount != null }">{{ frozen.upCount ?? '—' }}</span>
+                    <small>/</small>
+                    <span :class="{ down: frozen.downCount != null }">{{ frozen.downCount ?? '—' }}</span>
+                  </template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
                 </span>
-                <span class="nd-mono promo__s">{{ step.succeeded }} / {{ step.sample }}</span>
+              </div>
+              <div class="kpi-slot kpi-slot--focal">
+                <span class="kpi-slot__k">封板率</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="frozen?.sealRate != null">{{ sealRateFmt(frozen.sealRate) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+                <span class="kpi-slot__s nd-mono">炸板 {{ frozen?.brokenCount ?? '—' }} 家</span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">空间最高板</span>
+                <span class="kpi-slot__v nd-mono accent">
+                  <template v-if="frozen?.maxHeight != null">{{ frozen.maxHeight }}<small>板</small></template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">一封 / 回封 / 早盘封</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="sealQuality.oneSeal != null || sealQuality.reSeal != null || sealQuality.morningSeal != null">
+                    {{ sealQuality.oneSeal ?? '—' }} / {{ sealQuality.reSeal ?? '—' }} / {{ sealQuality.morningSeal ?? '—' }}
+                  </template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
               </div>
             </div>
-          </div>
 
-          <div v-if="topThemes.length" class="themes">
-            <span class="themes__k">涨停题材</span>
-            <span v-for="t in topThemes" :key="t.name" class="theme">
-              {{ t.name }} <span class="nd-mono">{{ t.count }}</span>
-            </span>
-          </div>
-        </div>
-      </section>
+            <div v-if="ladder?.total.length" class="promo">
+              <div class="promo__head">
+                <span class="promo__title">连板晋级率</span>
+                <span class="promo__hint">近 5 个交易日</span>
+              </div>
+              <div class="promo__grid">
+                <div v-for="step in ladder.total" :key="step.fromHeight" class="promo__cell">
+                  <span class="promo__k">{{ step.fromHeight }} → {{ step.fromHeight + 1 }} 板</span>
+                  <strong class="nd-mono">{{ step.sample > 0 ? ratioPct(step.rate, 1) : '—' }}</strong>
+                  <span class="nd-bar">
+                    <i :style="{ width: `${step.sample > 0 ? Math.max(2, Math.round(step.rate * 100)) : 0}%` }" />
+                  </span>
+                  <span class="nd-mono promo__s">{{ step.succeeded }} / {{ step.sample }}</span>
+                </div>
+              </div>
+            </div>
 
-      <!-- 卡片 B：昨日涨停，今天怎么走 -->
-      <section class="nt-terminal-card top-card" aria-label="昨日涨停今日溢价">
-        <header class="nt-card-head">
-          <div class="nt-card-head__left">
-            <h2 class="nt-card-head__title">昨日涨停，今天怎么走</h2>
-            <span class="nt-card-head__meta">{{ premium?.tradeDate || '—' }}</span>
-            <NtBadge v-if="effectiveOffline && !premium" tone="warn">离线待同步</NtBadge>
-          </div>
-          <div class="nt-card-head__actions">
-            <span v-if="premium?.summary" class="nt-card-head__meta">
-              样本 {{ premium.summary.sample }} · 再板 <span class="up">{{ premium.summary.limitAgain }}</span>
-            </span>
-          </div>
-        </header>
-
-        <div class="top-card__body">
-          <div class="kpi-4">
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">开盘溢价</span>
-              <span class="kpi-slot__v nd-mono" :class="pnlClass(premium?.summary?.openAvg ?? null)">
-                <template v-if="premium?.summary?.openAvg != null">{{ pctFmt(premium.summary.openAvg) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">最高溢价</span>
-              <span class="kpi-slot__v nd-mono" :class="pnlClass(premium?.summary?.highAvg ?? null)">
-                <template v-if="premium?.summary?.highAvg != null">{{ pctFmt(premium.summary.highAvg) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">收盘溢价</span>
-              <span
-                class="kpi-slot__v nd-mono"
-                :class="pnlClass(premium?.summary?.hasClose ? premium.summary.closeAvg : null)"
-              >
-                <template v-if="premium?.summary?.hasClose">{{ pctFmt(premium.summary.closeAvg) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '尚未收盘或无存档'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">收盘红盘率</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="premium?.summary?.hasClose">{{ ratioPct(premium.summary.closeWin, 1) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '尚未收盘或无存档'" />
+            <div v-if="topThemes.length" class="themes">
+              <span class="themes__k">涨停题材</span>
+              <span v-for="t in topThemes" :key="t.name" class="theme">
+                {{ t.name }} <span class="nd-mono">{{ t.count }}</span>
               </span>
             </div>
           </div>
+        </section>
 
-          <div v-if="premium?.rows.length" class="card-tbl-wrap">
-            <table class="nd-tbl card-tbl">
-              <thead>
-                <tr>
-                  <th scope="col">标的</th>
-                  <th scope="col" class="r">连板</th>
-                  <th scope="col" class="r">开盘</th>
-                  <th scope="col" class="r">最高</th>
-                  <th scope="col" class="r">收盘</th>
-                  <th scope="col">次日</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="r in premium.rows.slice(0, 8)"
-                  :key="r.symbol"
-                  class="click-row"
-                  tabindex="0"
-                  title="到作战中枢快查盘口与风控试算"
-                  @click="emit('inspect-symbol', r.symbol)"
-                  @keydown.enter.prevent="emit('inspect-symbol', r.symbol)"
+        <!-- 卡片 B：昨日涨停，今天怎么走 -->
+        <section class="nt-terminal-card top-card" aria-label="昨日涨停今日溢价">
+          <header class="nt-card-head">
+            <div class="nt-card-head__left">
+              <h2 class="nt-card-head__title">昨日涨停，今天怎么走</h2>
+              <span class="nt-card-head__meta">{{ premium?.tradeDate || '—' }}</span>
+              <NtBadge v-if="effectiveOffline && !premium" tone="warn">离线待同步</NtBadge>
+            </div>
+            <div class="nt-card-head__actions">
+              <span v-if="premium?.summary" class="nt-card-head__meta">
+                样本 {{ premium.summary.sample }} · 再板 <span class="up">{{ premium.summary.limitAgain }}</span>
+              </span>
+            </div>
+          </header>
+
+          <div class="top-card__body">
+            <div class="kpi-4">
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">开盘溢价</span>
+                <span class="kpi-slot__v nd-mono" :class="pnlClass(premium?.summary?.openAvg ?? null)">
+                  <template v-if="premium?.summary?.openAvg != null">{{ pctFmt(premium.summary.openAvg) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">最高溢价</span>
+                <span class="kpi-slot__v nd-mono" :class="pnlClass(premium?.summary?.highAvg ?? null)">
+                  <template v-if="premium?.summary?.highAvg != null">{{ pctFmt(premium.summary.highAvg) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot kpi-slot--focal">
+                <span class="kpi-slot__k">收盘溢价</span>
+                <span
+                  class="kpi-slot__v nd-mono"
+                  :class="pnlClass(premium?.summary?.hasClose ? premium.summary.closeAvg : null)"
                 >
-                  <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
-                  <td class="r nd-mono">{{ r.consecutive }} 板</td>
-                  <td class="r nd-mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
-                  <td class="r nd-mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
-                  <td class="r nd-mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">
-                    {{ r.hasClose ? pctFmt(r.closePremium) : '—' }}
-                  </td>
-                  <td>
-                    <span class="nd-state" :class="r.limitAgain ? 'nd-state--accent' : ''">
-                      {{ r.limitAgain ? '再涨停' : '非板' }}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div v-else class="card-inset-row">
-            <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-            <span class="t3">{{ effectiveOffline ? '离线待同步，昨涨停溢价明细恢复后自动填充' : '当日无昨日涨停溢价明细存档' }}</span>
-          </div>
-        </div>
-      </section>
+                  <template v-if="premium?.summary?.hasClose">{{ pctFmt(premium.summary.closeAvg) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '尚未收盘或无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">收盘红盘率</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="premium?.summary?.hasClose">{{ ratioPct(premium.summary.closeWin, 1) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '尚未收盘或无存档'" />
+                </span>
+              </div>
+            </div>
 
-      <!-- 卡片 C：候选池对账 -->
-      <section class="nt-terminal-card top-card" aria-label="明日验证对账">
-        <header class="nt-card-head">
-          <div class="nt-card-head__left">
-            <h2 class="nt-card-head__title">候选池对账</h2>
-            <span class="nt-card-head__meta">近 {{ checks.length }} 期</span>
-            <NtBadge v-if="effectiveOffline && !checks.length" tone="warn">离线待同步</NtBadge>
+            <div v-if="premium?.rows.length" class="card-tbl-wrap">
+              <table class="nd-tbl card-tbl">
+                <thead>
+                  <tr>
+                    <th scope="col">标的</th>
+                    <th scope="col" class="r">连板</th>
+                    <th scope="col" class="r">开盘</th>
+                    <th scope="col" class="r">最高</th>
+                    <th scope="col" class="r">收盘</th>
+                    <th scope="col">次日</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="r in premium.rows.slice(0, 8)"
+                    :key="r.symbol"
+                    class="click-row"
+                    tabindex="0"
+                    title="到作战中枢快查盘口与风控试算"
+                    @click="emit('inspect-symbol', r.symbol)"
+                    @keydown.enter.prevent="emit('inspect-symbol', r.symbol)"
+                  >
+                    <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
+                    <td class="r nd-mono">{{ r.consecutive }} 板</td>
+                    <td class="r nd-mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
+                    <td class="r nd-mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
+                    <td class="r nd-mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">
+                      {{ r.hasClose ? pctFmt(r.closePremium) : '—' }}
+                    </td>
+                    <td>
+                      <span class="nd-state" :class="r.limitAgain ? 'nd-state--accent' : ''">
+                        {{ r.limitAgain ? '再涨停' : '非板' }}
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="card-inset-row">
+              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+              <span class="t3">{{ effectiveOffline ? '离线待同步，昨涨停溢价明细恢复后自动填充' : '当日无昨日涨停溢价明细存档' }}</span>
+            </div>
           </div>
-          <div class="nt-card-head__actions">
-            <NtHint text="前一日收盘候选池在次日真实行情中的命中率、平均涨幅与再涨停验证留痕。" />
-          </div>
-        </header>
+        </section>
 
-        <div class="top-card__body">
-          <div class="kpi-4">
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">最近候选</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="latestCheck?.candidateCount != null">{{ latestCheck.candidateCount }}<small>只</small></template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
+        <!-- 卡片 C：候选池对账 -->
+        <section class="nt-terminal-card top-card" aria-label="明日验证对账">
+          <header class="nt-card-head">
+            <div class="nt-card-head__left">
+              <h2 class="nt-card-head__title">候选池对账</h2>
+              <span class="nt-card-head__meta">近 {{ checks.length }} 期</span>
+              <NtBadge v-if="effectiveOffline && !checks.length" tone="warn">离线待同步</NtBadge>
             </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">最新命中率</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="latestCheck?.hitRate != null">{{ ratioPct(latestCheck.hitRate, 1) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
+            <div class="nt-card-head__actions">
+              <NtHint text="前一日收盘候选池在次日真实行情中的命中率、平均涨幅与再涨停验证留痕。" />
             </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">最新平均涨幅</span>
-              <span class="kpi-slot__v nd-mono" :class="pnlClass(latestCheck?.avgPct ?? null)">
-                <template v-if="latestCheck?.avgPct != null">{{ pctFmt(latestCheck.avgPct) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">再涨停家数</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="latestCheck?.relimitCount != null">{{ latestCheck.relimitCount }}<small>家</small></template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              </span>
-            </div>
-          </div>
+          </header>
 
-          <div v-if="checks.length" class="card-tbl-wrap">
-            <table class="nd-tbl card-tbl">
-              <thead>
-                <tr>
-                  <th scope="col">信号日 → 验证日</th>
-                  <th scope="col" class="r">候选</th>
-                  <th scope="col" class="r">命中率</th>
-                  <th scope="col" class="r">平均涨幅</th>
-                  <th scope="col" class="r">再涨停</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="c in checks.slice(0, 6)" :key="`${c.signalDate}-${c.checkDate}`">
-                  <td class="nd-mono">{{ c.signalDate }} → {{ c.checkDate }}</td>
-                  <td class="r nd-mono">
-                    {{ c.candidateCount != null ? c.candidateCount : c.missing.length ? `缺${c.missing.join('/')}` : '—' }}
-                  </td>
-                  <td class="r nd-mono">{{ ratioPct(c.hitRate, 1) }}</td>
-                  <td class="r nd-mono" :class="pnlClass(c.avgPct)">{{ pctFmt(c.avgPct) }}</td>
-                  <td class="r nd-mono">{{ c.relimitCount ?? '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div v-else class="card-inset-row">
-            <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-            <span class="t3">{{ effectiveOffline ? '离线待同步，恢复连接后加载候选池次日验证对账' : '暂无候选池次日验证存档' }}</span>
-          </div>
-        </div>
-      </section>
+          <div class="top-card__body">
+            <div class="kpi-4">
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">最近候选</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="latestCheck?.candidateCount != null">{{ latestCheck.candidateCount }}<small>只</small></template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot kpi-slot--focal">
+                <span class="kpi-slot__k">最新命中率</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="latestCheck?.hitRate != null">{{ ratioPct(latestCheck.hitRate, 1) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">最新平均涨幅</span>
+                <span class="kpi-slot__v nd-mono" :class="pnlClass(latestCheck?.avgPct ?? null)">
+                  <template v-if="latestCheck?.avgPct != null">{{ pctFmt(latestCheck.avgPct) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">再涨停家数</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="latestCheck?.relimitCount != null">{{ latestCheck.relimitCount }}<small>家</small></template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                </span>
+              </div>
+            </div>
 
-      <!-- 卡片 D：策略绩效 -->
-      <section class="nt-terminal-card top-card" aria-label="策略绩效">
-        <header class="nt-card-head">
-          <div class="nt-card-head__left">
-            <h2 class="nt-card-head__title">策略绩效</h2>
-            <span class="nt-card-head__meta">{{ activeBook }} · 近 20 笔已闭环</span>
-            <NtBadge v-if="perf && perf.sample > 0 && perf.sample < 20" tone="warn">
-              样本 {{ perf.sample }} 笔，不足 20
-            </NtBadge>
-            <NtBadge v-else-if="perf && perf.sample === 0 && !effectiveOffline" tone="warn">样本不足</NtBadge>
-            <NtBadge v-else-if="effectiveOffline && !perf" tone="warn">离线待同步</NtBadge>
-          </div>
-          <div class="nt-card-head__actions">
-            <button type="button" class="nd-link" @click="emit('open-panel', 'backtest')">回测与进化</button>
-          </div>
-        </header>
-
-        <div class="top-card__body">
-          <div class="kpi-4">
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">样本</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="perf && perf.sample > 0">{{ perf.sample }}<small>笔</small></template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
-              </span>
+            <div v-if="checks.length" class="card-tbl-wrap">
+              <table class="nd-tbl card-tbl">
+                <thead>
+                  <tr>
+                    <th scope="col">信号日 → 验证日</th>
+                    <th scope="col" class="r">候选</th>
+                    <th scope="col" class="r">命中率</th>
+                    <th scope="col" class="r">平均涨幅</th>
+                    <th scope="col" class="r">再涨停</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="c in checks.slice(0, 6)" :key="`${c.signalDate}-${c.checkDate}`">
+                    <td class="nd-mono">{{ c.signalDate }} → {{ c.checkDate }}</td>
+                    <td class="r nd-mono">
+                      {{ c.candidateCount != null ? c.candidateCount : c.missing.length ? `缺${c.missing.join('/')}` : '—' }}
+                    </td>
+                    <td class="r nd-mono">{{ ratioPct(c.hitRate, 1) }}</td>
+                    <td class="r nd-mono" :class="pnlClass(c.avgPct)">{{ pctFmt(c.avgPct) }}</td>
+                    <td class="r nd-mono">{{ c.relimitCount ?? '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">胜率</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="perf && perf.sample > 0">{{ ratioPct(perf.winRate, 1) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">盈亏比</span>
-              <span class="kpi-slot__v nd-mono">
-                <template v-if="perf && perf.sample > 0">{{ perf.plRatio.toFixed(2) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
-              </span>
-            </div>
-            <div class="kpi-slot">
-              <span class="kpi-slot__k">最大回撤</span>
-              <span class="kpi-slot__v nd-mono down">
-                <template v-if="perf && perf.sample > 0">{{ ratioPct(perf.maxDrawdown, 2) }}</template>
-                <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
-              </span>
+            <div v-else class="card-inset-row">
+              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+              <span class="t3">{{ effectiveOffline ? '离线待同步，恢复连接后加载候选池次日验证对账' : '暂无候选池次日验证存档' }}</span>
             </div>
           </div>
+        </section>
 
-          <div class="card-inset-row">
-            <template v-if="perf && perf.sample > 0">
-              <span class="t2">单笔均值收益</span>
-              <strong class="nd-mono" :class="pnlClass(perf.avgReturn)">{{ pctFmt(perf.avgReturn) }}</strong>
-              <span class="t3">· 对照基准 {{ currentBenchmarkLabel }}</span>
-            </template>
-            <template v-else>
-              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
-              <span class="t3">
-                {{
-                  effectiveOffline
-                    ? '离线待同步，策略闭环绩效恢复连接后自动计算'
-                    : '已闭环交易样本不足（0 笔），平仓成交后自动计算胜率与盈亏比，绝不拿 0 顶替'
-                }}
-              </span>
-            </template>
+        <!-- 卡片 D：策略绩效 -->
+        <section class="nt-terminal-card top-card" aria-label="策略绩效">
+          <header class="nt-card-head">
+            <div class="nt-card-head__left">
+              <h2 class="nt-card-head__title">策略绩效</h2>
+              <span class="nt-card-head__meta">{{ activeBook }} · 近 20 笔已闭环</span>
+              <NtBadge v-if="perf && perf.sample > 0 && perf.sample < 20" tone="warn">
+                样本 {{ perf.sample }} 笔，不足 20
+              </NtBadge>
+              <NtBadge v-else-if="perf && perf.sample === 0 && !effectiveOffline" tone="warn">样本不足</NtBadge>
+              <NtBadge v-else-if="effectiveOffline && !perf" tone="warn">离线待同步</NtBadge>
+            </div>
+            <div class="nt-card-head__actions">
+              <button type="button" class="nd-link" @click="emit('open-panel', 'backtest')">回测与进化</button>
+            </div>
+          </header>
+
+          <div class="top-card__body">
+            <div class="kpi-4">
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">样本</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="perf && perf.sample > 0">{{ perf.sample }}<small>笔</small></template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
+                </span>
+              </div>
+              <div class="kpi-slot kpi-slot--focal">
+                <span class="kpi-slot__k">胜率</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="perf && perf.sample > 0">{{ ratioPct(perf.winRate, 1) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">盈亏比</span>
+                <span class="kpi-slot__v nd-mono">
+                  <template v-if="perf && perf.sample > 0">{{ perf.plRatio.toFixed(2) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
+                </span>
+              </div>
+              <div class="kpi-slot">
+                <span class="kpi-slot__k">最大回撤</span>
+                <span class="kpi-slot__v nd-mono down">
+                  <template v-if="perf && perf.sample > 0">{{ ratioPct(perf.maxDrawdown, 2) }}</template>
+                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
+                </span>
+              </div>
+            </div>
+
+            <div class="card-inset-row">
+              <template v-if="perf && perf.sample > 0">
+                <span class="t2">单笔均值收益</span>
+                <strong class="nd-mono" :class="pnlClass(perf.avgReturn)">{{ pctFmt(perf.avgReturn) }}</strong>
+                <span class="t3">· 对照基准 {{ currentBenchmarkLabel }}</span>
+              </template>
+              <template v-else>
+                <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '样本不足'" />
+                <span class="t3">
+                  {{
+                    effectiveOffline
+                      ? '离线待同步，策略闭环绩效恢复连接后自动计算'
+                      : '已闭环交易样本不足（0 笔），平仓成交后自动计算胜率与盈亏比，绝不拿 0 顶替'
+                  }}
+                </span>
+              </template>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- 卡片 E：复盘报告（全宽曜石 Bento 卡片） -->
-      <section class="nt-terminal-card top-card top-card--wide" aria-label="复盘报告">
-        <header class="nt-card-head">
-          <div class="nt-card-head__left">
-            <h2 class="nt-card-head__title" :class="{ 'nd-sec__title--ai': reviewKind !== 'program' }">
-              <span v-if="reviewKind !== 'program'" aria-hidden="true">✦</span>复盘报告
-            </h2>
-            <span class="nt-card-head__meta">{{ reviewDate }}</span>
+        <!-- 卡片 E：复盘报告 -->
+        <section class="nt-terminal-card top-card top-card--wide" aria-label="复盘报告">
+          <header class="nt-card-head">
+            <div class="nt-card-head__left">
+              <h2 class="nt-card-head__title" :class="{ 'nd-sec__title--ai': reviewKind !== 'program' }">
+                <span v-if="reviewKind !== 'program'" aria-hidden="true">✦</span>复盘报告
+              </h2>
+              <span class="nt-card-head__meta">{{ reviewDate }}</span>
+              <NtBadge v-if="effectiveOffline && !review?.content" tone="warn">离线待同步</NtBadge>
+            </div>
+            <div class="nt-card-head__actions">
+              <NtButton v-if="!auth.isViewer()" size="sm" :loading="genBusy" @click="triggerAIReview">生成 AI 复盘</NtButton>
+            </div>
+          </header>
+
+          <div class="nt-card-subbar card-subbar">
             <div class="nd-seg" role="tablist" aria-label="复盘版本">
               <button
                 type="button"
@@ -952,102 +1087,57 @@ onMounted(() => void loadAll())
                 AI 周报
               </button>
             </div>
-            <NtBadge v-if="effectiveOffline && !review?.content" tone="warn">离线待同步</NtBadge>
           </div>
-          <div class="nt-card-head__actions">
-            <NtButton v-if="!auth.isViewer()" size="sm" :loading="genBusy" @click="triggerAIReview">生成 AI 复盘</NtButton>
-          </div>
-        </header>
 
-        <div class="top-card__body">
-          <div v-if="review?.content" class="review-split" :class="{ 'review-split--single': !review.lessons.length }">
-            <pre class="review-pre">{{ review.content }}</pre>
-            <div v-if="review.lessons.length" class="lessons">
-              <span class="lessons__title">明日纪律</span>
-              <ol class="lessons__list">
-                <li v-for="(l, i) in review.lessons" :key="i">
-                  <span class="nd-mono">{{ String(i + 1).padStart(2, '0') }}</span>
-                  <span>{{ l }}</span>
-                </li>
-              </ol>
+          <div class="top-card__body">
+            <div v-if="review?.content" class="review-split" :class="{ 'review-split--single': !review.lessons.length }">
+              <pre class="review-pre">{{ review.content }}</pre>
+              <div v-if="review.lessons.length" class="lessons">
+                <span class="lessons__title">明日纪律</span>
+                <ol class="lessons__list">
+                  <li v-for="(l, i) in review.lessons" :key="i">
+                    <span class="nd-mono">{{ String(i + 1).padStart(2, '0') }}</span>
+                    <span>{{ l }}</span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+            <div v-else class="card-inset-row">
+              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+              <span class="t3">
+                {{
+                  effectiveOffline
+                    ? '离线待同步，复盘报告待后端连接恢复后读取'
+                    : `${reviewDate} 暂无「${reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报'}」存档`
+                }}
+              </span>
             </div>
           </div>
-          <div v-else class="card-inset-row">
-            <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-            <span class="t3">
-              {{
-                effectiveOffline
-                  ? '离线待同步，复盘报告待后端连接恢复后读取'
-                  : `${reviewDate} 暂无「${reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报'}」存档`
-              }}
-            </span>
-          </div>
-        </div>
-      </section>
-    </div>
+        </section>
+      </div>
 
-    <!-- 4. 机构级深度归因工作站带 -->
-    <div class="nd-deck review-pro-band">
-      <InstitutionalMetricsStrip
-        :snapshot="institutionalSnapshot"
-        :loading="loading"
-        :offline="effectiveOffline"
-        :show-regime-matrix="false"
-      />
-
-      <LiveArenaBoard
+      <!-- 净值与策略绩效（含回撤谷底点击跳转回放） -->
+      <ReviewPerformance
+        :book="activeBook"
+        :benchmark="selectedBenchmark"
+        :window-days="selectedWindow"
         :suppress-offline-banner="true"
-        @inspect-symbol="(code) => emit('inspect-symbol', code)"
-        @loaded="(entries) => { arenaEntries = entries }"
+        @open-panel="(id) => emit('open-panel', id)"
+        @benchmark-computed="onBenchmarkComputed"
+        @select-trough-date="onSelectTroughDate"
       />
 
-      <!-- 新增对称双栏 Bento 对 0：Walk-Forward 样本外验证 | Brinson-Fachler 行业归因与盘后瀑布 -->
-      <div class="bento-pair" data-testid="bento-pair-wf-brinson">
+      <!-- 对称双栏：Brinson 行业归因与盘后瀑布 | 5 态 Regime 热力矩阵 -->
+      <div class="bento-pair" data-testid="bento-pair-brinson-regime">
         <div class="bento-pair__col">
-          <WalkForwardCockpitCard
-            :summary="walkForwardSummary"
-            :tasks="walkForwardTasks"
-            :selected-task-id="selectedWfTaskId"
-            :loading="wfLoading || loading"
-            :offline="effectiveOffline"
-            @select-task="onSelectWfTask"
-            @open-panel="(id) => emit('open-panel', id)"
-          />
-        </div>
-        <div class="bento-pair__col bento-pair__col--right">
           <BrinsonAttributionCard
             :brinson="brinsonAttribution"
+            :report-brinson="latestReport?.brinsonAttribution ?? null"
             :waterfall="postTradeWaterfall"
             :benchmark="benchmarkMetrics"
             :benchmark-label="currentBenchmarkLabel"
             :loading="loading"
             :offline="effectiveOffline"
-          />
-        </div>
-      </div>
-
-      <!-- 对称双栏 Bento 对 1：Override Alpha 四象限 | What-If 压力沙盘 -->
-      <div class="bento-pair" data-testid="bento-pair-hitl">
-        <div class="bento-pair__col">
-          <OverrideAlphaCard
-            :suppress-offline-banner="true"
-            @loaded="(rep) => { overrideAlpha = rep }"
-          />
-        </div>
-        <div class="bento-pair__col bento-pair__col--right">
-          <WhatIfSandbox
-            @inspect-symbol="(code) => emit('inspect-symbol', code)"
-            @computed="(res) => { whatIfResult = res }"
-          />
-        </div>
-      </div>
-
-      <!-- 对称双栏 Bento 对 2：TCA & MFE/MAE 校准 | 5 态 Regime 热力矩阵 -->
-      <div class="bento-pair" data-testid="bento-pair-tca-regime">
-        <div class="bento-pair__col">
-          <TcaCalibratorCard
-            :suppress-offline-banner="true"
-            @loaded="(rep) => { tcaReport = rep }"
           />
         </div>
         <div class="bento-pair__col bento-pair__col--right">
@@ -1060,25 +1150,77 @@ onMounted(() => void loadAll())
         </div>
       </div>
 
-      <!-- 5. 底部横贯：账户净值与基准归因 / 交易日志 / 盘中回放 -->
-      <div class="perf-band">
-        <ReviewPerformance
-          :benchmark="selectedBenchmark"
-          :window-days="selectedWindow"
-          :suppress-offline-banner="true"
-          @open-panel="(id) => emit('open-panel', id)"
-          @benchmark-computed="onBenchmarkComputed"
-        />
-        <ReviewJournal
-          :window-days="selectedWindow"
-          :suppress-offline-banner="true"
-          @loaded="onJournalLoaded"
-        />
-        <ReviewReplay
-          :suppress-offline-banner="true"
-          @inspect-symbol="(code) => emit('inspect-symbol', code)"
-        />
+      <!-- 对称双栏：TCA & MFE/MAE 校准 | Override Alpha 四象限 -->
+      <div class="bento-pair" data-testid="bento-pair-tca-hitl">
+        <div class="bento-pair__col">
+          <TcaCalibratorCard
+            :strategy="activeStrategy"
+            :task-id="activeTaskIdNum"
+            :book="activeBook"
+            :window-days="selectedWindow"
+            :suppress-offline-banner="true"
+            @loaded="(rep) => { tcaReport = rep }"
+            @metrics28-updated="(m) => { metrics28 = m }"
+          />
+        </div>
+        <div class="bento-pair__col bento-pair__col--right">
+          <OverrideAlphaCard
+            :book="activeBook"
+            :window-days="selectedWindow"
+            :suppress-offline-banner="true"
+            @loaded="(rep) => { overrideAlpha = rep }"
+          />
+        </div>
       </div>
+    </div>
+
+    <!-- ── 页签 2：样本外与演化 ─────────────────────────────────────────── -->
+    <div v-show="activeSubTab === 'oos'" class="rh-pane" data-testid="review-tab-oos">
+      <div class="bento-pair" data-testid="bento-pair-wf-whatif">
+        <div class="bento-pair__col">
+          <WalkForwardCockpitCard
+            :summary="walkForwardSummary"
+            :monte-carlo="latestReport?.monteCarlo ?? null"
+            :tasks="walkForwardTasks"
+            :selected-task-id="selectedWfTaskId"
+            :loading="wfLoading || loading"
+            :offline="effectiveOffline"
+            @select-task="onSelectWfTask"
+            @open-panel="(id) => emit('open-panel', id)"
+          />
+        </div>
+        <div class="bento-pair__col bento-pair__col--right">
+          <WhatIfSandbox
+            @inspect-symbol="(code) => emit('inspect-symbol', code)"
+            @computed="(res) => { whatIfResult = res }"
+          />
+        </div>
+      </div>
+
+      <LiveArenaBoard
+        :book="activeBook"
+        :window-days="selectedWindow"
+        :suppress-offline-banner="true"
+        @inspect-symbol="(code) => emit('inspect-symbol', code)"
+        @loaded="(entries) => { arenaEntries = entries }"
+      />
+    </div>
+
+    <!-- ── 页签 3：交易日志与回放 ───────────────────────────────────────── -->
+    <div v-show="activeSubTab === 'journal'" class="rh-pane" data-testid="review-tab-journal">
+      <ReviewJournal
+        :book="activeBook"
+        :window-days="selectedWindow"
+        :suppress-offline-banner="true"
+        @loaded="onJournalLoaded"
+        @inspect-symbol="(code) => emit('inspect-symbol', code)"
+      />
+      <ReviewReplay
+        :book="activeBook"
+        :target-date="replayTargetDate"
+        :suppress-offline-banner="true"
+        @inspect-symbol="(code) => emit('inspect-symbol', code)"
+      />
     </div>
   </div>
 </template>
@@ -1086,7 +1228,7 @@ onMounted(() => void loadAll())
 <style scoped>
 .rh-shell {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -1094,18 +1236,25 @@ onMounted(() => void loadAll())
   min-width: 0;
 }
 
-/* ── 40px 统一作用域工具栏 ─────────────────────────────────────────────── */
+/* ── 单行 nowrap 作用域工具栏 ──────────────────────────────────────────── */
 .scope-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  min-height: 40px;
-  padding: 4px 12px;
+  gap: 10px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 12px;
   background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.scope-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .scope-bar__left {
@@ -1113,7 +1262,8 @@ onMounted(() => void loadAll())
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .scope-bar__actions {
@@ -1124,10 +1274,17 @@ onMounted(() => void loadAll())
   white-space: nowrap;
 }
 
-.scope-select {
+.scope-bm {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.scope-bm :deep(select) {
+  height: 24px;
+  min-height: 24px;
+  font-size: var(--nt-fs-micro);
 }
 
 .scope-select__k,
@@ -1137,27 +1294,17 @@ onMounted(() => void loadAll())
   white-space: nowrap;
 }
 
-.scope-select__ctrl {
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-bg-0);
-  color: var(--nt-text-1);
-  font-size: var(--nt-fs-caption);
-}
-
 .scope-dates {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  overflow-x: auto;
+  flex-shrink: 0;
 }
 
 .scope-dates__v {
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
+  white-space: nowrap;
 }
 
 /* ── 唯一顶栏后端可达性条 ─────────────────────────────────────────────── */
@@ -1166,7 +1313,7 @@ onMounted(() => void loadAll())
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
@@ -1185,11 +1332,62 @@ onMounted(() => void loadAll())
   color: var(--nt-text-3);
 }
 
-/* ── 上半区统一曜石 Bento 2 列网格 ─────────────────────────────────────── */
+/* ── 紧凑 4 标志机构准入门禁条 ─────────────────────────────────────────── */
+.gate-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  overflow: hidden;
+}
+
+@media (max-width: 820px) {
+  .gate-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.gate-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  background: var(--nt-bg-1);
+}
+
+.gate-item__k {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
+  white-space: nowrap;
+}
+
+/* ── 3 渐进子页签栏 ────────────────────────────────────────────────────── */
+.rh-tabs {
+  background: var(--nt-bg-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  padding: 0 8px;
+}
+
+.rh-tabs :deep(.nt-tabs) {
+  border-bottom: 0;
+}
+
+.rh-pane {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* ── 顶部 5 卡盘后定稿 Bento ───────────────────────────────────────────── */
 .top-bento {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
   align-items: stretch;
   min-width: 0;
 }
@@ -1210,17 +1408,32 @@ onMounted(() => void loadAll())
   grid-column: 1 / -1;
 }
 
+.card-subbar {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
+}
+
 .top-card__body {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   padding: 10px 12px 12px;
   min-width: 0;
 }
 
+/* 1px 发丝线 4 槽 KPI 网格（替代盒套盒孤岛，每卡至多 1 枚 --nt-text-0） */
 .kpi-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  overflow: hidden;
   min-width: 0;
 }
 
@@ -1234,8 +1447,6 @@ onMounted(() => void loadAll())
   display: grid;
   gap: 3px;
   padding: 8px 10px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
   background: var(--nt-data-inset, var(--nt-bg-0));
   min-width: 0;
 }
@@ -1249,11 +1460,17 @@ onMounted(() => void loadAll())
 }
 
 .kpi-slot__v {
-  font-size: var(--nt-fs-num-lg);
+  font-size: var(--nt-fs-title);
   line-height: 22px;
   font-weight: 600;
-  color: var(--nt-text-0);
+  color: var(--nt-text-1);
   white-space: nowrap;
+}
+
+/* 单卡唯一焦点大字走 --nt-text-0（≤24px） */
+.kpi-slot--focal .kpi-slot__v {
+  font-size: var(--nt-fs-num-lg);
+  color: var(--nt-text-0);
 }
 
 .kpi-slot__v small {
@@ -1271,7 +1488,7 @@ onMounted(() => void loadAll())
 
 .card-tbl-wrap {
   overflow-x: auto;
-  border-top: 1px solid var(--nt-border-0);
+  border-top: 1px solid var(--nt-border-1);
   margin: 0 -12px -12px;
 }
 
@@ -1291,18 +1508,17 @@ onMounted(() => void loadAll())
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
   font-size: var(--nt-fs-caption);
   flex-wrap: wrap;
 }
 
-/* ── 连板晋级率 / 题材 / 复盘报告 ──────────────────────────────────────── */
 .promo {
   display: grid;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--nt-border-0);
+  border-top: 1px solid var(--nt-border-1);
 }
 
 .promo__head {
@@ -1361,7 +1577,7 @@ onMounted(() => void loadAll())
   align-items: center;
   gap: 6px;
   padding-top: 8px;
-  border-top: 1px solid var(--nt-border-0);
+  border-top: 1px solid var(--nt-border-1);
 }
 
 .themes__k {
@@ -1377,7 +1593,7 @@ onMounted(() => void loadAll())
   height: 22px;
   padding: 0 8px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
   font-size: var(--nt-fs-caption);
   line-height: 20px;
@@ -1407,11 +1623,11 @@ onMounted(() => void loadAll())
 
 .review-pre {
   margin: 0;
-  max-height: 360px;
+  max-height: 320px;
   overflow: auto;
   padding: 10px 14px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
   font-family: var(--nt-font-mono);
   font-size: var(--nt-fs-caption);
@@ -1424,7 +1640,7 @@ onMounted(() => void loadAll())
 .lessons {
   padding: 10px 12px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
 }
 
@@ -1456,19 +1672,23 @@ onMounted(() => void loadAll())
   color: var(--nt-text-3);
 }
 
-/* ── 机构深度复盘带 ────────────────────────────────────────────────────── */
-.review-pro-band {
-  min-width: 0;
-}
-
+/* ── 对称双栏 Bento 对 ─────────────────────────────────────────────────── */
 .bento-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  overflow: hidden;
   min-width: 0;
+  background: var(--nt-bg-1);
 }
 
 .bento-pair__col {
   min-width: 0;
+}
+
+.bento-pair__col > :deep(*) {
+  border-top: 0;
 }
 
 .bento-pair__col--right {
@@ -1482,11 +1702,8 @@ onMounted(() => void loadAll())
 
   .bento-pair__col--right {
     border-left: 0;
+    border-top: 1px solid var(--nt-border-1);
   }
-}
-
-.perf-band {
-  min-width: 0;
 }
 
 .up {

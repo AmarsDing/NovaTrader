@@ -1,14 +1,12 @@
 <script setup lang="ts">
 /**
- * 复盘与绩效 ·「我的绩效与策略研究」带（D5 + 2C-Hub-Review 机构级升级）：
- * 1 账户净值与基准归因：响应 SIM/LIVE 账本与 20D/60D/90D 窗口，叠加所选基准指数曲线与水下回撤，
- *   输出 Excess Alpha / Tracking Error / Information Ratio / Beta / Up-Down Capture；
- * 2 评分有没有区分度：剔除 <30 薄桶后的 Spearman 秩单调检验；
- * 3 错过的机会：漏选漏斗近 10 日趋势 + 影子仓（T+1/3/5 后验，与 ReviewHubView 共享在途请求去重）；
- * 4 周报 / 月报：按当前账本匹配期间收益、回撤、自省、回测任务与进化提案。
- * 严格遵循「没取到 ≠ 0」与单顶栏离线收敛（suppressOfflineBanner 时仅显卡片头徽标与 —）。
+ * 复盘与绩效 ·「我的绩效与策略研究」带（Wave 2 机构升级）：
+ * - 统一 34px nowrap `.nt-card-head` + 28px `.nt-card-subbar`，全部 `.tbl-flush` 包裹 `overflow-x: auto`；
+ * - 响应外部 `:book`（默认回落至 `account.book`）与 `:windowDays`；
+ * - 账户净值最大回撤谷底日与逐日收益格支持点击发射 `select-trough-date`，直跳盘中回放定位该日现场；
+ * - 严格遵循「没取到 ≠ 0」与单顶栏离线收敛。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getPeriodReport, type PeriodReport, type ShadowStats } from '@/api/backtest'
 import type { Bar } from '@/api/market'
 import type { ScoreVsPnl } from '@/api/strategy'
@@ -39,11 +37,13 @@ import { pnlClass, ratioPct, strategyLabel } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
+    book?: ReviewBook
     benchmark?: BenchmarkCode
     windowDays?: ReviewWindowDays
     suppressOfflineBanner?: boolean
   }>(),
   {
+    book: undefined,
     benchmark: '000300.SH',
     windowDays: 90,
     suppressOfflineBanner: false,
@@ -53,10 +53,11 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'open-panel', id: string): void
   (e: 'benchmark-computed', metrics: BenchmarkRelativeMetrics): void
+  (e: 'select-trough-date', date: string): void
 }>()
 
 const account = useAccountStore()
-const activeBook = computed<ReviewBook>(() => (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
+const activeBook = computed<ReviewBook>(() => props.book ?? (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
 
 type Cell<T> = { state: 'loading' | 'ok' | 'offline' | 'error'; data: T | null; msg?: string }
 const nav = ref<Cell<{ date: string; equity: number | null }[]>>({ state: 'loading', data: null })
@@ -71,6 +72,7 @@ let benchSeq = 0
 let scoreSeq = 0
 let shadowSeq = 0
 let periodSeq = 0
+let disposed = false
 
 async function loadNav(force = false) {
   const seq = ++navSeq
@@ -81,7 +83,7 @@ async function loadNav(force = false) {
     timeoutMs: 1200,
     fastFailIfOffline: !force,
   })
-  if (seq !== navSeq) return
+  if (disposed || seq !== navSeq) return
   if (settled.ok) {
     nav.value = { state: 'ok', data: settled.data }
   } else if (settled.offline) {
@@ -99,7 +101,7 @@ async function loadBenchmark(force = false) {
     timeoutMs: 1200,
     fastFailIfOffline: !force,
   })
-  if (seq !== benchSeq) return
+  if (disposed || seq !== benchSeq) return
   benchBars.value = settled.ok ? settled.data : []
 }
 
@@ -110,7 +112,7 @@ async function loadPeriod(force = false) {
     timeoutMs: 1200,
     fastFailIfOffline: !force,
   })
-  if (seq !== periodSeq) return
+  if (disposed || seq !== periodSeq) return
   if (settled.ok) {
     period.value = { state: 'ok', data: settled.data }
   } else if (settled.offline) {
@@ -127,7 +129,7 @@ async function loadScore(force = false) {
     timeoutMs: 1200,
     fastFailIfOffline: !force,
   })
-  if (seq !== scoreSeq) return
+  if (disposed || seq !== scoreSeq) return
   if (settled.ok) {
     score.value = { state: 'ok', data: settled.data }
   } else if (settled.offline) {
@@ -144,7 +146,7 @@ async function loadShadow(force = false) {
     timeoutMs: 1200,
     fastFailIfOffline: !force,
   })
-  if (seq !== shadowSeq) return
+  if (disposed || seq !== shadowSeq) return
   if (settled.ok) {
     shadow.value = { state: 'ok', data: settled.data }
   } else if (settled.offline) {
@@ -160,6 +162,15 @@ onMounted(() => {
   void loadPeriod(false)
   void loadScore(false)
   void loadShadow(false)
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  navSeq += 1
+  benchSeq += 1
+  scoreSeq += 1
+  shadowSeq += 1
+  periodSeq += 1
 })
 
 watch(periodKind, () => void loadPeriod(false))
@@ -207,21 +218,27 @@ function cellTone(ret: number | null): string {
   const a = Math.min(1, Math.abs(ret) / 0.02)
   return ret > 0 ? `up-${a > 0.66 ? 3 : a > 0.33 ? 2 : 1}` : `down-${a > 0.66 ? 3 : a > 0.33 ? 2 : 1}`
 }
+function jumpToReplayDate(date: string) {
+  if (!date) return
+  emit('select-trough-date', date)
+}
 </script>
 
 <template>
   <div class="perf">
     <!-- 1 账户净值与基准归因 -->
-    <section class="nd-sec perf__cell" aria-label="账户净值">
-      <header class="nd-sec__head">
-        <h2 class="nd-sec__title">账户净值与基准归因</h2>
-        <NtHint text="严格按当前账本（SIM / LIVE）与所选窗口导出逐日收盘净值，同轴叠加基准指数与水下回撤，并计算 Excess Alpha / Tracking Error / Information Ratio / Beta / 上下行捕获率。" />
-        <span class="nd-sec__hint nd-mono">{{ activeBook === 'LIVE' ? '实盘' : '模拟' }} · 近 {{ windowDays }} 日 · vs {{ bmName }}</span>
-        <div class="nd-sec__meta">
+    <section class="perf__cell" aria-label="账户净值">
+      <header class="nt-card-head">
+        <div class="nt-card-head__left">
+          <h2 class="nt-card-head__title">账户净值与基准归因</h2>
+          <NtHint text="严格按当前账本（SIM / LIVE）与所选窗口导出逐日收盘净值，同轴叠加基准指数与水下回撤，点击最大回撤谷底日或日历方块可直跳盘中回放。" />
           <NtBadge v-if="nav.state === 'offline'" tone="warn">离线待同步</NtBadge>
         </div>
+        <div class="nt-card-head__actions">
+          <span class="nt-card-head__meta">{{ activeBook === 'LIVE' ? '实盘' : '模拟' }} · {{ windowDays }}D · vs {{ bmName }}</span>
+        </div>
       </header>
-      <div class="nd-sec__body">
+      <div class="perf__body">
         <div v-if="nav.state === 'offline' && !suppressOfflineBanner" class="nt-offline-state perf-offline">
           <div class="perf-offline__info">
             <span class="nt-offline-state__badge">离线待同步</span>
@@ -230,9 +247,8 @@ function cellTone(ret: number | null): string {
           <NtButton size="sm" variant="quiet" @click="loadNav(true)">手动重试</NtButton>
         </div>
 
-        <!-- 始终保持 4 槽核心净值 KPI 结构（没取到 ≠ 0） -->
         <div class="perf-kpis">
-          <div class="perf-kpi">
+          <div class="perf-kpi perf-kpi--focal">
             <span class="perf-kpi__k">区间收益</span>
             <span class="perf-kpi__v mono" :class="pnlClass(stats.ret)">
               <template v-if="stats.ret != null">{{ signedPct(stats.ret, 2) }}</template>
@@ -245,7 +261,16 @@ function cellTone(ret: number | null): string {
               <template v-if="stats.maxDrawdown != null">-{{ ratioPct(stats.maxDrawdown, 2) }}</template>
               <NtMissing v-else label="—" :reason="nav.state === 'offline' ? '离线待同步' : '样本不足'" />
             </span>
-            <span v-if="stats.troughDate" class="perf-kpi__s mono">{{ stats.troughDate }}</span>
+            <button
+              v-if="stats.troughDate"
+              type="button"
+              class="trough-link mono"
+              data-testid="trough-date-btn"
+              title="点击定位到盘中回放该交易日"
+              @click="jumpToReplayDate(stats.troughDate)"
+            >
+              谷底 {{ stats.troughDate }} ↗
+            </button>
           </div>
           <div class="perf-kpi">
             <span class="perf-kpi__k">超额 Alpha ({{ bmName }})</span>
@@ -263,7 +288,6 @@ function cellTone(ret: number | null): string {
           </div>
         </div>
 
-        <!-- 基准相对 5 维归因紧凑条 -->
         <div class="bm-strip mono" aria-label="基准相对风险收益指标">
           <span class="bm-chip">
             <span class="bm-chip__k">IR</span>
@@ -302,12 +326,21 @@ function cellTone(ret: number | null): string {
           </span>
         </div>
 
-        <p v-if="nav.state === 'loading'" class="muted">净值同步中…</p>
+        <p v-if="nav.state === 'loading'" class="muted" aria-live="polite">净值同步中…</p>
         <p v-else-if="nav.state === 'error'" class="muted">净值没有返回{{ nav.msg ? `：${nav.msg}` : '' }}</p>
         <template v-else-if="stats.days.length >= 2">
           <NtEquityCurve :points="curve" height="216px" />
-          <ol class="cal" aria-label="逐日收益">
-            <li v-for="d in calendar" :key="d.date" :class="cellTone(d.ret)" :title="`${d.date}：${signedPct(d.ret, 2)}`" />
+          <ol class="cal" aria-label="逐日收益（点击可跳转盘中回放）">
+            <li
+              v-for="d in calendar"
+              :key="d.date"
+              :class="[cellTone(d.ret), { 'cal--trough': d.date === stats.troughDate }]"
+              :title="`${d.date}：${signedPct(d.ret, 2)}（点击定位盘中回放）`"
+              role="button"
+              tabindex="0"
+              @click="jumpToReplayDate(d.date)"
+              @keydown.enter.prevent="jumpToReplayDate(d.date)"
+            />
           </ol>
         </template>
         <div v-else class="inset-note">
@@ -326,23 +359,23 @@ function cellTone(ret: number | null): string {
     </section>
 
     <!-- 2 评分区分度 -->
-    <section class="nd-sec perf__cell" aria-label="评分区分度">
-      <header class="nd-sec__head">
-        <h2 class="nd-sec__title">评分有没有区分度</h2>
-        <NtHint text="最近 200 笔有后验的信号，按综合分分档后检验实际收益。单调性严格剔除样本 <30 的薄桶后执行 Spearman 秩相关检验，杜绝小样本噪音与中间档倒挂误判。" />
-        <span v-if="score.data" class="nd-sec__hint mono">
-          Pearson {{ score.data.sample >= 2 ? score.data.pearson.toFixed(2) : '—' }}
-          · Spearman ρ {{ spearman.rho != null ? spearman.rho.toFixed(2) : '—' }}
-          · {{ score.data.sample }} 笔
-        </span>
-        <div class="nd-sec__meta">
+    <section class="perf__cell" aria-label="评分区分度">
+      <header class="nt-card-head">
+        <div class="nt-card-head__left">
+          <h2 class="nt-card-head__title">评分有没有区分度</h2>
+          <NtHint text="最近 200 笔有后验的信号，按综合分分档后检验实际收益。单调性严格剔除样本 <30 的薄桶后执行 Spearman 秩相关检验。" />
           <NtBadge v-if="score.state === 'offline'" tone="warn">离线待同步</NtBadge>
           <NtBadge v-else-if="mono === true" tone="success">单调有效</NtBadge>
           <NtBadge v-else-if="mono === false" tone="danger">区分不足</NtBadge>
         </div>
+        <div class="nt-card-head__actions">
+          <span v-if="score.data" class="nt-card-head__meta">
+            ρ {{ spearman.rho != null ? spearman.rho.toFixed(2) : '—' }} · {{ score.data.sample }}笔
+          </span>
+        </div>
       </header>
-      <div class="nd-sec__body">
-        <p v-if="score.state === 'loading'" class="muted">评分后验同步中…</p>
+      <div class="perf__body">
+        <p v-if="score.state === 'loading'" class="muted" aria-live="polite">评分后验同步中…</p>
         <div v-else-if="score.state === 'offline' && !suppressOfflineBanner" class="nt-offline-state perf-offline">
           <div class="perf-offline__info">
             <span class="nt-offline-state__badge">离线待同步</span>
@@ -360,19 +393,21 @@ function cellTone(ret: number | null): string {
           <span class="t3">还没有带后验收益的信号样本</span>
         </div>
         <template v-else>
-          <table class="nd-tbl tbl-flush">
-            <thead>
-              <tr><th scope="col">分档</th><th scope="col" class="r">样本</th><th scope="col" class="r">平均收益</th><th scope="col" class="r">胜率</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="b in buckets" :key="b.label">
-                <td>{{ b.label }}</td>
-                <td class="r nd-mono">{{ b.n }}<span v-if="b.thin" class="nd-tag nd-tag--warn tag-s">样本不足</span></td>
-                <td class="r nd-mono" :class="pnlClass(b.avgReturn)">{{ signedPct(b.avgReturn, 2) }}</td>
-                <td class="r nd-mono">{{ ratioPct(b.winRate, 0) }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="tbl-scroll">
+            <table class="nd-tbl tbl-flush">
+              <thead>
+                <tr><th scope="col">分档</th><th scope="col" class="r">样本</th><th scope="col" class="r">平均收益</th><th scope="col" class="r">胜率</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="b in buckets" :key="b.label">
+                  <td>{{ b.label }}</td>
+                  <td class="r nd-mono">{{ b.n }}<span v-if="b.thin" class="nd-tag nd-tag--warn tag-s">样本不足</span></td>
+                  <td class="r nd-mono" :class="pnlClass(b.avgReturn)">{{ signedPct(b.avgReturn, 2) }}</td>
+                  <td class="r nd-mono">{{ ratioPct(b.winRate, 0) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <p class="verdict">
             <template v-if="mono === true">
               非薄分档（n≥30，{{ spearman.validCount }} 档）Spearman ρ={{ spearman.rho?.toFixed(2) }}，高分档单调跑赢低分档。
@@ -389,18 +424,20 @@ function cellTone(ret: number | null): string {
     </section>
 
     <!-- 3 错过的机会 -->
-    <section class="nd-sec perf__cell" aria-label="错过的机会">
-      <header class="nd-sec__head">
-        <h2 class="nd-sec__title">错过的机会</h2>
-        <NtHint text="上图：近 10 日候选数与没入选数。下表：影子仓（策略生成了信号但没有实际下单）在 T+1、T+3、T+5 的后验收益，用来判断规则是不是太保守。" />
-        <div class="nd-sec__meta">
+    <section class="perf__cell" aria-label="错过的机会">
+      <header class="nt-card-head">
+        <div class="nt-card-head__left">
+          <h2 class="nt-card-head__title">错过的机会</h2>
+          <NtHint text="上图：近 10 日候选数与没入选数。下表：影子仓（策略生成了信号但没有实际下单）在 T+1、T+3、T+5 的后验收益。" />
           <NtBadge v-if="shadow.state === 'offline'" tone="warn">离线待同步</NtBadge>
+        </div>
+        <div class="nt-card-head__actions">
           <button type="button" class="nd-link" @click="emit('open-panel', 'evolution')">影子进化</button>
         </div>
       </header>
-      <div class="nd-sec__body">
+      <div class="perf__body">
         <NtMissFunnelHistory v-if="shadow.state === 'ok'" :days="10" height="160px" />
-        <p v-if="shadow.state === 'loading'" class="muted">影子仓后验同步中…</p>
+        <p v-if="shadow.state === 'loading'" class="muted" aria-live="polite">影子仓后验同步中…</p>
         <div v-else-if="shadow.state === 'offline' && !suppressOfflineBanner" class="nt-offline-state perf-offline">
           <div class="perf-offline__info">
             <span class="nt-offline-state__badge">离线待同步</span>
@@ -413,17 +450,19 @@ function cellTone(ret: number | null): string {
           <span class="t3">漏选漏斗与影子仓后验待后端同步</span>
         </div>
         <p v-else-if="shadow.state === 'error'" class="muted">影子仓后验没有返回</p>
-        <table v-else-if="shadow.data?.horizons.length" class="nd-tbl tbl-flush shadow">
-          <thead><tr><th scope="col">影子仓</th><th scope="col" class="r">样本</th><th scope="col" class="r">平均收益</th><th scope="col" class="r">胜率</th></tr></thead>
-          <tbody>
-            <tr v-for="h in shadow.data.horizons" :key="h.horizon">
-              <td>T+{{ h.horizon }}</td>
-              <td class="r nd-mono">{{ h.count ?? '—' }}</td>
-              <td class="r nd-mono" :class="pnlClass(h.avgReturn)">{{ signedPct(h.avgReturn, 2) }}</td>
-              <td class="r nd-mono">{{ ratioPct(h.winRate, 0) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-else-if="shadow.data?.horizons.length" class="tbl-scroll shadow">
+          <table class="nd-tbl tbl-flush">
+            <thead><tr><th scope="col">影子仓</th><th scope="col" class="r">样本</th><th scope="col" class="r">平均收益</th><th scope="col" class="r">胜率</th></tr></thead>
+            <tbody>
+              <tr v-for="h in shadow.data.horizons" :key="h.horizon">
+                <td>T+{{ h.horizon }}</td>
+                <td class="r nd-mono">{{ h.count ?? '—' }}</td>
+                <td class="r nd-mono" :class="pnlClass(h.avgReturn)">{{ signedPct(h.avgReturn, 2) }}</td>
+                <td class="r nd-mono">{{ ratioPct(h.winRate, 0) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-else class="inset-note">
           <NtMissing label="—" reason="影子仓无样本" />
           <span class="t3">影子仓还没有 T+1 / T+3 / T+5 后验样本</span>
@@ -432,20 +471,22 @@ function cellTone(ret: number | null): string {
     </section>
 
     <!-- 4 周报 / 月报 -->
-    <section class="nd-sec perf__cell" aria-label="周报月报">
-      <header class="nd-sec__head">
-        <h2 class="nd-sec__title">{{ periodKind === 'week' ? '周报' : '月报' }}</h2>
-        <span v-if="period.data?.start" class="nd-sec__hint nd-mono">{{ period.data.start }} ~ {{ period.data.end }}</span>
-        <div class="nd-sec__meta">
+    <section class="perf__cell" aria-label="周报月报">
+      <header class="nt-card-head">
+        <div class="nt-card-head__left">
+          <h2 class="nt-card-head__title">{{ periodKind === 'week' ? '周报' : '月报' }}</h2>
+          <span v-if="period.data?.start" class="nt-card-head__meta">{{ period.data.start }} ~ {{ period.data.end }}</span>
           <NtBadge v-if="period.state === 'offline'" tone="warn">离线待同步</NtBadge>
+        </div>
+        <div class="nt-card-head__actions">
           <div class="nd-seg" role="group" aria-label="周期">
             <button type="button" class="nd-seg__btn" :aria-pressed="periodKind === 'week'" @click="periodKind = 'week'">本周</button>
             <button type="button" class="nd-seg__btn" :aria-pressed="periodKind === 'month'" @click="periodKind = 'month'">本月</button>
           </div>
         </div>
       </header>
-      <div class="nd-sec__body">
-        <p v-if="period.state === 'loading'" class="muted">周期报告同步中…</p>
+      <div class="perf__body">
+        <p v-if="period.state === 'loading'" class="muted" aria-live="polite">周期报告同步中…</p>
         <div v-else-if="period.state === 'offline' && !suppressOfflineBanner" class="nt-offline-state perf-offline">
           <div class="perf-offline__info">
             <span class="nt-offline-state__badge">离线待同步</span>
@@ -460,7 +501,7 @@ function cellTone(ret: number | null): string {
         <p v-else-if="period.state === 'error'" class="muted">周期报告没有返回</p>
         <template v-else-if="period.data">
           <div class="perf-kpis">
-            <div class="perf-kpi">
+            <div class="perf-kpi perf-kpi--focal">
               <span class="perf-kpi__k">期间收益 ({{ activeBook }})</span>
               <span class="perf-kpi__v mono" :class="pnlClass(activePeriodBook?.ret ?? null)">
                 <template v-if="activePeriodBook?.ret != null">{{ signedPct(activePeriodBook.ret, 2) }}</template>
@@ -484,18 +525,20 @@ function cellTone(ret: number | null): string {
               <span class="perf-kpi__v mono" :class="pendingProposals.length ? 'warn' : ''">{{ pendingProposals.length }}</span>
             </div>
           </div>
-          <table v-if="period.data.introspections.length" class="nd-tbl tbl-flush">
-            <thead><tr><th scope="col">自省日</th><th scope="col" class="r">样本</th><th scope="col" class="r">胜率</th><th scope="col" class="r">平均收益</th><th scope="col" class="r">漏选</th></tr></thead>
-            <tbody>
-              <tr v-for="d in period.data.introspections.slice(0, 6)" :key="d.day">
-                <td class="nd-mono">{{ d.day }}<span v-if="d.triggered" class="nd-tag nd-tag--warn tag-s">触发调整</span></td>
-                <td class="r nd-mono">{{ d.sampleCount }}</td>
-                <td class="r nd-mono">{{ ratioPct(d.winRate, 0) }}</td>
-                <td class="r nd-mono" :class="pnlClass(d.avgReturn)">{{ signedPct(d.avgReturn, 2) }}</td>
-                <td class="r nd-mono">{{ d.missedCount }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-if="period.data.introspections.length" class="tbl-scroll">
+            <table class="nd-tbl tbl-flush">
+              <thead><tr><th scope="col">自省日</th><th scope="col" class="r">样本</th><th scope="col" class="r">胜率</th><th scope="col" class="r">平均收益</th><th scope="col" class="r">漏选</th></tr></thead>
+              <tbody>
+                <tr v-for="d in period.data.introspections.slice(0, 6)" :key="d.day">
+                  <td class="nd-mono">{{ d.day }}<span v-if="d.triggered" class="nd-tag nd-tag--warn tag-s">触发调整</span></td>
+                  <td class="r nd-mono">{{ d.sampleCount }}</td>
+                  <td class="r nd-mono">{{ ratioPct(d.winRate, 0) }}</td>
+                  <td class="r nd-mono" :class="pnlClass(d.avgReturn)">{{ signedPct(d.avgReturn, 2) }}</td>
+                  <td class="r nd-mono">{{ d.missedCount }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <ul v-if="period.data.tasks.length" class="tasks">
             <li v-for="t in period.data.tasks.slice(0, 4)" :key="t.id">
               <span>{{ t.name || strategyLabel(t.strategy) }}</span>
@@ -517,6 +560,10 @@ function cellTone(ret: number | null): string {
 .perf {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  overflow: hidden;
+  background: var(--nt-bg-1);
 }
 
 .perf__cell {
@@ -524,12 +571,18 @@ function cellTone(ret: number | null): string {
   border-top: 1px solid var(--nt-border-1);
 }
 
+.perf__cell:nth-child(1),
+.perf__cell:nth-child(2) {
+  border-top: 0;
+}
+
 .perf__cell:nth-child(even) {
   border-left: 1px solid var(--nt-border-1);
 }
 
-.nd-sec + .nd-sec {
-  border-top: 1px solid var(--nt-border-1);
+.perf__body {
+  padding: 12px;
+  min-width: 0;
 }
 
 .muted {
@@ -556,8 +609,12 @@ function cellTone(ret: number | null): string {
 .perf-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
   margin-bottom: 10px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  overflow: hidden;
 }
 
 @media (max-width: 820px) {
@@ -571,8 +628,6 @@ function cellTone(ret: number | null): string {
   gap: 4px;
   padding: 8px 10px;
   background: var(--nt-data-bg);
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
   min-width: 0;
 }
 
@@ -592,6 +647,11 @@ function cellTone(ret: number | null): string {
   white-space: nowrap;
 }
 
+.perf-kpi--focal .perf-kpi__v {
+  font-size: var(--nt-fs-num-lg);
+  color: var(--nt-text-0);
+}
+
 .perf-kpi__v small {
   font-size: var(--nt-fs-micro);
   font-weight: 400;
@@ -603,6 +663,28 @@ function cellTone(ret: number | null): string {
   color: var(--nt-text-3);
 }
 
+.trough-link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nt-accent);
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.trough-link:hover {
+  color: var(--nt-text-0);
+}
+
+.trough-link:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+  border-radius: var(--nt-radius-s);
+}
+
 .bm-strip {
   display: flex;
   flex-wrap: wrap;
@@ -611,7 +693,7 @@ function cellTone(ret: number | null): string {
   margin-bottom: 10px;
   padding: 6px 10px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
   font-size: var(--nt-fs-caption);
 }
@@ -636,13 +718,17 @@ function cellTone(ret: number | null): string {
   padding: 10px 12px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   font-size: var(--nt-fs-caption);
 }
 
+.tbl-scroll {
+  overflow-x: auto;
+  min-width: 0;
+}
+
 .tbl-flush {
-  margin: 0 calc(-1 * var(--nt-gutter, 20px));
-  width: calc(100% + 2 * var(--nt-gutter, 20px));
+  width: 100%;
 }
 
 .cal {
@@ -659,6 +745,16 @@ function cellTone(ret: number | null): string {
   height: 12px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-3);
+  cursor: pointer;
+}
+
+.cal li:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+}
+
+.cal li.cal--trough {
+  box-shadow: 0 0 0 1px var(--nt-danger);
 }
 
 .cal li.up-1 {
@@ -747,6 +843,10 @@ function cellTone(ret: number | null): string {
 @media (max-width: 1279px) {
   .perf {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .perf__cell:nth-child(2) {
+    border-top: 1px solid var(--nt-border-1);
   }
 
   .perf__cell:nth-child(even) {

@@ -33,6 +33,7 @@ export const IMPACT_MAP: ImpactEntry[] = [
   { domain: 'sector_quote', templates: [T.relay], blocks: ['作战中枢 · 主线板块'], brain: '' },
   { domain: 'money_flow', templates: [], blocks: ['个股全景 · 资金'], brain: '资金面' },
   { domain: 'lhb', templates: [], blocks: ['情报与追踪 · 席位追踪'], brain: '资金面' },
+  { domain: 'hsgt_top10', templates: [], blocks: ['个股全景 · 资金', '情报与追踪 · 席位追踪'], brain: '资金面' },
   { domain: 'block_trade', templates: [], blocks: ['个股全景 · 资金'], brain: '资金面' },
   { domain: 'margin', templates: [], blocks: ['个股全景 · 资金'], brain: '资金面' },
   { domain: 'margin_mkt', templates: [], blocks: ['作战中枢 · 盘面温度（融资余额）'], brain: '资金面' },

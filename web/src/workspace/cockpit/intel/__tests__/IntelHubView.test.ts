@@ -8,11 +8,16 @@ const m = vi.hoisted(() => ({
   analyzeEventImpact: vi.fn(),
   calibrateEventImpact: vi.fn(),
   queryCausalGraph: vi.fn(),
+  seedCausalGraph: vi.fn(),
   overrideCausalEdge: vi.fn(),
   listPolicyDiffs: vi.fn(),
   runPolicyDiff: vi.fn(),
   getHoldingShock: vi.fn(),
   listLhbSeatProfiles: vi.fn(),
+  getSeatStats: vi.fn(),
+  getRegRisk: vi.fn(),
+  getEventStudy: vi.fn(),
+  listCalendar: vi.fn(),
   getBriefing: vi.fn(),
   runBriefing: vi.fn(),
   hotWords: vi.fn(),
@@ -26,6 +31,7 @@ vi.mock('@/api/causal', () => ({
   analyzeEventImpact: m.analyzeEventImpact,
   calibrateEventImpact: m.calibrateEventImpact,
   queryCausalGraph: m.queryCausalGraph,
+  seedCausalGraph: m.seedCausalGraph,
   overrideCausalEdge: m.overrideCausalEdge,
   listPolicyDiffs: m.listPolicyDiffs,
   runPolicyDiff: m.runPolicyDiff,
@@ -39,6 +45,17 @@ vi.mock('@/api/brain', () => ({
   runBriefing: m.runBriefing,
 }))
 vi.mock('@/api/intel', () => ({
+  CALENDAR_KIND_LABEL: {
+    unlock: '解禁',
+    earnings: '业绩披露',
+    holding_decrease: '减持',
+    meeting: '股东大会',
+    dividend: '分红',
+    policy: '政策',
+    other: '其他',
+  },
+  getEventStudy: m.getEventStudy,
+  listCalendar: m.listCalendar,
   hotWords: m.hotWords,
   timeline: m.timeline,
   lagMinutes: () => null,
@@ -46,12 +63,15 @@ vi.mock('@/api/intel', () => ({
 }))
 vi.mock('@/api/market', () => ({
   getBars: m.getBars,
+  getRegRisk: m.getRegRisk,
+  getSeatStats: m.getSeatStats,
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isViewer: () => false, operatorName: 'trader1' }),
 }))
 
 import IntelHubView from '../../IntelHubView.vue'
+import { useAiRequestStore } from '@/stores/ai-request'
 import { resetReachabilityState } from '@/utils/offline-guard'
 
 describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () => {
@@ -443,6 +463,55 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
         },
       ],
     })
+
+    m.getSeatStats.mockResolvedValue({
+      tradeDate: '2026-12-23',
+      found: true,
+      asOf: '2026-12-23T15:30:00+08:00',
+      rows: [
+        {
+          seat: '机构专用',
+          asOf: '2026-12-23',
+          lookback: 60,
+          sample: 38,
+          sampleT5: 32,
+          winRateT1: 0.65,
+          avgRetT1: 0.029,
+          medRetT1: 0.021,
+          winRateT5: 0.72,
+          avgRetT5: 0.051,
+          medRetT5: 0.04,
+          source: 'lhb',
+        },
+      ],
+    })
+
+    m.getRegRisk.mockResolvedValue({
+      symbol: '600030.SH',
+      board: 'main',
+      st: false,
+      threshold: 20,
+      dev3: 3.1,
+      dev10: 6.2,
+      nextUp: null,
+      nextDown: null,
+      status: 'normal',
+      benchmark: 'index',
+      benchmarkCode: '000001.SH',
+      days: [],
+    })
+
+    m.listCalendar.mockResolvedValue([])
+    m.timeline.mockResolvedValue({ sentiment: null, items: [] })
+    m.getEventStudy.mockResolvedValue({
+      sampleN: 12,
+      insufficientSample: false,
+      note: '',
+      t1: { sampleN: 12, insufficientSample: false, median: 0.018, p25: 0.005, p75: 0.032, winRate: 0.75, tStat: 2.15, pValue: 0.042, ci95Low: 0.004, ci95High: 0.031, significant: true },
+      t5: { sampleN: 12, insufficientSample: false, median: 0.035, p25: 0.01, p75: 0.06, winRate: 0.67, tStat: 2.68, pValue: 0.014, ci95Low: 0.012, ci95High: 0.058, significant: true },
+      t20: { sampleN: 12, insufficientSample: false, median: 0.052, p25: 0.015, p75: 0.09, winRate: 0.67, tStat: 1.85, pValue: 0.088, ci95Low: -0.005, ci95High: 0.109, significant: false },
+    })
+    m.seedCausalGraph.mockResolvedValue({ nodesUpserted: 18, edgesUpserted: 24 })
   })
 
   it('渲染三栏 Bento（叙事雷达+政策Diff / 因果图谱+龙虎榜四维席位 / CAR+持仓冲击），含后验概率条与陷阱预警', async () => {
@@ -676,14 +745,17 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     expect(tableBody).not.toContain('中金上海分公司')
     expect(tableBody).not.toContain('东财拉萨团结路第二营业部')
 
-    // 4 个维度概览卡、陷阱预警胶囊与顶栏诊断预警计数全部完好保留
+    // 4 个维度概览卡完好保留；重复的表上 .lhb-traps 已移除，陷阱预警统一收口在顶栏「预警」弹框
     expect(dimBtns[0]!.text()).toContain('1')
     expect(dimBtns[1]!.text()).toContain('1')
     expect(dimBtns[2]!.text()).toContain('1')
     expect(dimBtns[3]!.text()).toContain('1')
-    expect(w.find('.lhb-traps').text()).toContain('量化主导陷阱')
-    expect(w.find('.lhb-traps').text()).toContain('拉萨天团预警')
+    expect(w.find('.lhb-traps').exists()).toBe(false)
     expect(w.find('.hub-alert-btn .mono').text()).toBe('3')
+    await w.find('.hub-alert-btn').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent || w.text()).toContain('量化主导陷阱')
+    expect(document.body.textContent || w.text()).toContain('拉萨天团预警')
   })
 
   it('接口首条为低新颖度折叠叙事时，仍自动选中 I(t) 最高的主栏叙事作为初始焦点', async () => {
@@ -939,5 +1011,230 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     expect(w.find('.shock').text()).toContain('600030')
     expect(w.find('.lhb-card').text()).toContain('离线缓存')
     expect(w.find('.lhb-card').text()).toContain('机构专用')
+  })
+
+  it('Wave 2 Track C：参数化 EventStudy 显著性、空图谱 seedCausalGraph CTA、生命周期筛选、懒生成画像、精准 AI 传播标的与政策 Diff 解耦联动', async () => {
+    m.analyzeEventImpact.mockResolvedValue({
+      id: 903,
+      clusterId: 503,
+      threadId: 13,
+      title: '尚未生成画像的萌芽叙事',
+      taxonomyCode: 'THEME.AI',
+      taxonomyCategory: 'THEME',
+      taxonomyName: 'AI 算力',
+      actOrThreat: 'ACT',
+      credibilityTier: 'T2',
+      credibilityWeight: 0.8,
+      autoBuyAllowed: true,
+      noveltyScore: 90,
+      surpriseScore: 0.6,
+      mechanisms: [],
+      scope: 'sector',
+      horizonType: 'SWING',
+      decayModel: 'exponential',
+      halfLifeHours: 24,
+      initialMagnitude: 70,
+      preEventCar: null,
+      pricedInRatio: 0.15,
+      regimeAtEvent: 'WARM',
+      humanVerified: false,
+      createdAt: '2026-12-24T01:00:00Z',
+      updatedAt: '2026-12-24T01:00:00Z',
+      currentDecay: {
+        rawDecayed: 66,
+        effectiveImpact: 64,
+        decayFactor: 0.94,
+        pricedInFactor: 0.9,
+        effectiveHalfLifeHours: 24,
+        decayModel: 'exponential',
+        pricedInMissing: false,
+        elapsedHours: 1,
+        expired: false,
+      },
+      leakage: null,
+      narrative: null,
+      propagations: [
+        {
+          id: 401,
+          profileId: 903,
+          targetNodeId: 8,
+          targetKey: '300308.SZ',
+          targetName: '中际旭创',
+          targetType: 'stock',
+          hopCount: 1,
+          direction: 1,
+          propagatedScore: 24.5,
+          causalPath: [],
+          histCarT1: null,
+          histCarT5: null,
+          histCarT20: null,
+          histWinRate: null,
+          histSampleN: null,
+          insufficientSample: true,
+        },
+      ],
+      eventStudy: null,
+    })
+
+    // 注入持仓监管异动 + 问询公告 + 近7日解禁日历
+    m.getRegRisk.mockResolvedValue({
+      symbol: '600030.SH',
+      board: 'main',
+      st: false,
+      threshold: 20,
+      dev3: 21.4,
+      dev10: 28.5,
+      nextUp: null,
+      nextDown: null,
+      status: 'abnormal',
+      benchmark: 'index',
+      benchmarkCode: '000001.SH',
+      days: [],
+    })
+    m.timeline.mockResolvedValue({
+      sentiment: -0.3,
+      items: [
+        {
+          id: 'ann-1',
+          title: '关于收到交易所问询函及大股东减持计划的公告',
+          time: '2026-12-24T01:10:00Z',
+          sentiment: -0.5,
+          importance: 5,
+          source: '上交所',
+          kind: 'announcement',
+        },
+      ],
+    })
+    const todayStr = new Date().toISOString().slice(0, 10)
+    m.listCalendar.mockResolvedValue([
+      {
+        id: 'cal-1',
+        date: todayStr,
+        symbol: '600030.SH',
+        kind: 'unlock',
+        title: '首发限售股解禁',
+        origin: 'manual',
+        newsId: '',
+        operator: 'trader1',
+      },
+    ])
+
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: true,
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // 1) 参数化 Event Study 显著性（t-stat / p-value / 95% CI）
+    expect(m.getEventStudy).toHaveBeenCalledWith(901, expect.any(Object))
+    const carStrip = w.find('.car-horizon-strip')
+    expect(carStrip.exists()).toBe(true)
+    expect(carStrip.text()).toContain('t=+2.68')
+    expect(carStrip.text()).toContain('p=0.014*')
+    expect(carStrip.text()).toContain('95%CI [+1.20%, +5.80%]')
+
+    // 2) HoldingShockCard 融合监管偏离 + 问询公告 + 日历雷区
+    const shockText = w.find('.shock').text()
+    expect(shockText).toContain('异动 3d:21%')
+    expect(shockText).toContain('关于收到交易所问询函')
+
+    // 3) 龙虎榜统一 T+5 胜率 + T-1 日期戳 + 1d/3d 严格隔离
+    const lhbText = w.find('.lhb-card').text()
+    expect(lhbText).toContain('72%')
+    expect(lhbText).toContain('12-23')
+    const scope3dBtn = w.findAll('.lhb-card button').find((b) => b.text().trim() === '3日榜')
+    expect(scope3dBtn).toBeTruthy()
+    await scope3dBtn!.trigger('click')
+    expect(w.find('.lhb-card').text()).toContain('当前 3 日龙虎榜口径暂无席位记录')
+
+    // 4) NarrativeRadarPanel 生命周期阶段筛选 + 懒生成画像 + AI 传入传播标的而非默认 600519.SH
+    const buddingBtn = w.findAll('.radar__stage-pill').find((b) => b.text().trim() === '萌芽')
+    expect(buddingBtn).toBeTruthy()
+    await buddingBtn!.trigger('click')
+    expect(w.findAll('.radar .ncard')).toHaveLength(1)
+    expect(w.find('.radar .ncard').text()).toContain('尚未生成画像的萌芽叙事')
+
+    await w.find('.ncard__gen-btn').trigger('click')
+    await flushPromises()
+    expect(m.analyzeEventImpact).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '尚未生成画像的萌芽叙事', thread_key: 'unlinked-thread' }),
+      expect.any(Object),
+    )
+
+    // 触发右键菜单「交给智脑事件推演」，校验传入的 symbol 为传播目标 300308.SZ（而非默认 600519.SH）
+    await w.find('.radar .ncard').trigger('contextmenu', { clientX: 50, clientY: 50 })
+    await flushPromises()
+    const askAiBtn = w.findAll('.nt-ctx__item').find((b) => b.text().includes('交给智脑事件推演'))
+    expect(askAiBtn).toBeTruthy()
+    await askAiBtn!.trigger('click')
+    const aiStore = useAiRequestStore()
+    expect(aiStore.current?.symbol).toBe('300308.SZ')
+    expect(aiStore.current?.symbol).not.toBe('600519.SH')
+
+    // 5) PolicySemanticDiffCard 丰富文档标题 + AI 解读 + 联动图谱
+    const pdiffEl = w.find('.pdiff')
+    expect(pdiffEl.find('.pdiff__doc-title').text()).toContain('高层宏观定调 · 适度宽松')
+    await pdiffEl.find('.pdiff__ai-btn').trigger('click')
+    expect(aiStore.current?.task).toBe('event')
+    expect(aiStore.current?.context).toContain('适度宽松')
+
+    // 6) 模式感知跨航道导航 emits（点击「作战」发出 inspect-symbol & navigate('command')）
+    const drillBtn = w.findAll('.hub-code-form button').find((b) => b.text().trim() === '作战')
+    expect(drillBtn).toBeTruthy()
+    await drillBtn!.trigger('click')
+    expect(w.emitted('inspect-symbol')?.[0]).toEqual(['600519.SH'])
+    expect(w.emitted('navigate')?.[0]).toEqual(['command'])
+  })
+
+  it('空因果图谱展示「初始化种子图谱」CTA，点击调用 seedCausalGraph 并重新拉取图谱', async () => {
+    m.listNarratives.mockResolvedValueOnce({ total: 0, narratives: [] })
+    m.getHoldingShock.mockResolvedValueOnce({
+      asOf: '',
+      book: '',
+      holdingCount: 0,
+      exposedHoldingCount: 0,
+      portfolioNetShock: null,
+      items: [],
+    })
+    m.queryCausalGraph.mockResolvedValueOnce({
+      asOf: '',
+      rootKey: '',
+      nodes: [],
+      edges: [],
+      propagations: [],
+    })
+
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: true,
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const seedBtn = w.find('.seed-graph-btn')
+    expect(seedBtn.exists()).toBe(true)
+    expect(seedBtn.text()).toContain('初始化种子图谱')
+    await seedBtn.trigger('click')
+    await flushPromises()
+    expect(m.seedCausalGraph).toHaveBeenCalledTimes(1)
+    expect(m.queryCausalGraph).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * 全局单行双脉冲顶栏带（曜石 Obsidian，32–36px 高度，flex-wrap: nowrap）：
- * - 左段：A 股内盘五态胶囊（冰点/修复/升温/高潮/退潮）+ 情绪温度 + Δ5 方向箭头 + 风格剪刀差微指示；
- * - 中段：外围 GRAI Z-Score 胶囊 + 跨资产相关性断裂脉冲告警徽标（悬停/点击弹层查看详情，Esc/外部关闭）；
- * - 右段：L0/L1/L2/L3 自主协同档位切换 + 宏观总仓位滑块旋钮 + 离线/陈旧时显式 NtMissing（—）。
- * 严守「没取到 ≠ 0」、零裸色、data-motion='reduced' / data-visual-quality='eco' 自动停脉冲。
- * 纯展示/交互件（禁引 store/router）。
+ * 全局单行双脉冲顶栏带（曜石 Obsidian，32px 高度，flex-wrap: nowrap，W1-T3 升级）：
+ * - 根元素采用 <section>（消除与顶栏 CommandBar 重复的 <header> 地标）；
+ * - 跨资产背离告警弹层 Teleport 至宿主 ownerDocument.body，支持视口边缘翻转钳位 + Esc 退出；
+ * - 支持 disabled / killLocked / l2Locked / l3Locked 权限与安全锁定 props；
+ * - 宏观总仓位滑块 step="1" 保持 1% 精度对齐；
+ * - 1280px 紧凑视口无静默裁剪响应收拢；
+ * - 严守「没取到 ≠ 0」、零裸色、data-motion='reduced' / eco 自动停脉冲；纯展示件（禁引 store/router）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AutonomyLevel } from '@/api/hitl'
 import type { CrossAssetAlert, OverlayState, RegimeStage } from '@/api/regime'
 import { SENTIMENT_STAGES, clock, phaseName } from '@/utils/format'
@@ -64,6 +65,12 @@ const props = withDefaults(
     savingAutonomy?: boolean
     /** 禁用右侧交互控件。 */
     disabled?: boolean
+    /** 急停锁定（L4 KillSwitch 触发）：锁死自主档位切换与仓位滑块。 */
+    killLocked?: boolean
+    /** 锁定 L2 半自动协同升级（例如成熟度/准入未达标）。 */
+    l2Locked?: boolean
+    /** 锁定 L3 托管执行升级（例如实盘准入闸门未通过）。 */
+    l3Locked?: boolean
   }>(),
   {
     stage: '',
@@ -84,6 +91,9 @@ const props = withDefaults(
     asOf: '',
     savingAutonomy: false,
     disabled: false,
+    killLocked: false,
+    l2Locked: false,
+    l3Locked: false,
   },
 )
 
@@ -95,53 +105,112 @@ const emit = defineEmits<{
   (e: 'select-alert', alert: CrossAssetAlert): void
 }>()
 
+const VIEWPORT_PAD = 8
+const POPOVER_W = 300
+const POPOVER_GAP = 8
+
 const popoverHost = ref<HTMLElement | null>(null)
+const popoverEl = ref<HTMLElement | null>(null)
 const alertTriggerEl = ref<HTMLButtonElement | null>(null)
 const pinnedPopover = ref(false)
 const hoverPopover = ref(false)
+const popX = ref(VIEWPORT_PAD)
+const popY = ref(VIEWPORT_PAD)
+let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+const teleportTarget = computed<HTMLElement | string>(() => popoverHost.value?.ownerDocument?.body ?? 'body')
 
 const alertOverlay = useOverlay(() => {
-  pinnedPopover.value = false
-  hoverPopover.value = false
-  alertOverlay.close()
-  alertTriggerEl.value?.focus()
+  closePopover(true)
 })
 
 const popoverOpen = computed(() => alertOverlay.visible.value && props.crossAssetAlerts.length > 0)
 
-function openPopover(pinned: boolean) {
+function updatePopoverPos() {
+  const trigger = alertTriggerEl.value ?? popoverHost.value
+  if (!trigger) return
+  const doc = trigger.ownerDocument || document
+  const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
+  const vw = win?.innerWidth ?? 1280
+  const vh = win?.innerHeight ?? 720
+  const rect = trigger.getBoundingClientRect()
+  const pRect = popoverEl.value?.getBoundingClientRect()
+  const w = pRect && pRect.width > 0 ? pRect.width : POPOVER_W
+  const h = pRect && pRect.height > 0 ? pRect.height : 180
+
+  const rawLeft = rect.left + rect.width / 2 - w / 2
+  const maxLeft = Math.max(VIEWPORT_PAD, vw - w - VIEWPORT_PAD)
+  popX.value = Math.round(Math.min(maxLeft, Math.max(VIEWPORT_PAD, rawLeft)))
+
+  const belowTop = rect.bottom + POPOVER_GAP
+  const aboveTop = rect.top - h - POPOVER_GAP
+  const flipUp = belowTop + h > vh - VIEWPORT_PAD && aboveTop >= VIEWPORT_PAD
+  const rawTop = flipUp ? aboveTop : belowTop
+  const maxTop = Math.max(VIEWPORT_PAD, vh - h - VIEWPORT_PAD)
+  popY.value = Math.round(Math.min(maxTop, Math.max(VIEWPORT_PAD, rawTop)))
+}
+
+function clearHoverClose() {
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = null
+  }
+}
+
+function closePopover(restoreFocus = false) {
+  clearHoverClose()
+  pinnedPopover.value = false
+  hoverPopover.value = false
+  alertOverlay.close()
+  if (restoreFocus) alertTriggerEl.value?.focus()
+}
+
+async function openPopover(pinned: boolean) {
   if (!props.crossAssetAlerts.length) return
+  clearHoverClose()
   if (pinned) pinnedPopover.value = true
   else hoverPopover.value = true
-  if (!alertOverlay.visible.value) alertOverlay.open()
+  if (!alertOverlay.visible.value) {
+    alertOverlay.open({ ownerDocument: popoverHost.value?.ownerDocument ?? null })
+  }
+  await nextTick()
+  updatePopoverPos()
 }
 
 function togglePopover() {
   if (!props.crossAssetAlerts.length) return
-  if (pinnedPopover.value) {
-    pinnedPopover.value = false
-    hoverPopover.value = false
-    alertOverlay.close()
-  } else {
-    openPopover(true)
-  }
+  if (pinnedPopover.value) closePopover(false)
+  else void openPopover(true)
 }
 
 function onAlertMouseEnter() {
-  openPopover(false)
+  void openPopover(false)
 }
 
 function onAlertMouseLeave() {
   hoverPopover.value = false
-  if (!pinnedPopover.value) alertOverlay.close()
+  if (pinnedPopover.value) return
+  clearHoverClose()
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = null
+    if (!pinnedPopover.value && !hoverPopover.value) alertOverlay.close()
+  }, 120)
+}
+
+function onPopoverMouseEnter() {
+  clearHoverClose()
+  hoverPopover.value = true
+}
+
+function onPopoverMouseLeave() {
+  onAlertMouseLeave()
 }
 
 function onWindowPointerDown(ev: PointerEvent) {
   if (!alertOverlay.visible.value) return
-  if (popoverHost.value?.contains(ev.target as Node)) return
-  pinnedPopover.value = false
-  hoverPopover.value = false
-  alertOverlay.close()
+  const target = ev.target as Node | null
+  if (target && (popoverHost.value?.contains(target) || popoverEl.value?.contains(target))) return
+  closePopover(false)
 }
 
 onMounted(() => {
@@ -150,6 +219,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onWindowPointerDown)
+  clearHoverClose()
   alertOverlay.close()
 })
 
@@ -260,13 +330,29 @@ const sliderTrackStyle = computed<Record<string, string>>(() => ({
   '--nt-slider-pct': `${displaySliderValue.value}%`,
 }))
 
+function isLevelDisabled(lv: AutonomyLevel): boolean {
+  if (props.disabled || props.savingAutonomy) return true
+  if (props.killLocked && lv !== 'L0') return true
+  if (props.l2Locked && lv === 'L2') return true
+  if (props.l3Locked && lv === 'L3') return true
+  return false
+}
+
+function levelTitle(lv: AutonomyLevel): string | undefined {
+  if (props.killLocked && lv !== 'L0') return '急停锁生效中，请先解除急停再切换自主档位'
+  if (props.l2Locked && lv === 'L2') return 'L2 半自动协同当前已锁定'
+  if (props.l3Locked && lv === 'L3') return 'L3 托管执行需满足准入条件后解锁'
+  return undefined
+}
+
 function onPickLevel(lv: AutonomyLevel) {
-  if (props.disabled || props.savingAutonomy) return
+  if (isLevelDisabled(lv)) return
   emit('update:autonomyLevel', lv)
   emit('change-autonomy', lv)
 }
 
 function onSliderInput(ev: Event) {
+  if (props.disabled || props.savingAutonomy || props.killLocked || isOffline.value) return
   const raw = Number((ev.target as HTMLInputElement).value)
   if (!Number.isFinite(raw)) return
   sliderPct.value = raw
@@ -283,7 +369,7 @@ const offlineReason = computed(() => {
 </script>
 
 <template>
-  <header class="nt-ribbon" role="region" aria-label="双轴市场脉冲与协同顶栏">
+  <section class="nt-ribbon" aria-label="双轴市场脉冲与协同顶栏">
     <!-- Left: A股情绪前缀章 + 内盘五态 + 情绪温度 + Δ5 + 风格剪刀差 -->
     <div class="nt-ribbon__section nt-ribbon__left">
       <div class="nt-ribbon__group" aria-label="A股内盘情绪">
@@ -339,7 +425,7 @@ const offlineReason = computed(() => {
       <span class="nt-ribbon__sep" aria-hidden="true" />
 
       <span class="nt-ribbon__metric mono" title="离岸中国风险脉冲（USDCNH / 富时A50 / 恒生科技 Z-Score）">
-        <span class="nt-ribbon__k">离岸 CNH/A50</span>
+        <span class="nt-ribbon__k nt-ribbon__k--offshore">离岸 CNH/A50</span>
         <strong v-if="offshoreInfo" class="nt-ribbon__v" :class="offshoreInfo.cls">{{ offshoreInfo.text }}</strong>
         <NtMissing v-else label="—" />
       </span>
@@ -367,33 +453,38 @@ const offlineReason = computed(() => {
           <span class="nt-ribbon__alert-cnt mono">({{ crossAssetAlerts.length }})</span>
         </button>
 
-        <div
-          v-if="popoverOpen"
-          class="nt-ribbon__popover"
-          role="dialog"
-          aria-label="跨资产背离告警详情"
-          :style="{ zIndex: alertOverlay.zIndex.value }"
-        >
-          <div class="nt-ribbon__pop-head">
-            <span class="nt-ribbon__pop-title">跨资产相关性断裂告警</span>
-            <span v-if="cnOffshoreZscore !== null" class="nt-ribbon__pop-sub mono">
-              离岸中国 {{ cnOffshoreZscore > 0 ? '+' : '' }}{{ cnOffshoreZscore.toFixed(2) }}σ
-            </span>
+        <Teleport :to="teleportTarget">
+          <div
+            v-if="popoverOpen"
+            ref="popoverEl"
+            class="nt-ribbon__popover"
+            role="dialog"
+            aria-label="跨资产背离告警详情"
+            :style="{ left: `${popX}px`, top: `${popY}px`, zIndex: alertOverlay.zIndex.value }"
+            @mouseenter="onPopoverMouseEnter"
+            @mouseleave="onPopoverMouseLeave"
+          >
+            <div class="nt-ribbon__pop-head">
+              <span class="nt-ribbon__pop-title">跨资产相关性断裂告警</span>
+              <span v-if="cnOffshoreZscore !== null" class="nt-ribbon__pop-sub mono">
+                离岸中国 {{ cnOffshoreZscore > 0 ? '+' : '' }}{{ cnOffshoreZscore.toFixed(2) }}σ
+              </span>
+            </div>
+            <ul class="nt-ribbon__pop-list">
+              <li v-for="al in crossAssetAlerts" :key="al.code || al.title">
+                <button type="button" class="nt-ribbon__pop-item" @click="emit('select-alert', al)">
+                  <div class="nt-ribbon__pop-row">
+                    <NtBadge :tone="String(al.severity).toLowerCase() === 'critical' ? 'danger' : 'warn'">
+                      {{ String(al.severity).toLowerCase() === 'critical' ? '高危' : '警戒' }}
+                    </NtBadge>
+                    <strong class="nt-ribbon__pop-name">{{ al.title }}</strong>
+                  </div>
+                  <p v-if="al.implication" class="nt-ribbon__pop-imp">{{ al.implication }}</p>
+                </button>
+              </li>
+            </ul>
           </div>
-          <ul class="nt-ribbon__pop-list">
-            <li v-for="al in crossAssetAlerts" :key="al.code || al.title">
-              <button type="button" class="nt-ribbon__pop-item" @click="emit('select-alert', al)">
-                <div class="nt-ribbon__pop-row">
-                  <NtBadge :tone="String(al.severity).toLowerCase() === 'critical' ? 'danger' : 'warn'">
-                    {{ String(al.severity).toLowerCase() === 'critical' ? '高危' : '警戒' }}
-                  </NtBadge>
-                  <strong class="nt-ribbon__pop-name">{{ al.title }}</strong>
-                </div>
-                <p v-if="al.implication" class="nt-ribbon__pop-imp">{{ al.implication }}</p>
-              </button>
-            </li>
-          </ul>
-        </div>
+        </Teleport>
       </div>
 
       <span v-else class="nt-ribbon__div-status" title="6 大跨资产相关性断裂监控状态">
@@ -414,9 +505,10 @@ const offlineReason = computed(() => {
           type="button"
           role="radio"
           class="nt-ribbon__lv mono"
-          :class="{ on: autonomyLevel === lv }"
+          :class="{ on: autonomyLevel === lv, 'is-locked': isLevelDisabled(lv) && !disabled && !savingAutonomy }"
           :aria-checked="autonomyLevel === lv"
-          :disabled="disabled || savingAutonomy"
+          :disabled="isLevelDisabled(lv)"
+          :title="levelTitle(lv)"
           @click="onPickLevel(lv)"
         >
           {{ lv }}
@@ -431,11 +523,11 @@ const offlineReason = computed(() => {
           type="range"
           min="0"
           max="100"
-          step="5"
+          step="1"
           class="nt-slider nt-ribbon__slider"
           :style="sliderTrackStyle"
           :value="displaySliderValue"
-          :disabled="disabled || savingAutonomy || isOffline"
+          :disabled="disabled || savingAutonomy || killLocked || isOffline"
           aria-label="宏观总仓位上限"
           @input="onSliderInput"
         />
@@ -452,7 +544,7 @@ const offlineReason = computed(() => {
         <NtMissing label="—" :reason="offlineReason" />
       </span>
     </div>
-  </header>
+  </section>
 </template>
 
 <style scoped>
@@ -461,7 +553,7 @@ const offlineReason = computed(() => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: nowrap;
-  gap: 10px;
+  gap: 8px;
   height: 32px;
   min-height: 32px;
   max-height: 32px;
@@ -484,13 +576,12 @@ const offlineReason = computed(() => {
 
 .nt-ribbon__left {
   flex: 0 1 auto;
-  overflow: hidden;
 }
 
 .nt-ribbon__center {
   flex: 1 1 auto;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .nt-ribbon__right {
@@ -594,13 +685,13 @@ const offlineReason = computed(() => {
 .nt-ribbon__scissors {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .nt-ribbon__sc-bar {
   display: inline-flex;
-  width: 36px;
+  width: 32px;
   height: 5px;
   border-radius: var(--nt-radius-pill);
   overflow: hidden;
@@ -641,6 +732,7 @@ const offlineReason = computed(() => {
   align-items: center;
   gap: 4px;
   height: 22px;
+  min-height: 0;
   padding: 0 8px;
   border-radius: var(--nt-radius-pill);
   border: 1px solid color-mix(in srgb, var(--nt-warn) 55%, transparent);
@@ -663,8 +755,8 @@ const offlineReason = computed(() => {
 }
 
 .nt-ribbon__alert-chip:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-ribbon__pulse-dot {
@@ -693,28 +785,16 @@ const offlineReason = computed(() => {
 }
 
 .nt-ribbon__popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: 300px;
+  position: fixed;
+  width: min(300px, calc(100vw - 16px));
   padding: 12px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-overlay-border);
   background: var(--nt-overlay-bg);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
   backdrop-filter: var(--nt-overlay-filter);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   white-space: normal;
-}
-
-/* 悬停桥接层：覆盖 chip 与弹层间 8px 缝隙，鼠标移入弹层不误触发 mouseleave。 */
-.nt-ribbon__popover::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -10px;
-  height: 10px;
 }
 
 .nt-ribbon__pop-head {
@@ -751,6 +831,7 @@ const offlineReason = computed(() => {
   flex-direction: column;
   gap: 4px;
   width: 100%;
+  min-height: 0;
   padding: 6px 8px;
   border: 1px solid var(--nt-border-0);
   border-radius: var(--nt-radius-s);
@@ -766,8 +847,8 @@ const offlineReason = computed(() => {
 }
 
 .nt-ribbon__pop-item:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-ribbon__pop-row {
@@ -801,8 +882,8 @@ const offlineReason = computed(() => {
 }
 
 .nt-ribbon__lv {
-  min-width: 26px;
-  min-height: 20px;
+  min-width: 24px;
+  min-height: 0;
   height: 20px;
   padding: 0 6px;
   border: none;
@@ -829,8 +910,8 @@ const offlineReason = computed(() => {
 }
 
 .nt-ribbon__lv:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-ribbon__lv:disabled {
@@ -847,8 +928,8 @@ const offlineReason = computed(() => {
 
 /* 继承 skin-obsidian.css 的 .nt-slider 轨道/滑块头样式，此处仅以更高优先级收紧顶栏带宽度 */
 input[type='range'].nt-slider.nt-ribbon__slider {
-  width: 76px;
-  flex: 0 0 76px;
+  width: 72px;
+  flex: 0 0 72px;
 }
 
 .nt-ribbon__pos-pill {
@@ -882,19 +963,41 @@ input[type='range'].nt-slider.nt-ribbon__slider {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 1279px) {
+/* 1280px 桌面紧凑收拢：压缩间距与辅助条宽，保障单行零裁剪 */
+@media (max-width: 1360px) {
   .nt-ribbon {
-    gap: 8px;
+    gap: 6px;
     padding: 0 8px;
   }
 
+  .nt-ribbon__section,
+  .nt-ribbon__group,
   .nt-ribbon__center {
-    gap: 6px;
+    gap: 4px;
+  }
+
+  .nt-ribbon__sc-bar {
+    display: none;
+  }
+
+  .nt-ribbon__knob {
+    gap: 4px;
   }
 
   input[type='range'].nt-slider.nt-ribbon__slider {
     width: 56px;
     flex: 0 0 56px;
+  }
+}
+
+@media (max-width: 1279px) {
+  .nt-ribbon__zone-tag {
+    display: none;
+  }
+
+  input[type='range'].nt-slider.nt-ribbon__slider {
+    width: 48px;
+    flex: 0 0 48px;
   }
 }
 </style>

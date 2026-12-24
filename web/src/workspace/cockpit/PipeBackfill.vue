@@ -1,20 +1,37 @@
 <script setup lang="ts">
 /**
- * 数据管线 ·「回补」区块（V3 机构级 DataOps 升级）：
- * - 表单严控在 max-width: 680px 单行紧凑网格内；
- * - 接入父级 hubOffline 统一连接态与 offline-guard，移除重复离线徽章与虚线框，
- *   使用 1px solid var(--nt-border-0) 实线内嵌提示条；
- * - 表单主按钮降级为 variant="ghost"（局部提交动作），不与中枢顶部唯一主操作 CTA 抢焦点；
- * - 只读角色及离线态均带明确禁用原因；严守「没取到 ≠ 0」。
+ * 数据管线 ·「回补」区块（W2-TE 机构级 DataOps 升级）：
+ * - 挂载即水合最近回补任务（listBackfills 优先，兼容 session 缓存任务 ID 兜底），附带真实可视化进度条；
+ * - 接入 getKlineGaps() 近 5 日日线连续性检查与一键缺口修复，同时承接 qual-tbl 的单键修复入口；
+ * - 任务轮询完成时向上 emit('completed', job) 触发中枢 refreshAll()；
+ * - 移除 680px 人为表单宽度上限，完整铺满宽屏卡片；严守「没取到 ≠ 0」纪律与零裸色。
  */
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import { BACKFILL_DOMAINS, getBackfill, startBackfill, type BackfillJob } from '@/api/datahub'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import {
+  BACKFILL_DOMAINS,
+  getBackfill,
+  listBackfills,
+  startBackfill,
+  type BackfillJob,
+} from '@/api/datahub'
+import { ApiError } from '@/api/http'
+import { getKlineGaps, type KlineGapDay, type KlineGapsSummary } from '@/api/market'
+import { useAuthStore } from '@/stores/auth'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
-import { useAuthStore } from '@/stores/auth'
 import { messageOf } from '@/utils/format'
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
 import { formatDate } from '@/utils/time'
+
+export interface BackfillRepairPayload {
+  domain: string
+  startDate: string
+  endDate: string
+  symbols?: string[]
+}
+
+const SESSION_JOBS_KEY = 'nt_pipe_backfill_ids_v1'
 
 const props = withDefaults(
   defineProps<{
@@ -24,6 +41,10 @@ const props = withDefaults(
   }>(),
   { hubOffline: false, offlineReason: '' },
 )
+
+const emit = defineEmits<{
+  (e: 'completed', job: BackfillJob): void
+}>()
 
 const auth = useAuthStore()
 const reach = useBackendReachability()
@@ -42,13 +63,41 @@ const form = reactive({
   symbols: '',
 })
 const jobs = ref<BackfillJob[]>([])
+const jobsLoaded = ref(false)
+const gaps = ref<KlineGapsSummary | null>(null)
+const gapsLoaded = ref(false)
 const busy = ref(false)
+const hydrating = ref(false)
 const err = ref('')
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 const pollFailures = new Map<string, number>()
 const MAX_POLL_FAILURES = 3
 const unmountCtrl = new AbortController()
+
+function readSessionJobIds(): string[] {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(SESSION_JOBS_KEY) || '[]') as unknown
+    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 8) : []
+  } catch {
+    return []
+  }
+}
+
+function saveSessionJobIds(list: BackfillJob[]) {
+  try {
+    const ids = list.map((j) => j.id).filter(Boolean).slice(0, 8)
+    sessionStorage.setItem(SESSION_JOBS_KEY, JSON.stringify(ids))
+  } catch {
+    /* sessionStorage optional */
+  }
+}
+
+function upsertJob(job: BackfillJob) {
+  const next = [job, ...jobs.value.filter((x) => !job.id || x.id !== job.id)].slice(0, 10)
+  jobs.value = next
+  saveSessionJobIds(next)
+}
 
 function stopPoll(id: string) {
   const existing = timers.get(id)
@@ -69,9 +118,16 @@ function poll(id: string) {
     })
     if (res.ok) {
       pollFailures.delete(id)
+      const prev = jobs.value.find((x) => x.id === id)
       const j = res.data
       jobs.value = jobs.value.map((x) => (x.id === id ? j : x))
-      if (j.status === 'pending' || j.status === 'running') poll(id)
+      saveSessionJobIds(jobs.value)
+      if (j.status === 'pending' || j.status === 'running') {
+        poll(id)
+      } else if (j.status === 'success' && prev?.status !== 'success') {
+        emit('completed', j)
+        void loadGaps(true)
+      }
       return
     }
     if (res.offline) {
@@ -87,6 +143,82 @@ function poll(id: string) {
     }
   }, 3000)
   timers.set(id, t)
+}
+
+async function listBackfillsApi(limit = 10): Promise<BackfillJob[]> {
+  const out = await listBackfills(limit, { signal: unmountCtrl.signal })
+  return Array.isArray(out) ? out : []
+}
+
+async function loadBackfills(force = false) {
+  hydrating.value = true
+  const opts = {
+    timeoutMs: 3200,
+    fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
+  }
+  const res = await withOfflineSettlement(() => listBackfillsApi(10), opts)
+  hydrating.value = false
+  if (unmountCtrl.signal.aborted) return
+
+  if (res.ok) {
+    jobs.value = res.data.slice(0, 10)
+    jobsLoaded.value = true
+    saveSessionJobIds(jobs.value)
+    for (const j of jobs.value) {
+      if (j.id && (j.status === 'pending' || j.status === 'running')) poll(j.id)
+    }
+    return
+  }
+
+  // 若旧网关尚未开放 /api/datahub/backfills (404/405/501)，退化为按本会话已记录的任务 ID 逐个水合
+  const isUnimplemented =
+    !res.offline && res.error instanceof ApiError && (res.error.status === 404 || res.error.status === 405 || res.error.status === 501)
+  if (isUnimplemented) {
+    const cachedIds = readSessionJobIds()
+    if (cachedIds.length) {
+      const results = await Promise.all(
+        cachedIds.map((id) => withOfflineSettlement(() => getBackfill(id), opts)),
+      )
+      if (unmountCtrl.signal.aborted) return
+      const hydrated: BackfillJob[] = []
+      for (const r of results) {
+        if (r.ok) hydrated.push(r.data)
+      }
+      if (hydrated.length) {
+        jobs.value = hydrated
+        for (const j of hydrated) {
+          if (j.id && (j.status === 'pending' || j.status === 'running')) poll(j.id)
+        }
+      }
+    }
+    jobsLoaded.value = true
+    return
+  }
+
+  if (res.offline) {
+    jobsLoaded.value = false
+  }
+}
+
+async function loadGaps(force = false) {
+  const res = await withOfflineSettlement(() => getKlineGaps(5, { signal: unmountCtrl.signal }), {
+    timeoutMs: 3200,
+    fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
+  })
+  if (unmountCtrl.signal.aborted) return
+  if (res.ok) {
+    gaps.value = res.data
+    gapsLoaded.value = true
+  } else {
+    gaps.value = null
+    gapsLoaded.value = false
+  }
+}
+
+async function reload(force = false) {
+  await Promise.all([loadBackfills(force), loadGaps(force)])
 }
 
 async function submit() {
@@ -121,12 +253,60 @@ async function submit() {
       return
     }
     const job = res.data
-    jobs.value = [job, ...jobs.value.filter((x) => !job.id || x.id !== job.id)].slice(0, 6)
-    if (job.id && (job.status === 'pending' || job.status === 'running')) poll(job.id)
+    upsertJob(job)
+    jobsLoaded.value = true
+    if (job.id && (job.status === 'pending' || job.status === 'running')) {
+      poll(job.id)
+    } else if (job.status === 'success') {
+      emit('completed', job)
+      void loadGaps(true)
+    }
   } finally {
     busy.value = false
   }
 }
+
+/** 从 K 线缺口条或质量工单表一键填充并发起回补修复。 */
+async function repairGap(payload: BackfillRepairPayload) {
+  if (auth.isViewer() || effectiveOffline.value || busy.value) return
+  const validDomain = BACKFILL_DOMAINS.some((d) => d.value === payload.domain) ? payload.domain : 'daily_bar'
+  form.domain = validDomain
+  if (payload.startDate) form.start = payload.startDate
+  if (payload.endDate) form.end = payload.endDate
+  form.symbols = (payload.symbols ?? []).filter(Boolean).join(',')
+  await submit()
+}
+
+function repairGapDay(day: KlineGapDay) {
+  const targetSymbols = day.sample.length > 0 && day.sample.length >= day.missing ? day.sample : []
+  void repairGap({
+    domain: 'daily_bar',
+    startDate: day.tradeDate,
+    endDate: day.tradeDate,
+    symbols: targetSymbols,
+  })
+}
+
+const gapDays = computed<KlineGapDay[]>(() => {
+  if (!gapsLoaded.value || !gaps.value?.found) return []
+  return gaps.value.days.filter((d) => d.missing > 0)
+})
+
+function progressPct(j: BackfillJob): number | null {
+  if (j.total > 0) return Math.min(100, Math.max(0, Math.round((j.done / j.total) * 100)))
+  if (j.status === 'success') return 100
+  return null
+}
+
+function progressTone(j: BackfillJob): 'ok' | 'danger' | 'accent' {
+  if (j.status === 'success') return 'ok'
+  if (j.status === 'failed') return 'danger'
+  return 'accent'
+}
+
+onMounted(() => {
+  void reload(false)
+})
 
 onBeforeUnmount(() => {
   unmountCtrl.abort()
@@ -134,6 +314,8 @@ onBeforeUnmount(() => {
   timers.clear()
   pollFailures.clear()
 })
+
+defineExpose({ reload, repairGap })
 
 const STATUS: Record<string, string> = { pending: '排队中', running: '进行中', success: '完成', failed: '失败' }
 function domainLabel(v: string): string {
@@ -143,17 +325,51 @@ function domainLabel(v: string): string {
 
 <template>
   <section class="nt-terminal-card bf-card" aria-label="数据回补">
-    <header class="nt-card-head">
+    <header class="nt-card-head bf-head">
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">数据回补</h2>
-        <NtHint text="按日期从源头重抓指定数据域。标的留空为全市场，范围越大耗时越长；回补覆盖同日已落库记录，发起前请核对区间。" />
+        <NtHint text="按日期从源头重抓指定数据域。挂载自动水合历史回补任务并核验近 5 日日线缺口；标的留空为全市场，回补完成后自动刷新中枢状态。" />
       </div>
       <div class="nt-card-head__actions">
-        <span class="nt-card-head__meta">本会话 {{ jobs.length ? `${jobs.length} 任务` : '—' }}</span>
+        <span class="nt-card-head__meta">
+          {{ jobsLoaded ? `${jobs.length} 任务` : '— 任务' }}
+        </span>
+        <NtButton v-if="!hubOffline" size="sm" variant="quiet" :loading="hydrating" @click="reload(true)">刷新</NtButton>
       </div>
     </header>
 
     <div class="bf-body">
+      <!-- K 线连续性缺口核验与一键修复条 -->
+      <div class="bf-gaps" role="region" aria-label="日线连续性缺口">
+        <div class="bf-gaps__head">
+          <span class="bf-gaps__title">近 5 日日线连续性</span>
+          <template v-if="!gapsLoaded">
+            <NtBadge tone="neutral" dot>缺口未核验 (—)</NtBadge>
+          </template>
+          <template v-else-if="gapDays.length">
+            <NtBadge tone="warn" dot>发现 {{ gapDays.length }} 日缺口 · 共缺 {{ gaps?.missingTotal ?? '—' }} 条</NtBadge>
+          </template>
+          <template v-else>
+            <NtBadge tone="success" dot>无缺口（已核验）</NtBadge>
+          </template>
+        </div>
+        <div v-if="gapDays.length" class="bf-gaps__list">
+          <div v-for="day in gapDays" :key="day.tradeDate" class="bf-gap-chip">
+            <span class="nd-mono">{{ day.tradeDate }}</span>
+            <span class="bf-gap-chip__cnt nt-tabular">缺 {{ day.missing }}/{{ day.universe }}</span>
+            <NtButton
+              size="sm"
+              variant="quiet"
+              :disabled="auth.isViewer() || effectiveOffline || busy"
+              :disabled-reason="submitDisabledReason"
+              @click="repairGapDay(day)"
+            >
+              一键修复
+            </NtButton>
+          </div>
+        </div>
+      </div>
+
       <form class="bf-form" @submit.prevent="submit">
         <label class="bf-field">
           <span class="bf-field__label">数据域</span>
@@ -201,7 +417,7 @@ function domainLabel(v: string): string {
             <tr>
               <th scope="col">任务</th>
               <th scope="col">日期区间</th>
-              <th scope="col" class="r">进度</th>
+              <th scope="col">进度</th>
               <th scope="col" class="r">落库行</th>
               <th scope="col">状态</th>
             </tr>
@@ -210,7 +426,26 @@ function domainLabel(v: string): string {
             <tr v-for="j in jobs" :key="j.id || j.createdAt">
               <td>{{ domainLabel(j.domain) }} <span class="nd-mono t3">#{{ j.id || '—' }}</span></td>
               <td class="nd-mono t2">{{ j.startDate || '—' }} ~ {{ j.endDate || '—' }}</td>
-              <td class="r nd-mono">{{ j.total ? `${j.done}/${j.total}` : '—' }}</td>
+              <td class="bf-prog-cell">
+                <div class="bf-prog-row">
+                  <div
+                    class="bf-prog-track"
+                    role="progressbar"
+                    :aria-valuenow="progressPct(j) ?? undefined"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                  >
+                    <i
+                      class="bf-prog-fill"
+                      :class="`bf-prog-fill--${progressTone(j)}`"
+                      :style="{ width: `${progressPct(j) ?? 0}%` }"
+                    />
+                  </div>
+                  <span class="nd-mono bf-prog-txt">
+                    {{ j.total ? `${j.done}/${j.total}` : progressPct(j) != null ? `${progressPct(j)}%` : '—' }}
+                  </span>
+                </div>
+              </td>
               <td class="r nd-mono">{{ j.status === 'success' || j.rows > 0 ? j.rows : '—' }}</td>
               <td>
                 <span
@@ -232,7 +467,7 @@ function domainLabel(v: string): string {
           <span class="nd-mono">—</span>
           <span>等待连接 · DataHub 恢复后可触发按域回补</span>
         </template>
-        <span v-else>本次打开后尚未发起回补任务，选择数据域与日期区间即可触发。</span>
+        <span v-else>暂无回补任务记录，选择数据域与日期区间或点击缺口修复即可触发。</span>
       </div>
     </div>
   </section>
@@ -243,22 +478,70 @@ function domainLabel(v: string): string {
   container: pipe-bf / inline-size;
 }
 
+.bf-head {
+  flex-wrap: nowrap;
+  height: var(--nt-card-head-h, 34px);
+}
+
 .bf-body {
   padding: 10px 12px 12px;
   display: grid;
   gap: 10px;
 }
 
+.bf-gaps {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-inset);
+}
+
+.bf-gaps__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bf-gaps__title {
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.bf-gaps__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bf-gap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-1);
+}
+
+.bf-gap-chip__cnt {
+  color: var(--nt-warn);
+}
+
 .bf-form {
   display: grid;
-  grid-template-columns: minmax(96px, 1fr) minmax(118px, 1.05fr) minmax(118px, 1.05fr) minmax(108px, 1.15fr) auto;
+  grid-template-columns: minmax(112px, 1fr) minmax(128px, 1fr) minmax(128px, 1fr) minmax(140px, 1.3fr) auto;
   align-items: end;
   gap: 8px;
   width: 100%;
-  max-width: 680px;
 }
 
-@container pipe-bf (max-width: 540px) {
+@container pipe-bf (max-width: 580px) {
   .bf-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -345,6 +628,50 @@ function domainLabel(v: string): string {
 .bf-tbl th:last-child,
 .bf-tbl td:last-child {
   padding-right: 10px;
+}
+
+.bf-prog-cell {
+  min-width: 120px;
+}
+
+.bf-prog-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bf-prog-track {
+  flex: 1 1 auto;
+  min-width: 56px;
+  height: 5px;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-bg-2);
+  overflow: hidden;
+}
+
+.bf-prog-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--nt-radius-pill);
+  transition: width var(--nt-dur-2, 200ms) var(--nt-ease, ease);
+}
+
+.bf-prog-fill--accent {
+  background: var(--nt-accent);
+}
+
+.bf-prog-fill--ok {
+  background: var(--nt-success);
+}
+
+.bf-prog-fill--danger {
+  background: var(--nt-danger);
+}
+
+.bf-prog-txt {
+  flex: none;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
 }
 
 .bf-job-err {

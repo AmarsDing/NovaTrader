@@ -6,7 +6,7 @@
 
 import type { Candidate, SignalItem } from '@/api/types/strategy'
 import type { AuctionSummary } from '@/api/market'
-import { formatDateTime, parseTime, sessionOf } from '@/utils/time'
+import { formatDateTime, parseTime, sessionOf, shanghaiParts } from '@/utils/time'
 import { isValidExpired, missLabel, price, validRemainText } from '@/utils/format'
 import { STATUS_MAP, type StatusEntry } from '@/ui/status-map'
 
@@ -423,25 +423,127 @@ const SECTOR_ROLE_ORDER: Readonly<Record<string, number>> = {
   SpaceLeader: 0,
   TurnoverLeader: 1,
   CapacityCore: 2,
-  Follower: 3,
+  CatchUp: 3,
+  Catchup: 3,
+  CatchUpLeader: 3,
+  Supplement: 3,
+  Follower: 4,
 }
 
 /**
- * 板块四角色确定性排序：
- * SpaceLeader -> TurnoverLeader -> CapacityCore -> Follower -> 其他，同角色按传递熵（contagionTe / normalizedTe）降序。
+ * 板块四角色+补涨确定性排序：
+ * SpaceLeader -> TurnoverLeader -> CapacityCore -> CatchUp(补涨) -> Follower -> 其他，同角色按传递熵（contagionTe / normalizedTe）降序。
  */
 export function sortSectorRoleMembers<
   T extends { role: string; contagionTe: number | null; normalizedTe?: number | null; symbol: string },
 >(members: readonly T[]): T[] {
   return [...members].sort((a, b) => {
-    const ra = SECTOR_ROLE_ORDER[a.role] ?? 4
-    const rb = SECTOR_ROLE_ORDER[b.role] ?? 4
+    const ra = SECTOR_ROLE_ORDER[a.role] ?? 5
+    const rb = SECTOR_ROLE_ORDER[b.role] ?? 5
     if (ra !== rb) return ra - rb
     const ta = a.contagionTe ?? a.normalizedTe ?? -Infinity
     const tb = b.contagionTe ?? b.normalizedTe ?? -Infinity
     if (ta !== tb) return tb - ta
     return a.symbol.localeCompare(b.symbol)
   })
+}
+
+export type SessionFocusKind = 'pre' | 'auction' | 'intraday' | 'post'
+
+/** 按服务器上海时钟推导默认四时段焦点（mount / 胶囊 / 自动重置共用单一真源）。 */
+export function resolveAutoSession(nowMs: number): SessionFocusKind {
+  const s = sessionOf(nowMs)
+  if (s === 'pre') return 'pre'
+  if (s === 'auction') return 'auction'
+  if (s === 'morning' || s === 'noon' || s === 'afternoon') return 'intraday'
+  const parts = shanghaiParts(nowMs)
+  return parts && parts.hour >= 15 ? 'post' : 'pre'
+}
+
+/**
+ * 未被降级标记掩盖的投票反对数：
+ * 优先统计 votes 中 against=true 的维度数；若票据未携带 votes（如单测构造）则过滤掉「模型降级」条目后计数。
+ */
+export function voteObjectionCount(
+  ticket: Pick<DeskTicket, 'votes' | 'objections' | 'degraded'>,
+): number {
+  const againstVotes = ticket.votes.filter((v) => v.against).length
+  if (againstVotes > 0 || ticket.votes.length > 0) return againstVotes
+  return ticket.objections.filter((o) => !o.includes('模型降级')).length
+}
+
+export interface LiveQuoteHint {
+  last: number | null
+  pctChg?: number | null
+}
+
+export interface TicketLiveDistance {
+  /** 当前最新价（缺失或 <= 0 时为 null，绝不按 0 参与计算）。 */
+  last: number | null
+  /** 现价相对入场中值（或入场价）的偏离小数：+0.032 表示高于入场 +3.2%。 */
+  toEntryPct: number | null
+  /** 止损位相对现价的偏离小数（负值表示止损在现价下方）。 */
+  toStopPct: number | null
+  /** 目标位相对现价的偏离小数（正值表示止盈在现价上方）。 */
+  toTakePct: number | null
+  /** 追高风险：买单现价超出入场上限 ≥2% 或超出入场中值 ≥3%。 */
+  chaseRisk: boolean
+}
+
+/**
+ * 信号行实时行情距离与追高风险纯计算（严守「没取到 ≠ 0」：缺价全部返 null）。
+ */
+export function computeTicketLiveDistance(
+  ticket: Pick<DeskTicket, 'side' | 'entry' | 'entryLow' | 'entryHigh' | 'stop' | 'take'>,
+  quote: LiveQuoteHint | null | undefined,
+): TicketLiveDistance {
+  const last = quote && quote.last != null && Number.isFinite(quote.last) && quote.last > 0 ? quote.last : null
+  if (last == null) {
+    return { last: null, toEntryPct: null, toStopPct: null, toTakePct: null, chaseRisk: false }
+  }
+  const entryMid =
+    ticket.entryLow != null && ticket.entryHigh != null && ticket.entryLow > 0 && ticket.entryHigh > 0
+      ? (ticket.entryLow + ticket.entryHigh) / 2
+      : ticket.entry != null && ticket.entry > 0
+        ? ticket.entry
+        : null
+  const toEntryPct = entryMid != null && entryMid > 0 ? (last - entryMid) / entryMid : null
+  const toStopPct = ticket.stop != null && ticket.stop > 0 ? (ticket.stop - last) / last : null
+  const toTakePct = ticket.take != null && ticket.take > 0 ? (ticket.take - last) / last : null
+
+  let chaseRisk = false
+  if (ticket.side === 'buy') {
+    const highRef = ticket.entryHigh != null && ticket.entryHigh > 0 ? ticket.entryHigh : entryMid
+    const overHigh = highRef != null && highRef > 0 ? (last - highRef) / highRef : null
+    if ((overHigh != null && overHigh >= 0.02) || (toEntryPct != null && toEntryPct >= 0.03)) {
+      chaseRisk = true
+    }
+  }
+  return { last, toEntryPct, toStopPct, toTakePct, chaseRisk }
+}
+
+const ROTATION_REGIME_LABELS: Readonly<Record<string, string>> = {
+  mainline_persistent: '主线延续',
+  mainlinepersistent: '主线延续',
+  persistent: '主线延续',
+  steady_mainline: '主线稳健',
+  fast_rotation: '快速轮动',
+  fastrotation: '快速轮动',
+  electric_fan: '电风扇轮动',
+  chaotic: '无序混战',
+  chaotic_churn: '剧烈切换',
+  chaoticchurn: '剧烈切换',
+  high_churn: '高频轮动',
+  defensive: '防守收缩',
+  switching: '主线切换',
+}
+
+/** 板块轮动状态中文映射；未知状态原样透传，缺失返「—」。 */
+export function rotationRegimeLabel(regime: string | null | undefined): string {
+  const raw = String(regime || '').trim()
+  if (!raw) return '—'
+  const key = raw.toLowerCase().replace(/[\s-]+/g, '_')
+  return ROTATION_REGIME_LABELS[key] ?? ROTATION_REGIME_LABELS[raw.toLowerCase()] ?? raw
 }
 
 /**

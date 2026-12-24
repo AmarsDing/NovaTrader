@@ -16,7 +16,7 @@ import type { JournalTrip } from '@/api/journal'
 import type { Bar, PremiumSummary } from '@/api/market'
 import type { RegimeSnapshot, RegimeStage } from '@/api/regime'
 import type { ScoreVsPnl, StrategyPerformance } from '@/api/strategy'
-import type { BacktestReport, EquityPoint, ShadowStats, TrustBar } from '@/api/backtest'
+import type { BacktestReport, BrinsonAttribution, EquityPoint, ShadowStats, TrustBar } from '@/api/backtest'
 import type { Metric28Item, Metrics28PillarSummary, Metrics28Report, TcaCalibrationReport } from '@/api/deep'
 import { colorWithAlpha, PALETTE } from '@/theme/tokens'
 import { attributePnl, BOARD_LABEL } from '@/view/journal-view'
@@ -1005,6 +1005,8 @@ export function metricToneClass(item: InstitutionalMetricItem): '' | 'tone-good'
 export interface BenchmarkRelativeMetrics {
   benchmarkCode: string
   alignedDays: number
+  alignedStartDate?: string
+  alignedEndDate?: string
   portfolioReturn: number | null
   benchmarkReturn: number | null
   excessAlpha: number | null
@@ -1018,7 +1020,8 @@ export interface BenchmarkRelativeMetrics {
 
 /**
  * 将账本净值序列与基准日 K 线按交易日精确对齐：
- * - 基准序列缩放至组合初始净值口径，并附带逐日水下回撤 drawdown，直供 `<NtEquityCurve>`；
+ * - 组合区间收益与基准区间收益严格锚定在相同的首个与末个对齐交易日（避免跨窗错配）；
+ * - 基准序列缩放至首个对齐日的组合净值口径，并附带逐日水下回撤 drawdown，直供 `<NtEquityCurve>`；
  * - 计算 Excess Alpha、年化 Tracking Error、Information Ratio、Beta 与上行/下行捕获率；
  * - 严守「没取到 ≠ 0」：对齐样本不足或分母为零时严格返回 null。
  */
@@ -1027,8 +1030,6 @@ export function computeBenchmarkRelative(
   benchmarkBars: Array<Pick<Bar, 'time' | 'close'>>,
   benchmarkCode: string,
 ): BenchmarkRelativeMetrics {
-  const baseEquity = navDays[0]?.equity ?? null
-
   // 构造基准日期 → 收盘价映射
   const benchByDate = new Map<string, number>()
   for (const bar of benchmarkBars) {
@@ -1038,16 +1039,21 @@ export function computeBenchmarkRelative(
     }
   }
 
-  // 逐日水下回撤与基准同轴对齐
+  // 逐日水下回撤与基准同轴对齐（记录精确对齐的首末日期与组合/基准净值）
   let peak = 0
   let firstBenchClose: number | null = null
   let lastBenchClose: number | null = null
+  let firstAlignedEquity: number | null = null
+  let lastAlignedEquity: number | null = null
+  let alignedStartDate = ''
+  let alignedEndDate = ''
   let alignedDays = 0
   const alignedCurve: EquityPoint[] = []
 
   const pRets: number[] = []
   const bRets: number[] = []
   let prevBenchClose: number | null = null
+  let prevAlignedEquity: number | null = null
 
   for (let i = 0; i < navDays.length; i++) {
     const day = navDays[i]!
@@ -1056,18 +1062,29 @@ export function computeBenchmarkRelative(
 
     const bc = benchByDate.get(day.date) ?? null
     let scaledBench: number | null = null
-    if (bc != null) {
+    if (bc != null && day.equity > 0) {
       alignedDays++
-      if (firstBenchClose == null) firstBenchClose = bc
-      lastBenchClose = bc
-      if (baseEquity != null && firstBenchClose > 0) {
-        scaledBench = (bc / firstBenchClose) * baseEquity
+      if (firstBenchClose == null) {
+        firstBenchClose = bc
+        firstAlignedEquity = day.equity
+        alignedStartDate = day.date
       }
-      if (prevBenchClose != null && prevBenchClose > 0 && day.ret != null && Number.isFinite(day.ret)) {
-        pRets.push(day.ret)
-        bRets.push(bc / prevBenchClose - 1)
+      lastBenchClose = bc
+      lastAlignedEquity = day.equity
+      alignedEndDate = day.date
+      if (firstAlignedEquity != null && firstBenchClose > 0) {
+        scaledBench = (bc / firstBenchClose) * firstAlignedEquity
+      }
+      if (prevBenchClose != null && prevBenchClose > 0 && prevAlignedEquity != null && prevAlignedEquity > 0) {
+        const pRet = day.equity / prevAlignedEquity - 1
+        const bRet = bc / prevBenchClose - 1
+        if (Number.isFinite(pRet) && Number.isFinite(bRet)) {
+          pRets.push(pRet)
+          bRets.push(bRet)
+        }
       }
       prevBenchClose = bc
+      prevAlignedEquity = day.equity
     }
 
     alignedCurve.push({
@@ -1078,16 +1095,21 @@ export function computeBenchmarkRelative(
     })
   }
 
-  const portfolioReturn =
+  const rawPortfolioReturn =
     navDays.length >= 2 && navDays[0]!.equity > 0
       ? navDays[navDays.length - 1]!.equity / navDays[0]!.equity - 1
       : null
+  const alignedPortfolioReturn =
+    alignedDays >= 2 && firstAlignedEquity != null && lastAlignedEquity != null && firstAlignedEquity > 0
+      ? lastAlignedEquity / firstAlignedEquity - 1
+      : null
+  const portfolioReturn = alignedDays >= 2 ? alignedPortfolioReturn : rawPortfolioReturn
   const benchmarkReturn =
     alignedDays >= 2 && firstBenchClose != null && lastBenchClose != null && firstBenchClose > 0
       ? lastBenchClose / firstBenchClose - 1
       : null
   const excessAlpha =
-    portfolioReturn != null && benchmarkReturn != null ? portfolioReturn - benchmarkReturn : null
+    alignedPortfolioReturn != null && benchmarkReturn != null ? alignedPortfolioReturn - benchmarkReturn : null
 
   let trackingError: number | null = null
   let informationRatio: number | null = null
@@ -1145,6 +1167,8 @@ export function computeBenchmarkRelative(
   return {
     benchmarkCode,
     alignedDays,
+    alignedStartDate: alignedStartDate || undefined,
+    alignedEndDate: alignedEndDate || undefined,
     portfolioReturn,
     benchmarkReturn,
     excessAlpha,
@@ -1627,13 +1651,68 @@ export function buildBrinsonInputsFromJournal(
   return out.sort((a, b) => (b.portfolioWeight ?? 0) - (a.portfolioWeight ?? 0))
 }
 
+/**
+ * 将后端 BacktestReport.brinsonAttribution 归一为 BrinsonAttributionResult（优先权威口径）。
+ * 严守「没取到 ≠ 0」：基准行业权重/收益缺失时归因项严格保持 null。
+ */
+export function normalizeBackendBrinson(raw?: BrinsonAttribution | null): BrinsonAttributionResult | null {
+  if (!raw) return null
+  const sectors: BrinsonSectorRow[] = (raw.sectors ?? []).map((s) => ({
+    sector: s.sector || '未分类',
+    portfolioWeight: s.portfolioWeight,
+    benchmarkWeight: s.benchmarkWeight,
+    activeWeight:
+      s.activeWeight ??
+      (s.portfolioWeight != null && s.benchmarkWeight != null ? s.portfolioWeight - s.benchmarkWeight : null),
+    portfolioReturn: s.portfolioReturn,
+    benchmarkReturn: s.benchmarkReturn,
+    allocation: s.allocation,
+    selection: s.selection,
+    interaction: s.interaction,
+    totalActive:
+      s.totalEffect ??
+      (s.allocation != null && s.selection != null && s.interaction != null
+        ? s.allocation + s.selection + s.interaction
+        : null),
+    tradeCount: null,
+    pnl: null,
+  }))
+  const hasBenchmarkWeights =
+    sectors.length > 0
+      ? sectors.every((s) => s.benchmarkWeight != null && s.benchmarkReturn != null)
+      : raw.allocation != null || raw.selection != null || raw.interaction != null
+  const available =
+    sectors.length > 0 ||
+    raw.portfolioReturn != null ||
+    raw.excessReturn != null ||
+    raw.allocation != null ||
+    raw.selection != null
+  if (!available) return null
+  return {
+    available,
+    hasBenchmarkWeights,
+    portfolioReturn: raw.portfolioReturn,
+    benchmarkReturn: raw.benchmarkReturn,
+    activeReturn:
+      raw.excessReturn ??
+      (raw.portfolioReturn != null && raw.benchmarkReturn != null ? raw.portfolioReturn - raw.benchmarkReturn : null),
+    totalAllocation: hasBenchmarkWeights ? raw.allocation : null,
+    totalSelection: hasBenchmarkWeights ? raw.selection : null,
+    totalInteraction: hasBenchmarkWeights ? raw.interaction : null,
+    sectors,
+    missingReason: hasBenchmarkWeights
+      ? ''
+      : '报告未下发基准行业成分权重，Brinson 配置/选股/交互保持 —（绝不填 0 伪造）',
+  }
+}
+
 export interface PostTradeWaterfallStep {
   key: string
   label: string
   /** 收益率口径小数（如 +0.024 = +2.40%）；null 严守「没取到 ≠ 0」 */
   value: number | null
   status: 'ok' | 'missing'
-  category: 'brinson' | 'execution' | 'hitl' | 'net'
+  category: 'brinson' | 'execution' | 'hitl' | 'residual' | 'net'
   note: string
 }
 
@@ -1643,25 +1722,34 @@ export interface PostTradeWaterfallInput {
   tca?: TcaCalibrationReport | null
   overrideAlpha?: OverrideAlphaReport | null
   benchmark?: BenchmarkRelativeMetrics | null
+  /** 统一期间权益分母（可选，缺省时用已平仓名义本金统一折算） */
+  periodEquity?: number | null
 }
 
 /**
- * 构建盘后全链路 P&L 归因瀑布：
- * Brinson 配置 / 选股 / 交互 → 执行滑点 & 显性税费 (TCA / Journal) → HITL 干预 Alpha → 净主动/组合收益。
+ * 构建盘后全链路 P&L 归因瀑布（统一期间分母 + 显式 Residual 残差对平）：
+ * Brinson 配置 / 选股 / 交互 → 执行滑点 & 显性税费 (TCA / Journal) → HITL 干预 Alpha → Residual 残差 → 净主动/组合收益。
+ * 恒等对平：已就绪组件之和 + residual === netReturn（组件全缺或 netReturn 为 null 时 residual 为 null）。
  */
 export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTradeWaterfallStep[] {
   const closedTrips = (input.trips ?? []).filter((t) => t.status === 'closed' && t.pnl != null)
   const closedNotional = closedTrips.reduce((s, t) => s + Math.abs(t.avgEntry * t.qty), 0)
+  const periodDenom =
+    input.periodEquity != null && Number.isFinite(input.periodEquity) && input.periodEquity > 0
+      ? input.periodEquity
+      : closedNotional > 0
+        ? closedNotional
+        : null
   const pnlAttr = closedTrips.length ? attributePnl(closedTrips) : null
 
   const slipFromTca = input.tca?.slippageBps != null ? -Math.abs(input.tca.slippageBps) / 10_000 : null
   const slipFromJournal =
-    pnlAttr && closedNotional > 0 && pnlAttr.trades > 0 ? pnlAttr.slippage / closedNotional : null
+    pnlAttr && periodDenom != null && pnlAttr.trades > 0 ? pnlAttr.slippage / periodDenom : null
   const slippageImpact = slipFromTca ?? slipFromJournal
 
   const feesFromTca = input.tca?.feesBps != null ? -Math.abs(input.tca.feesBps) / 10_000 : null
   const feesFromJournal =
-    pnlAttr && closedNotional > 0 && pnlAttr.trades > 0 ? pnlAttr.fees / closedNotional : null
+    pnlAttr && periodDenom != null && pnlAttr.trades > 0 ? pnlAttr.fees / periodDenom : null
   const feesImpact = feesFromTca ?? feesFromJournal
 
   const overrideImpact = input.overrideAlpha?.meanOverrideAlphaT5 ?? null
@@ -1669,7 +1757,19 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
     input.brinson?.activeReturn ??
     input.benchmark?.excessAlpha ??
     input.brinson?.portfolioReturn ??
-    (pnlAttr && closedNotional > 0 ? pnlAttr.net / closedNotional : null)
+    (pnlAttr && periodDenom != null ? pnlAttr.net / periodDenom : null)
+
+  const alloc = input.brinson?.totalAllocation ?? null
+  const sel = input.brinson?.totalSelection ?? null
+  const inter = input.brinson?.totalInteraction ?? null
+
+  const componentVals = [alloc, sel, inter, slippageImpact, feesImpact, overrideImpact].filter(
+    (v): v is number => v != null && Number.isFinite(v),
+  )
+  const residualVal =
+    netReturn != null && Number.isFinite(netReturn) && componentVals.length > 0
+      ? netReturn - componentVals.reduce((acc, v) => acc + v, 0)
+      : null
 
   const makeStep = (
     key: string,
@@ -1690,21 +1790,21 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
     makeStep(
       'allocation',
       'Brinson 配置效应',
-      input.brinson?.totalAllocation ?? null,
+      alloc,
       'brinson',
       input.brinson?.hasBenchmarkWeights ? 'A = Σ(w_p - w_b)(r_b - R_b)' : '需基准行业成分权重',
     ),
     makeStep(
       'selection',
       'Brinson 选股效应',
-      input.brinson?.totalSelection ?? null,
+      sel,
       'brinson',
       input.brinson?.hasBenchmarkWeights ? 'S = Σw_b(r_p - r_b)' : '需基准行业成分收益',
     ),
     makeStep(
       'interaction',
       'Brinson 交互效应',
-      input.brinson?.totalInteraction ?? null,
+      inter,
       'brinson',
       input.brinson?.hasBenchmarkWeights ? 'I = Σ(w_p - w_b)(r_p - r_b)' : '需基准行业成分数据',
     ),
@@ -1713,14 +1813,14 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
       '执行冲击滑点 (TCA)',
       slippageImpact,
       'execution',
-      slipFromTca != null ? '源自 TCA 盘口滑点 bps' : slipFromJournal != null ? '源自交易日志信号滑点' : '需成交滑点样本',
+      slipFromTca != null ? '源自 TCA 盘口滑点 bps' : slipFromJournal != null ? '源自交易日志信号滑点（统一期间分母）' : '需成交滑点样本',
     ),
     makeStep(
       'tca_fees',
       '显性税费与佣金',
       feesImpact,
       'execution',
-      feesFromTca != null ? '源自 TCA 双边税费 bps' : feesFromJournal != null ? '源自交易日志实付费用' : '需实盘/仿真费用样本',
+      feesFromTca != null ? '源自 TCA 双边税费 bps' : feesFromJournal != null ? '源自交易日志实付费用（统一期间分母）' : '需实盘/仿真费用样本',
     ),
     makeStep(
       'hitl_override',
@@ -1730,11 +1830,18 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
       overrideImpact != null ? '人工否决/放行相对影子原单均值超额' : '待 T+5 影子对照评估',
     ),
     makeStep(
+      'residual',
+      '残差与跨期对平 Residual',
+      residualVal,
+      'residual',
+      residualVal != null ? '净收益 − 已归因组件之和（确保瀑布恒等对平）' : '需净收益与至少一项已归因组件',
+    ),
+    makeStep(
       'net_active',
       input.brinson?.activeReturn != null || input.benchmark?.excessAlpha != null ? '净主动超额收益' : '组合闭环净收益',
       netReturn,
       'net',
-      netReturn != null ? '扣费后可归因净表现' : '需净值或闭环交易样本',
+      netReturn != null ? '扣费后可归因净表现（与上方组件及残差恒等）' : '需净值或闭环交易样本',
     ),
   ]
 }

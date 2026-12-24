@@ -3,60 +3,74 @@
 exports[`HOTKEY_ROWS 全局热键呈现副本 > 清单快照（漂移必须显式评审同步） 1`] = `
 [
   {
-    "action": "驾驶舱内聚焦买/卖执行舱（多屏模式开交易面板）",
-    "keys": "B / S",
+    "action": "安全买入 / 卖出预填（驾驶舱聚焦执行舱 / 多屏预填交易面板，绝不自动提交）",
+    "keys": "Alt+B / Alt+S",
+    "scope": "global",
   },
   {
-    "action": "开交易面板",
-    "keys": "Shift+T",
+    "action": "打开命令面板（标的拼音直达 / 双向助记符 / 面板）",
+    "keys": "Ctrl+K / /",
+    "scope": "global",
   },
   {
-    "action": "开 Kill Switch 对话框（需二次确认）",
-    "keys": "Shift+K",
+    "action": "打开命令面板（命令态 \`>\`）",
+    "keys": "Ctrl+Shift+P / Ctrl+Shift+K",
+    "scope": "global",
   },
   {
-    "action": "开涨停梯队",
-    "keys": "Shift+M",
-  },
-  {
-    "action": "开风控链",
-    "keys": "Shift+R",
-  },
-  {
-    "action": "切换交易时段桌（盘前/竞价/打板/复盘）",
-    "keys": "Shift+1..4",
-  },
-  {
-    "action": "套用已保存的布局预设（保存时自动分配空位）",
-    "keys": "Shift+5..9",
-  },
-  {
-    "action": "驾驶舱切 5 大航道（多屏模式聚焦第 N 面板）",
+    "action": "驾驶舱切 5 大航道（多屏模式聚焦组内第 N 面板）",
     "keys": "1..5 / 1..9",
+    "scope": "global",
   },
   {
     "action": "打开当前标的 F10 基本面与公告抽屉",
     "keys": "F10",
+    "scope": "global",
   },
   {
-    "action": "命令面板（面板态）",
-    "keys": "Ctrl+K",
+    "action": "模式感知打开交易执行（驾驶舱切作战中枢 / 多屏开交易面板）",
+    "keys": "Shift+T",
+    "scope": "global",
   },
   {
-    "action": "命令面板（命令态）",
-    "keys": "Ctrl+Shift+P / Ctrl+Shift+K",
+    "action": "打开 Kill Switch 急停确认对话框（需二次确认）",
+    "keys": "Shift+K",
+    "scope": "global",
   },
   {
-    "action": "布局撤销 / 重做",
-    "keys": "Ctrl+Z / Ctrl+Shift+Z",
+    "action": "打开涨停梯队（驾驶舱切情报航道 / 多屏开涨停梯队面板）",
+    "keys": "Shift+M",
+    "scope": "global",
   },
   {
-    "action": "本帮助浮层",
+    "action": "打开风控链（驾驶舱切自动风控航道 / 多屏开风控链面板）",
+    "keys": "Shift+R",
+    "scope": "global",
+  },
+  {
+    "action": "切换交易时段桌（盘前 / 竞价 / 打板 / 复盘，仅专家多屏 Dock 模式）",
+    "keys": "Shift+1..4",
+    "scope": "dock",
+  },
+  {
+    "action": "套用已保存的布局预设（仅专家多屏 Dock 模式）",
+    "keys": "Shift+5..9",
+    "scope": "dock",
+  },
+  {
+    "action": "布局撤销 / 重做（含 Windows 标准 Ctrl+Y，仅专家多屏 Dock 模式）",
+    "keys": "Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y",
+    "scope": "dock",
+  },
+  {
+    "action": "桌面全局热键：从托盘或后台唤起 NovaTrader 主窗口",
+    "keys": "Ctrl+Shift+N",
+    "scope": "desktop",
+  },
+  {
+    "action": "打开本功能卡与热键帮助浮层",
     "keys": "F1",
-  },
-  {
-    "action": "下单条：按表单方向直接提交买 / 卖（仅下单页，与提交钮同闸）",
-    "keys": "Alt+B / Alt+S",
+    "scope": "global",
   },
 ]
 `;

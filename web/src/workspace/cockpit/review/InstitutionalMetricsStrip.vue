@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 28 项机构级深水指标带（V2-3C + 2C-Hub-Review 升级）：
- * - 固定 5 列 × 2 行机构级指标矩阵（repeat(5, minmax(0, 1fr)), gap: 8px），告别拥挤单行截断；
- * - 修复 `.inst__head` 窄屏裁剪：改为 `min-height: 36px; flex-wrap: wrap`，附带 Metrics28 过闸统计（过/警/否）与分布高阶矩（偏度/超额峰度/换手/未来函数）；
+ * 28 项机构级深水指标带（Wave 2 机构发丝线矩阵升级）：
+ * - 单行 34px nowrap `.nt-card-head` + 28px `.nt-card-subbar` 承载分组筛选；
+ * - 1px 发丝线矩阵替代盒套盒孤岛；单卡至多 1 枚焦点大字走 `--nt-text-0`（≤24px），其余走 `--nt-text-1` 与语义门禁色；
  * - 严守「没取到 ≠ 0」：缺席指标展示 — 与缺失原因 tooltip，离线时零旋转加载挂起。
  */
 import { computed, ref } from 'vue'
@@ -45,6 +45,12 @@ const visibleMetrics = computed<InstitutionalMetricItem[]>(() => {
   return props.snapshot.metrics.filter((m) => m.category === activeTab.value)
 })
 
+/** 单面板至多 1 枚焦点数字走 --nt-text-0，杜绝多卡争辉。 */
+const focalKey = computed<string>(() => {
+  const firstReady = visibleMetrics.value.find((m) => m.value !== null)
+  return firstReady?.key ?? ''
+})
+
 const hasGateCounts = computed(() => {
   const ex = props.snapshot.extra
   return ex && (ex.passCount != null || ex.warnCount != null || ex.failCount != null)
@@ -65,9 +71,9 @@ const hasDistMeta = computed(() => {
 
 <template>
   <section class="inst" :class="{ 'inst--compact': compact }" aria-label="28项机构级指标与Regime矩阵">
-    <header class="inst__head">
-      <div class="inst__title-group">
-        <h2 class="inst__title">{{ title }}</h2>
+    <header class="nt-card-head inst__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">{{ title }}</h2>
         <NtHint
           text="覆盖 6 大支柱 28 项深水指标（DSR / PBO / RankIC / ICIR / Calmar / TUW / CVaR / TCA IS / MFE·MAE / Override Alpha）。严格遵循「没取到 ≠ 0」，无样本或离线项以 — 占位。"
         />
@@ -87,30 +93,37 @@ const hasDistMeta = computed(() => {
         </template>
         <NtBadge v-if="offline" tone="warn">离线待同步</NtBadge>
       </div>
-
-      <div class="inst__tools">
-        <div class="nd-seg" role="group" aria-label="指标分组筛选">
-          <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'featured'" @click="activeTab = 'featured'">核心 10 项</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'risk'" @click="activeTab = 'risk'">风险与尾部</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'alpha'" @click="activeTab = 'alpha'">因子 Alpha</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'execution'" @click="activeTab = 'execution'">TCA 与出场</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'hitl'" @click="activeTab = 'hitl'">人机协同</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'all'" @click="activeTab = 'all'">
-            全部 {{ snapshot.totalCount }}
-          </button>
-        </div>
+      <div class="nt-card-head__actions">
+        <span v-if="loading && !offline" class="inst__loading" aria-live="polite">聚合中…</span>
       </div>
     </header>
 
-    <div class="inst__body">
-      <div v-if="loading && !offline" class="inst__loading">正在聚合机构级指标…</div>
+    <div class="nt-card-subbar inst__subbar">
+      <div class="nd-seg" role="group" aria-label="指标分组筛选">
+        <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'featured'" @click="activeTab = 'featured'">核心 10 项</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'risk'" @click="activeTab = 'risk'">风险与尾部</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'alpha'" @click="activeTab = 'alpha'">因子 Alpha</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'execution'" @click="activeTab = 'execution'">TCA 与出场</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'hitl'" @click="activeTab = 'hitl'">人机协同</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="activeTab === 'all'" @click="activeTab = 'all'">
+          全部 {{ snapshot.totalCount }}
+        </button>
+      </div>
+    </div>
 
+    <div class="inst__body">
       <div class="bento-grid" data-testid="metrics-5x2-grid">
         <article
           v-for="item in visibleMetrics"
           :key="item.key"
           class="bento-card"
-          :class="[metricToneClass(item), { 'bento-card--missing': item.value === null }]"
+          :class="[
+            metricToneClass(item),
+            {
+              'bento-card--missing': item.value === null,
+              'bento-card--focal': item.key === focalKey,
+            },
+          ]"
         >
           <header class="bento-card__top">
             <span class="bento-card__k" :title="item.label">{{ item.label }}</span>
@@ -123,7 +136,7 @@ const hasDistMeta = computed(() => {
         </article>
       </div>
 
-      <!-- 分布高阶矩与后端门禁补充条（保留偏度/超额峰度/换手/未来函数自检，零静默丢弃） -->
+      <!-- 分布高阶矩与后端门禁补充条 -->
       <div v-if="hasDistMeta" class="inst__meta-strip mono">
         <span class="inst__meta-chip">
           <span class="inst__meta-k">偏度 Skew</span>
@@ -170,62 +183,44 @@ const hasDistMeta = computed(() => {
 <style scoped>
 .inst {
   min-width: 0;
-  border-top: 1px solid var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-1);
+  overflow: hidden;
 }
 
 .inst--compact {
-  border-top: 0;
+  border-radius: var(--nt-radius-s);
 }
 
 .inst__head {
+  flex-wrap: nowrap;
+}
+
+.inst__subbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  min-height: 36px;
-  padding: 4px var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: wrap;
-}
-
-.inst--compact .inst__head {
-  padding: 4px 0;
-}
-
-.inst__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.inst__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.inst__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
   overflow-x: auto;
-  flex-shrink: 1;
+  scrollbar-width: none;
+}
+
+.inst__subbar::-webkit-scrollbar {
+  display: none;
 }
 
 .inst__body {
   display: grid;
-  gap: 12px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  gap: 8px;
+  padding: 8px 12px 12px;
 }
 
 .inst--compact .inst__body {
-  padding: 12px 0 4px;
+  padding: 8px 10px;
 }
 
 .inst__loading {
@@ -233,11 +228,15 @@ const hasDistMeta = computed(() => {
   color: var(--nt-text-3);
 }
 
-/* 精准 5 列 × 2 行（核心 10 项）机构矩阵：1440px 视口下单卡约 250px，零标签截断 */
+/* 1px 发丝线矩阵（替代盒套盒孤岛） */
 .bento-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  overflow: hidden;
 }
 
 @media (max-width: 1120px) {
@@ -256,34 +255,19 @@ const hasDistMeta = computed(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  min-height: 68px;
-  padding: 10px 12px;
+  min-height: 60px;
+  padding: 8px 10px;
   background: var(--nt-data-bg);
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
-  transition: border-color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
 
 .bento-card:hover {
-  border-color: var(--nt-border-2);
+  background: var(--nt-bg-2);
 }
 
 .bento-card--missing {
   background: var(--nt-data-inset, var(--nt-bg-0));
-}
-
-.bento-card.tone-good {
-  border-color: color-mix(in srgb, var(--nt-success) 38%, var(--nt-border-1));
-}
-
-.bento-card.tone-warn {
-  border-color: color-mix(in srgb, var(--nt-warn) 38%, var(--nt-border-1));
-}
-
-.bento-card.tone-bad {
-  border-color: color-mix(in srgb, var(--nt-danger) 42%, var(--nt-border-1));
 }
 
 .bento-card__top {
@@ -305,13 +289,19 @@ const hasDistMeta = computed(() => {
 }
 
 .bento-card__val {
-  font-size: var(--nt-fs-num-lg);
-  line-height: 24px;
+  font-size: var(--nt-fs-title);
+  line-height: 22px;
   font-weight: 600;
-  color: var(--nt-text-0);
+  color: var(--nt-text-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 至多 1 枚焦点数字走 --nt-text-0（≤24px） */
+.bento-card--focal .bento-card__val {
+  font-size: var(--nt-fs-num-lg);
+  color: var(--nt-text-0);
 }
 
 .bento-card--missing .bento-card__val {
@@ -339,8 +329,8 @@ const hasDistMeta = computed(() => {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset, var(--nt-bg-0));
   font-size: var(--nt-fs-caption);
 }
@@ -350,7 +340,7 @@ const hasDistMeta = computed(() => {
   align-items: baseline;
   gap: 6px;
   padding-right: 10px;
-  border-right: 1px solid var(--nt-border-0);
+  border-right: 1px solid var(--nt-border-1);
   color: var(--nt-text-1);
 }
 

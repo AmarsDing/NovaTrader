@@ -5,9 +5,10 @@
  * - 按主题去重：回放帧若 seq 不大于已见值则丢弃，避免重复套用；
  * - 动态订阅：subscribe('market'|'brain') 引用计数，server 端 sub 是整体替换，
  *   每次增删都重发当前期望全集；signal/position/alert 常驻。
- * - 行情订阅可带证券兴趣（P0-3）：subscribe('market', {symbol, freq?}) 把期望并集
- *   作为 market_filters 随 sub 下发，服务端按 symbol/freq 收窄推送与回放；
- *   任何一个 market 订阅者未声明兴趣即整体回退为全量（字段不下发，兼容旧服务端）。
+ * - 行情订阅可带证券兴趣（P0-3 / W1-T2）：subscribe('market', { symbol | symbols, freq? }) 把期望并集
+ *   作为 market_filters 随 sub 下发，激活服务端定向 ui_lease 与五档 compactDepth 捎带；
+ *   普通无参背景订阅 subscribe('market') 不再擦除已声明的定向收窄（仅在无任何定向订阅者、
+ *   或显式声明 { wildcard: true } 时不下发 market_filters 走全量）。
  */
 import { reactive } from 'vue'
 import { healthz } from '@/api/system'
@@ -27,17 +28,30 @@ export interface HubDeps {
   deskNotify: (title: string, body: string, kind?: string, event?: AlertEventView) => Promise<boolean>
 }
 
-/** market 主题的证券兴趣声明：symbol 必填；省略 freq 表示该证券全部周期。 */
-export interface MarketInterest {
+/** 发送给服务端 market_filters 的单条精确过滤项。 */
+export interface MarketFilterItem {
   symbol: string
   freq?: string
+}
+
+/**
+ * market 主题的证券兴趣声明：
+ * - 单标的：`{ symbol: '600519.SH', freq?: '1m' }`
+ * - 多标的：`{ symbols: ['600519.SH', '300750.SZ'], freq?: '1m' }`
+ * - 显式全量：`{ wildcard: true }`（显式覆盖定向收窄回退全量；普通无参背景订阅不会破坏定向收窄）
+ */
+export interface MarketInterest {
+  symbol?: string
+  symbols?: readonly string[]
+  freq?: string
+  wildcard?: boolean
 }
 
 export interface WsHub {
   link: { health: string; ws: string; sync: string; lastAt: Date | null; error: string }
   isLive: () => boolean
   onPush: (fn: (msg: WsPushMessage) => void | Promise<void>) => () => void
-  /** 按需订阅主题；返回取消函数。取消后引用归零才真正退订。market 可用 interest 收窄到证券。 */
+  /** 按需订阅主题；返回取消函数。取消后引用归零才真正退订。market 可用 interest 收窄到单/多证券。 */
   subscribe: (topic: WsTopic, interest?: MarketInterest) => () => void
   onResync: (topics: readonly WsTopic[], handler: (context: WsResyncContext) => Promise<void>) => () => void
   startLink: () => void
@@ -45,6 +59,8 @@ export interface WsHub {
   restartLink: () => void
   /** 当前期望订阅全集（含常驻主题）。 */
   desiredTopics: () => string[]
+  /** 当前生效的 market_filters 并集（undefined 表示全量或未订阅 market）。 */
+  desiredMarketFilters: () => MarketFilterItem[] | undefined
 }
 
 const CURSOR_KEY = 'nt_ws_cursor_v2'
@@ -86,26 +102,60 @@ export function createWsHub(deps: HubDeps): WsHub {
   let requestAbort = new AbortController()
   let buffer: WsEnvelope[] = []
   let initialized = false
-  /** market 兴趣 handle：每个订阅者一份；null = 该订阅者未收窄（一票全量）。 */
+  type MarketInterestEntry =
+    | { kind: 'background' }
+    | { kind: 'wildcard' }
+    | { kind: 'scoped'; items: MarketFilterItem[] }
+
+  /** market 兴趣 handle：每个订阅者一份；scoped 优先于普通 background 订阅，显式 wildcard 才覆盖回退全量。 */
   let interestSeq = 0
-  const marketInterests = new Map<number, MarketInterest | null>()
+  const marketInterests = new Map<number, MarketInterestEntry>()
   let sentFiltersKey = ''
 
-  /** 当前期望的 market_filters 并集；undefined = 不下发字段（未订阅 market 或存在未收窄订阅者）。 */
-  function desiredMarketFilters(): MarketInterest[] | undefined {
-    if ((counters.get('market') ?? 0) <= 0) return undefined
-    if (!marketInterests.size) return undefined
-    const out: MarketInterest[] = []
+  function parseMarketInterest(interest?: MarketInterest): MarketInterestEntry {
+    if (!interest) return { kind: 'background' }
+    if (interest.wildcard) return { kind: 'wildcard' }
+    const freq = interest.freq?.trim() || ''
+    const rawSymbols: string[] = []
+    if (typeof interest.symbol === 'string') rawSymbols.push(interest.symbol)
+    if (Array.isArray(interest.symbols)) {
+      for (const s of interest.symbols) {
+        if (typeof s === 'string') rawSymbols.push(s)
+      }
+    }
+    const items: MarketFilterItem[] = []
     const seen = new Set<string>()
-    for (const interest of marketInterests.values()) {
-      if (!interest) return undefined
-      const symbol = interest.symbol.trim()
-      if (!symbol) return undefined
-      const freq = interest.freq?.trim() || ''
-      const key = `${symbol} ${freq}`
+    for (const raw of rawSymbols) {
+      const symbol = raw.trim()
+      if (!symbol) continue
+      const key = `${symbol}\0${freq}`
       if (seen.has(key)) continue
       seen.add(key)
-      out.push(freq ? { symbol, freq } : { symbol })
+      items.push(freq ? { symbol, freq } : { symbol })
+    }
+    return items.length ? { kind: 'scoped', items } : { kind: 'background' }
+  }
+
+  /**
+   * 当前期望的 market_filters 并集：
+   * - 未订阅 market 或存在显式 `{ wildcard: true }` 订阅者 → undefined（不发 market_filters，走全量）；
+   * - 存在至少一个定向收窄订阅者（`{ symbol }` 或 `{ symbols }`）→ 返回去重并集（普通无参背景订阅不擦除收窄）；
+   * - 仅有背景订阅者 → undefined（维持全量兼容）。
+   */
+  function desiredMarketFilters(): MarketFilterItem[] | undefined {
+    if ((counters.get('market') ?? 0) <= 0) return undefined
+    if (!marketInterests.size) return undefined
+    const out: MarketFilterItem[] = []
+    const seen = new Set<string>()
+    for (const entry of marketInterests.values()) {
+      if (entry.kind === 'wildcard') return undefined
+      if (entry.kind !== 'scoped') continue
+      for (const item of entry.items) {
+        const key = `${item.symbol}\0${item.freq ?? ''}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(item.freq ? { symbol: item.symbol, freq: item.freq } : { symbol: item.symbol })
+      }
     }
     return out.length ? out : undefined
   }
@@ -196,8 +246,7 @@ export function createWsHub(deps: HubDeps): WsHub {
     let handle = 0
     if (topic === 'market') {
       handle = ++interestSeq
-      const symbol = interest?.symbol.trim() || ''
-      marketInterests.set(handle, symbol ? { symbol, ...(interest?.freq?.trim() ? { freq: interest.freq.trim() } : {}) } : null)
+      marketInterests.set(handle, parseMarketInterest(interest))
     }
     if (counters.get(topic) === 1) syncTopics()
     else if (topic === 'market' && filtersKey() !== sentFiltersKey) syncTopics()
@@ -593,6 +642,7 @@ export function createWsHub(deps: HubDeps): WsHub {
     stopLink,
     restartLink,
     desiredTopics,
+    desiredMarketFilters,
   }
 }
 
@@ -614,3 +664,4 @@ export const startLink = hub.startLink
 export const stopLink = hub.stopLink
 export const restartLink = hub.restartLink
 export const desiredTopics = hub.desiredTopics
+export const desiredMarketFilters = hub.desiredMarketFilters

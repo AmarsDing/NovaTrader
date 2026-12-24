@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useLayoutStore } from '@/stores/layout'
 import { registerWorkbench, unregisterWorkbench, type WorkbenchApi } from '../inject'
 import { createShortcutRegistry, globalShortcutRegistry } from '../shortcut-registry'
-import { startHotkeys } from '../shortcuts'
+import { attachDesktopWindowGuardrails, startHotkeys } from '../shortcuts'
 
 function dispatchKey(init: KeyboardEventInit & { key: string; code?: string }, target: EventTarget = window): KeyboardEvent {
   const ev = new KeyboardEvent('keydown', { cancelable: true, bubbles: true, ...init })
@@ -153,5 +153,105 @@ describe('shortcuts 全局热键统一注册与安全守卫', () => {
     document.body.appendChild(dialog)
     dispatchKey({ key: 'K', shiftKey: true })
     expect(openKillSwitch).not.toHaveBeenCalled()
+  })
+
+  it('集中托管 Ctrl+K / Ctrl+Shift+P / `/` 与 Dock 专属 Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y，并拦截 IME 组字与长按 repeat', () => {
+    const openPalette = vi.fn()
+    const undoLayout = vi.fn(() => true)
+    const redoLayout = vi.fn(() => true)
+    const onLayoutFeedback = vi.fn()
+    let mode: 'cockpit' | 'dock' = 'cockpit'
+
+    stop = startHotkeys({
+      dock: () => null,
+      openHelp: vi.fn(),
+      openKillSwitch: vi.fn(),
+      openPalette,
+      getMode: () => mode,
+      undoLayout,
+      redoLayout,
+      onLayoutFeedback,
+      registry: createShortcutRegistry(),
+    })
+
+    // 非输入态按 / 与 Ctrl+K / Ctrl+Shift+P 打开命令面板
+    const evSlash = dispatchKey({ key: '/' })
+    expect(evSlash.defaultPrevented).toBe(true)
+    expect(openPalette).toHaveBeenLastCalledWith('panel')
+
+    const evCtrlK = dispatchKey({ key: 'k', ctrlKey: true })
+    expect(evCtrlK.defaultPrevented).toBe(true)
+    expect(openPalette).toHaveBeenLastCalledWith('panel')
+
+    const evCtrlShiftP = dispatchKey({ key: 'P', ctrlKey: true, shiftKey: true })
+    expect(evCtrlShiftP.defaultPrevented).toBe(true)
+    expect(openPalette).toHaveBeenLastCalledWith('command')
+
+    // 输入框中 / 不劫持打字，Ctrl+K 仍可呼出命令面板
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    openPalette.mockClear()
+    const evInputSlash = dispatchKey({ key: '/' }, input)
+    expect(evInputSlash.defaultPrevented).toBe(false)
+    expect(openPalette).not.toHaveBeenCalled()
+
+    const evInputCtrlK = dispatchKey({ key: 'k', ctrlKey: true }, input)
+    expect(evInputCtrlK.defaultPrevented).toBe(true)
+    expect(openPalette).toHaveBeenCalledWith('panel')
+
+    // IME 组字（isComposing / keyCode=229）与长按 repeat 必须严格拦截
+    openPalette.mockClear()
+    dispatchKey({ key: 'k', ctrlKey: true, isComposing: true })
+    const ime229 = new KeyboardEvent('keydown', { key: '/', cancelable: true, bubbles: true })
+    Object.defineProperty(ime229, 'keyCode', { value: 229 })
+    window.dispatchEvent(ime229)
+    dispatchKey({ key: 'k', ctrlKey: true, repeat: true })
+    expect(openPalette).not.toHaveBeenCalled()
+
+    // cockpit 模式下 Ctrl+Z / Ctrl+Y 必须放行（绝不改动隐藏 DockHost）
+    const evUndoCockpit = dispatchKey({ key: 'z', ctrlKey: true })
+    const evRedoCockpit = dispatchKey({ key: 'y', ctrlKey: true })
+    expect(evUndoCockpit.defaultPrevented).toBe(false)
+    expect(evRedoCockpit.defaultPrevented).toBe(false)
+    expect(undoLayout).not.toHaveBeenCalled()
+    expect(redoLayout).not.toHaveBeenCalled()
+
+    // 切到 dock 模式后：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 生效并触发 toast 反馈回调
+    mode = 'dock'
+    const evUndoDock = dispatchKey({ key: 'z', ctrlKey: true })
+    const evRedoWin = dispatchKey({ key: 'y', ctrlKey: true })
+    const evRedoShift = dispatchKey({ key: 'Z', ctrlKey: true, shiftKey: true })
+    expect(evUndoDock.defaultPrevented).toBe(true)
+    expect(evRedoWin.defaultPrevented).toBe(true)
+    expect(evRedoShift.defaultPrevented).toBe(true)
+    expect(undoLayout).toHaveBeenCalledTimes(1)
+    expect(redoLayout).toHaveBeenCalledTimes(2)
+    expect(onLayoutFeedback).toHaveBeenNthCalledWith(1, 'undo', true)
+    expect(onLayoutFeedback).toHaveBeenNthCalledWith(2, 'redo', true)
+  })
+
+  it('attachDesktopWindowGuardrails 抑制原生右键菜单与桌面破坏性默认热键（保留 Ctrl+Shift+P 与输入框右键）', () => {
+    const detach = attachDesktopWindowGuardrails(window, { isDesktop: () => true })
+    try {
+      const ctxBody = new MouseEvent('contextmenu', { cancelable: true, bubbles: true })
+      document.body.dispatchEvent(ctxBody)
+      expect(ctxBody.defaultPrevented).toBe(true)
+
+      const input = document.createElement('input')
+      document.body.appendChild(input)
+      const ctxInput = new MouseEvent('contextmenu', { cancelable: true, bubbles: true })
+      input.dispatchEvent(ctxInput)
+      expect(ctxInput.defaultPrevented).toBe(false)
+
+      expect(dispatchKey({ key: 'F5' }).defaultPrevented).toBe(true)
+      expect(dispatchKey({ key: 'r', ctrlKey: true }).defaultPrevented).toBe(true)
+      expect(dispatchKey({ key: 'p', ctrlKey: true }).defaultPrevented).toBe(true)
+      expect(dispatchKey({ key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(true)
+      expect(dispatchKey({ key: 'ArrowRight', altKey: true }).defaultPrevented).toBe(true)
+      // Ctrl+Shift+P 必须放行给命令面板
+      expect(dispatchKey({ key: 'P', ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false)
+    } finally {
+      detach()
+    }
   })
 })

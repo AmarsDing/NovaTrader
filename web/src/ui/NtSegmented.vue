@@ -1,4 +1,11 @@
 <script setup lang="ts">
+/**
+ * NtSegmented（W1-T3）：
+ * - 完整 WAI-ARIA radiogroup 键盘导航（ArrowLeft / ArrowRight / ArrowUp / ArrowDown / Home / End + roving tabindex）；
+ * - 紧凑密度高度对齐。
+ */
+import { nextTick, ref } from 'vue'
+
 export interface SegmentOption {
   value: string | number
   label: string
@@ -15,22 +22,57 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): void }>()
 
+const groupRef = ref<HTMLElement | null>(null)
+
+function isChecked(opt: SegmentOption): boolean {
+  return String(opt.value) === String(props.modelValue)
+}
+
 function pick(value: string | number) {
   emit('update:modelValue', value)
+}
+
+function selectByIndex(index: number) {
+  const opts = props.options
+  if (!opts.length) return
+  const clamped = (index + opts.length) % opts.length
+  emit('update:modelValue', opts[clamped].value)
+  void nextTick(() => {
+    const btns = groupRef.value?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+    btns?.[clamped]?.focus()
+  })
+}
+
+function onKeydown(event: KeyboardEvent, index: number) {
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    event.preventDefault()
+    selectByIndex(index + 1)
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    selectByIndex(index - 1)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    selectByIndex(0)
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    selectByIndex(props.options.length - 1)
+  }
 }
 </script>
 
 <template>
-  <div class="nt-seg" :class="{ 'nt-seg--sm': size === 'sm' }" role="radiogroup">
+  <div ref="groupRef" class="nt-seg" :class="{ 'nt-seg--sm': size === 'sm' }" role="radiogroup">
     <button
-      v-for="opt in props.options"
+      v-for="(opt, idx) in props.options"
       :key="String(opt.value)"
       type="button"
       role="radio"
-      :aria-checked="String(opt.value) === String(modelValue)"
+      :aria-checked="isChecked(opt)"
+      :tabindex="isChecked(opt) || (!props.options.some(isChecked) && idx === 0) ? 0 : -1"
       class="nt-seg__item"
-      :class="{ on: String(opt.value) === String(modelValue) }"
+      :class="{ on: isChecked(opt) }"
       @click="pick(opt.value)"
+      @keydown="onKeydown($event, idx)"
     >
       {{ opt.label }}
     </button>
@@ -57,7 +99,7 @@ function pick(value: string | number) {
 
 .nt-seg__item {
   min-height: 24px;
-  padding: 0 10px;
+  padding: 0 8px;
   font-size: var(--nt-fs-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -75,7 +117,8 @@ function pick(value: string | number) {
     box-shadow var(--nt-transition);
 }
 
-.nt-seg--sm .nt-seg__item {
+.nt-seg--sm .nt-seg__item,
+:global(:root[data-density='compact']) .nt-seg__item {
   min-height: 20px;
   padding: 0 8px;
   font-size: var(--nt-fs-caption);

@@ -1,5 +1,119 @@
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
+
+export interface RiskRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: RiskRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: RiskRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
+
+/* ---------- 统一 R00–R19 规则链目录与后端默认阈值（镜像 backend/pkg/risk/check.go & params.go） ---------- */
+
+export interface RiskRuleMeta {
+  code: string
+  name: string
+  effect: '阻断' | '缩量' | '降仓'
+  summary: string
+  defaults?: Record<string, number>
+  highlight?: boolean
+}
+
+/** 后端 pkg/risk/params.go 权威默认红线（严禁面板各自硬编码漂移阈值）。 */
+export const RISK_DEFAULTS = {
+  maxStockHhi: 0.15,
+  maxSectorHhi: 0.25,
+  maxPortfolioCvar: 0.025,
+  maxCancelRatio: 0.4,
+  minOrderRestSec: 3,
+  maxMinuteParticipation: 0.05,
+  minSevereAnomalyHeadroom: 0.04,
+} as const
+
+export const RISK_RULE_CATALOG: readonly RiskRuleMeta[] = [
+  { code: 'R00', name: '输入无效', effect: '阻断', summary: '委托参数缺失、格式非法或审计链不可用（Fail-Closed）' },
+  { code: 'R01', name: '授权与急停', effect: '阻断', summary: '模式与准入放行；急停仅放行人工卖出' },
+  { code: 'R02', name: '行情与快照新鲜', effect: '阻断', summary: '行情延迟与账户快照时效硬闸门' },
+  {
+    code: 'R03',
+    name: '可交易与公司行动',
+    effect: '阻断',
+    summary: '停牌/ST/上市天数 + 08:30 公司行动避雷黑名单 + 严重异动余量 ≥4%',
+    defaults: { minSevereAnomalyHeadroom: RISK_DEFAULTS.minSevereAnomalyHeadroom },
+  },
+  { code: 'R04', name: '涨跌停与价格笼子', effect: '阻断', summary: '当日涨跌停与沪深京分板块连续竞价价格笼子校验' },
+  { code: 'R05', name: '手数规整', effect: '阻断', summary: '100 股整数倍、科创(≥200)/北交(≥100)最小申报单位与单笔上限' },
+  { code: 'R06', name: '可卖与 T+1', effect: '阻断', summary: '卖出不超可卖股数（available - frozen_sell），严守 T+1 锁定' },
+  { code: 'R07', name: '单票仓位上限', effect: '缩量', summary: '单票市值 ≤ 权益 × max_single_pct' },
+  { code: 'R08', name: '总仓与情绪系数', effect: '缩量', summary: '总持仓+在途 ≤ 权益 × max_total_pct × 情绪系数' },
+  { code: 'R09', name: '板块集中度', effect: '缩量', summary: '单板块 ≤ 权益 × max_sector_pct' },
+  { code: 'R10', name: '当日开仓笔数', effect: '阻断', summary: '当日买入笔数 ≤ max_daily_buys' },
+  { code: 'R11', name: '流动性参与率', effect: '缩量', summary: '成交额下限与日内参与率控制' },
+  { code: 'R12', name: '可用资金校验', effect: '缩量', summary: '委托金额+费用 ≤ 可用资金（扣在途）' },
+  { code: 'R13', name: '禁止自成交', effect: '阻断', summary: '同账户同代码反向活动挂单拦截' },
+  {
+    code: 'R14',
+    name: '2025 合规三红线',
+    effect: '阻断',
+    summary: '300笔/s·2万笔/日 + 撤单≤40% / 留存≥3s / 量比≤5%',
+    defaults: {
+      maxCancelRatio: RISK_DEFAULTS.maxCancelRatio,
+      minOrderRestSec: RISK_DEFAULTS.minOrderRestSec,
+      maxMinuteParticipation: RISK_DEFAULTS.maxMinuteParticipation,
+    },
+    highlight: true,
+  },
+  { code: 'R15', name: '日内亏损熔断', effect: '阻断', summary: '账户当日亏损锁存或市场熔断禁开仓' },
+  { code: 'R16', name: '连亏保护锁定', effect: '阻断', summary: '同标的连亏或平仓冷却期内自动买单锁定' },
+  {
+    code: 'R17',
+    name: '危机流动性降仓',
+    effect: '降仓',
+    summary: '跌停≥50/微盘踩踏/贴水扩/DTL 触发 Lv1(60%)→Lv2(40%)→Lv3(≤20%)',
+    highlight: true,
+  },
+  {
+    code: 'R18',
+    name: '组合集中度 HHI',
+    effect: '缩量',
+    summary: '个股 HHI ≤ 0.15（risk.max_stock_hhi）且板块 HHI ≤ 0.25（risk.max_sector_hhi）',
+    defaults: {
+      maxStockHhi: RISK_DEFAULTS.maxStockHhi,
+      maxSectorHhi: RISK_DEFAULTS.maxSectorHhi,
+    },
+    highlight: true,
+  },
+  {
+    code: 'R19',
+    name: '组合 VaR/CVaR 预算',
+    effect: '阻断',
+    summary: '组合日度 95% CVaR ≤ 2.5%（risk.max_portfolio_cvar）',
+    defaults: { maxPortfolioCvar: RISK_DEFAULTS.maxPortfolioCvar },
+    highlight: true,
+  },
+] as const
+
+export const RISK_RULE_MAP: Readonly<Record<string, RiskRuleMeta>> = Object.fromEntries(
+  RISK_RULE_CATALOG.map((item) => [item.code, item]),
+)
+
+export function getRiskRuleMeta(code: string): RiskRuleMeta | undefined {
+  return RISK_RULE_MAP[code.trim().toUpperCase()]
+}
 
 export interface RiskStateView {
   configRevision?: number | null
@@ -42,13 +156,16 @@ export interface ParamBody {
   [key: string]: unknown
 }
 
-export async function getRiskState(): Promise<RiskStateView> {
-  const raw = await request('/api/risk/state')
+export async function getRiskState(opts?: RiskRequestOptions): Promise<RiskStateView> {
+  const raw = await callReq('/api/risk/state', undefined, opts)
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
   const kill = (record.killSwitch || record.kill_switch || {}) as RawRecord
   return {
     configRevision: num(pick(record, 'configRevision', 'config_revision')),
-    configReady: typeof (record.configReady ?? record.config_ready) === 'boolean' ? (record.configReady ?? record.config_ready) as boolean : undefined,
+    configReady:
+      typeof (record.configReady ?? record.config_ready) === 'boolean'
+        ? ((record.configReady ?? record.config_ready) as boolean)
+        : undefined,
     engineReady: typeof record.ready === 'boolean' ? record.ready : undefined,
     mode: pick<string>(record, 'mode') || '',
     killActive: !!kill.active,
@@ -75,11 +192,11 @@ function stringMap(value: unknown): Record<string, string> {
   return out
 }
 
-export function triggerKillSwitch(body: KillBody): Promise<unknown> {
-  return request('/api/risk/killswitch', { method: 'POST', json: body })
+export function triggerKillSwitch(body: KillBody, opts?: RiskRequestOptions): Promise<unknown> {
+  return callReq('/api/risk/killswitch', { method: 'POST', json: body }, opts)
 }
 
-/* ---------- R01–R16 规则链预检（M08） ---------- */
+/* ---------- R00–R19 规则链预检（M08） ---------- */
 
 export interface RuleHit {
   code: string
@@ -105,8 +222,8 @@ export interface CheckBody {
   [key: string]: unknown
 }
 
-export async function checkOrder(body: CheckBody): Promise<CheckReply> {
-  const raw = (await request('/api/risk/check', { method: 'POST', json: body })) as RawRecord
+export async function checkOrder(body: CheckBody, opts?: RiskRequestOptions): Promise<CheckReply> {
+  const raw = (await callReq('/api/risk/check', { method: 'POST', json: body }, opts)) as RawRecord
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
   const hits = Array.isArray(record.results)
     ? record.results
@@ -157,8 +274,8 @@ export interface PreviewReply {
   hits: RuleHit[]
 }
 
-export async function previewOrder(body: PreviewBody): Promise<PreviewReply> {
-  const raw = (await request('/api/risk/preview', { method: 'POST', json: body })) as RawRecord
+export async function previewOrder(body: PreviewBody, opts?: RiskRequestOptions): Promise<PreviewReply> {
+  const raw = (await callReq('/api/risk/preview', { method: 'POST', json: body }, opts)) as RawRecord
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
   return {
     approved: !!record.approved,
@@ -224,8 +341,8 @@ export interface RiskReport {
  * 后端 DailyReportReply 没有 rows/summary 字段：指标行由真实计数拼出，
  * 摘要保持后端原样（今天没有就是空串，不编一段话）。
  */
-export async function getRiskReport(date = ''): Promise<RiskReport> {
-  const raw = await request('/api/risk/report', { query: { date } })
+export async function getRiskReport(date = '', opts?: RiskRequestOptions): Promise<RiskReport> {
+  const raw = await callReq('/api/risk/report', { query: { date } }, opts)
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
   const rejects = asList<RawRecord>(record, 'rejects').map((item) => ({
     rule: pick<string>(item, 'rule', 'code') || '',
@@ -289,8 +406,8 @@ function reportRows(
   return rows
 }
 
-export function resetKillSwitch(body: KillBody): Promise<unknown> {
-  return request('/api/risk/killswitch/reset', { method: 'POST', json: body })
+export function resetKillSwitch(body: KillBody, opts?: RiskRequestOptions): Promise<unknown> {
+  return callReq('/api/risk/killswitch/reset', { method: 'POST', json: body }, opts)
 }
 
 /* ---------- BE-11 拒绝聚合：日报 TopN 与 N 日拦截率曲线（只读） ---------- */
@@ -314,11 +431,11 @@ export interface RejectTrend {
 }
 
 /** 拒绝聚合：end 空为今天（上海），days<=0 后端取默认 7，上限 31。 */
-export async function getRejectTrend(end = '', days = 7): Promise<RejectTrend> {
+export async function getRejectTrend(end = '', days = 7, opts?: RiskRequestOptions): Promise<RejectTrend> {
   const query: Record<string, string> = {}
   if (end) query.end = end
   if (days > 0) query.days = String(days)
-  const raw = await request('/api/risk/rejects/trend', { query })
+  const raw = await callReq('/api/risk/rejects/trend', { query }, opts)
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
   return {
     end: pick<string>(record, 'end') || '',
@@ -372,9 +489,9 @@ export interface RejectRecordItem {
   price: number
   volumeReq: number
   volumeFinal: number
-  /** 触发拒绝的规则号 R00–R16 */
+  /** 触发拒绝的规则号 R00–R19 */
   rule: string
-  /** 规则中文名（与 R01–R16 链一致） */
+  /** 规则中文名（与 R00–R19 链一致） */
   ruleName: string
   reason: string
   latencyUs: number
@@ -394,7 +511,10 @@ export interface RejectRecords {
 }
 
 /** 拒绝明细：抽屉逐条记录，参数口径与后端一致（见 RejectRecordQuery 注释）。 */
-export async function getRejectRecords(q: RejectRecordQuery = {}): Promise<RejectRecords> {
+export async function getRejectRecords(
+  q: RejectRecordQuery = {},
+  opts?: RiskRequestOptions,
+): Promise<RejectRecords> {
   const query: Record<string, string> = {}
   if (q.end) query.end = q.end
   if (q.days && q.days > 0) query.days = String(q.days)
@@ -405,7 +525,7 @@ export async function getRejectRecords(q: RejectRecordQuery = {}): Promise<Rejec
   if (q.reason) query.reason = q.reason
   if (q.offset && q.offset > 0) query.offset = String(q.offset)
   if (q.limit && q.limit > 0) query.limit = String(q.limit)
-  const raw = await request('/api/risk/rejects', { query })
+  const raw = await callReq('/api/risk/rejects', { query }, opts)
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
   return {
     end: pick<string>(record, 'end') || '',
@@ -432,35 +552,61 @@ export async function getRejectRecords(q: RejectRecordQuery = {}): Promise<Rejec
   }
 }
 
-export function setMode(body: ModeBody): Promise<unknown> {
-  return request('/api/risk/mode', { method: 'POST', json: body })
+export function setMode(body: ModeBody, opts?: RiskRequestOptions): Promise<unknown> {
+  return callReq('/api/risk/mode', { method: 'POST', json: body }, opts)
 }
 
-export function updateParam(body: ParamBody): Promise<unknown> {
-  return request('/api/risk/params', { method: 'POST', json: body })
+export function updateParam(body: ParamBody, opts?: RiskRequestOptions): Promise<unknown> {
+  return callReq('/api/risk/params', { method: 'POST', json: body }, opts)
 }
 
 /* ---------- 监控驾驶舱 P1：限额上限 × 当前用量（只读，含 R18 HHI / R19 CVaR，SIM/LIVE 严格隔离） ---------- */
+
+/**
+ * 后端限额哨兵转缺失（严格遵循「没取到 ≠ 0」）：
+ * - 后端 `limits.go` 用 `-1` 表达 limit/used/ratio 不可得；
+ * - 特殊情况：`risk.daily_loss_pct` 的 `used` 为除 `-1` 外的负数（如 `-0.015`）表示当日盈利，须原样保留；
+ * - 其余场景任何 `-1` 或缺失均归一为 `null`，绝不泄漏 `-1` 哨兵也不伪造 `0`。
+ */
+export function normalizeRiskLimitValue(raw: unknown, allowNegative = false): number | null {
+  const v = num(raw)
+  if (v == null) return null
+  if (v === -1) return null
+  if (!allowNegative && v < 0) return null
+  return v
+}
 
 export interface RiskLimitItem {
   key: string
   name: string
   unit: string
-  limit: number
-  used: number
-  ratio: number
+  limit: number | null
+  used: number | null
+  ratio: number | null
   note: string
 }
 
-export async function getRiskLimits(accountType = ''): Promise<RiskLimitItem[]> {
-  const data = await request('/api/risk/limits', { query: accountType ? { account_type: accountType } : {} })
-  return asList(data, 'items').map((raw) => ({
-    key: pick<string>(raw, 'key') || '',
-    name: pick<string>(raw, 'name') || '',
-    unit: pick<string>(raw, 'unit') || '',
-    limit: num(pick(raw, 'limit')) ?? -1,
-    used: num(pick(raw, 'used')) ?? -1,
-    ratio: num(pick(raw, 'ratio')) ?? -1,
-    note: pick<string>(raw, 'note') || '',
-  }))
+export async function getRiskLimits(
+  accountType = '',
+  opts?: RiskRequestOptions,
+): Promise<RiskLimitItem[]> {
+  const data = await callReq(
+    '/api/risk/limits',
+    { query: accountType ? { account_type: accountType } : {} },
+    opts,
+  )
+  return asList(data, 'items').map((raw) => {
+    const key = pick<string>(raw, 'key') || ''
+    const unit = pick<string>(raw, 'unit') || ''
+    const allowNegUsed = key === 'risk.daily_loss_pct' || unit === '%'
+    return {
+      key,
+      name: pick<string>(raw, 'name') || '',
+      unit,
+      limit: normalizeRiskLimitValue(pick(raw, 'limit'), false),
+      used: normalizeRiskLimitValue(pick(raw, 'used'), allowNegUsed),
+      ratio: normalizeRiskLimitValue(pick(raw, 'ratio'), false),
+      note: pick<string>(raw, 'note') || '',
+    }
+  })
 }

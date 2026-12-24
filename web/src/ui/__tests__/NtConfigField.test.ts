@@ -29,7 +29,8 @@ describe('控件分支（7 kind）', () => {
     expect(input.props('type')).toBe('text')
     expect(input.props('mono')).toBe(false)
     expect(w.find('.nt-config-field__label').text()).toBe('app.site.name')
-    expect(w.find('.nt-config-field__hint').text()).toBe('一句人话说明')
+    expect(w.find('.nt-config-field__hint').exists()).toBe(true)
+    expect(w.find('.nt-config-field__hint button').attributes('aria-label')).toBe('一句人话说明')
   })
 
   it('number → NtInput number，恒 mono；unit 徽注随行', () => {

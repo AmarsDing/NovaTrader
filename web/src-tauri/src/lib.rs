@@ -90,7 +90,9 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            app.handle().global_shortcut().register("Ctrl+Shift+N")?;
+            if let Err(err) = app.handle().global_shortcut().register("Ctrl+Shift+N") {
+                log::warn!("failed to register global shortcut Ctrl+Shift+N: {err}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

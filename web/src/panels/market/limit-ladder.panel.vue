@@ -37,6 +37,7 @@ import NtTabs from '@/ui/NtTabs.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import { useSecurityStore } from '@/stores/security'
+import { usePanelLinkGroup } from '@/stores/symbol'
 import { SENTIMENT_STAGES, compactAmount, intText, messageOf, phaseName, pnlClass, ppText, price, ratioPct } from '@/utils/format'
 import { limitRatio } from '@/utils/limit'
 import {
@@ -86,16 +87,30 @@ const path = ref<EmotionPath | null>(null)
 const error = ref('')
 const offlineReason = ref('')
 const loading = ref(false)
-const securityStore = (() => {
+const pageEl = ref<HTMLElement | null>(null)
+const panelId = ref('limit-ladder')
+const activePinia = (() => {
   const inst = getCurrentInstance()
   const provides = inst?.appContext.provides
   const hasInjectedPinia = Boolean(
     provides && Object.getOwnPropertySymbols(provides).some((sym) => String(sym).includes('pinia')),
   )
   if (!hasInjectedPinia) return null
-  const active = getActivePinia()
-  return active ? useSecurityStore(active) : null
+  return getActivePinia() ?? null
 })()
+const securityStore = activePinia ? useSecurityStore(activePinia) : null
+const panelLink = activePinia ? usePanelLinkGroup(panelId) : null
+
+function syncPanelIdFromDom() {
+  const host = pageEl.value?.closest<HTMLElement>('[data-nt-panel-id]')
+  const detected = host?.dataset.ntPanelId?.trim()
+  if (detected && detected !== panelId.value) panelId.value = detected
+}
+
+function broadcastLadderSymbol(symbol: string) {
+  if (!symbol || !panelLink) return
+  panelLink.broadcast(symbol, undefined, { forceSelfRefetch: false })
+}
 const hasHubLink = (() => {
   try {
     return Object.prototype.hasOwnProperty.call(wsHub, 'link') && Boolean((wsHub as { link?: unknown }).link)
@@ -449,10 +464,30 @@ const premiumRows = computed<PremiumTableRow[]>(() =>
 )
 
 let offPush: (() => void) | undefined
-let unsubscribe: (() => void) | undefined
+let unsubMarket: (() => void) | undefined
+let unsubAlert: (() => void) | undefined
+let marketFilterKey = ''
 let loadSequence = 0
 let disposed = false
 let activeAbort: AbortController | null = null
+const MAX_WS_LADDER_SYMBOLS = 60
+
+/** 仅按当前涨跌停名单定向收窄订阅 market_filters，严禁无参裸订阅破坏全局收窄。 */
+function syncMarketSubscription() {
+  if (disposed) return
+  const symbols = [...new Set([...upBoards.value, ...downBoards.value].map((r) => r.symbol).filter(Boolean))].slice(
+    0,
+    MAX_WS_LADDER_SYMBOLS,
+  )
+  const key = [...symbols].sort().join(',')
+  if (key === marketFilterKey) return
+  unsubMarket?.()
+  unsubMarket = undefined
+  marketFilterKey = key
+  if (symbols.length > 0) {
+    unsubMarket = subscribe('market', { symbols })
+  }
+}
 
 async function load(forceRetry = false) {
   activeAbort?.abort()
@@ -493,6 +528,7 @@ async function load(forceRetry = false) {
 
   const allSymbols = [...upBoards.value, ...downBoards.value].map((r) => r.symbol).filter(Boolean)
   if (allSymbols.length) securityStore?.ensure(allSymbols)
+  syncMarketSubscription()
 
   const primaries = [sentimentRes, upRes, downRes]
   const allPrimaryOffline = primaries.every((r) => !r.ok && r.offline)
@@ -509,17 +545,18 @@ async function load(forceRetry = false) {
 }
 
 function onPushMessage(msg: WsPushMessage) {
-  if (msg.topic !== 'market') return
+  if (msg.topic !== 'market' && !(msg.topic === 'alert' && msg.event === 'move')) return
   dataFrame.scheduleThrottled('limit-ladder', PUSH_RELOAD_MIN_INTERVAL_MS, () => {
     if (!disposed) void load()
   })
 }
 
 onMounted(() => {
+  syncPanelIdFromDom()
+  window.addEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   void load()
-  // subscribe 负责让 2003 通道把 market 主题推上来（引用计数），onPush 才拿得到帧；
-  // 二者生命周期一致，卸载时成对释放。
-  unsubscribe = subscribe('market')
+  // alert/move 实时捕捉封板/炸板事件；market 走 syncMarketSubscription 按当前梯队标的定向收窄订阅。
+  unsubAlert = subscribe('alert')
   offPush = onPush(onPushMessage)
 })
 
@@ -528,13 +565,17 @@ onBeforeUnmount(() => {
   loadSequence++
   activeAbort?.abort()
   activeAbort = null
+  window.removeEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   offPush?.()
-  unsubscribe?.()
+  unsubAlert?.()
+  unsubMarket?.()
+  unsubMarket = undefined
+  marketFilterKey = ''
 })
 </script>
 
 <template>
-  <div class="nt-page">
+  <div ref="pageEl" class="nt-page limit-ladder-page">
     <header class="nt-head">
       <div class="title-row">
         <h1 class="nt-title">涨停梯队</h1>
@@ -628,7 +669,12 @@ onBeforeUnmount(() => {
       <p v-else-if="!timelineRows.length" class="nt-empty">今日无涨停，时间线为空。</p>
       <template v-else>
         <ul class="timeline">
-          <li v-for="row in timelineRows" :key="row.symbol" :class="{ broken: row.status === 'BROKEN' }">
+          <li
+            v-for="row in timelineRows"
+            :key="row.symbol"
+            :class="{ broken: row.status === 'BROKEN' }"
+            @click="broadcastLadderSymbol(row.symbol)"
+          >
             <span class="timeline__time">{{ row.timeText }}</span>
             <span class="timeline__stock"><SymbolName :code="row.symbol" mode="inline" /></span>
             <NtBadge :tone="row.limitTierTone">{{ row.limitTier }}</NtBadge>
@@ -763,6 +809,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.limit-ladder-page {
+  container-type: inline-size;
+}
+
 .title-row {
   display: inline-flex;
   align-items: center;
@@ -1011,12 +1061,49 @@ onBeforeUnmount(() => {
 
 .timeline__flag {
   flex: none;
-  width: 56px;
+  min-width: 52px;
+  text-align: center;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
 
 .timeline__flag.warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--nt-warn);
+  border-radius: var(--nt-radius-s);
+  background: transparent;
   color: var(--nt-warn);
+  font-weight: 600;
+  line-height: 1;
+}
+
+@container (max-width: 480px) {
+  .timeline li {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 6px 8px;
+  }
+
+  .timeline__stock {
+    width: auto;
+    flex: 1 1 120px;
+  }
+
+  .timeline__track {
+    flex: 1 1 120px;
+    min-width: 80px;
+  }
+
+  .timeline__amount {
+    width: auto;
+  }
+
+  .timeline__s2f {
+    width: auto;
+  }
 }
 </style>

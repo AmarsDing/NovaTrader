@@ -1,10 +1,14 @@
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import NtRegimeRibbon from '../NtRegimeRibbon.vue'
 
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
 describe('NtRegimeRibbon 全局单行双脉冲顶栏', () => {
-  it('完整渲染左中右三段脉冲指标，支持跨资产背离弹层、L0–L3 切换与宏观总仓滑块', async () => {
+  it('根元素为 <section>（避免重复 <header> 地标），弹层 Teleport 至 body，滑块 step=1', async () => {
     const w = mount(NtRegimeRibbon, {
       attachTo: document.body,
       props: {
@@ -32,6 +36,8 @@ describe('NtRegimeRibbon 全局单行双脉冲顶栏', () => {
       },
     })
 
+    expect(w.element.tagName).toBe('SECTION')
+
     // 左段：A股情绪前缀章 + 内盘五态 + 温度 + Δ5 + 剪刀差
     expect(w.find('.nt-ribbon__zone-tag').text()).toBe('A股情绪')
     expect(w.text()).toContain('升温期')
@@ -39,7 +45,7 @@ describe('NtRegimeRibbon 全局单行双脉冲顶栏', () => {
     expect(w.text()).toContain('▲+6.4')
     expect(w.text()).toContain('+1.8%')
 
-    // 中段：外围 GRAI + 离岸 CNH/A50 + 跨资产背离告警弹层
+    // 中段：外围 GRAI + 离岸 CNH/A50 + 跨资产背离告警弹层（Teleport 至 document.body）
     expect(w.text()).toContain('外围')
     expect(w.text()).toContain('GRAI -1.85σ')
     expect(w.text()).toContain('离岸 CNH/A50')
@@ -47,20 +53,24 @@ describe('NtRegimeRibbon 全局单行双脉冲顶栏', () => {
     const alertChip = w.find('.nt-ribbon__alert-chip')
     expect(alertChip.exists()).toBe(true)
     expect(alertChip.classes()).toContain('is-critical')
-    expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(document.querySelector('.nt-ribbon__popover')).toBeNull()
 
     await alertChip.trigger('click')
-    expect(w.find('[role="dialog"]').exists()).toBe(true)
-    expect(w.text()).toContain('美股涨 · A50 跌')
+    await nextTick()
+    const popover = document.querySelector<HTMLElement>('.nt-ribbon__popover')
+    expect(popover).not.toBeNull()
+    expect(popover?.getAttribute('role')).toBe('dialog')
+    expect(popover?.textContent).toContain('美股涨 · A50 跌')
 
     // 点击告警项向外派发 select-alert
-    await w.find('.nt-ribbon__pop-item').trigger('click')
+    popover!.querySelector<HTMLButtonElement>('.nt-ribbon__pop-item')!.click()
+    await nextTick()
     expect(w.emitted('select-alert')?.[0]?.[0]).toMatchObject({ code: 'DECOUPLE' })
 
     // Esc 关闭弹层并回焦至触发按钮
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
     await nextTick()
-    expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(document.querySelector('.nt-ribbon__popover')).toBeNull()
     expect(document.activeElement).toBe(alertChip.element)
 
     // 右段：L0-L3 自主协同切换
@@ -71,13 +81,47 @@ describe('NtRegimeRibbon 全局单行双脉冲顶栏', () => {
     expect(w.emitted('update:autonomyLevel')?.[0]).toEqual(['L1'])
     expect(w.emitted('change-autonomy')?.[0]).toEqual(['L1'])
 
-    // 宏观总仓滑块（曜石 .nt-slider + 对齐百分比胶囊）
+    // 宏观总仓滑块（step="1" + 曜石 .nt-slider + 对齐百分比胶囊）
     expect(w.find('.nt-ribbon__pos-pill').text()).toBe('65%')
     const slider = w.find<HTMLInputElement>('.nt-ribbon__slider')
     expect(slider.classes()).toContain('nt-slider')
-    await slider.setValue('40')
-    expect(w.emitted('update:macroMaxPos')?.[0]).toEqual([0.4])
-    expect(w.emitted('change-macro-pos')?.[0]).toEqual([0.4])
+    expect(slider.attributes('step')).toBe('1')
+    await slider.setValue('43')
+    expect(w.emitted('update:macroMaxPos')?.[0]).toEqual([0.43])
+    expect(w.emitted('change-macro-pos')?.[0]).toEqual([0.43])
+    w.unmount()
+  })
+
+  it('killLocked / l2Locked / l3Locked / disabled 精准锁定对应档位与滑块', async () => {
+    const w = mount(NtRegimeRibbon, {
+      props: {
+        stage: 'warm',
+        autonomyLevel: 'L1',
+        macroMaxPos: 0.5,
+        l2Locked: true,
+        l3Locked: true,
+      },
+    })
+
+    const lvBtns = w.findAll<HTMLButtonElement>('.nt-ribbon__lv')
+    expect(lvBtns[0].element.disabled).toBe(false)
+    expect(lvBtns[1].element.disabled).toBe(false)
+    expect(lvBtns[2].element.disabled).toBe(true)
+    expect(lvBtns[3].element.disabled).toBe(true)
+    await lvBtns[2].trigger('click')
+    expect(w.emitted('change-autonomy')).toBeUndefined()
+
+    // killLocked 锁死 L1/L2/L3 及仓位滑块
+    await w.setProps({ killLocked: true, l2Locked: false, l3Locked: false })
+    expect(lvBtns[0].element.disabled).toBe(false)
+    expect(lvBtns[1].element.disabled).toBe(true)
+    expect(lvBtns[2].element.disabled).toBe(true)
+    expect(lvBtns[3].element.disabled).toBe(true)
+    expect(w.find<HTMLInputElement>('.nt-ribbon__slider').element.disabled).toBe(true)
+
+    // disabled 全锁
+    await w.setProps({ killLocked: false, disabled: true })
+    expect(lvBtns.every((b) => b.element.disabled)).toBe(true)
     w.unmount()
   })
 

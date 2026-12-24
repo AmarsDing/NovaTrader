@@ -1,6 +1,8 @@
 /**
- * 一句话选股（业务深度方案第三期）：把自然语言交给智脑转成声明式规则（decl JSON，后端 pkg/rules/decl 白名单），
- * 这里负责三件事：拼提示词、从回答里取出 JSON、把规则翻成中文给人确认。真正的校验在后端试扫接口。
+ * 一句话选股（业务深度方案第三期 + Wave 2 确定性本地解耦）：
+ * - 支持白名单字段与算子的本地确定性自然语言解析（零 ad-hoc analyzeBrain 依赖）与机构预设模板；
+ * - 若调用方显式传入既有 decision_id，仍支持经智脑转成声明式规则 JSON；
+ * - 负责：本地解析、预设模板、拼提示词、从回答提取 JSON、把规则翻成中文给人确认。真正校验在后端试扫接口。
  */
 
 export interface RuleExpr {
@@ -53,6 +55,98 @@ export const RULE_FIELDS: Record<string, string> = {
   auction_vol_ratio: '竞价量比',
 }
 
+export interface RulePreset {
+  id: string
+  label: string
+  sentence: string
+  def: RuleDef
+}
+
+export const RULE_PRESETS: readonly RulePreset[] = [
+  {
+    id: 'first_board_vol',
+    label: '首板放量',
+    sentence: '量比大于 3、换手率 5% 到 15% 的首板',
+    def: {
+      version: 1,
+      name: 'dsl_first_board_vol',
+      title: '首板放量换手',
+      hold_days: 2,
+      filter: {
+        op: 'and',
+        args: [
+          { op: 'eq', args: [{ op: 'field', name: 'limit_streak' }, { op: 'num', num: 1 }] },
+          { op: 'gt', args: [{ op: 'field', name: 'vol_ratio' }, { op: 'num', num: 3 }] },
+          { op: 'gte', args: [{ op: 'field', name: 'turnover_rate' }, { op: 'num', num: 5 }] },
+          { op: 'lte', args: [{ op: 'field', name: 'turnover_rate' }, { op: 'num', num: 15 }] },
+        ],
+      },
+      score: { base: 55 },
+    },
+  },
+  {
+    id: 'auction_strong',
+    label: '竞价抢筹',
+    sentence: '竞价涨幅 2% 到 6%、竞价量比大于 3 且板块排名前 5',
+    def: {
+      version: 1,
+      name: 'dsl_auction_strong',
+      title: '竞价抢筹前排',
+      hold_days: 2,
+      filter: {
+        op: 'and',
+        args: [
+          { op: 'gte', args: [{ op: 'field', name: 'auction_pct' }, { op: 'num', num: 2 }] },
+          { op: 'lte', args: [{ op: 'field', name: 'auction_pct' }, { op: 'num', num: 6 }] },
+          { op: 'gt', args: [{ op: 'field', name: 'auction_vol_ratio' }, { op: 'num', num: 3 }] },
+          { op: 'lte', args: [{ op: 'field', name: 'sector_rank' }, { op: 'num', num: 5 }] },
+        ],
+      },
+      score: { base: 60 },
+    },
+  },
+  {
+    id: 'trend_ma20',
+    label: '均线多头',
+    sentence: '现价大于 20 日均价、涨跌幅大于 3% 且换手率大于 4%',
+    def: {
+      version: 1,
+      name: 'dsl_trend_ma20',
+      title: '均线多头放量',
+      hold_days: 5,
+      filter: {
+        op: 'and',
+        args: [
+          { op: 'gt', args: [{ op: 'field', name: 'last' }, { op: 'ma_close', args: [{ op: 'num', num: 20 }] }] },
+          { op: 'gt', args: [{ op: 'field', name: 'pct_chg' }, { op: 'num', num: 3 }] },
+          { op: 'gt', args: [{ op: 'field', name: 'turnover_rate' }, { op: 'num', num: 4 }] },
+        ],
+      },
+      score: { base: 52 },
+    },
+  },
+  {
+    id: 'sector_leader',
+    label: '板块前排',
+    sentence: '板块排名小于等于 3、涨跌幅大于 5% 且主力净流入大于 0',
+    def: {
+      version: 1,
+      name: 'dsl_sector_leader',
+      title: '主线板块前排',
+      hold_days: 3,
+      filter: {
+        op: 'and',
+        args: [
+          { op: 'lte', args: [{ op: 'field', name: 'sector_rank' }, { op: 'num', num: 3 }] },
+          { op: 'gt', args: [{ op: 'field', name: 'pct_chg' }, { op: 'num', num: 5 }] },
+          { op: 'gt', args: [{ op: 'field', name: 'main_net_inflow' }, { op: 'num', num: 0 }] },
+        ],
+      },
+      score: { base: 58 },
+    },
+  },
+] as const
+
 const CMP: Record<string, string> = { gt: '>', gte: '≥', lt: '<', lte: '≤', eq: '=', neq: '≠' }
 const ARITH: Record<string, string> = { add: '+', sub: '−', mul: '×', div: '÷' }
 
@@ -99,6 +193,134 @@ export function exprText(e: RuleExpr | undefined): string {
 
 function wrap(e: RuleExpr): string {
   return e.op === 'and' || e.op === 'or' ? `（${exprText(e)}）` : exprText(e)
+}
+
+function cmpOp(sym: string): string {
+  const s = sym.trim()
+  if (s === '>=' || s === '≥' || s === '大于等于' || s === '不低于' || s === '不少于' || s === '以上') return 'gte'
+  if (s === '<=' || s === '≤' || s === '小于等于' || s === '不超过' || s === '不高于' || s === '以下') return 'lte'
+  if (s === '>' || s === '大于' || s === '高于' || s === '超过') return 'gt'
+  if (s === '<' || s === '小于' || s === '低于') return 'lt'
+  if (s === '=' || s === '==' || s === '等于') return 'eq'
+  return 'gt'
+}
+
+function scaleAmount(n: number, unit: string): number {
+  if (unit === '亿') return n * 1e8
+  if (unit === '万') return n * 1e4
+  return n
+}
+
+const LOCAL_FIELD_PATTERNS: readonly { field: string; pattern: string; amountUnit?: boolean }[] = [
+  { field: 'auction_vol_ratio', pattern: '(?:竞价量比|auction_vol_ratio)' },
+  { field: 'auction_pct', pattern: '(?:竞价涨幅|竞价涨跌幅|auction_pct)' },
+  { field: 'vol_ratio', pattern: '(?:(?<!竞价)量比|vol_ratio)' },
+  { field: 'turnover_rate', pattern: '(?:换手率?|turnover_rate)' },
+  { field: 'pct_chg', pattern: '(?:(?<!竞价|昨日)涨跌幅|(?<!竞价|日内)涨幅|pct_chg)' },
+  { field: 'gap_pct', pattern: '(?:跳空幅度|跳空|高开幅度|gap_pct)' },
+  { field: 'amp_pct', pattern: '(?:振幅|amp_pct)' },
+  { field: 'sector_rank', pattern: '(?:板块排名|sector_rank)' },
+  { field: 'sector_pct', pattern: '(?:板块涨幅|sector_pct)' },
+  { field: 'limit_streak', pattern: '(?:连板数?|limit_streak)' },
+  { field: 'main_net_inflow', pattern: '(?:主力净流入|main_net_inflow)', amountUnit: true },
+  { field: 'amount', pattern: '(?:(?<!昨日)成交额|amount)', amountUnit: true },
+  { field: 'last', pattern: '(?:现价|股价|收盘价|last)' },
+]
+
+/**
+ * 确定性本地中文选股条件解析器：
+ * 仅命中白名单字段与标准算子时返回声明式 RuleDef；无法识别的句子返回 null（不伪造条件）。
+ */
+export function parseLocalRule(sentence: string): { def: RuleDef; code: string } | null {
+  const s = sentence.trim()
+  if (!s) return null
+
+  const clauses: RuleExpr[] = []
+
+  // 1. 特殊中文惯用语：首板 / 二板 / N连板 / 板块前N / 站上N日线
+  if (/首板/.test(s)) {
+    clauses.push({ op: 'eq', args: [{ op: 'field', name: 'limit_streak' }, { op: 'num', num: 1 }] })
+  } else {
+    const streakMatch = /(\d+)\s*连板/.exec(s)
+    if (streakMatch) {
+      clauses.push({
+        op: 'eq',
+        args: [{ op: 'field', name: 'limit_streak' }, { op: 'num', num: Number(streakMatch[1]) }],
+      })
+    }
+  }
+
+  const sectorTopMatch = /板块(?:排名)?前\s*(\d+)/.exec(s)
+  if (sectorTopMatch) {
+    clauses.push({
+      op: 'lte',
+      args: [{ op: 'field', name: 'sector_rank' }, { op: 'num', num: Number(sectorTopMatch[1]) }],
+    })
+  }
+
+  const maMatch = /(?:现价|股价|收盘价?)?\s*(?:大于|高于|站上|>)\s*(\d+)\s*日(?:均价|均线)/.exec(s)
+  if (maMatch) {
+    clauses.push({
+      op: 'gt',
+      args: [
+        { op: 'field', name: 'last' },
+        { op: 'ma_close', args: [{ op: 'num', num: Number(maMatch[1]) }] },
+      ],
+    })
+  }
+
+  // 2. 字段区间（如「换手率 5% 到 15%」或「换手率在 5%-15%」）与比较子句（如「量比大于 3」）
+  for (const spec of LOCAL_FIELD_PATTERNS) {
+    const rangeRe = new RegExp(
+      `${spec.pattern}\\s*(?:在|为|介于)?\\s*(-?\\d+(?:\\.\\d+)?)\\s*(%|亿|万)?\\s*(?:到|至|~|—|–|-)\\s*(-?\\d+(?:\\.\\d+)?)\\s*(%|亿|万)?`,
+      'i',
+    )
+    const rm = rangeRe.exec(s)
+    if (rm) {
+      let lo = Number(rm[1])
+      let hi = Number(rm[3])
+      if (spec.amountUnit) {
+        lo = scaleAmount(lo, rm[2] || rm[4] || '')
+        hi = scaleAmount(hi, rm[4] || rm[2] || '')
+      }
+      if (Number.isFinite(lo) && Number.isFinite(hi)) {
+        const minV = Math.min(lo, hi)
+        const maxV = Math.max(lo, hi)
+        clauses.push({ op: 'gte', args: [{ op: 'field', name: spec.field }, { op: 'num', num: minV }] })
+        clauses.push({ op: 'lte', args: [{ op: 'field', name: spec.field }, { op: 'num', num: maxV }] })
+        continue
+      }
+    }
+
+    const cmpRe = new RegExp(
+      `${spec.pattern}\\s*(>=|<=|≥|≤|>|<|==|=|大于等于|小于等于|不低于|不超过|不高于|不少于|大于|高于|超过|小于|低于|等于)\\s*(-?\\d+(?:\\.\\d+)?)\\s*(%|亿|万)?`,
+      'i',
+    )
+    const cm = cmpRe.exec(s)
+    if (cm) {
+      let val = Number(cm[2])
+      if (spec.amountUnit) val = scaleAmount(val, cm[3] || '')
+      if (Number.isFinite(val)) {
+        clauses.push({
+          op: cmpOp(cm[1]!),
+          args: [{ op: 'field', name: spec.field }, { op: 'num', num: val }],
+        })
+      }
+    }
+  }
+
+  if (!clauses.length) return null
+
+  const filter: RuleExpr = clauses.length === 1 ? clauses[0]! : { op: 'and', args: clauses }
+  const def: RuleDef = {
+    version: 1,
+    name: 'dsl_local_screen',
+    title: s.slice(0, 18),
+    hold_days: 2,
+    filter,
+    score: { base: 50 },
+  }
+  return { def, code: JSON.stringify(def, null, 2) }
 }
 
 /** 从智脑回答里取出第一段 JSON（优先 ```json 代码块，其次第一个花括号对象）。取不到返回 null。 */

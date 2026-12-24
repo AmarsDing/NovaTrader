@@ -3,13 +3,14 @@
  * 缺失取数自愈紧凑徽章 + 内联弹层（严格遵守 AGENTS.md §6 #19）：
  * - 绝不在主视图大版面平铺告警墙，收敛为工具栏紧凑计数徽章「缺失项 (N)」；
  * - 点击展开内联浮层，列出失败工具明细与一键「单点重试补数」及「用补齐数据重算」；
- * - 支持 Esc 优先消费关闭（不误关外层抽屉）及点击外部关闭。
+ * - 统一接入 useOverlay() LIFO 栈处理 Esc 优先消费与回焦（禁止 capture-phase keydown 抢跑）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { SseMissingTask } from '@/api/sse-client'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtIcon from '@/ui/NtIcon.vue'
+import { useOverlay } from '@/ui/useOverlay'
 
 const props = withDefaults(
   defineProps<{
@@ -30,19 +31,25 @@ const emit = defineEmits<{
   (e: 'rerun-all'): void
 }>()
 
-const open = ref(false)
 const hostRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
+
+const overlay = useOverlay(() => close(true))
+const open = computed(() => overlay.visible.value)
 
 const unrecoveredCount = computed(() => props.items.filter((i) => !i.recovered).length)
 const recoveredCount = computed(() => props.items.filter((i) => i.recovered).length)
 
 function toggle() {
-  open.value = !open.value
+  if (overlay.visible.value) {
+    close(false)
+    return
+  }
+  overlay.open({ ownerDocument: hostRef.value?.ownerDocument ?? null })
 }
 
 function close(restoreFocus = false) {
-  open.value = false
+  overlay.close()
   if (restoreFocus) {
     triggerRef.value?.focus()
   }
@@ -55,22 +62,13 @@ function onDocClick(ev: MouseEvent) {
   }
 }
 
-function onKeydown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && open.value) {
-    ev.preventDefault()
-    ev.stopPropagation()
-    close(true)
-  }
-}
-
 onMounted(() => {
   document.addEventListener('mousedown', onDocClick)
-  window.addEventListener('keydown', onKeydown, true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocClick)
-  window.removeEventListener('keydown', onKeydown, true)
+  overlay.close()
 })
 </script>
 
@@ -91,7 +89,13 @@ onBeforeUnmount(() => {
       </span>
     </button>
 
-    <div v-if="open" class="missing-popover" role="dialog" aria-label="缺失取数自愈清单">
+    <div
+      v-if="open"
+      class="missing-popover"
+      :style="{ zIndex: overlay.zIndex.value }"
+      role="dialog"
+      aria-label="缺失取数自愈清单"
+    >
       <header class="missing-popover__head">
         <div class="missing-popover__title">
           <NtIcon name="warning" :size="14" />
@@ -170,9 +174,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    background var(--nt-transition),
-    border-color var(--nt-transition);
 }
 
 .missing-trigger.is-healed {
@@ -194,7 +195,6 @@ onBeforeUnmount(() => {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 95;
   width: min(380px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;

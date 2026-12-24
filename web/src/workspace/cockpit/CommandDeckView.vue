@@ -8,7 +8,7 @@
  *    - 右栏随行舱：DeckExecutionDock（固定几何 NtDepthBoard + OrderTicketCore mode="dock"）+ DeckEvidenceDock（归因与排雷 / 红蓝对抗 / HITL 裁决票）；
  * 3. 全链路接入 offline-guard.ts，后端 admin(:2001) 离线时立即收敛为清晰结构化空态（零无限骨架屏，严守「没取到 ≠ 0」）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createPlan } from '@/api/automation'
 import { getBriefing, type Briefing } from '@/api/brain'
 import { getConfigValues } from '@/api/config'
@@ -21,8 +21,17 @@ import {
   type SectorRolesReport,
   type SymbolMicrostructureReport,
 } from '@/api/deep'
-import { getIntradayAlerts, getQuote, type IntradayAlert, type QuoteView } from '@/api/market'
-import { getRiskReport, type RiskReport } from '@/api/risk'
+import {
+  getIntradayAlerts,
+  getLadder,
+  getLimitPremium,
+  getQuote,
+  type IntradayAlert,
+  type LadderSummary,
+  type PremiumSummary,
+  type QuoteView,
+} from '@/api/market'
+import { getRiskReport, previewOrder, type PreviewReply, type RiskReport } from '@/api/risk'
 import { listCandidates } from '@/api/strategy'
 import { cancelOrder, getDayPnl, type DayPnl } from '@/api/trade'
 import type { Candidate } from '@/api/types/strategy'
@@ -39,18 +48,20 @@ import { useSymbolStore } from '@/stores/symbol'
 import { useTradeStore } from '@/stores/trade'
 import { useToast } from '@/ui/useToast'
 import { minBuyLot } from '@/utils/ashare-lot'
-import { clock, messageOf } from '@/utils/format'
+import { clock, messageOf, num } from '@/utils/format'
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
-import { formatDate, sessionOf, shanghaiParts } from '@/utils/time'
+import { formatDate, shanghaiParts } from '@/utils/time'
 import {
   buildGaps,
   buildMissed,
   buildTickets,
   countBlockedSources,
+  resolveAutoSession,
   type DeskGap,
   type DeskTicket,
+  type LiveQuoteHint,
   type MissTicket,
 } from '@/view/decision-desk'
 import { buildHoldingRows } from '@/view/deck-pulse'
@@ -61,10 +72,22 @@ import DeckEvidenceDock, {
 } from '@/workspace/cockpit/deck/DeckEvidenceDock.vue'
 import DeckExecutionDock from '@/workspace/cockpit/deck/DeckExecutionDock.vue'
 import DeckOpsDrawer, { type OpsDrawerTab } from '@/workspace/cockpit/deck/DeckOpsDrawer.vue'
-import DeckScannerColumn, { type ScannerTab } from '@/workspace/cockpit/deck/DeckScannerColumn.vue'
+import DeckScannerColumn, { type ScannerTab, type StageBuyPayload } from '@/workspace/cockpit/deck/DeckScannerColumn.vue'
 import type { DeckFocusSession } from '@/workspace/cockpit/deck/DeckSessionFocusBar.vue'
 import DeckTelemetryStrip from '@/workspace/cockpit/deck/DeckTelemetryStrip.vue'
-import { isLive } from '@/ws/hub'
+import { isLive, onPush, subscribe, type WsPushMessage } from '@/ws/hub'
+
+const COMMAND_DECK_PANEL_ID = 'command-deck'
+
+const props = withDefaults(
+  defineProps<{
+    /** 工作台模式（用于链路节点等模式感知路由，缺省 cockpit） */
+    workspaceMode?: 'cockpit' | 'dock'
+  }>(),
+  {
+    workspaceMode: 'cockpit',
+  },
+)
 
 const emit = defineEmits<{
   (e: 'navigate', tab: 'command' | 'intel' | 'autopilot' | 'pipeline' | 'review'): void
@@ -99,7 +122,12 @@ const radarFilter = ref<'all' | 'gold' | 'buy' | 'warn'>('all')
 const selectedId = ref('')
 const manualMode = ref(false)
 
-const execDockRef = ref<InstanceType<typeof DeckExecutionDock> | null>(null)
+const execDockRef = ref<
+  | (InstanceType<typeof DeckExecutionDock> & {
+      triggerManualTrial?: () => Promise<void> | void
+    })
+  | null
+>(null)
 const chartWsRef = ref<InstanceType<typeof DeckChartWorkspace> | null>(null)
 
 const evidenceTab = computed<EvidenceDockTab>(() =>
@@ -117,7 +145,10 @@ function onHitlStatus(summary: HitlStatusSummary) {
   hitlStatus.value = summary
 }
 
-function onFocusSession(session: DeckFocusSession) {
+/**
+ * 统一四时段焦点编排（mount、时段胶囊点选与「自动」重置共用同一路径）。
+ */
+function applySessionFocus(session: DeckFocusSession) {
   if (session === 'auction') {
     scannerTab.value = 'auction'
     void loadAuctionBoard(false)
@@ -138,6 +169,8 @@ const loading = ref(false)
 const maxSinglePct = ref<number | null>(null)
 const riskReport = ref<RiskReport | null>(null)
 const briefing = ref<Briefing | null>(null)
+const ladder = ref<LadderSummary | null>(null)
+const premium = ref<PremiumSummary | null>(null)
 const sources = ref<DataSource[]>([])
 const sourcesFailed = ref(false)
 const sourcesLoaded = ref(false)
@@ -145,6 +178,12 @@ const candidates = ref<Candidate[]>([])
 const candidatesReady = ref(false)
 const alerts = ref<IntradayAlert[]>([])
 const alertsReady = ref(false)
+
+/** 扫描器信号队列标的实时行情映射（WS 推送 + 有界批拉共同维护）。 */
+const liveQuotes = ref<Record<string, LiveQuoteHint & { at: number }>>({})
+/** 由 nt:prefill-order-trial 预填的参考三价与只读试算结果（绝不自动下单）。 */
+const trialPlan = ref<{ symbol: string; entry: number | null; stop: number | null; take: number | null } | null>(null)
+const trialDryPreview = ref<PreviewReply | null>(null)
 
 const auctionReport = ref<CallAuctionBoardReport | null>(null)
 const auctionLoading = ref(false)
@@ -171,9 +210,13 @@ const planBusy = ref(false)
 
 let manualQuoteSeq = 0
 let microSeq = 0
+let queuedQuoteSeq = 0
 let disposed = false
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let unsubMarketWs: (() => void) | null = null
+let unsubSignalWs: (() => void) | null = null
+let unsubWsPush: (() => void) | null = null
 
 /* ── 信号、持仓与选中标的联动 ──────────────────────────────────────────── */
 const allTickets = computed<DeskTicket[]>(() => {
@@ -246,7 +289,16 @@ const selectedPosition = computed(() => {
 
 /* ── 离线守卫加载器：行情 / 微结构 / 竞价博弈 / 主线位阶 / 日盈拆解 ──────── */
 
-async function loadQuoteFor(rawCode?: string, enterManual = true) {
+function recordLiveQuote(symbol: string, last: number | null, pctChg?: number | null) {
+  const key = normalizeCode(symbol) || symbol.trim().toUpperCase()
+  if (!key || last == null || !Number.isFinite(last) || last <= 0) return
+  liveQuotes.value = {
+    ...liveQuotes.value,
+    [key.toUpperCase()]: { last, pctChg: pctChg ?? null, at: serverNow() },
+  }
+}
+
+async function loadQuoteFor(rawCode?: string, enterManual = true, broadcast = true) {
   const code = normalizeCode(rawCode ?? manualCodeInput.value) || manualCodeInput.value.trim()
   if (!code) return
   if (enterManual) {
@@ -258,13 +310,18 @@ async function loadQuoteFor(rawCode?: string, enterManual = true) {
   const seq = ++manualQuoteSeq
   manualCodeInput.value = code
   manualSymbol.value = code
-  symbolStore.setSymbol(code, 'command-deck')
+  if (broadcast && symbolStore.code !== code) {
+    symbolStore.setSymbol(code, COMMAND_DECK_PANEL_ID, undefined, false)
+  }
   manualQuoteBusy.value = true
   const res = await withOfflineSettlement(() => getQuote(code), { timeoutMs: 3000 })
   if (disposed || seq !== manualQuoteSeq) return
   manualQuoteBusy.value = false
   if (res.ok) {
     manualQuote.value = res.data
+    if (res.data.found && res.data.last > 0) {
+      recordLiveQuote(code, res.data.last, res.data.prevClose > 0 ? res.data.pctChg : null)
+    }
     if (!selected.value && res.data.found && res.data.last > 0) {
       const keepExistingVolume =
         manualSide.value === 'sell' || explicitVolumeSymbol.value === code.toUpperCase()
@@ -277,6 +334,54 @@ async function loadQuoteFor(rawCode?: string, enterManual = true) {
     }
   } else {
     manualQuote.value = null
+  }
+}
+
+/** 批量补齐扫描器队列标的实时现价（有界并发 6 路 + 15s 缓存，严格走 withOfflineSettlement）。 */
+async function loadQueuedQuotes(forceRetry = false) {
+  if (reachability.isOffline.value && !forceRetry) return
+  const now = serverNow()
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const t of [...pendingTickets.value, ...executedTickets.value.slice(0, 8)]) {
+    const code = normalizeCode(t.symbol) || t.symbol.trim().toUpperCase()
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    const cached = liveQuotes.value[code]
+    if (!forceRetry && cached && now - cached.at < 15_000) continue
+    unique.push(code)
+    if (unique.length >= 24) break
+  }
+  if (!unique.length) return
+  const seq = ++queuedQuoteSeq
+  const CHUNK = 6
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    if (disposed || seq !== queuedQuoteSeq) return
+    const slice = unique.slice(i, i + CHUNK)
+    const results = await Promise.all(
+      slice.map((sym) =>
+        withOfflineSettlement(() => getQuote(sym), {
+          timeoutMs: 2500,
+          fastFailIfOffline: !forceRetry,
+        }).then((res) => ({ sym, res })),
+      ),
+    )
+    if (disposed || seq !== queuedQuoteSeq) return
+    const patch: Record<string, LiveQuoteHint & { at: number }> = {}
+    let dirty = false
+    for (const { sym, res } of results) {
+      if (res.ok && res.data.found && res.data.last > 0) {
+        patch[sym.toUpperCase()] = {
+          last: res.data.last,
+          pctChg: res.data.prevClose > 0 ? res.data.pctChg : null,
+          at: serverNow(),
+        }
+        dirty = true
+      }
+    }
+    if (dirty) {
+      liveQuotes.value = { ...liveQuotes.value, ...patch }
+    }
   }
 }
 
@@ -343,21 +448,97 @@ watch(
   activeSymbol,
   (sym) => {
     if (!sym) return
-    symbolStore.setSymbol(sym, 'command-deck', selected.value?.name || undefined)
-    void loadQuoteFor(sym, false)
+    if (symbolStore.code !== sym) {
+      symbolStore.setSymbol(sym, COMMAND_DECK_PANEL_ID, selected.value?.name || undefined, false)
+    }
+    void loadQuoteFor(sym, false, false)
     void loadMicrostructureFor(sym, false)
   },
   { immediate: true },
 )
 
+/**
+ * 监听全局 symbolStore.code + switchedAt：
+ * - 外部跳转（Lane 2 / CommandPalette / F10 / AI 等）干净切入 manualMode 并同步主图与执行舱，避免卡死在旧信号上；
+ * - 本面板自身发出的切换（sourcePanelId === 'command-deck' && !forceSelfRefetch）走回声抑制，不重复自刷。
+ */
 watch(
-  () => symbolStore.code,
-  (next) => {
-    if (next && !selected.value && next !== manualSymbol.value) {
-      void loadQuoteFor(next, true)
-    }
+  () => [symbolStore.code, symbolStore.switchedAt] as const,
+  ([next]) => {
+    if (!next) return
+    const lastSrc = symbolStore.lastSource?.global
+    const isSelf =
+      (lastSrc?.sourcePanelId === COMMAND_DECK_PANEL_ID || symbolStore.source === COMMAND_DECK_PANEL_ID) &&
+      !lastSrc?.forceSelfRefetch
+    if (isSelf) return
+    explicitVolumeSymbol.value = ''
+    manualMode.value = true
+    selectedId.value = ''
+    manualSide.value = 'buy'
+    void loadQuoteFor(next, true, false)
   },
 )
+
+/* ── 窄域 WebSocket 订阅（W1-T2：market 按 [activeSymbol, ...queuedSymbols] 收窄 + signal） ── */
+const wsMarketSymbols = computed<string[]>(() => {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const pushSym = (raw: string | undefined) => {
+    if (!raw) return
+    const code = normalizeCode(raw) || raw.trim().toUpperCase()
+    if (!code || seen.has(code)) return
+    seen.add(code)
+    out.push(code)
+  }
+  pushSym(activeSymbol.value)
+  for (const t of pendingTickets.value) {
+    pushSym(t.symbol)
+    if (out.length >= 32) break
+  }
+  for (const t of executedTickets.value.slice(0, 10)) {
+    if (out.length >= 32) break
+    pushSym(t.symbol)
+  }
+  return out
+})
+
+function syncMarketWsSubscription() {
+  if (disposed || typeof subscribe !== 'function') return
+  unsubMarketWs?.()
+  const symbols = wsMarketSymbols.value
+  unsubMarketWs = subscribe('market', symbols.length ? { symbols } : undefined)
+}
+
+watch(
+  () => wsMarketSymbols.value.join(','),
+  () => {
+    if (!disposed) syncMarketWsSubscription()
+  },
+)
+
+function onWsPush(msg: WsPushMessage) {
+  if (disposed) return
+  if (msg.topic === 'market' && msg.data && typeof msg.data === 'object') {
+    const rec = msg.data as Record<string, unknown>
+    const rawSym = String(rec.symbol ?? rec.code ?? '')
+    const code = normalizeCode(rawSym) || rawSym.trim().toUpperCase()
+    const last = num(rec.last ?? rec.price ?? rec.close)
+    const pct = num(rec.pctChg ?? rec.pct_chg)
+    if (code && last != null && last > 0) {
+      recordLiveQuote(code, last, pct)
+      if (manualQuote.value && manualQuote.value.symbol.toUpperCase() === code.toUpperCase()) {
+        manualQuote.value = {
+          ...manualQuote.value,
+          last,
+          ...(pct != null ? { pctChg: pct } : {}),
+          found: true,
+        }
+      }
+    }
+  } else if (msg.topic === 'signal') {
+    void signalStore.refresh()
+  }
+}
 
 watch(scannerTab, (tab) => {
   if (tab === 'auction' && !auctionReport.value && !auctionLoading.value) {
@@ -373,9 +554,51 @@ function selectTicket(id: string) {
   selectedId.value = id
 }
 
-function selectSymbol(symbol: string) {
+/**
+ * 选中任意标的（竞价博弈 / 主线龙头 / 晨报催化 / 漏选等）：
+ * 默认将 manualSide 重置为 'buy'，彻底杜绝查看持仓后残留 'sell' 引发的误卖风险。
+ */
+function selectSymbol(symbol: string, side: 'buy' | 'sell' = 'buy') {
   explicitVolumeSymbol.value = ''
+  manualSide.value = side
   void loadQuoteFor(symbol, true)
+}
+
+/** 扫描器看多行一键预填买单（严格 autoExecute: false，仅预填执行舱试算）。 */
+function onStageBuy(payload: StageBuyPayload) {
+  const code = normalizeCode(payload.symbol) || payload.symbol.trim().toUpperCase()
+  if (!code) return
+  rightTab.value = 'exec'
+  if (payload.ticketId) {
+    selectTicket(payload.ticketId)
+    void nextTick(() => {
+      execDockRef.value?.prefill({
+        symbol: code,
+        side: 'buy',
+        ...(payload.price != null && payload.price > 0 ? { price: payload.price } : {}),
+        preserveSignal: true,
+      })
+    })
+    return
+  }
+  explicitVolumeSymbol.value = ''
+  manualMode.value = true
+  selectedId.value = ''
+  manualSide.value = 'buy'
+  manualCodeInput.value = code
+  manualSymbol.value = code
+  execDockRef.value?.prefill({
+    symbol: code,
+    side: 'buy',
+    ...(payload.price != null && payload.price > 0 ? { price: payload.price } : {}),
+    volume: minBuyLot(code),
+  })
+  void loadQuoteFor(code, true)
+}
+
+function onAskTicket(ticket: DeskTicket) {
+  selectTicket(ticket.id)
+  emit('open-ai')
 }
 
 function pickHolding(symbol: string) {
@@ -384,7 +607,7 @@ function pickHolding(symbol: string) {
   void loadQuoteFor(symbol, true)
 }
 
-function onPrefillSell(payload: { symbol: string; shares: number | null }) {
+function onPrefillSell(payload: { symbol: string; shares: number | null; price?: number | null }) {
   const code = normalizeCode(payload.symbol) || payload.symbol
   explicitVolumeSymbol.value = code.toUpperCase()
   manualMode.value = true
@@ -396,6 +619,7 @@ function onPrefillSell(payload: { symbol: string; shares: number | null }) {
   execDockRef.value?.prefill({
     symbol: code,
     side: 'sell',
+    ...(payload.price != null && payload.price > 0 ? { price: payload.price } : {}),
     volume: payload.shares != null && payload.shares > 0 ? payload.shares : undefined,
   })
 }
@@ -549,15 +773,23 @@ const spineNodes = computed<ChainNode[]>(() => {
 const asOfText = computed(() => (lastLoadedAt.value ? clock(lastLoadedAt.value) : ''))
 
 function onSpineSelect(id: string) {
-  if (id === 'data') emit('navigate', 'pipeline')
-  else if (id === 'brain') {
-    if (briefing.value?.degraded) window.dispatchEvent(new CustomEvent('nt:open-config'))
+  if (id === 'data') {
+    if (props.workspaceMode === 'dock') emit('open-panel', 'datasource-health')
+    else emit('navigate', 'pipeline')
+  } else if (id === 'brain') {
+    // 模式感知路由：Cockpit 切至「情报与追踪」航道，Dock 打开 intel 面板（不再被降级态劫持至配置中心）
+    if (props.workspaceMode === 'dock') emit('open-panel', 'intel')
     else emit('navigate', 'intel')
   } else if (id === 'signal') {
     scannerTab.value = 'signals'
     pickDeckTab('pending')
-  } else if (id === 'risk' || id === 'exec') emit('navigate', 'autopilot')
-  else if (id === 'review') emit('navigate', 'review')
+  } else if (id === 'risk' || id === 'exec') {
+    if (props.workspaceMode === 'dock') emit('open-panel', id === 'risk' ? 'risk-chain' : 'trade')
+    else emit('navigate', 'autopilot')
+  } else if (id === 'review') {
+    if (props.workspaceMode === 'dock') emit('open-panel', 'review')
+    else emit('navigate', 'review')
+  }
 }
 
 const heroPnl = computed(() => (account.accountOk ? (account.dayPnl ?? account.unrealized) : null))
@@ -723,6 +955,8 @@ async function loadAll(forceRetry = false) {
     cfgRes,
     candRes,
     alertRes,
+    ladderRes,
+    premiumRes,
   ] = await Promise.all([
     withOfflineSettlement(() => signalStore.refresh(), settleOpts),
     withOfflineSettlement(() => account.refresh(), settleOpts),
@@ -736,12 +970,20 @@ async function loadAll(forceRetry = false) {
     withOfflineSettlement(() => getConfigValues(), settleOpts),
     withOfflineSettlement(() => listCandidates({ limit: 200 }), settleOpts),
     withOfflineSettlement(() => getIntradayAlerts(today), settleOpts),
+    typeof getLadder === 'function'
+      ? withOfflineSettlement(() => getLadder(5), settleOpts)
+      : Promise.resolve({ ok: false as const, status: 'error' as const, data: null, offline: false as const, timedOut: false as const, error: null, reason: '' }),
+    typeof getLimitPremium === 'function'
+      ? withOfflineSettlement(() => getLimitPremium(5, 50), settleOpts)
+      : Promise.resolve({ ok: false as const, status: 'error' as const, data: null, offline: false as const, timedOut: false as const, error: null, reason: '' }),
   ])
 
   if (disposed) return
 
   if (riskRepRes.ok) riskReport.value = riskRepRes.data
   if (briefRes.ok) briefing.value = briefRes.data
+  if (ladderRes.ok) ladder.value = ladderRes.data
+  if (premiumRes.ok) premium.value = premiumRes.data
   if (srcRes.ok) {
     sources.value = srcRes.data
     sourcesFailed.value = false
@@ -768,7 +1010,11 @@ async function loadAll(forceRetry = false) {
   }
 
   void loadDaySplit(forceRetry)
-  if (forceRetry) void chartWsRef.value?.refresh()
+  void loadQueuedQuotes(forceRetry)
+  if (forceRetry) {
+    if (activeSymbol.value) void loadQuoteFor(activeSymbol.value, false, false)
+    void chartWsRef.value?.refresh()
+  }
   if (scannerTab.value === 'auction') void loadAuctionBoard(forceRetry)
   if (scannerTab.value === 'sectors') void loadSectorRoles(forceRetry)
   if (activeSymbol.value) void loadMicrostructureFor(activeSymbol.value, forceRetry)
@@ -784,49 +1030,198 @@ function onRefreshScanner(tab: ScannerTab) {
 }
 
 /* ── 全局快捷键与盘口事件监听 ──────────────────────────────────────────── */
+interface PrefillOrderTrialDetail {
+  symbol?: string
+  side?: 'buy' | 'sell'
+  price?: number | null
+  entryPrice?: number | null
+  stopLoss?: number | null
+  takeProfit?: number | null
+  qty?: number | null
+  volume?: number | null
+  preserveSignal?: boolean
+  signalContext?: import('@/view/trade-draft').SignalDraftContext | null
+  triggerTrial?: boolean
+  readOnlyPrefill?: boolean
+  autoExecute?: boolean
+  source?: string
+}
+
+function positiveNum(v: unknown): number | null {
+  const n = num(v)
+  return n != null && n > 0 ? n : null
+}
+
 function onCockpitOrder(ev: Event) {
-  const side = (ev as CustomEvent<{ side?: 'buy' | 'sell' }>).detail?.side
+  const detail = (
+    ev as CustomEvent<{
+      side?: 'buy' | 'sell'
+      symbol?: string
+      price?: number | null
+      qty?: number | null
+      volume?: number | null
+    }>
+  ).detail
+  const side = detail?.side
   if (side === 'buy' || side === 'sell') {
     manualMode.value = true
     selectedId.value = ''
     manualSide.value = side
     rightTab.value = 'exec'
-    execDockRef.value?.prefill({ side })
-  }
-}
-
-function onQuickPrice(ev: Event) {
-  const detail = (ev as CustomEvent<{ symbol?: string; price?: number; side?: 'buy' | 'sell' }>).detail
-  if (!detail) return
-  manualMode.value = true
-  selectedId.value = ''
-  if (detail.side === 'buy' || detail.side === 'sell') manualSide.value = detail.side
-  if (detail.symbol) {
-    const code = normalizeCode(detail.symbol)
+    const code = detail?.symbol ? normalizeCode(detail.symbol) || detail.symbol : undefined
     if (code) {
       manualCodeInput.value = code
       manualSymbol.value = code
     }
+    const px = positiveNum(detail?.price)
+    const qty = positiveNum(detail?.volume) ?? positiveNum(detail?.qty)
+    if (code && qty != null) explicitVolumeSymbol.value = code.toUpperCase()
+    execDockRef.value?.prefill({
+      ...(code ? { symbol: code } : {}),
+      side,
+      ...(px != null ? { price: px } : {}),
+      ...(qty != null ? { volume: qty } : {}),
+    })
   }
+}
+
+function onQuickPrice(ev: Event) {
+  const detail = (ev as CustomEvent<PrefillOrderTrialDetail>).detail
+  if (!detail) return
+  // 若事件附带 triggerTrial / readOnlyPrefill，紧随其后的 nt:prefill-order-trial 会完整承接（避免双重预填）
+  if (detail.triggerTrial || detail.readOnlyPrefill) return
+  const code = detail.symbol ? normalizeCode(detail.symbol) || detail.symbol : ''
+  const px = positiveNum(detail.price)
+  const explicitVol = positiveNum(detail.volume) ?? positiveNum(detail.qty)
   rightTab.value = 'exec'
+
+  // 图表信号入场线拖拽（preserveSignal: true）：保留当前选中信号与 signalContext，不切入 manualMode
+  if (
+    detail.preserveSignal &&
+    selected.value &&
+    (!code || selected.value.symbol.toUpperCase() === code.toUpperCase())
+  ) {
+    execDockRef.value?.prefill({
+      symbol: code || selected.value.symbol,
+      side: detail.side ?? (selected.value.side === 'sell' ? 'sell' : 'buy'),
+      ...(px != null ? { price: px } : {}),
+      ...(explicitVol != null ? { volume: explicitVol } : {}),
+      preserveSignal: true,
+      ...(detail.signalContext !== undefined ? { signalContext: detail.signalContext } : {}),
+    })
+    return
+  }
+
+  manualMode.value = true
+  selectedId.value = ''
+  if (detail.side === 'buy' || detail.side === 'sell') manualSide.value = detail.side
+  if (code) {
+    manualCodeInput.value = code
+    manualSymbol.value = code
+    if (explicitVol != null) explicitVolumeSymbol.value = code.toUpperCase()
+  }
   execDockRef.value?.prefill({
-    symbol: detail.symbol ? normalizeCode(detail.symbol) || detail.symbol : undefined,
+    symbol: code || undefined,
     side: detail.side,
-    price: detail.price ?? undefined,
-    volume: detail.symbol ? minBuyLot(detail.symbol) : undefined,
+    price: px ?? undefined,
+    volume: explicitVol ?? (code ? minBuyLot(code) : undefined),
   })
 }
 
-onMounted(() => {
-  // 集合竞价时段自动聚焦竞价博弈页签
-  if (sessionOf(serverNow()) === 'auction') {
-    scannerTab.value = 'auction'
+/**
+ * 监听全站 nt:prefill-order-trial 事件（AI 行动卡 / F10 抽屉 / 命令面板）：
+ * 填充入场/止损/止盈参考位并触发 M08 只读风控试算，严禁自动落单（autoExecute 恒为 false）。
+ */
+async function onPrefillOrderTrial(ev: Event) {
+  const detail = (ev as CustomEvent<PrefillOrderTrialDetail>).detail
+  if (!detail) return
+  const code = detail.symbol ? normalizeCode(detail.symbol) || detail.symbol.trim().toUpperCase() : activeSymbol.value
+  const side: 'buy' | 'sell' = detail.side === 'sell' ? 'sell' : 'buy'
+  const entryPx = positiveNum(detail.entryPrice) ?? positiveNum(detail.price)
+  const stopPx = positiveNum(detail.stopLoss)
+  const takePx = positiveNum(detail.takeProfit)
+  const explicitVol = positiveNum(detail.volume) ?? positiveNum(detail.qty)
+  const effVol = explicitVol ?? (code ? minBuyLot(code) : null)
+
+  manualMode.value = true
+  selectedId.value = ''
+  manualSide.value = side
+  rightTab.value = 'exec'
+  if (code) {
+    manualCodeInput.value = code
+    manualSymbol.value = code
+    if (explicitVol != null) explicitVolumeSymbol.value = code.toUpperCase()
   }
+
+  trialPlan.value = { symbol: code, entry: entryPx, stop: stopPx, take: takePx }
+  trialDryPreview.value = null
+
+  const patch: Record<string, unknown> = {
+    symbol: code || undefined,
+    side,
+    price: entryPx ?? undefined,
+    volume: effVol ?? undefined,
+    ...(stopPx != null ? { stopLoss: stopPx } : {}),
+    ...(takePx != null ? { takeProfit: takePx } : {}),
+  }
+  execDockRef.value?.prefill(patch as Parameters<NonNullable<typeof execDockRef.value>['prefill']>[0])
+
+  if (detail.triggerTrial === false) return
+
+  await nextTick()
+  if (disposed) return
+
+  // 若执行舱暴露了显式试算方法则直接驱动，否则触发只读 M08 previewOrder 干跑试算（绝不提交真实委托）
+  if (typeof execDockRef.value?.triggerManualTrial === 'function') {
+    await execDockRef.value.triggerManualTrial()
+    return
+  }
+
+  const pxForTrial = entryPx ?? (manualQuote.value?.found && manualQuote.value.last > 0 ? manualQuote.value.last : null)
+  if (code && pxForTrial != null && effVol != null && effVol > 0 && typeof previewOrder === 'function') {
+    const res = await withOfflineSettlement(
+      () =>
+        previewOrder({
+          client_order_id: `trial-${Date.now()}`,
+          account_type: activeBook.value,
+          symbol: code,
+          side,
+          price: pxForTrial,
+          volume: effVol,
+          price_type: 'limit',
+          source: 'manual',
+          operator: auth.operatorName,
+        }),
+      { timeoutMs: 3000, fastFailIfOffline: true },
+    )
+    if (!disposed && res.ok) {
+      trialDryPreview.value = res.data
+    }
+  }
+}
+
+onMounted(() => {
+  // 统一四时段焦点编排（mount / 胶囊 / 自动重置共享同一函数）
+  applySessionFocus(sessionOverride.value || resolveAutoSession(serverNow()))
   void loadAll(false)
+
+  // 窄域 WS 订阅：market 按当前活跃+队列标的收窄，signal 增量监听
+  syncMarketWsSubscription()
+  if (typeof subscribe === 'function') unsubSignalWs = subscribe('signal')
+  if (typeof onPush === 'function') unsubWsPush = onPush(onWsPush)
+
   window.addEventListener('nt:cockpit-order', onCockpitOrder)
   window.addEventListener('nt:quick-price', onQuickPrice)
+  window.addEventListener('nt:prefill-order-trial', onPrefillOrderTrial)
+  // 30s 盘中兜底刷新：同步刷新全局数据 + 活跃行情/盘口 + 嵌入式主图 + 队列行情
   refreshTimer = setInterval(() => {
-    if (!document.hidden) void loadAll(false)
+    if (document.hidden) return
+    void loadAll(false)
+    if (activeSymbol.value) {
+      void loadQuoteFor(activeSymbol.value, false, false)
+    }
+    void chartWsRef.value?.refresh()
+    void loadQueuedQuotes(false)
   }, 30_000)
   clockTimer = setInterval(() => {
     if (!document.hidden) nowTick.value = serverNow()
@@ -835,15 +1230,19 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  unsubMarketWs?.()
+  unsubSignalWs?.()
+  unsubWsPush?.()
   window.removeEventListener('nt:cockpit-order', onCockpitOrder)
   window.removeEventListener('nt:quick-price', onQuickPrice)
+  window.removeEventListener('nt:prefill-order-trial', onPrefillOrderTrial)
   if (refreshTimer) clearInterval(refreshTimer)
   if (clockTimer) clearInterval(clockTimer)
 })
 </script>
 
 <template>
-  <div class="deck-terminal">
+  <div class="deck-terminal" data-nt-panel-id="command-deck">
     <!-- 顶部 44–48px 单行机构遥测条 -->
     <DeckTelemetryStrip
       v-model:override="sessionOverride"
@@ -871,11 +1270,14 @@ onBeforeUnmount(() => {
       :market-ready="market.ready"
       :market-stale="market.sentimentStale"
       :briefing="briefing"
+      :ladder="ladder"
+      :premium="premium"
       :offline="reachability.isOffline.value"
       :offline-reason="reachability.reason.value"
       :loading="loading"
-      @focus-session="onFocusSession"
+      @focus-session="applySessionFocus"
       @select-node="onSpineSelect"
+      @select-symbol="selectSymbol"
       @open-intel="emit('navigate', 'intel')"
       @refresh="loadAll(true)"
     />
@@ -897,6 +1299,9 @@ onBeforeUnmount(() => {
           :selected-id="selected?.id ?? ''"
           :active-symbol="activeSymbol"
           :now-tick="nowTick"
+          :live-quotes="liveQuotes"
+          :phase="market.phase"
+          :book="activeBook"
           :auction-report="auctionReport"
           :auction-loading="auctionLoading"
           :auction-offline="reachability.isOffline.value || auctionOffline"
@@ -912,6 +1317,9 @@ onBeforeUnmount(() => {
           @set-filter="(f) => (radarFilter = f)"
           @select-ticket="selectTicket"
           @select-symbol="selectSymbol"
+          @stage-buy="onStageBuy"
+          @ask-ticket="onAskTicket"
+          @open-chart="(s) => emit('open-panel', 'market', { symbol: s })"
           @refresh-scanner="onRefreshScanner"
         />
       </div>
@@ -1164,7 +1572,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: color var(--nt-dur-1) var(--nt-ease);
 }
 
 .right-tab:hover {

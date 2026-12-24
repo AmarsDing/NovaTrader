@@ -1,37 +1,53 @@
 /**
- * SymbolName 组件（方案 §6.1）合同测试：
+ * SymbolName 组件（方案 §6.1，W1-T3 零 store 解耦 + FDC3 面板上下文路由）合同测试：
  * - 四模式渲染：inline 名称+裸六位 / stacked 名称上行代码下行 / compact 只名 / code 只码；
  * - 缺名显弱化「名称未返回」（数据纪律：禁空串冒充、禁拿代码冒充名称占位）；
- * - 点击：默认 setSymbol(规范全码) + openPanel('quote-sidebar')；code 模式默认不可点；
- * - 挂载与换码 ensure 名称字典（normalizeCode 三市场归一）；
+ * - 点击经 shell-bridge.openSymbol 派发，自动解析外层 [data-nt-panel-id] 供 FDC3 联动与 Cockpit 承接；
+ * - 挂载与换码经 shell-bridge.ensureSymbols 补名（normalizeCode 三市场归一）；
  * - 顺带钉住 NtTable kind:'symbol' 快捷列渲 SymbolName。
  */
 import { mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 import SymbolName from '../SymbolName.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
-import { useSecurityStore } from '@/stores/security'
-import { useSymbolStore } from '@/stores/symbol'
+import { registerShellBridge, resetShellBridge, type SymbolSummary } from '@/ui/shell-bridge'
+import { normalizeCode } from '@/utils/symbol'
 
-const mock = vi.hoisted(() => ({
-  openPanel: vi.fn(),
-  hasWorkbench: true,
-}))
+const dict = reactive<Record<string, SymbolSummary>>({})
+const openSymbolSpy = vi.fn()
+const ensureSymbolsSpy = vi.fn()
 
-vi.mock('@/workspace/inject', () => ({
-  getWorkbench: () => (mock.hasWorkbench ? { openPanel: mock.openPanel } : undefined),
-}))
+function seed(items: Array<{ code: string; name: string }>) {
+  for (const item of items) {
+    const code = normalizeCode(item.code)
+    dict[code] = { code, name: item.name, hasName: Boolean(item.name) }
+  }
+}
 
 beforeEach(() => {
-  setActivePinia(createPinia())
-  vi.resetAllMocks()
-  mock.hasWorkbench = true
+  for (const k of Object.keys(dict)) delete dict[k]
+  openSymbolSpy.mockReset()
+  ensureSymbolsSpy.mockReset()
+  resetShellBridge()
+  registerShellBridge({
+    resolveSymbol: (code: string) => {
+      const norm = normalizeCode(code)
+      return dict[norm] ?? { code: norm, name: '', hasName: false }
+    },
+    ensureSymbols: ensureSymbolsSpy,
+    openSymbol: openSymbolSpy,
+  })
+})
+
+afterEach(() => {
+  resetShellBridge()
+  document.body.innerHTML = ''
 })
 
 describe('SymbolName 四模式渲染', () => {
   it('inline：名称 + 裸六位代码一行', () => {
-    useSecurityStore().put([{ code: '300750', name: '宁德时代' }])
+    seed([{ code: '300750', name: '宁德时代' }])
     const wrapper = mount(SymbolName, { props: { code: '300750', mode: 'inline' } })
     expect(wrapper.classes()).toContain('sn--inline')
     expect(wrapper.find('.sn__name').text()).toBe('宁德时代')
@@ -39,26 +55,25 @@ describe('SymbolName 四模式渲染', () => {
   })
 
   it('stacked：名称行在上（主重）、代码行在下', () => {
-    useSecurityStore().put([{ code: '600519.SH', name: '贵州茅台' }])
+    seed([{ code: '600519.SH', name: '贵州茅台' }])
     const wrapper = mount(SymbolName, { props: { code: '600519', mode: 'stacked' } })
     expect(wrapper.classes()).toContain('sn--stacked')
     const name = wrapper.find('.sn__name')
     const code = wrapper.find('.sn__code')
     expect(name.text()).toBe('贵州茅台')
     expect(code.text()).toBe('600519')
-    // 名称在代码之前（文档序）。
     expect(name.element.compareDocumentPosition(code.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('compact：只显名称，不渲代码槽', () => {
-    useSecurityStore().put([{ code: '000001', name: '平安银行' }])
+    seed([{ code: '000001', name: '平安银行' }])
     const wrapper = mount(SymbolName, { props: { code: '000001', mode: 'compact' } })
     expect(wrapper.find('.sn__name').text()).toBe('平安银行')
     expect(wrapper.find('.sn__code').exists()).toBe(false)
   })
 
   it('code：只显 mono 代码（豁免位），无名称槽', () => {
-    useSecurityStore().put([{ code: '688981', name: '中芯国际' }])
+    seed([{ code: '688981', name: '中芯国际' }])
     const wrapper = mount(SymbolName, { props: { code: '688981', mode: 'code' } })
     expect(wrapper.find('.sn__name').exists()).toBe(false)
     expect(wrapper.find('.sn__code').text()).toBe('688981')
@@ -70,7 +85,6 @@ describe('SymbolName 缺名数据纪律', () => {
     const wrapper = mount(SymbolName, { props: { code: '430047' } })
     expect(wrapper.find('.sn__name').text()).toBe('名称未返回')
     expect(wrapper.classes()).toContain('sn--noname')
-    // 北交所代码归一后仍展示裸六位，名称槽绝不回填代码。
     expect(wrapper.find('.sn__code').text()).toBe('430047')
     expect(wrapper.find('.sn__name').text()).not.toContain('430047')
   })
@@ -82,52 +96,74 @@ describe('SymbolName 缺名数据纪律', () => {
   })
 })
 
-describe('SymbolName 点击行为', () => {
-  it('inline 默认可点：setSymbol 规范全码 + openPanel quote-sidebar', async () => {
+describe('SymbolName 点击行为与 panelId 解析', () => {
+  it('inline 默认可点：调用 shell-bridge.openSymbol 规范全码', async () => {
     const wrapper = mount(SymbolName, { props: { code: '300750' } })
     await wrapper.trigger('click')
-    expect(useSymbolStore().code).toBe('300750.SZ')
-    expect(mock.openPanel).toHaveBeenCalledWith('quote-sidebar', { symbol: '300750.SZ' })
+    expect(openSymbolSpy).toHaveBeenCalledWith('300750.SZ', {
+      source: 'SymbolName',
+      panelId: undefined,
+      f10: false,
+    })
   })
 
-  it('code 模式默认不可点：无 role/button 语义，点击不切票不开面板', async () => {
+  it('自动解析外层 [data-nt-panel-id] 传入 openSymbol（FDC3 联动组与 Cockpit 承接）', async () => {
+    const host = document.createElement('div')
+    host.setAttribute('data-nt-panel-id', 'panel-scanner-1')
+    document.body.appendChild(host)
+
+    const wrapper = mount(SymbolName, {
+      props: { code: '600519', f10: true },
+      attachTo: host,
+    })
+    await wrapper.trigger('click')
+    expect(openSymbolSpy).toHaveBeenCalledWith('600519.SH', {
+      source: 'SymbolName',
+      panelId: 'panel-scanner-1',
+      f10: true,
+    })
+    wrapper.unmount()
+  })
+
+  it('code 模式默认不可点：无 role/button 语义，点击不派发', async () => {
     const wrapper = mount(SymbolName, { props: { code: '600519', mode: 'code' } })
     expect(wrapper.attributes('role')).toBeUndefined()
     expect(wrapper.attributes('tabindex')).toBeUndefined()
     await wrapper.trigger('click')
-    expect(useSymbolStore().code).toBe('')
-    expect(mock.openPanel).not.toHaveBeenCalled()
+    expect(openSymbolSpy).not.toHaveBeenCalled()
   })
 
   it('clickable=false 钉死不可点；clickable=true 可覆写 code 模式', async () => {
     const off = mount(SymbolName, { props: { code: '600519', clickable: false } })
     await off.trigger('click')
-    expect(useSymbolStore().code).toBe('')
-    expect(mock.openPanel).not.toHaveBeenCalled()
+    expect(openSymbolSpy).not.toHaveBeenCalled()
 
     const on = mount(SymbolName, { props: { code: '600519', mode: 'code', clickable: true } })
     await on.trigger('click')
-    expect(useSymbolStore().code).toBe('600519.SH')
-    expect(mock.openPanel).toHaveBeenCalledWith('quote-sidebar', { symbol: '600519.SH' })
+    expect(openSymbolSpy).toHaveBeenCalledWith('600519.SH', {
+      source: 'SymbolName',
+      panelId: undefined,
+      f10: false,
+    })
   })
 
-  it('工作台不存在时静默跳过 openPanel，切票不受影响', async () => {
-    mock.hasWorkbench = false
+  it('未注册桥接时静默降级不抛错，仍 emit select', async () => {
+    resetShellBridge()
     const wrapper = mount(SymbolName, { props: { code: '000001' } })
     await wrapper.trigger('click')
-    expect(useSymbolStore().code).toBe('000001.SZ')
-    expect(mock.openPanel).not.toHaveBeenCalled()
+    expect(wrapper.emitted('select')?.[0]).toEqual([
+      '000001.SZ',
+      { source: 'SymbolName', panelId: undefined, f10: false },
+    ])
   })
 })
 
 describe('SymbolName 名称字典联动', () => {
-  it('挂载与换码均 ensure 规范全码', async () => {
-    const security = useSecurityStore()
-    const spy = vi.spyOn(security, 'ensure')
+  it('挂载与换码均调用 ensureSymbols 规范全码', async () => {
     const wrapper = mount(SymbolName, { props: { code: '920001' } })
-    expect(spy).toHaveBeenCalledWith(['920001.BJ'])
+    expect(ensureSymbolsSpy).toHaveBeenCalledWith(['920001.BJ'])
     await wrapper.setProps({ code: '000001' })
-    expect(spy).toHaveBeenCalledWith(['000001.SZ'])
+    expect(ensureSymbolsSpy).toHaveBeenCalledWith(['000001.SZ'])
   })
 })
 
@@ -138,7 +174,7 @@ describe('NtTable kind:"symbol" 快捷列', () => {
   }
 
   it('cell 值按证券代码渲 SymbolName，其余列行为不变', () => {
-    useSecurityStore().put([{ code: '600519.SH', name: '贵州茅台' }])
+    seed([{ code: '600519.SH', name: '贵州茅台' }])
     const columns: NtTableColumn<Row>[] = [
       { key: 'symbol', title: '证券', kind: 'symbol' },
       { key: 'last', title: '现价', align: 'right' },
@@ -154,7 +190,7 @@ describe('NtTable kind:"symbol" 快捷列', () => {
   })
 
   it('具名槽仍可覆盖 symbol 列（槽位优先）', () => {
-    useSecurityStore().put([{ code: '600519.SH', name: '贵州茅台' }])
+    seed([{ code: '600519.SH', name: '贵州茅台' }])
     const columns: NtTableColumn<Row>[] = [{ key: 'symbol', title: '证券', kind: 'symbol' }]
     const wrapper = mount(NtTable<Row>, {
       props: { columns, rows: [{ symbol: '600519', last: 0 }] },

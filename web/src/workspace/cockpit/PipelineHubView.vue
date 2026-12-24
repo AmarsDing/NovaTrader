@@ -13,6 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  BACKFILL_DOMAINS,
   collectDomain,
   getQuality,
   getSourceCatalog,
@@ -23,22 +24,35 @@ import {
   type SourceAvailabilityReport,
   type SourceCatalog,
 } from '@/api/datahub'
-import { getOpsDb, getOpsReadiness, type OpsDb, type OpsReadiness } from '@/api/ops'
+import {
+  getOpsBrokerFiles,
+  getOpsDb,
+  getOpsNats,
+  getOpsReadiness,
+  type OpsBrokerFiles,
+  type OpsDb,
+  type OpsNats,
+  type OpsReadiness,
+} from '@/api/ops'
 import { sourceStatus } from '@/display/source-rows'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
+import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtModal from '@/ui/NtModal.vue'
+import { linkStatus, statusOf } from '@/ui/status-map'
 import { useToast } from '@/ui/useToast'
 import { downDomains, impactOf, impactUnion } from '@/view/impact-map'
 import PipeBackfill from '@/workspace/cockpit/PipeBackfill.vue'
 import PipeModelUsage from '@/workspace/cockpit/PipeModelUsage.vue'
 import PipeTaskRuns from '@/workspace/cockpit/PipeTaskRuns.vue'
-import NtPipelineTopology from '@/viz/NtPipelineTopology.vue'
+import NtPipelineTopology, { type TopoSelectPayload } from '@/viz/NtPipelineTopology.vue'
 import { useAuthStore } from '@/stores/auth'
 import { clock, datahubDomainLabel, messageOf, ratioPct, strategyLabel } from '@/utils/format'
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
+import { serverNow } from '@/utils/server-clock'
+import { parseTime } from '@/utils/time'
 
 const emit = defineEmits<{ (e: 'open-panel', panelId: string): void }>()
 
@@ -49,6 +63,7 @@ const reach = useBackendReachability()
 
 const taskRunsRef = ref<InstanceType<typeof PipeTaskRuns> | null>(null)
 const modelUsageRef = ref<InstanceType<typeof PipeModelUsage> | null>(null)
+const pipeBackfillRef = ref<InstanceType<typeof PipeBackfill> | null>(null)
 
 const catalog = ref<SourceCatalog | null>(null)
 const sources = ref<DataSource[]>([])
@@ -58,6 +73,8 @@ const secQuality = ref<QualityIssue[]>([])
 const avail = ref<SourceAvailabilityReport | null>(null)
 const readiness = ref<OpsReadiness | null>(null)
 const opsDb = ref<OpsDb | null>(null)
+const opsNats = ref<OpsNats | null>(null)
+const brokerFiles = ref<OpsBrokerFiles | null>(null)
 
 /** 显式实测回执旗标：「没取到 ≠ 0」的唯一硬门槛。未置 true 前严禁渲染任何 0 计数。 */
 const sourcesLoaded = ref(false)
@@ -66,6 +83,8 @@ const pitQualityLoaded = ref(false)
 const secQualityLoaded = ref(false)
 const readinessLoaded = ref(false)
 const dbLoaded = ref(false)
+const natsLoaded = ref(false)
+const brokerFilesLoaded = ref(false)
 
 const readinessOpen = ref(false)
 const loading = ref(false)
@@ -74,9 +93,22 @@ const error = ref('')
 const offlineReason = ref('')
 const statusFilter = ref<'all' | 'issue' | 'live' | 'off'>('all')
 const categoryFilter = ref<'all' | 'market' | 'intel' | 'flow_risk'>('all')
+const sourceNameFilter = ref('')
 const showAllSources = ref(false)
+const selectedTopoNode = ref<TopoSelectPayload | null>(null)
+const nowMs = ref(serverNow())
+
+/** 顶栏溢出操作菜单（保持 .pipe-head 严格 34px nowrap） */
+const moreMenuOpen = ref(false)
+const moreMenuX = ref(0)
+const moreMenuY = ref(0)
+const moreBtnRef = ref<HTMLElement | null>(null)
 
 let activeCtrl: AbortController | null = null
+let clockTimer: ReturnType<typeof setInterval> | null = null
+
+const REALTIME_SLA_DOMAINS = new Set(['snapshot', 'quote', 'minute_bar', 'limit_pool', 'limit', 'sector_quote'])
+const BACKFILL_DOMAIN_SET = new Set(BACKFILL_DOMAINS.map((d) => d.value))
 
 const MARKET_DOMAINS = new Set([
   'security',
@@ -279,6 +311,7 @@ const filteredSources = computed(() => {
     if (statusFilter.value === 'issue' && !(st === 'down' || st === 'stale')) return false
     if (statusFilter.value === 'off' && st !== 'off') return false
     if (categoryFilter.value !== 'all' && categoryOf(rawDomainOf(s)) !== categoryFilter.value) return false
+    if (sourceNameFilter.value && s.name !== sourceNameFilter.value) return false
     return true
   })
 })
@@ -345,16 +378,168 @@ function latencyTitle(s: DataSource): string {
   return `末次 ${last} / 均值 ${avg}${ratio}${breach}`
 }
 
-function breakerBadge(s: DataSource): { label: string; cls: string } {
-  const raw = rawStateOf(s)
-  if (raw === 'open') return { label: 'open', cls: 'nd-tag--danger' }
-  if (raw === 'half_open') return { label: 'half_open', cls: 'nd-tag--warn' }
-  if (raw === 'coverage_unknown') return { label: 'cov_unk', cls: 'nd-tag--warn' }
-  if (raw === 'unavailable' || raw.includes('error') || raw.includes('down')) {
-    return { label: raw, cls: 'nd-tag--danger' }
+function localizeBreakerState(raw: string, enabled = true): { label: string; cls: string } {
+  const norm = String(raw || '').toLowerCase()
+  if (!enabled) return { label: linkStatus('off').text, cls: '' }
+  if (norm === 'open') return { label: statusOf('notify.kind.breaker').text, cls: 'nd-tag--danger' }
+  if (norm === 'half_open') return { label: statusOf('degraded.partial').text, cls: 'nd-tag--warn' }
+  if (norm === 'coverage_unknown') return { label: statusOf('missing.unverified').text, cls: 'nd-tag--warn' }
+  if (norm === 'unavailable' || norm.includes('error') || norm.includes('down')) {
+    return { label: linkStatus('down').text, cls: 'nd-tag--danger' }
   }
-  if (!s.enabled) return { label: 'off', cls: '' }
-  return { label: raw || 'closed', cls: '' }
+  if (norm === 'closed' || norm === 'ok' || norm === 'live' || !norm) {
+    return { label: linkStatus('ok').text, cls: '' }
+  }
+  return { label: statusOf('ops.unknown').text, cls: '' }
+}
+
+function breakerBadge(s: DataSource): { label: string; cls: string } {
+  return localizeBreakerState(rawStateOf(s), s.enabled)
+}
+
+interface FreshnessLagInfo {
+  tier: 'realtime' | 'intel' | 'batch'
+  slaMs: number
+  lagMs: number | null
+  stale: boolean
+  severity: 'none' | 'warn' | 'danger'
+  badgeText: string
+  title: string
+}
+
+/**
+ * 域分级新鲜度 SLA（静默直到超线 quiet-until-stale）：
+ * - realtime（快照/分钟线/涨停池/板块行情）<= 500ms
+ * - intel（快讯/公告/新闻/研报/外围/宏观）<= 3s
+ * - batch（日线/资金/财务/基础字典等）<= 15s
+ * 严守「没取到 ≠ 0」：lastAt 缺失时 lagMs = null。
+ */
+function slaForDomain(domain: string): { tier: 'realtime' | 'intel' | 'batch'; slaMs: number; label: string } {
+  if (REALTIME_SLA_DOMAINS.has(domain)) return { tier: 'realtime', slaMs: 500, label: '实时 ≤500ms' }
+  if (INTEL_DOMAINS.has(domain)) return { tier: 'intel', slaMs: 3_000, label: '情报 ≤3s' }
+  return { tier: 'batch', slaMs: 15_000, label: '批处理 ≤15s' }
+}
+
+function formatLagDuration(ms: number): string {
+  if (ms < 1000) return `+${Math.round(ms)}ms`
+  if (ms < 60_000) return `+${(ms / 1000).toFixed(1)}s`
+  if (ms < 3_600_000) return `+${(ms / 60_000).toFixed(1)}m`
+  return `+${(ms / 3_600_000).toFixed(1)}h`
+}
+
+function freshnessLagOf(s: DataSource): FreshnessLagInfo {
+  const { tier, slaMs, label } = slaForDomain(rawDomainOf(s))
+  if (!s.enabled || !s.lastAt) {
+    return {
+      tier,
+      slaMs,
+      lagMs: null,
+      stale: false,
+      severity: 'none',
+      badgeText: '',
+      title: !s.enabled ? '数据源已停用' : `尚无成功时间记录（SLA：${label}）`,
+    }
+  }
+  const parsed = parseTime(s.lastAt)
+  if (!parsed) {
+    return { tier, slaMs, lagMs: null, stale: false, severity: 'none', badgeText: '', title: `时间格式不可解析（SLA：${label}）` }
+  }
+  const lagMs = Math.max(0, nowMs.value - parsed.getTime())
+  const stale = lagMs > slaMs
+  const severity: 'none' | 'warn' | 'danger' = !stale ? 'none' : lagMs > slaMs * 3 ? 'danger' : 'warn'
+  return {
+    tier,
+    slaMs,
+    lagMs,
+    stale,
+    severity,
+    badgeText: stale ? formatLagDuration(lagMs) : '',
+    title: stale
+      ? `新鲜度滞后 ${formatLagDuration(lagMs)}（超 SLA：${label}）`
+      : `新鲜度达标（SLA：${label}）`,
+  }
+}
+
+const staleLagCount = computed(() =>
+  sourcesLoaded.value ? sources.value.filter((s) => freshnessLagOf(s).stale).length : null,
+)
+
+function formatAgeMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  return `${(ms / 60_000).toFixed(1)}m`
+}
+
+const topLagConsumers = computed(() => {
+  if (!natsLoaded.value || !opsNats.value) return []
+  return [...opsNats.value.consumers]
+    .sort((a, b) => (b.lag ?? -1) - (a.lag ?? -1))
+    .slice(0, 3)
+})
+
+const moreMenuItems = computed<NtContextMenuItem[]>(() => [
+  {
+    id: 'collect-sector',
+    label: collecting.value === 'sector' ? '正在补采板块…' : '补采板块',
+    disabled: isHubOffline.value || auth.isViewer() || Boolean(collecting.value),
+    action: () => void runCollect('sector'),
+  },
+  {
+    id: 'open-monitor',
+    label: '实时画布 (/monitor)',
+    action: () => void router.push('/monitor'),
+  },
+  {
+    id: 'open-datasource-center',
+    label: '凭证与降级链配置',
+    action: () => emit('open-panel', 'datasource-center'),
+  },
+  { id: 'div-1', divider: true },
+  {
+    id: 'open-readiness',
+    label: '查看就绪闸门明细',
+    action: () => {
+      readinessOpen.value = true
+    },
+  },
+])
+
+function toggleMoreMenu(event: MouseEvent) {
+  if (moreMenuOpen.value) {
+    moreMenuOpen.value = false
+    return
+  }
+  const el = (event.currentTarget as HTMLElement | null) ?? moreBtnRef.value
+  const rect = el?.getBoundingClientRect()
+  moreMenuX.value = rect ? rect.right : event.clientX
+  moreMenuY.value = rect ? rect.bottom + 4 : event.clientY + 4
+  moreMenuOpen.value = true
+}
+
+function onTopoSelectNode(payload: TopoSelectPayload) {
+  if (selectedTopoNode.value?.kind === payload.kind && selectedTopoNode.value?.id === payload.id) {
+    selectedTopoNode.value = null
+    return
+  }
+  selectedTopoNode.value = payload
+}
+
+function repairQualityIssue(q: QualityIssue) {
+  if (auth.isViewer() || isHubOffline.value) return
+  if (q.domain && BACKFILL_DOMAIN_SET.has(q.domain) && q.tradeDate) {
+    void pipeBackfillRef.value?.repairGap({
+      domain: q.domain,
+      startDate: q.tradeDate,
+      endDate: q.tradeDate,
+      symbols: q.symbol ? [q.symbol] : [],
+    })
+    toast.success('已派发工单回补修复', `${datahubDomainLabel(q.domain)} · ${q.symbol || '全市场'} (${q.tradeDate})`)
+    return
+  }
+  if (q.domain) {
+    void runCollect(q.domain)
+  }
 }
 
 function failureTitle(s: DataSource): string {
@@ -598,22 +783,37 @@ async function loadAll(force = false) {
     signal: activeCtrl.signal,
   }
 
-  const [catRes, srcRes, qualRes, finQualRes, annQualRes, secQualRes, adjQualRes, availRes, readyRes, dbRes] =
-    await Promise.all([
-      withOfflineSettlement(() => getSourceCatalog(), opts),
-      withOfflineSettlement(() => listSources(), opts),
-      withOfflineSettlement(() => getQuality({ limit: 20 }), opts),
-      withOfflineSettlement(() => getQuality({ domain: 'finance', limit: 10 }), opts),
-      withOfflineSettlement(() => getQuality({ domain: 'announcement', limit: 10 }), opts),
-      withOfflineSettlement(() => getQuality({ domain: 'security', limit: 10 }), opts),
-      withOfflineSettlement(() => getQuality({ domain: 'adj_factor', limit: 10 }), opts),
-      withOfflineSettlement(() => listSourceAvailability(7), opts),
-      withOfflineSettlement(() => getOpsReadiness(), opts),
-      withOfflineSettlement(() => getOpsDb(), opts),
-    ])
+  const [
+    catRes,
+    srcRes,
+    qualRes,
+    finQualRes,
+    annQualRes,
+    secQualRes,
+    adjQualRes,
+    availRes,
+    readyRes,
+    dbRes,
+    natsRes,
+    brokerRes,
+  ] = await Promise.all([
+    withOfflineSettlement(() => getSourceCatalog(), opts),
+    withOfflineSettlement(() => listSources(), opts),
+    withOfflineSettlement(() => getQuality({ limit: 20 }), opts),
+    withOfflineSettlement(() => getQuality({ domain: 'finance', limit: 10 }), opts),
+    withOfflineSettlement(() => getQuality({ domain: 'announcement', limit: 10 }), opts),
+    withOfflineSettlement(() => getQuality({ domain: 'security', limit: 10 }), opts),
+    withOfflineSettlement(() => getQuality({ domain: 'adj_factor', limit: 10 }), opts),
+    withOfflineSettlement(() => listSourceAvailability(7), opts),
+    withOfflineSettlement(() => getOpsReadiness(), opts),
+    withOfflineSettlement(() => getOpsDb(), opts),
+    withOfflineSettlement(() => getOpsNats(), opts),
+    withOfflineSettlement(() => getOpsBrokerFiles(), opts),
+  ])
 
   loading.value = false
   if (activeCtrl.signal.aborted) return
+  nowMs.value = serverNow()
 
   catalog.value = catRes.ok ? catRes.data : null
 
@@ -667,6 +867,22 @@ async function loadAll(force = false) {
     dbLoaded.value = false
   }
 
+  if (natsRes.ok) {
+    opsNats.value = natsRes.data
+    natsLoaded.value = true
+  } else {
+    opsNats.value = null
+    natsLoaded.value = false
+  }
+
+  if (brokerRes.ok) {
+    brokerFiles.value = brokerRes.data
+    brokerFilesLoaded.value = true
+  } else {
+    brokerFiles.value = null
+    brokerFilesLoaded.value = false
+  }
+
   if (!srcRes.ok) {
     if (srcRes.offline) {
       offlineReason.value = srcRes.reason
@@ -683,6 +899,7 @@ async function refreshAll() {
     loadAll(true),
     taskRunsRef.value?.reload(true),
     modelUsageRef.value?.reload(true),
+    pipeBackfillRef.value?.reload(true),
   ])
 }
 
@@ -707,11 +924,18 @@ async function runCollect(domain: string) {
 
 onMounted(() => {
   void loadAll(false)
+  clockTimer = setInterval(() => {
+    if (!document.hidden) nowMs.value = serverNow()
+  }, 5000)
 })
 
 onBeforeUnmount(() => {
   activeCtrl?.abort()
   activeCtrl = null
+  if (clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
 })
 </script>
 
@@ -770,23 +994,27 @@ onBeforeUnmount(() => {
           >
             补采日线
           </NtButton>
-          <NtButton
-            v-if="!isHubOffline && !auth.isViewer()"
-            size="sm"
-            variant="ghost"
-            :loading="collecting === 'sector'"
-            title="按域触发板块补采"
-            @click="runCollect('sector')"
-          >
-            补采板块
-          </NtButton>
-          <NtButton size="sm" variant="ghost" title="打开全链路实时运行拓扑监控画布" @click="router.push('/monitor')">
-            实时画布
-          </NtButton>
-          <NtButton size="sm" variant="ghost" title="凭证、启停与降级链配置" @click="emit('open-panel', 'datasource-center')">
-            凭证与降级链
-          </NtButton>
           <NtButton v-if="!isHubOffline" size="sm" variant="quiet" :loading="loading" @click="refreshAll">刷新</NtButton>
+          <span ref="moreBtnRef" class="pipe-more-anchor">
+            <NtButton
+              size="sm"
+              variant="ghost"
+              aria-label="更多管线操作"
+              :aria-expanded="moreMenuOpen"
+              @click="toggleMoreMenu"
+            >
+              ⋯
+            </NtButton>
+          </span>
+          <NtContextMenu
+            :open="moreMenuOpen"
+            :x="moreMenuX"
+            :y="moreMenuY"
+            :items="moreMenuItems"
+            :ignore-outside="moreBtnRef"
+            aria-label="数据管线更多操作"
+            @update:open="moreMenuOpen = $event"
+          />
         </div>
       </header>
 
@@ -850,6 +1078,50 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- NATS 消费者积压 & 文件单网关 (MiniQMT / 东财) 真实遥测条 -->
+      <div class="pipe-infra-strip" aria-label="NATS 总线与文件单网关遥测">
+        <div class="pipe-infra-cell" data-testid="nats-telemetry">
+          <span class="pipe-infra-cell__k">NATS 总线</span>
+          <NtBadge
+            :tone="!natsLoaded ? 'neutral' : opsNats?.connected ? ((opsNats.lagTotal ?? 0) > 0 ? 'warn' : 'success') : 'danger'"
+            dot
+          >
+            {{ !natsLoaded ? '未核验' : opsNats?.connected ? '已连通' : '已断开' }}
+          </NtBadge>
+          <span class="pipe-infra-cell__v nt-tabular">
+            积压 {{ natsLoaded && opsNats?.lagTotal != null ? opsNats.lagTotal : '—' }} · 待确认
+            {{ natsLoaded && opsNats?.pendingTotal != null ? opsNats.pendingTotal : '—' }}
+          </span>
+          <span v-if="topLagConsumers.length" class="pipe-infra-cell__sub nt-tabular">
+            <span v-for="c in topLagConsumers" :key="c.durable" class="pipe-consumer-chip">
+              {{ c.durable }}:{{ c.lag ?? '—' }}<template v-if="c.oldestPendingAgeMs != null && c.oldestPendingAgeMs >= 0"> ({{ formatAgeMs(c.oldestPendingAgeMs) }})</template>
+            </span>
+          </span>
+        </div>
+
+        <div class="pipe-infra-cell" data-testid="broker-files-telemetry">
+          <span class="pipe-infra-cell__k">文件单网关 (MiniQMT/东财)</span>
+          <NtBadge
+            :tone="!brokerFilesLoaded ? 'neutral' : brokerFiles?.available ? ((brokerFiles.leftover ?? 0) > 0 ? 'warn' : 'success') : 'neutral'"
+            dot
+          >
+            {{ !brokerFilesLoaded ? '未核验' : brokerFiles?.available ? '目录在线' : '未启用' }}
+          </NtBadge>
+          <span class="pipe-infra-cell__v nt-tabular">
+            待写 {{ brokerFilesLoaded && brokerFiles?.available && brokerFiles.pending != null ? brokerFiles.pending : '—' }} · 已写
+            {{ brokerFilesLoaded && brokerFiles?.available && brokerFiles.written != null ? brokerFiles.written : '—' }} · 已消费
+            {{ brokerFilesLoaded && brokerFiles?.available && brokerFiles.consumed != null ? brokerFiles.consumed : '—' }} · 滞留
+            <b :class="{ warn: brokerFilesLoaded && brokerFiles?.available && (brokerFiles.leftover ?? 0) > 0 }">
+              {{ brokerFilesLoaded && brokerFiles?.available && brokerFiles.leftover != null ? brokerFiles.leftover : '—' }}
+            </b>
+          </span>
+          <span v-if="brokerFilesLoaded && brokerFiles?.lastOk" class="pipe-infra-cell__sub nt-tabular">
+            最近成功 {{ clock(brokerFiles.lastOk) }}
+          </span>
+          <NtHint v-if="brokerFilesLoaded && brokerFiles?.note" :text="brokerFiles.note" />
+        </div>
+      </div>
+
       <div class="pipe-topo">
         <NtPipelineTopology
           :catalog="catalog"
@@ -858,7 +1130,55 @@ onBeforeUnmount(() => {
           :offline="isHubOffline"
           :hub-offline="isHubOffline"
           :offline-reason="hubOfflineDetail"
+          @select-node="onTopoSelectNode"
+          @collect-domain="runCollect"
         />
+        <div v-if="selectedTopoNode" class="pipe-topo-actions" role="region" aria-label="拓扑选中节点操作">
+          <span class="pipe-topo-actions__lbl">
+            <NtBadge :tone="selectedTopoNode.status === 'ok' ? 'success' : selectedTopoNode.status === 'down' ? 'danger' : selectedTopoNode.status === 'warn' ? 'warn' : 'neutral'" dot>
+              {{ selectedTopoNode.statusText }}
+            </NtBadge>
+            <strong>{{ selectedTopoNode.label }}</strong>
+            <span v-if="selectedTopoNode.why" class="t2">{{ selectedTopoNode.why }}</span>
+          </span>
+          <div class="pipe-topo-actions__btns">
+            <NtButton
+              v-if="selectedTopoNode.kind === 'domain'"
+              size="sm"
+              variant="primary"
+              :loading="collecting === selectedTopoNode.id"
+              :disabled="isHubOffline || auth.isViewer()"
+              @click="runCollect(selectedTopoNode.id)"
+            >
+              补采该域
+            </NtButton>
+            <NtButton
+              v-if="selectedTopoNode.kind === 'source'"
+              size="sm"
+              variant="ghost"
+              @click="sourceNameFilter = sourceNameFilter === selectedTopoNode.id ? '' : selectedTopoNode.id"
+            >
+              {{ sourceNameFilter === selectedTopoNode.id ? '取消筛选源' : '筛选该源' }}
+            </NtButton>
+            <NtButton
+              v-if="selectedTopoNode.kind === 'domain' || selectedTopoNode.kind === 'source'"
+              size="sm"
+              variant="ghost"
+              @click="emit('open-panel', 'datasource-center')"
+            >
+              配置源
+            </NtButton>
+            <NtButton
+              v-if="selectedTopoNode.kind === 'engine'"
+              size="sm"
+              variant="ghost"
+              @click="readinessOpen = true"
+            >
+              查看就绪闸门
+            </NtButton>
+            <NtButton size="sm" variant="quiet" @click="selectedTopoNode = null">关闭</NtButton>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -869,32 +1189,23 @@ onBeforeUnmount(() => {
         <header class="nt-card-head src-head">
           <div class="nt-card-head__left">
             <h2 class="nt-card-head__title">数据源状态矩阵</h2>
-            <NtHint text="逐域逐源运行态明细：主备优先级（P0/P1 + 主用标识）、状态（含 coverage_unknown / half_open）、末次/均值延迟（>2× 均值或 >2s 高亮）、连败/熔断与配额。" />
-            <div class="nd-seg" role="group" aria-label="按状态筛选">
-              <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">
-                全部<span class="nd-mono">{{ sourcesLoaded ? filterCounts.all : '—' }}</span>
-              </button>
-              <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'issue'" @click="statusFilter = 'issue'">
-                异常<span class="nd-mono">{{ sourcesLoaded ? filterCounts.issue : '—' }}</span>
-              </button>
-              <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'live'" @click="statusFilter = 'live'">
-                在线<span class="nd-mono">{{ sourcesLoaded ? filterCounts.live : '—' }}</span>
-              </button>
-              <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'off'" @click="statusFilter = 'off'">
-                停用<span class="nd-mono">{{ sourcesLoaded ? filterCounts.off : '—' }}</span>
-              </button>
-            </div>
+            <NtHint text="逐域逐源运行态明细：主备优先级（P0/P1 + 主用标识）、状态（已中文化）、末次/均值延迟（>2× 均值或 >2s 高亮）、连败/熔断、配额与分级新鲜度（实时≤500ms / 情报≤3s / 批处理≤15s，超线才告警）。" />
+            <NtBadge v-if="sourcesLoaded && (staleLagCount ?? 0) > 0" tone="warn" dot>
+              滞后 {{ staleLagCount }} 流
+            </NtBadge>
           </div>
           <div class="nt-card-head__actions">
-            <div class="nd-seg" role="group" aria-label="按类别筛选">
-              <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'all'" @click="categoryFilter = 'all'">全类</button>
-              <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'market'" @click="categoryFilter = 'market'">行情</button>
-              <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'intel'" @click="categoryFilter = 'intel'">情报</button>
-              <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'flow_risk'" @click="categoryFilter = 'flow_risk'">资金</button>
-            </div>
             <span class="nt-card-head__meta">
               {{ sourcesLoaded ? `${visibleSources.length}/${filteredSources.length}` : '—/—' }}
             </span>
+            <button
+              v-if="sourceNameFilter"
+              type="button"
+              class="nd-link"
+              @click="sourceNameFilter = ''"
+            >
+              清除源筛选({{ sourceNameFilter }})
+            </button>
             <button
               v-if="sourcesLoaded && filteredSources.length > 14"
               type="button"
@@ -905,6 +1216,28 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <div class="nt-card-subbar src-subbar">
+          <div class="nd-seg" role="group" aria-label="按状态筛选">
+            <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">
+              全部<span class="nd-mono">{{ sourcesLoaded ? filterCounts.all : '—' }}</span>
+            </button>
+            <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'issue'" @click="statusFilter = 'issue'">
+              异常<span class="nd-mono">{{ sourcesLoaded ? filterCounts.issue : '—' }}</span>
+            </button>
+            <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'live'" @click="statusFilter = 'live'">
+              在线<span class="nd-mono">{{ sourcesLoaded ? filterCounts.live : '—' }}</span>
+            </button>
+            <button type="button" class="nd-seg__btn" :aria-pressed="statusFilter === 'off'" @click="statusFilter = 'off'">
+              停用<span class="nd-mono">{{ sourcesLoaded ? filterCounts.off : '—' }}</span>
+            </button>
+          </div>
+          <div class="nd-seg" role="group" aria-label="按类别筛选">
+            <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'all'" @click="categoryFilter = 'all'">全类</button>
+            <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'market'" @click="categoryFilter = 'market'">行情</button>
+            <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'intel'" @click="categoryFilter = 'intel'">情报</button>
+            <button type="button" class="nd-seg__btn" :aria-pressed="categoryFilter === 'flow_risk'" @click="categoryFilter = 'flow_risk'">资金</button>
+          </div>
+        </div>
 
         <div class="src-body">
           <div v-if="!sourcesLoaded" class="hub-inline-placeholder" :class="{ 'is-offline': isHubOffline }" role="status">
@@ -987,7 +1320,16 @@ onBeforeUnmount(() => {
                   </td>
                   <td class="r nd-mono">{{ ratioPct(s.successRate, 1) }}</td>
                   <td class="r nd-mono" :class="availText(s).tone" :title="availText(s).title">{{ availText(s).text }}</td>
-                  <td class="r nd-mono t2">{{ s.lastAt ? clock(s.lastAt) : '—' }}</td>
+                  <td class="r nd-mono t2" :title="freshnessLagOf(s).title">
+                    <span>{{ s.lastAt ? clock(s.lastAt) : '—' }}</span>
+                    <span
+                      v-if="freshnessLagOf(s).stale"
+                      class="nd-tag src-lag-tag nd-mono"
+                      :class="freshnessLagOf(s).severity === 'danger' ? 'nd-tag--danger' : 'nd-tag--warn'"
+                    >
+                      {{ freshnessLagOf(s).badgeText }}
+                    </span>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -1029,7 +1371,7 @@ onBeforeUnmount(() => {
                 <span class="impact__v">
                   <span class="nd-tag nd-tag--warn">{{ f.label }}</span>
                   <span class="nd-mono t2">
-                    P0 {{ f.primarySource }} ({{ f.primaryState }}) → P{{ f.servingPriority }} {{ f.servingSource }} 主用
+                    P0 {{ f.primarySource }} ({{ localizeBreakerState(f.primaryState, true).label }}) → P{{ f.servingPriority }} {{ f.servingSource }} 主用
                   </span>
                 </span>
               </div>
@@ -1092,14 +1434,19 @@ onBeforeUnmount(() => {
 
     <!-- ROW 3：两栏 1fr : 1fr · 左=数据回补 | 右=数据质量工单 + 大模型 & Kronos 算力用量 -->
     <div class="pipe-row-3">
-      <PipeBackfill :hub-offline="isHubOffline" :offline-reason="hubOfflineDetail" />
+      <PipeBackfill
+        ref="pipeBackfillRef"
+        :hub-offline="isHubOffline"
+        :offline-reason="hubOfflineDetail"
+        @completed="refreshAll"
+      />
 
       <div class="pipe-stack">
         <section class="nt-terminal-card" aria-label="数据质量工单">
           <header class="nt-card-head">
             <div class="nt-card-head__left">
               <h2 class="nt-card-head__title">数据质量工单</h2>
-              <NtHint text="最近 20 条跨源比对差异、缺数、过期或 PIT 异常工单，显式列出标的、交易日、检查项与对照源；离线时诚实显 — 条。" />
+              <NtHint text="最近 20 条跨源比对差异、缺数、过期或 PIT 异常工单，显式列出标的、交易日、检查项与对照源，支持一键触发回补/补采修复；离线时诚实显 — 条。" />
             </div>
             <div class="nt-card-head__actions">
               <span class="nt-card-head__meta">{{ qualityLoaded ? `${quality.length} 条` : '— 条' }}</span>
@@ -1128,6 +1475,7 @@ onBeforeUnmount(() => {
                     <th scope="col">源 / 对照源</th>
                     <th scope="col">问题描述</th>
                     <th scope="col" class="r">命中</th>
+                    <th scope="col" class="r">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1147,6 +1495,16 @@ onBeforeUnmount(() => {
                     </td>
                     <td class="wrap">{{ q.message || '—' }}</td>
                     <td class="r nd-mono">{{ q.hits ?? '—' }}</td>
+                    <td class="r">
+                      <NtButton
+                        size="sm"
+                        variant="quiet"
+                        :disabled="auth.isViewer() || isHubOffline || !q.domain"
+                        @click="repairQualityIssue(q)"
+                      >
+                        修复
+                      </NtButton>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -1268,11 +1626,110 @@ onBeforeUnmount(() => {
 .pipe-head {
   flex-wrap: nowrap;
   height: var(--nt-card-head-h, 34px);
-  overflow-x: auto;
+  overflow: hidden;
 }
 
 .pipe-head__actions {
   gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.pipe-more-anchor {
+  display: inline-flex;
+}
+
+.pipe-infra-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+}
+
+.pipe-infra-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 12px;
+  min-width: 0;
+  font-size: var(--nt-fs-micro);
+}
+
+.pipe-infra-cell + .pipe-infra-cell {
+  border-left: 1px solid var(--nt-border-0);
+}
+
+.pipe-infra-cell__k {
+  font-weight: 600;
+  color: var(--nt-text-2);
+  white-space: nowrap;
+}
+
+.pipe-infra-cell__v {
+  color: var(--nt-text-1);
+}
+
+.pipe-infra-cell__sub {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--nt-text-3);
+}
+
+.pipe-consumer-chip {
+  padding: 0 5px;
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  color: var(--nt-text-2);
+}
+
+.pipe-topo-actions {
+  margin-top: 8px;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-inset);
+  font-size: var(--nt-fs-caption);
+}
+
+.pipe-topo-actions__lbl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nt-text-1);
+}
+
+.pipe-topo-actions__btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.src-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-1);
+  overflow-x: auto;
+}
+
+.src-lag-tag {
+  margin-left: 5px;
+  height: 18px;
+  padding: 0 5px;
 }
 
 .ready-btn {
@@ -1380,7 +1837,9 @@ onBeforeUnmount(() => {
 
 /* ── Source Matrix Card ─────────────────────────────────────────────────── */
 .src-head {
-  overflow-x: auto;
+  flex-wrap: nowrap;
+  height: var(--nt-card-head-h, 34px);
+  overflow: hidden;
 }
 
 .src-body {
@@ -1690,9 +2149,15 @@ onBeforeUnmount(() => {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   }
 
+  .pipe-infra-strip,
   .pipe-row-2,
   .pipe-row-3 {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pipe-infra-cell + .pipe-infra-cell {
+    border-left: 0;
+    border-top: 1px solid var(--nt-border-0);
   }
 }
 

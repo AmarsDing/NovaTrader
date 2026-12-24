@@ -399,19 +399,22 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
     }
   })
 
-  const allowMotion = visual.value.visible && !visual.value.reducedMotion
+  const monoFont =
+    typeof document === 'undefined'
+      ? CHART_TEXT_STYLE.fontFamily
+      : getComputedStyle(document.documentElement).getPropertyValue('--nt-font-mono').trim() || CHART_TEXT_STYLE.fontFamily
 
   return {
     backgroundColor: 'transparent',
-    animation: allowMotion,
     tooltip: {
       trigger: 'item',
       confine: true,
       backgroundColor: p.bg2,
-      borderColor: p.border2,
+      borderColor: p.border1,
       borderWidth: 1,
       padding: [6, 10],
-      textStyle: { color: p.text1, fontSize: 12, fontFamily: CHART_TEXT_STYLE.fontFamily },
+      extraCssText: 'font-variant-numeric: tabular-nums;',
+      textStyle: { color: p.text1, fontSize: 12, fontFamily: monoFont },
       formatter: (params: unknown) => {
         const item = params as {
           dataType?: string
@@ -467,6 +470,31 @@ const menuOpen = ref(false)
 const menuX = ref(0)
 const menuY = ref(0)
 const menuEdge = ref<CausalEdge | null>(null)
+const selectedEdge = ref<CausalEdge | null>(null)
+
+const activeInspectorEdge = computed<CausalEdge | null>(() => {
+  if (!selectedEdge.value) return null
+  const sel = selectedEdge.value
+  const match = graphData.value.visibleEdges.find(
+    (item) => (sel.id != null && item.edge.id === sel.id) || (item.src === sel.srcKey && item.dst === sel.dstKey),
+  )
+  return match ? match.edge : sel
+})
+
+function onInspectorSelectEdge(event: Event) {
+  const target = event.target as HTMLSelectElement | null
+  const key = target?.value ?? ''
+  if (!key) {
+    selectedEdge.value = null
+    return
+  }
+  const found = graphData.value.visibleEdges.find((item) => item.key === key)
+  if (found) {
+    selectedEdge.value = found.edge
+    emit('select-edge', found.edge)
+    emit('select-path', buildEdgeSelection(found.edge))
+  }
+}
 
 function closeContextMenu() {
   menuOpen.value = false
@@ -593,7 +621,8 @@ function renderChart() {
     chart.clear()
     return
   }
-  chart.setOption(chartOption.value, true)
+  const allowMotion = visual.value.visible && !visual.value.reducedMotion
+  chart.setOption({ ...chartOption.value, animation: allowMotion }, true)
 }
 
 function bindChartEvents(instance: echarts.ECharts) {
@@ -604,6 +633,7 @@ function bindChartEvents(instance: echarts.ECharts) {
       emit('select-node', p.data.rawNode)
       emit('select-path', buildNodeSelection(p.data.rawNode))
     } else if (p.dataType === 'edge' && p.data?.rawEdge) {
+      selectedEdge.value = p.data.rawEdge
       emit('select-edge', p.data.rawEdge)
       emit('select-path', buildEdgeSelection(p.data.rawEdge))
     }
@@ -684,8 +714,20 @@ function syncChart() {
 onMounted(syncChart)
 watch([chartEl, chartOption], syncChart, { flush: 'post' })
 
-watch([palette, visual], () => {
+watch(palette, () => {
   renderChart()
+})
+
+watch(visual, () => {
+  if (!chart || !chartOption.value) return
+  const allowMotion = visual.value.visible && !visual.value.reducedMotion
+  // Merge-only motion toggle so roam zoom/pan state is preserved
+  chart.setOption({ animation: allowMotion })
+  if (!allowMotion) {
+    const zr = chart.getZr?.()
+    zr?.storage?.getDisplayList?.().forEach((item) => item.stopAnimation?.(undefined, true))
+    zr?.refreshImmediately?.()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -738,6 +780,86 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
 
     <div v-else class="nt-causal__stage">
       <div ref="chartEl" class="nt-causal__canvas" :style="isFillHeight ? undefined : { height }" />
+
+      <!-- 可见传导边检视与改写栏（镜像右键菜单全部动作，绝不把唯一入口隐藏在右键内） -->
+      <div v-if="!readonly && graphData.visibleEdges.length" class="graph-inspector" aria-label="传导边权重与启停控制">
+        <label class="graph-inspector__picker">
+          <span class="graph-inspector__label">传导边</span>
+          <select
+            class="graph-inspector__select mono"
+            aria-label="选择传导边"
+            :value="
+              activeInspectorEdge
+                ? graphData.visibleEdges.find(
+                    (it) =>
+                      (activeInspectorEdge!.id != null && it.edge.id === activeInspectorEdge!.id) ||
+                      (it.src === activeInspectorEdge!.srcKey && it.dst === activeInspectorEdge!.dstKey),
+                  )?.key ?? ''
+                : ''
+            "
+            @change="onInspectorSelectEdge"
+          >
+            <option value="">点击图上连线或选择…</option>
+            <option v-for="it in graphData.visibleEdges" :key="it.key" :value="it.key">
+              {{ it.edge.srcName || it.edge.srcKey }} → {{ it.edge.dstName || it.edge.dstKey }}
+              ({{ it.edge.weight != null ? it.edge.weight.toFixed(2) : '—' }})
+            </option>
+          </select>
+        </label>
+
+        <template v-if="activeInspectorEdge">
+          <span class="graph-inspector__meta mono">
+            w={{ activeInspectorEdge.weight != null ? activeInspectorEdge.weight.toFixed(2) : '—' }}
+          </span>
+          <div class="graph-inspector__actions">
+            <button
+              type="button"
+              class="graph-inspector__btn"
+              :class="{ 'is-danger': !isEdgeDisabled(activeInspectorEdge) }"
+              @click="onToggleDisableEdge(activeInspectorEdge)"
+            >
+              {{ isEdgeDisabled(activeInspectorEdge) ? '重新启用' : '禁用边' }}
+            </button>
+            <button
+              type="button"
+              class="graph-inspector__btn mono"
+              :disabled="activeInspectorEdge.weight != null && activeInspectorEdge.weight <= 0.05"
+              @click="onApplyWeight(activeInspectorEdge, (activeInspectorEdge.weight ?? 0.5) - 0.15)"
+            >
+              -0.15
+            </button>
+            <button
+              type="button"
+              class="graph-inspector__btn mono"
+              :disabled="activeInspectorEdge.weight != null && activeInspectorEdge.weight >= 1"
+              @click="onApplyWeight(activeInspectorEdge, (activeInspectorEdge.weight ?? 0.5) + 0.15)"
+            >
+              +0.15
+            </button>
+            <button
+              type="button"
+              class="graph-inspector__btn mono"
+              @click="onApplyWeight(activeInspectorEdge, 0.3)"
+            >
+              0.30
+            </button>
+            <button
+              type="button"
+              class="graph-inspector__btn mono"
+              @click="onApplyWeight(activeInspectorEdge, 0.6)"
+            >
+              0.60
+            </button>
+            <button
+              type="button"
+              class="graph-inspector__btn mono"
+              @click="onApplyWeight(activeInspectorEdge, 0.9)"
+            >
+              0.90
+            </button>
+          </div>
+        </template>
+      </div>
     </div>
 
     <NtContextMenu
@@ -862,5 +984,100 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
   flex: 1;
   min-height: 180px;
   height: 100%;
+}
+
+.graph-inspector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-1);
+  font-size: var(--nt-fs-micro);
+}
+
+.graph-inspector__picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.graph-inspector__label {
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.graph-inspector__select {
+  height: 24px;
+  min-height: 0;
+  max-width: 220px;
+  padding: 0 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
+  color: var(--nt-text-1);
+  font-size: var(--nt-fs-micro);
+}
+
+.graph-inspector__select:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+}
+
+.graph-inspector__meta {
+  color: var(--nt-text-2);
+  white-space: nowrap;
+}
+
+.graph-inspector__actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.graph-inspector__btn {
+  height: 24px;
+  min-height: 0;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-1);
+  font-size: var(--nt-fs-micro);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.graph-inspector__btn:hover:not(:disabled) {
+  border-color: var(--nt-border-2);
+  background: var(--nt-bg-3);
+}
+
+.graph-inspector__btn.is-danger {
+  color: var(--nt-danger);
+  border-color: color-mix(in srgb, var(--nt-danger) 45%, var(--nt-border-1));
+}
+
+.graph-inspector__btn.is-danger:hover:not(:disabled) {
+  background: var(--nt-danger-soft);
+}
+
+.graph-inspector__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.graph-inspector__btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 </style>

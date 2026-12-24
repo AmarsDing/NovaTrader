@@ -1,12 +1,8 @@
 <script setup lang="ts">
-// NtTrustBar：回测结果页信任条 12 判据位展示件（W8b；UI 宪法 R-UI-04/20/23）。
-// 契约锚 backend api/backtest/v1 TrustBar（W8a）+ biz computeTrustBar（W8c）：
-// - 12 槽固定槽序全出（R-UI-23 缺位灰显保位，不蒸发整槽）；
-// - 缺位徽注词全部取自状态册（R-UI-04 唯一出处）：没取到/未声明/未验证/样本不足/已验证，
-//   面板不自封文案；
-// - 零值语义=未验证/未声明/未统计 → NtMissing 灰显，绝不拿零值画绿勾；
-//   「已验证」success 绿只在 verified=true 时渲染（判据真通过才配绿）；
-// - 冻结凭据（数据集/哈希）mono 截断 + title 全文，供核对样本未换源。
+// NtTrustBar：回测结果页信任条 12 判据位展示件（W8b + W1-T3 精修；UI 宪法 R-UI-04/20/23）。
+// - 自适应 auto-fit 网格（minmax(140px, 1fr)），窄面板不挤扁；
+// - 缺位时抑制悬空单位（仅 slotText(def) !== null 才渲染 def.unit）；
+// - 12 槽固定槽序全出，零值即未验证，绿勾只发真判据。
 import type { TrustBar } from '@/api/types/backtest'
 import NtMissing from '@/ui/NtMissing.vue'
 import { statusOf } from '@/ui/status-map'
@@ -44,7 +40,6 @@ interface SlotDef {
 const SLOT_DEFS: readonly SlotDef[] = [
   { key: 'barsTotal', label: 'K 线样本', kind: 'count', unit: '根', miss: words.data },
   { key: 'tradingDays', label: '交易日', kind: 'count', unit: '天', miss: words.data },
-  // 契约：trade_count 0 笔=「样本不足」结论位，不是 0% 胜率——缺位词取 insufficient。
   { key: 'tradeCount', label: '成交笔数', kind: 'count', unit: '笔', miss: words.insufficient },
   { key: 'windowStart', label: '窗口起', kind: 'mono', miss: words.undeclared },
   { key: 'windowEnd', label: '窗口止', kind: 'mono', miss: words.undeclared },
@@ -96,7 +91,7 @@ function slotTitle(def: SlotDef): string | undefined {
           :title="slotTitle(def)"
         >{{ slotText(def) }}</span>
         <NtMissing v-else :label="def.miss" />
-        <span v-if="def.unit" class="nt-trust__unit">{{ def.unit }}</span>
+        <span v-if="def.unit && slotText(def) !== null" class="nt-trust__unit">{{ def.unit }}</span>
       </div>
     </div>
   </section>
@@ -107,8 +102,8 @@ function slotTitle(def: SlotDef): string | undefined {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px;
-  background: var(--nt-bg-1);
+  padding: 12px;
+  background: var(--nt-data-bg, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
 }
@@ -123,6 +118,7 @@ function slotTitle(def: SlotDef): string | undefined {
   margin: 0;
   font-size: var(--nt-fs-caption);
   font-weight: 600;
+  line-height: 1.3;
   color: var(--nt-text-1);
 }
 
@@ -133,7 +129,7 @@ function slotTitle(def: SlotDef): string | undefined {
 
 .nt-trust__grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 8px;
 }
 
@@ -141,7 +137,7 @@ function slotTitle(def: SlotDef): string | undefined {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 8px;
+  padding: 8px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);

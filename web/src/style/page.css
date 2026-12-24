@@ -89,7 +89,7 @@
 }
 
 .nt-panel__title {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
@@ -115,7 +115,7 @@
 }
 
 .desk .lane h3 {
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--nt-border-1);
   background: var(--nt-bg-1);
 }
@@ -126,7 +126,7 @@
 }
 
 .desk .ticket__block {
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-bg);
@@ -135,7 +135,7 @@
 .nt-panel.desk .action-plan {
   background: var(--nt-data-raised);
   border-color: var(--nt-border-1);
-  box-shadow: inset 2px 0 0 var(--nt-accent-2);
+  box-shadow: inset 2px 0 0 var(--nt-accent);
 }
 
 @media (max-width: 960px) {

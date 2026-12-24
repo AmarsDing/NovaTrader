@@ -6,6 +6,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { registerUnreadBaseline } from '@/stores/notify-sync'
 import { onPush, type WsPushMessage } from '@/ws/hub'
 import type { AlertLevel } from '@/ui/alert-levels'
 
@@ -69,6 +70,8 @@ export const useNotifyStore = defineStore('notify', () => {
   function setUnread(n: number) {
     unread.value = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
   }
+
+  registerUnreadBaseline(setUnread)
 
   /** 漏斗落账：同因 10s 内→既有条目 count +1（或对齐聚合器 count）并刷新时刻；否则 unshift 并截断到上限。 */
   function ingestFeed(entry: Omit<FeedEntry, 'id' | 'count'> & { count?: number }): FeedEntry {

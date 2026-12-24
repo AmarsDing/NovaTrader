@@ -6,7 +6,13 @@
  *   切到已养过名的票立即回显。 */
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { useSymbolStore } from '../symbol'
+import {
+  broadcastPanelSymbol,
+  FDC3_CHANNELS,
+  getFdc3Channel,
+  usePanelLinkGroup,
+  useSymbolStore,
+} from '../symbol'
 
 describe('symbol store', () => {
   beforeEach(() => setActivePinia(createPinia()))
@@ -119,5 +125,41 @@ describe('symbol store', () => {
     store.setGroupSymbol('global', '600036', 'top')
     expect(store.groupCrosshairTs.global).toBeNull()
     expect(store.groupCrosshairSource.global).toBe('')
+  })
+
+  it('W1-T2：FDC3 通道元数据（G/1/2/3/4/∅）、broadcastPanelSymbol 与 usePanelLinkGroup 回声抑制', () => {
+    expect(FDC3_CHANNELS.map((c) => `${c.id}:${c.glyph}`)).toEqual([
+      'global:G',
+      'red:1',
+      'blue:2',
+      'green:3',
+      'purple:4',
+      'unlinked:∅',
+    ])
+    for (const ch of FDC3_CHANNELS) {
+      expect(ch.colorVar).toMatch(/^var\(--nt-/)
+    }
+    expect(getFdc3Channel('red').glyph).toBe('1')
+
+    const store = useSymbolStore()
+    const scanner = usePanelLinkGroup('scanner#1')
+    const chart = usePanelLinkGroup('market#1')
+
+    scanner.setGroup('red')
+    chart.setGroup('red')
+    expect(scanner.channel.value.glyph).toBe('1')
+
+    // scanner 广播标的：同组 chart 收到更新且非自回声，scanner 自身 isSelfEcho === true（forceSelfRefetch: false）
+    expect(broadcastPanelSymbol('scanner#1', '300750', 'scanner#1')).toBe(true)
+    expect(chart.symbol.value).toBe('300750.SZ')
+    expect(store.lastSource.red).toMatchObject({ sourcePanelId: 'scanner#1', forceSelfRefetch: false })
+    expect(scanner.isSelfEcho.value).toBe(true)
+    expect(chart.isSelfEcho.value).toBe(false)
+
+    // 当 forceSelfRefetch: true 时不抑制自刷
+    expect(scanner.broadcast('688981', '中芯国际', { forceSelfRefetch: true })).toBe(true)
+    expect(store.lastSource.red.forceSelfRefetch).toBe(true)
+    expect(scanner.isSelfEcho.value).toBe(false)
+    expect(chart.name.value).toBe('中芯国际')
   })
 })

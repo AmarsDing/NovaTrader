@@ -117,19 +117,26 @@ function heatBarWidth(cell: RegimeMatrixCell): string {
 
   <!-- 独立机构 Bento 卡片模式（ReviewHubView 下半区与 TcaCalibratorCard 对称并排） -->
   <section v-else class="rm" :class="{ 'rm--compact': compact }" aria-label="5 态 Regime 热力矩阵">
-    <header class="rm__head">
-      <div class="rm__title-group">
-        <h2 class="rm__title">5 态 Regime 热力矩阵</h2>
+    <header class="nt-card-head rm__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">5 态 Regime 热力矩阵</h2>
         <NtHint text="按内盘 5 态情绪周期（冰点 Ice / 修复 Recover / 发酵 Warm / 高潮 Hot / 退潮 Fade）对齐策略净值，拆分区间收益、日均收益、胜率、夏普与最大回撤；无样本严格显 —。" />
         <NtBadge v-if="offline && coveredCount === 0" tone="warn">离线待同步</NtBadge>
         <NtBadge v-else tone="neutral">
           覆盖 <span class="mono">{{ coveredCount }}/5</span>
         </NtBadge>
       </div>
-      <div class="rm__meta mono">
-        样本 <strong class="rm__meta-v">{{ totalSampleDays != null ? `${totalSampleDays}日` : '—' }}</strong>
+      <div class="nt-card-head__actions">
+        <span class="nt-card-head__meta">
+          样本 <strong class="rm__meta-v">{{ totalSampleDays != null ? `${totalSampleDays}日` : '—' }}</strong>
+        </span>
       </div>
     </header>
+
+    <div class="nt-card-subbar rm__subbar">
+      <span class="rm__subnote">按内盘五态情绪周期对齐真实净值</span>
+      <span class="rm__subnote mono">无样本周期严守 —</span>
+    </div>
 
     <div class="rm__body">
       <div class="rm__kpis">
@@ -295,38 +302,25 @@ function heatBarWidth(cell: RegimeMatrixCell): string {
 }
 
 .rm__head {
+  flex-wrap: nowrap;
+}
+
+.rm__subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: nowrap;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
 }
 
-.rm__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.rm__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.rm__meta {
-  font-size: var(--nt-fs-caption);
+.rm__subnote {
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .rm__meta-v {
@@ -337,7 +331,7 @@ function heatBarWidth(cell: RegimeMatrixCell): string {
 .rm__body {
   display: grid;
   gap: 10px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  padding: 12px;
 }
 
 .rm__kpis {

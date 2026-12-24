@@ -24,7 +24,7 @@ import NtFreshness from '@/ui/NtFreshness.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtIcon from '@/ui/NtIcon.vue'
 import NtEmotionPath from '@/viz/NtEmotionPath.vue'
-import { useSymbolStore } from '@/stores/symbol'
+import { usePanelLinkGroup } from '@/stores/symbol'
 import { getWorkbench } from '@/workspace/inject'
 import { pnlClass } from '@/utils/format'
 import { SESSION_TEXT, sessionOf } from '@/utils/time'
@@ -83,23 +83,35 @@ let sessionTimer: ReturnType<typeof setInterval> | undefined
 
 const sessionText = computed(() => SESSION_TEXT[sessionOf(nowMs.value)])
 
+const pageEl = ref<HTMLElement | null>(null)
+const panelId = ref('market-board')
+const panelLink = usePanelLinkGroup(panelId)
+
+function syncPanelIdFromDom() {
+  const host = pageEl.value?.closest<HTMLElement>('[data-nt-panel-id]')
+  const detected = host?.dataset.ntPanelId?.trim()
+  if (detected && detected !== panelId.value) panelId.value = detected
+}
+
 onMounted(() => {
+  syncPanelIdFromDom()
+  window.addEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   start()
   sessionTimer = setInterval(() => {
     nowMs.value = serverNow()
   }, 30000)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   stop()
   if (sessionTimer !== undefined) clearInterval(sessionTimer)
 })
 
-/** 个股深链（D8）：symbol store 切票 + 打开行情面板（与 OverviewView/SymbolName 同一 idiome）。 */
+/** 个股深链（D8）：经 FDC3 联动组广播（含 sourcePanelId 回声抑制）+ 打开同组行情面板。 */
 function openMarket(symbol: string) {
   if (!symbol) return
-  const store = useSymbolStore()
-  store.setSymbol(symbol, 'market-board')
-  getWorkbench()?.openPanel('market', { symbol: store.code || symbol })
+  panelLink.broadcast(symbol, undefined, { forceSelfRefetch: false })
+  getWorkbench()?.openPanel('market', { symbol: panelLink.symbol.value || symbol })
 }
 
 function onSectorSelect(sector: SectorRow) {
@@ -118,7 +130,7 @@ function onLeaderSelect(symbol: string) {
 </script>
 
 <template>
-  <div class="board">
+  <div ref="pageEl" class="board">
     <header class="nt-head">
       <div class="board__title-row">
         <h1 class="nt-title">市场看板 <span class="board__session">{{ sessionText }}</span></h1>

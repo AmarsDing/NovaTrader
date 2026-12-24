@@ -14,6 +14,9 @@ const m = vi.hoisted(() => ({
   getProgramReview: vi.fn(),
   fetchMetrics28: vi.fn(),
   fetchTcaCalibration: vi.fn(),
+  fetchLiveTca: vi.fn(),
+  runTcaCalibration: vi.fn(),
+  computeMetrics28: vi.fn(),
   listTasks: vi.fn(),
   getReport: vi.fn(),
   getTask: vi.fn(),
@@ -47,6 +50,9 @@ vi.mock('@/api/strategy', () => ({
 vi.mock('@/api/deep', () => ({
   fetchMetrics28: m.fetchMetrics28,
   fetchTcaCalibration: m.fetchTcaCalibration,
+  fetchLiveTca: m.fetchLiveTca,
+  runTcaCalibration: m.runTcaCalibration,
+  computeMetrics28: m.computeMetrics28,
 }))
 vi.mock('@/api/backtest', () => ({
   listTasks: m.listTasks,
@@ -309,6 +315,7 @@ describe('ReviewHubView ⑤ 复盘与绩效', () => {
     m.getArenaLeaderboard.mockResolvedValue({ asOf: '', requiredDays: 20, paperDays: 0, entries: [] })
     m.getOverrideAlpha.mockResolvedValue({ totalOverrides: 0, evaluatedSamples: 0, pendingSamples: 0, meanOverrideAlphaT5: null, cumulativeAlphaT5: null, winRateT5: null, quadrants: { goodVeto: null, missedWinner: null, goodApprove: null, badApprove: null }, byReasonCode: [], entries: [] })
     m.fetchTcaCalibration.mockResolvedValue({ asOf: '', strategy: '', taskId: null, source: 'all', degraded: true, note: '', delayBps: null, slippageBps: null, opportunityBps: null, feesBps: null, totalIsBps: null, fillRate: null, excursion: { basis: '', sampleCount: null, skippedCount: null, avgMfe: null, medianMfe: null, avgMae: null, medianMae: null, avgExitEfficiency: null, medianExitEfficiency: null, avgGiveback: null, edgeRatio: null, diagnosticTags: [] }, diagnosticTags: [], buckets: [], matchRuleByBucket: {} })
+    m.fetchLiveTca.mockResolvedValue({ account: 'SIM', asOf: '', totalOrders: null, validOrders: null, skippedOrders: null, totalPaperNotional: null, fillRate: null, delayCost: null, arrivalSlippageCost: null, opportunityCost: null, explicitFees: null, totalIsCost: null, delayBps: null, arrivalSlippageBps: null, opportunityBps: null, explicitFeeBps: null, totalIsBps: null, avgVwapSlippageBps: null, avgParticipationRate: null, orders: [] })
     m.runWhatIf.mockResolvedValue({ scenarioName: '', asOf: '', book: 'paper', positionsCount: 0, degraded: true, note: '', baseEquity: null, stressedEquity: null, totalMarketValue: null, estimatedPnl: null, portfolioDrawdownPct: null, limitDownLockedCount: null, suggestedR17Tier: '', recommendations: [], positions: [] })
     m.listPositions.mockResolvedValue([])
     m.getAccount.mockResolvedValue({ account: 'SIM', cash: 0, equity: 0, realized: 0, unrealized: 0, dayPnl: 0, paperDays: 0, openHalted: false, haltReason: '' })
@@ -348,6 +355,21 @@ describe('ReviewHubView ⑤ 复盘与绩效', () => {
 
     await w.find('.click-row').trigger('click')
     expect(w.emitted('inspect-symbol')?.[0]).toEqual(['600198.SH'])
+
+    // 4 标志机构准入门禁条 + 3 渐进子页签（绩效与归因 / 样本外与演化 / 交易日志与回放）
+    expect(w.findAll('[data-testid="review-admission-gates"] .gate-item')).toHaveLength(4)
+    const subTabs = w.findAll('[data-testid="review-subtabs"] [role="tab"]')
+    expect(subTabs.map((t) => t.text())).toEqual(['绩效与归因', '样本外与演化', '交易日志与回放'])
+    expect(subTabs[0].attributes('aria-selected')).toBe('true')
+    // 顶部每张 4 槽 KPI 卡至多 1 枚焦点大字（.kpi-slot--focal）
+    const topCards = w.findAll('[data-testid="review-top-bento"] .nt-terminal-card')
+    for (const card of topCards) {
+      expect(card.findAll('.kpi-slot--focal').length).toBeLessThanOrEqual(1)
+    }
+    await subTabs[1].trigger('click')
+    expect(subTabs[1].attributes('aria-selected')).toBe('true')
+    await subTabs[2].trigger('click')
+    expect(subTabs[2].attributes('aria-selected')).toBe('true')
     w.unmount()
   })
 

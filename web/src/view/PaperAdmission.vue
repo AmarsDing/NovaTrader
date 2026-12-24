@@ -7,46 +7,64 @@ import { useAuthStore } from '@/stores/auth'
 import { clock, messageOf } from '@/utils/format'
 import { openDeeplink } from '@/utils/deeplink'
 import { blockingGaps, gateItems, LIVE_GATE_ADVISORY } from '@/utils/preflight'
+import { admissionDots } from '@/view/risk-scenario'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtModal from '@/ui/NtModal.vue'
+import NtTooltip from '@/ui/NtTooltip.vue'
 import NtPreflightChecklist, { type PreflightItem } from '@/display/NtPreflightChecklist.vue'
+
 const auth = useAuthStore()
 /** FE-T4：准入信封唯一读口收编进 stores/admission（TradeView/下单条同源），本卡只做呈现。 */
 const admission = useAdmissionStore()
-const report = computed(() => admission.report),
-  liveEnabled = computed(() => admission.liveEnabled),
-  brokerConnected = computed(() => admission.brokerConnected),
-  error = computed(() => admission.error),
-  busy = computed(() => admission.busy)
+const report = computed(() => admission.report)
+const liveEnabled = computed(() => admission.liveEnabled)
+const brokerConnected = computed(() => admission.brokerConnected)
+const error = computed(() => admission.error)
+const busy = computed(() => admission.busy)
 let disposed = false
+
 function refreshNow(): void {
   void admission.refresh()
 }
-/* ---------- W3c 启用模态：实盘授权申请 + 收回（同件双态） ----------
- * 申请=清单式前置检查（R-UI-30/36）：必堵项只有准入证据（服务端同口径 fail-closed），
- * 链路/通道摆提示行不拦；收回=审计开关确认，提示 fail-closed 即时生效的口径。 */
-const grantOpen = ref(false),
-  granting = ref(false),
-  grantError = ref('')
+
+/** 20 日响应式准入格（未核验时全中性填充，严守 没取到 ≠ 0） */
+const dotSlots = computed(() => {
+  const required = report.value?.required_days ?? 20
+  const known = report.value ? admissionDots(report.value.days, required) : []
+  const pad = Math.max(0, required - known.length)
+  return [
+    ...known.map((d) => ({ key: d.day, status: d.status, hint: d.hint })),
+    ...Array.from({ length: pad }, (_, idx) => ({
+      key: `empty-${idx}`,
+      status: 'neutral',
+      hint: report.value ? '尚无该日准入记录' : '准入证据未核验（没取到 ≠ 0）',
+    })),
+  ]
+})
+
+/* ---------- W3c 启用模态：实盘授权申请 + 收回（同件双态） ---------- */
+const grantOpen = ref(false)
+const granting = ref(false)
+const grantError = ref('')
 const gates = ref<ReadinessGate[]>([])
 let grantFetchSeq = 0
+
 async function openGrant() {
-  /* 双保险：按钮禁用状态外，句内再截一次（viewer/无操作人不开模态，不留提交通路）。 */
   if (auth.isViewer() || !auth.operatorName) return
   grantError.value = ''
   grantOpen.value = true
-  /* 不带上轮快照进场：取到前提示行全按「未证实」呈现（没取到≠0），就绪口不可达同口径不锁申请。 */
   gates.value = []
   const seq = ++grantFetchSeq
   try {
     const r = await getOpsReadiness()
-    /* 代际+卸载双守门：重开/卸载后晚到的旧响应不得盖新（R-UI-35 慢响应顾序纪律）。 */
     if (seq === grantFetchSeq && !disposed) gates.value = r.gates
   } catch {
     /* 就绪口不可达：提示行保持未证实，不锁申请 */
   }
 }
+
 const grantItems = computed<PreflightItem[]>(() => {
   const r = report.value
   const items: PreflightItem[] = [
@@ -58,12 +76,10 @@ const grantItems = computed<PreflightItem[]>(() => {
       progress: r ? { done: r.consecutive_days, total: r.required_days } : undefined,
     },
   ]
-  /* other_required_evidence 是长期待办（授权不拦），逐条摆提示行——不静默吞掉。 */
   for (const t of r?.other_required_evidence ?? []) {
     items.push({ key: `ore:${t}`, label: t, state: 'warn', blocking: false, why: '不构成授权前置，但长期缺失应保持人工审慎' })
   }
   items.push(...gateItems(gates.value, LIVE_GATE_ADVISORY))
-  /* 通道行唯一出处=admission 信封旗标（同页真相）；就绪口 broker_gw 不并行摆第二行（双源只会互相矛盾）。 */
   items.push({
     key: 'broker_channel',
     label: '文件单通道',
@@ -73,6 +89,7 @@ const grantItems = computed<PreflightItem[]>(() => {
   })
   return items
 })
+
 const grantBlockText = computed(() => {
   if (auth.isViewer()) return '当前是查看角色，不能改实盘授权'
   if (!auth.operatorName) return '操作人身份缺失，不能留痕授权'
@@ -80,13 +97,12 @@ const grantBlockText = computed(() => {
   if (g.length) return g.map((i) => `${i.label}${i.why ? `：${i.why}` : ''}`).join('；')
   return ''
 })
+
 async function submitGrant(revokeMode: boolean) {
-  /* 提交点复核与开场同源：会话中途降级/登出后不得发出空 operator 的审计请求。 */
   if (auth.isViewer() || !auth.operatorName) return
   granting.value = true
   grantError.value = ''
   try {
-    /* 回执即翻闸后真信（双闸旗标+重算报告）：直接回填单源店（TradeView/下单条同拍翻闸），不补 GET。 */
     const env = revokeMode ? await revokeLive(auth.operatorName) : await grantLive(auth.operatorName)
     if (!disposed) {
       admission.applyEnvelope(env)
@@ -98,11 +114,12 @@ async function submitGrant(revokeMode: boolean) {
     granting.value = false
   }
 }
-/** 清单「去处理」：先收模态再跳修复位——全屏 scrim 不关会遮住刚打开的目标面板（跳转即白点）。 */
+
 function onGuide(link: string) {
   grantOpen.value = false
   openDeeplink(link)
 }
+
 const reasons: Record<string, string> = {
   missing_session_slots: '盘中采样缺失',
   closing_proof_missing: '闭市对账证据缺失',
@@ -126,22 +143,22 @@ const reasons: Record<string, string> = {
   collection_too_slow: '证据采集超时',
   future_evidence: '发现未来时刻证据',
 }
+
 onMounted(() => {
-  /* 30s 静候档轮询由单源店托管（幂等启动）：TradeView/下单条共读同一信封。 */
   admission.startPolling()
 })
 onBeforeUnmount(() => {
   disposed = true
 })
 </script>
+
 <template>
-  <section class="admission" aria-label="连续模拟运行证据">
-    <header>
-      <div>
-        <span class="eyebrow">PAPER OPERATION EVIDENCE</span>
-        <h3>连续模拟运行 · 准入证据</h3>
+  <section class="admission nt-terminal-card" aria-label="连续模拟运行证据">
+    <header class="nt-card-head">
+      <div class="nt-card-head__left">
+        <h3 class="nt-card-head__title">连续模拟运行 · 准入证据</h3>
       </div>
-      <div class="head-actions">
+      <div class="nt-card-head__actions">
         <NtButton size="sm" :loading="busy" @click="refreshNow">核验</NtButton>
         <NtButton
           v-if="report"
@@ -152,59 +169,73 @@ onBeforeUnmount(() => {
           @click="void openGrant()"
           >{{ liveEnabled ? '实盘授权（已开）' : '实盘授权' }}</NtButton
         >
+        <NtHint text="每 30 秒留证：盘中采样完整、行情覆盖与闭市对账均合格才计入一天，连续达标 20 个真实交易日方可申请放行实盘总闸与 L2/L3 实盘权限。" />
       </div>
     </header>
-    <NtErrorGuide :error="error" />
-    <p v-if="!report" class="note">真实交易日证据尚未核验；连续合格天数未知。</p>
-    <template v-else>
-      <div class="headline">
-        <strong
-          >{{ report.consecutive_days }}<small> / {{ report.required_days }} 个连续合格交易日</small></strong
-        ><span :class="{ ok: report.run_evidence_ready }">{{ report.run_evidence_ready ? '运行证据已达门槛' : '运行证据尚未达标' }}</span>
-      </div>
-      <p class="note">
-        截至 {{ clock(report.evaluated_at) }} · 最近已闭市交易日 {{ report.latest_closed_trading_day }}。每 30
-        秒留证，盘中采样完整、行情覆盖与闭市对账均合格才计入一天。
-      </p>
-      <details>
-        <summary>查看每日覆盖与阻断原因</summary>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>交易日</th>
-                <th>合格采样</th>
-                <th>缺失 / 异常</th>
-                <th>闭市对账</th>
-                <th>结论 / 原因</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="d in report.days" :key="d.trading_day">
-                <td>{{ d.trading_day }}</td>
-                <td>{{ d.healthy_slots }} / {{ d.required_slots }}</td>
-                <td>{{ d.missing_slots }} / {{ d.unhealthy_slots }}</td>
-                <td>{{ d.closing_proof ? '已核验' : '未核验' }}</td>
-                <td>
-                  <!-- 「运行中」是在途不是警告：琥珀只留「证据不足」；合格走 accent。 -->
-                  <b :class="{ good: d.status === 'qualified', bad: d.status !== 'qualified' && d.status !== 'running' }">{{
-                    d.status === 'qualified' ? '合格' : d.status === 'running' ? '运行中' : '证据不足'
-                  }}</b>
-                  <p v-for="(n, reason) in d.reasons" :key="reason">{{ reasons[reason] || reason }} · {{ n }}</p>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+
+    <div class="admission__body">
+      <NtErrorGuide :error="error" />
+      <p v-if="!report" class="note">真实交易日证据尚未核验；连续合格天数未知。</p>
+      <template v-else>
+        <div class="headline">
+          <strong>{{ report.consecutive_days }}<small> / {{ report.required_days }} 个连续合格交易日</small></strong>
+          <span :class="{ ok: report.run_evidence_ready }">{{ report.run_evidence_ready ? '运行证据已达门槛' : '运行证据尚未达标' }}</span>
         </div>
-      </details>
-      <p class="authority" :class="{ 'is-live': liveEnabled }">
-        {{
-          liveEnabled
-            ? '实盘执行权限：已开（经实盘授权审计开关）。收回后新实盘委托即刻 fail-closed。'
-            : `实盘执行权限：未开放。运行天数达标后，仍需完成 ${report.other_required_evidence.join('、')}。`
-        }}
-      </p>
-    </template>
+        <p class="note">
+          截至 {{ clock(report.evaluated_at) }} · 最近已闭市交易日 {{ report.latest_closed_trading_day }}。
+        </p>
+      </template>
+
+      <!-- 响应式 20 日准入进度格（未核验时保持中性填充） -->
+      <ol class="admit__dots" aria-label="20日准入证据格">
+        <li v-for="d in dotSlots" :key="d.key">
+          <NtTooltip :text="d.hint">
+            <span class="admit__dot" :class="`is-${d.status}`" tabindex="0" :aria-label="d.hint" />
+          </NtTooltip>
+        </li>
+      </ol>
+
+      <template v-if="report">
+        <details>
+          <summary>查看每日覆盖与阻断原因</summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>交易日</th>
+                  <th>合格采样</th>
+                  <th>缺失 / 异常</th>
+                  <th>闭市对账</th>
+                  <th>结论 / 原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="d in report.days" :key="d.trading_day">
+                  <td>{{ d.trading_day }}</td>
+                  <td>{{ d.healthy_slots }} / {{ d.required_slots }}</td>
+                  <td>{{ d.missing_slots }} / {{ d.unhealthy_slots }}</td>
+                  <td>{{ d.closing_proof ? '已核验' : '未核验' }}</td>
+                  <td>
+                    <b :class="{ good: d.status === 'qualified', bad: d.status !== 'qualified' && d.status !== 'running' }">{{
+                      d.status === 'qualified' ? '合格' : d.status === 'running' ? '运行中' : '证据不足'
+                    }}</b>
+                    <p v-for="(n, reason) in d.reasons" :key="reason">{{ reasons[reason] || reason }} · {{ n }}</p>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+        <p class="authority" :class="{ 'is-live': liveEnabled }">
+          {{
+            liveEnabled
+              ? '实盘执行权限：已开（经实盘授权审计开关）。收回后新实盘委托即刻 fail-closed。'
+              : `实盘执行权限：未开放。运行天数达标后，仍需完成 ${report.other_required_evidence.join('、')}。`
+          }}
+        </p>
+      </template>
+    </div>
+
     <!-- W3c 启用模态：申请走清单前置检查（必堵=准入证据）；收回走审计开关确认（同件双态）。 -->
     <NtModal v-model:open="grantOpen" :title="liveEnabled ? '实盘授权（当前已开）' : '申请实盘授权'" width="520px">
       <template v-if="liveEnabled">
@@ -242,101 +273,137 @@ onBeforeUnmount(() => {
     </NtModal>
   </section>
 </template>
+
 <style scoped>
-/* §6 玻璃只许壳层：本卡内含准入日报数据表（数据背板），去 glass-sheen/blur、accent 描边收边框档，
- * 走 0.94+ 无模糊数据背板。 */
 .admission {
-  padding: var(--nt-pad-panel);
-  margin-block: 12px;
-  background: var(--nt-data-bg);
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
-  box-shadow: var(--nt-shadow-depth);
+  margin-block: var(--nt-sp-2);
 }
-header,
+
+.admission__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nt-sp-2);
+  padding: var(--nt-sp-3);
+  min-width: 0;
+}
+
 .headline {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nt-sp-3);
   flex-wrap: wrap;
 }
-.eyebrow {
-  font: var(--nt-fs-micro) var(--nt-font-mono); /* 收编自 10px（§5.3 micro 档 10.5，抵近档） */
-  letter-spacing: 0.16em;
-  color: var(--nt-accent);
-}
-h3 {
-  margin: 4px 0 12px;
-  font-size: var(--nt-fs-title); /* 收编自 14px（§5.3 title 档 15，归并入档） */
-}
+
 .headline strong {
-  font: var(--nt-fs-hero) var(--nt-font-mono); /* 收编自 24px（§5.3 hero 档，同值） */
+  font: var(--nt-fs-hero) var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--nt-text-1);
 }
+
 small {
-  font-size: var(--nt-fs-caption); /* 收编自 11px（caption 档 11.5，归并入档） */
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
 }
+
 .headline span {
-  font-size: var(--nt-fs-caption); /* 收编自 12px（caption 档，归并入档） */
-  color: var(--nt-warn); /* 「尚未达标」是真警告，保持琥珀 */
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-warn);
 }
 
 .headline span.ok {
-  color: var(--nt-text-2); /* 已达门槛退回中性注，警报位让出 */
+  color: var(--nt-text-2);
 }
+
+.admit__dots {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(4px, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admit__dot {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-3);
+}
+
+.admit__dot.is-qualified {
+  background: var(--nt-success);
+}
+
+.admit__dot.is-running {
+  background: var(--nt-accent);
+}
+
+.admit__dot.is-incomplete {
+  background: var(--nt-warn);
+}
+
+.admit__dot.is-neutral {
+  background: var(--nt-bg-3);
+}
+
 .note,
 .authority,
 details {
-  font-size: var(--nt-fs-caption); /* 收编自 11px（caption 档，归并入档） */
+  margin: 0;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
-  line-height: 1.7;
+  line-height: 1.6;
 }
+
 .authority {
-  padding: 8px;
+  padding: var(--nt-sp-2);
   border-left: 2px solid var(--nt-accent);
-  background: var(--nt-bg-1);
+  background: var(--nt-data-inset);
 }
+
 .authority.is-live {
-  /* 总闸开着是高危常态事实：走 danger 不走告警琥珀（与 risk-live 色谱一致）。 */
   border-left-color: var(--nt-danger);
 }
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+
 summary {
   cursor: pointer;
   color: var(--nt-text-1);
 }
+
 .table-wrap {
   overflow-x: auto;
-  margin-top: 8px;
+  margin-top: var(--nt-sp-2);
 }
+
 table {
   width: 100%;
   border-collapse: collapse;
-  background: var(--nt-bg-1);
+  background: var(--nt-data-bg);
   white-space: nowrap;
 }
+
 th,
 td {
-  padding: 8px;
+  padding: var(--nt-sp-2);
   text-align: left;
-  border-bottom: 1px solid var(--nt-border-1);
+  border-bottom: 1px solid var(--nt-border-0);
   vertical-align: top;
 }
+
 td p {
   margin: 0;
 }
+
 b {
-  color: var(--nt-text-2); /* 默认（含「运行中」）休眠灰；警告只留 .bad */
+  color: var(--nt-text-2);
 }
+
 b.good {
   color: var(--nt-accent);
 }
+
 b.bad {
   color: var(--nt-warn);
 }

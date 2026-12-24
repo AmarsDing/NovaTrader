@@ -2,12 +2,20 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HitlTicket } from '@/api/hitl'
+import type { QuoteView } from '@/api/market'
+import type { DriverAttribution } from '@/api/strategy'
+import { resetReachabilityState } from '@/utils/offline-guard'
 import type { DeskTicket } from '@/view/decision-desk'
 import DeckEvidenceDock, { HITL_REASON_TAGS } from '../DeckEvidenceDock.vue'
 
 const mock = vi.hoisted(() => ({
   listHitlPending: vi.fn(),
   decideHitlTicket: vi.fn(),
+  getDriverAttributions: vi.fn(),
+  listCalendar: vi.fn(),
+  listLimits: vi.fn(),
+  getRegRisk: vi.fn(),
+  listLhbSeatProfiles: vi.fn(),
   toast: { success: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))
 
@@ -15,10 +23,23 @@ vi.mock('@/api/hitl', () => ({
   listHitlPending: mock.listHitlPending,
   decideHitlTicket: mock.decideHitlTicket,
 }))
+vi.mock('@/api/strategy', () => ({
+  getDriverAttributions: mock.getDriverAttributions,
+}))
+vi.mock('@/api/intel', () => ({
+  listCalendar: mock.listCalendar,
+}))
+vi.mock('@/api/market', () => ({
+  listLimits: mock.listLimits,
+  getRegRisk: mock.getRegRisk,
+}))
+vi.mock('@/api/regime', () => ({
+  listLhbSeatProfiles: mock.listLhbSeatProfiles,
+}))
 vi.mock('@/ui/useToast', () => ({ useToast: () => mock.toast }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isViewer: () => false, operatorName: 'trader1' }) }))
 
-function sampleDeskTicket(): DeskTicket {
+function sampleDeskTicket(overrides: Partial<DeskTicket> = {}): DeskTicket {
   return {
     id: 'sig-1',
     book: 'SIM',
@@ -63,10 +84,37 @@ function sampleDeskTicket(): DeskTicket {
     evidence: ['首封 09:35', '成交额 12.4 亿'],
     risk: { requestedPct: 0.12, allowedPct: 0.1, rule: '', note: '以风控实检为准' },
     closedNote: '',
+    ...overrides,
   }
 }
 
-function sampleHitlTicket(nowMs: number): HitlTicket {
+function sampleAttribution(overrides: Partial<DriverAttribution> = {}): DriverAttribution {
+  return {
+    id: 1,
+    symbol: '600519.SH',
+    ts: '2026-12-24T10:00:00+08:00',
+    strategy: 'firstboard',
+    regimeStage: 'warm',
+    vetoPassed: true,
+    vetoReasons: [],
+    baseProb: 0.5,
+    finalProb: 0.78,
+    shapDrivers: [
+      { feature: 'momentum_20d', label: '20日动量', value: 1.45, contribution: 0.12, direction: 'positive' },
+      { feature: 'ofi_zscore', label: '订单流失衡', value: 2.1, contribution: 0.09, direction: 'positive' },
+      { feature: 'sector_te', label: '板块传递熵', value: 0.42, contribution: 0.06, direction: 'positive' },
+      { feature: 'vpin_pct', label: 'VPIN毒性', value: 0.35, contribution: 0.04, direction: 'positive' },
+      { feature: 'crowding', label: '拥挤度折价', value: 0.88, contribution: -0.03, direction: 'negative' },
+      { feature: 'lhb_inst', label: '机构净买', value: null, contribution: 0, direction: 'neutral' },
+    ],
+    roleTag: 'space_leader',
+    invalidationCond: '有效跌破 1450.00 或龙头炸板放量不回封',
+    createdAt: '2026-12-24T10:00:00+08:00',
+    ...overrides,
+  }
+}
+
+function sampleHitlTicket(nowMs: number, overrides: Partial<HitlTicket> = {}): HitlTicket {
   return {
     id: 'hitl-42',
     signalId: 'sig-1',
@@ -90,6 +138,43 @@ function sampleHitlTicket(nowMs: number): HitlTicket {
     reasonCode: '',
     note: '',
     decidedAt: null,
+    ...overrides,
+  }
+}
+
+function sampleQuote(): QuoteView {
+  return {
+    symbol: '600519.SH',
+    name: '贵州茅台',
+    market: 'SH',
+    tradeStatus: 'NORMAL',
+    last: 1500,
+    chg: 30,
+    pctChg: 2.04,
+    open: 1480,
+    high: 1510,
+    low: 1475,
+    prevClose: 1470,
+    volume: 10000,
+    amount: 1e9,
+    turnoverRate: 1.2,
+    amplitude: 2.3,
+    bid: [],
+    ask: [],
+    peTtm: 25,
+    pb: 8,
+    circMv: 1e12,
+    totalMv: 1e12,
+    limitUp: 1617,
+    limitDown: 1323,
+    noLimit: false,
+    high52w: null,
+    low52w: null,
+    volumeRatio: 1.4,
+    source: 'snap',
+    asOf: '2026-12-24T10:00:00+08:00',
+    stale: false,
+    found: true,
   }
 }
 
@@ -97,9 +182,42 @@ let wrapper: VueWrapper | undefined
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  resetReachabilityState()
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-24T10:00:00+08:00'))
   vi.resetAllMocks()
+  mock.getDriverAttributions.mockResolvedValue({
+    symbol: '600519.SH',
+    latest: sampleAttribution(),
+    items: [sampleAttribution()],
+  })
+  mock.listCalendar.mockResolvedValue([])
+  mock.listLimits.mockResolvedValue([
+    { symbol: '600519.SH', tradeDate: '2026-12-24', direction: 'UP', status: 'SEALED', limitPrice: 1617, firstSealAt: '', lastSealAt: '', openCount: 0, sealAmount: 5e7, consecutive: 1, asOf: '' },
+  ])
+  mock.getRegRisk.mockResolvedValue({
+    symbol: '600519.SH',
+    board: 'MAIN',
+    st: false,
+    threshold: 20,
+    dev3: 5,
+    dev10: 12,
+    nextUp: 15,
+    nextDown: -15,
+    status: 'normal',
+    benchmark: 'index',
+    benchmarkCode: '000001.SH',
+    days: [],
+  })
+  mock.listLhbSeatProfiles.mockResolvedValue({
+    count: 4,
+    items: [
+      { seatName: '机构专用', seatTag: 'institution', winRateT1: 0.6, avgPremiumT1: 0.02, sampleCnt: 20, updatedAt: '' },
+      { seatName: '拉萨团结路', seatTag: 'lasa', winRateT1: 0.4, avgPremiumT1: -0.01, sampleCnt: 50, updatedAt: '' },
+      { seatName: '顶级游资', seatTag: 'hot_money', winRateT1: 0.55, avgPremiumT1: 0.03, sampleCnt: 15, updatedAt: '' },
+      { seatName: '机构二号', seatTag: 'institution', winRateT1: 0.62, avgPremiumT1: 0.02, sampleCnt: 18, updatedAt: '' },
+    ],
+  })
   mock.listHitlPending.mockResolvedValue([sampleHitlTicket(Date.now())])
   mock.decideHitlTicket.mockImplementation(async (id: string, req: { action: string; reason_code: string }) => ({
     ...sampleHitlTicket(Date.now()),
@@ -117,20 +235,57 @@ afterEach(() => {
 })
 
 describe('DeckEvidenceDock', () => {
-  it('renders 归因与排雷 (SHAP waterfall + RedFlagChecklist) with missing-not-zero discipline', async () => {
+  it('renders real TreeSHAP from getDriverAttributions (base_prob -> final_prob, role_tag, invalidation_cond) and real RedFlagChecklist sources with missing-not-zero discipline', async () => {
     wrapper = mount(DeckEvidenceDock, {
-      props: { ticket: sampleDeskTicket(), symbol: '600519.SH', nowMs: Date.now() },
+      props: { ticket: sampleDeskTicket(), symbol: '600519.SH', quote: sampleQuote(), nowMs: Date.now() },
     })
     await flushPromises()
+    expect(mock.getDriverAttributions).toHaveBeenCalledWith('600519.SH', 5, expect.anything())
     expect(wrapper.text()).toContain('因子归因瀑布')
+    expect(wrapper.text()).toContain('20日动量')
+    expect(wrapper.text()).toContain('空间龙')
+    expect(wrapper.text()).toContain('78.0%')
+    expect(wrapper.text()).toContain('有效跌破 1450.00')
     expect(wrapper.text()).toContain('排雷核对清单')
-    // Missing capital dimension shown as missing slot rather than 0
+    // Missing lhb_inst driver (value=null, contribution=0) shown as missing slot rather than 0
     expect(wrapper.text()).toContain('未覆盖/降级近似')
+    // Real RedFlag sources populated
+    expect(wrapper.text()).toContain('近30日无')
+    expect(wrapper.text()).toContain('5.00%')
+    expect(wrapper.text()).toContain('25.0%')
     // Badge shows 1 pending HITL ticket
     expect(wrapper.find('.edock__badge').text()).toBe('1')
   })
 
-  it('switches to 红蓝对抗 tab and displays Bull / Pre-Mortem / Judge invalidation redline', async () => {
+  it('renders top --nt-danger Veto Banner dimming Alpha score when R01-R19 or red-flag veto fails', async () => {
+    mock.listCalendar.mockResolvedValueOnce([
+      { id: 'c1', date: '2026-12-28', symbol: '600519.SH', kind: 'unlock', title: '大额解禁 8%', origin: 'cninfo', newsId: '', operator: '' },
+    ])
+    mock.getDriverAttributions.mockResolvedValueOnce({
+      symbol: '600519.SH',
+      latest: sampleAttribution({ vetoPassed: false, vetoReasons: ['R03 未来30日大额解禁红线'] }),
+      items: [],
+    })
+
+    wrapper = mount(DeckEvidenceDock, {
+      props: {
+        ticket: sampleDeskTicket({ risk: { requestedPct: 0.15, allowedPct: 0.1, rule: 'R07', note: '超单票上限' } }),
+        symbol: '600519.SH',
+        quote: sampleQuote(),
+        nowMs: Date.now(),
+      },
+    })
+    await flushPromises()
+
+    const banner = wrapper.find('[data-testid="evidence-veto-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('VETO 硬否决')
+    expect(banner.text()).toContain('R07')
+    expect(banner.text()).toContain('解禁/减持')
+    expect(wrapper.find('[data-testid="vetoed-alpha-score"]').classes()).toContain('is-dimmed')
+  })
+
+  it('switches to 红蓝对抗 tab, derives honest validatorPassed, and wires @select-citation jump', async () => {
     wrapper = mount(DeckEvidenceDock, {
       props: { ticket: sampleDeskTicket(), symbol: '600519.SH', nowMs: Date.now() },
     })
@@ -145,9 +300,15 @@ describe('DeckEvidenceDock', () => {
     expect(wrapper.text()).toContain('1,450.00')
   })
 
-  it('switches to HITL 裁决票 tab, shows 180s countdown + 5 reason tags, and submits decision via api/hitl', async () => {
+  it('switches to HITL 裁决票 tab, auto-picks contextual default reason, previews halved lot shares, auto-refreshes at 0s expiry, and submits decision via api/hitl', async () => {
+    const now = Date.now()
+    mock.listHitlPending.mockResolvedValueOnce([
+      sampleHitlTicket(now, {
+        triggers: [{ code: 'G3', name: '封单流动性不足', detail: '封成比偏低', value: 0.8, threshold: 1.5 }],
+      }),
+    ])
     wrapper = mount(DeckEvidenceDock, {
-      props: { ticket: sampleDeskTicket(), symbol: '600519.SH', nowMs: Date.now() },
+      props: { ticket: sampleDeskTicket(), symbol: '600519.SH', nowMs: now },
     })
     await flushPromises()
     const tabs = wrapper.findAll('.edock__tab')
@@ -158,11 +319,15 @@ describe('DeckEvidenceDock', () => {
     const reasonButtons = wrapper.findAll('.hitl-tag')
     expect(reasonButtons).toHaveLength(HITL_REASON_TAGS.length)
     expect(reasonButtons).toHaveLength(5)
+    // Contextual default for liquidity/seal trigger -> index 1 (liquidity_thin)
+    expect(reasonButtons[1]!.classes()).toContain('is-selected')
+
+    // Projected halved lot preview on 减半仓 button: 200 / 2 = 100 股
+    expect(wrapper.find('[data-testid="hitl-halve-btn"]').text()).toContain('100股')
 
     // Pick 4th reason tag (thesis_confirmed) and click 减半仓 (halve)
     await reasonButtons[3]!.trigger('click')
-    const halveBtn = wrapper.findAll('.hitl-actions button')[1]!
-    await halveBtn.trigger('click')
+    await wrapper.find('[data-testid="hitl-halve-btn"]').trigger('click')
     await flushPromises()
 
     expect(mock.decideHitlTicket).toHaveBeenCalledWith('hitl-42', {
@@ -172,6 +337,23 @@ describe('DeckEvidenceDock', () => {
       note: undefined,
     })
     expect(wrapper.emitted('hitl-decided')).toHaveLength(1)
+
+    // 0s expiry auto-refresh check
+    const expTicket = sampleHitlTicket(now, {
+      id: 'hitl-exp',
+      expiresAt: new Date(now + 2000).toISOString(),
+    })
+    mock.listHitlPending.mockClear()
+    mock.listHitlPending.mockResolvedValue([expTicket])
+    wrapper.unmount()
+    wrapper = mount(DeckEvidenceDock, {
+      props: { ticket: sampleDeskTicket(), symbol: '600519.SH', nowMs: now },
+    })
+    await flushPromises()
+    expect(mock.listHitlPending).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ nowMs: now + 3000 })
+    await flushPromises()
+    expect(mock.listHitlPending).toHaveBeenCalledTimes(2)
   })
 
   it('supports hideHeader + controlled activeTab + embedded child mode + emits live hitl-status countdown', async () => {
@@ -186,13 +368,10 @@ describe('DeckEvidenceDock', () => {
     })
     await flushPromises()
 
-    // Header hidden when hosted inside CommandDeck unified right column
     expect(wrapper.find('.edock__head').exists()).toBe(false)
-    // Embedded flat mode passed down to avoid box-in-box borders
     expect(wrapper.find('.nt-shap').classes()).toContain('is-embedded')
     expect(wrapper.find('.nt-redflags').classes()).toContain('is-embedded')
 
-    // Emits live HITL count & 120s countdown for CommandDeck right-column tab badge
     const statusEvents = wrapper.emitted('hitl-status')
     expect(statusEvents).toBeTruthy()
     const latest = statusEvents![statusEvents!.length - 1]![0] as Record<string, unknown>
@@ -203,7 +382,6 @@ describe('DeckEvidenceDock', () => {
       expired: false,
     })
 
-    // Switching controlled activeTab prop switches view immediately
     await wrapper.setProps({ activeTab: 'hitl' })
     expect(wrapper.find('.hitl-timer__val').text()).toBe('02:00')
   })

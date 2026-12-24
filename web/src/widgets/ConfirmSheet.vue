@@ -27,7 +27,9 @@ const previewCashDelta = computed(() => numOrNull(order.value.previewCashDelta))
 const previewAdjusted = computed(() => order.value.previewAdjusted === true)
 const previewVolume = computed(() => numOrNull(order.value.previewVolume))
 const hasPreview = computed(() => previewAmount.value != null || previewFee.value != null || previewCashDelta.value != null)
-const orderIdText = computed(() => String(order.value.clientOrderId ?? order.value.client_order_id ?? order.value.id ?? ''))
+const algoType = computed(() => String(order.value.algo ?? ''))
+const algoSliceCount = computed(() => numOrNull(order.value.sliceCount))
+const orderIdText = computed(() => String(order.value.clientOrderId ?? order.value.client_order_id ?? order.value.parentId ?? order.value.id ?? ''))
 /** 现金影响带符号（买入为负、卖出为正）；金额/费用无符号口径走 amount。 */
 function signedMoney(v: number | null): string {
   return v == null ? '—' : `${pnlSign(v)}${amount(v)}`
@@ -55,8 +57,10 @@ function sideClass(side: unknown): string {
 
 <template>
   <NtModal v-model:open="open" :closable="false" width="440px">
-    <p class="tag">实盘确认 · LIVE</p>
-    <h2 class="headline">{{ confirmState.seconds }} 秒内未确认则作废</h2>
+    <div class="confirm-chrome is-live">
+      <p class="tag">实盘确认 · LIVE</p>
+      <h2 class="headline">{{ confirmState.seconds }} 秒内未确认则作废</h2>
+    </div>
     <dl class="fields">
       <div>
         <dt>标的</dt>
@@ -68,7 +72,7 @@ function sideClass(side: unknown): string {
       </div>
       <div>
         <dt>价格</dt>
-        <dd>{{ price(order.price) }}</dd>
+        <dd>{{ price(order.price, order.symbol ? String(order.symbol) : undefined) }}</dd>
       </div>
       <div>
         <dt>数量</dt>
@@ -76,7 +80,11 @@ function sideClass(side: unknown): string {
       </div>
       <div>
         <dt>账户</dt>
-        <dd>LIVE</dd>
+        <dd class="live-account">LIVE</dd>
+      </div>
+      <div v-if="algoType">
+        <dt>算法执行</dt>
+        <dd>{{ algoType }}<template v-if="algoSliceCount != null"> · {{ algoSliceCount }} 片</template></dd>
       </div>
     </dl>
     <!-- FE-T1：确认弹层含试算摘要——金额/费用/现金影响（缩量放行时显式标出缩量后股数）。 -->
@@ -106,7 +114,13 @@ function sideClass(side: unknown): string {
     <NtErrorGuide :error="confirmState.error" />
     <template #footer>
       <NtButton :disabled="confirmState.busy" @click="dismissConfirm">放弃</NtButton>
-      <NtButton variant="success" :disabled="locked || confirmState.busy" @click="acceptConfirm">
+      <NtButton
+        class="confirm-cta"
+        :class="order.side === 'buy' ? 'is-buy' : order.side === 'sell' ? 'is-sell' : ''"
+        variant="primary"
+        :disabled="locked || confirmState.busy"
+        @click="acceptConfirm"
+      >
         {{ confirmState.busy ? '提交中…' : '确认' }}
       </NtButton>
     </template>
@@ -114,15 +128,23 @@ function sideClass(side: unknown): string {
 </template>
 
 <style scoped>
+.confirm-chrome.is-live {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: var(--nt-radius-s);
+  border-left: 3px solid var(--nt-danger);
+  background: var(--nt-danger-soft);
+}
+
 .tag {
   margin: 0;
-  color: var(--nt-warn);
+  color: var(--nt-danger);
   font-size: var(--nt-fs-caption);
   font-weight: 600;
 }
 
 .headline {
-  margin: 0;
+  margin: 2px 0 0;
   font-size: var(--nt-fs-num-lg);
   font-weight: 600;
   color: var(--nt-text-1);
@@ -154,6 +176,23 @@ dd.up {
 
 dd.down {
   color: var(--nt-down);
+}
+
+dd.live-account {
+  color: var(--nt-danger);
+  font-weight: 700;
+}
+
+.confirm-cta.is-buy {
+  background: var(--nt-up);
+  border-color: var(--nt-up);
+  color: var(--nt-on-up);
+}
+
+.confirm-cta.is-sell {
+  background: var(--nt-down);
+  border-color: var(--nt-down);
+  color: var(--nt-on-down);
 }
 
 /* FE-T1：试算摘要区——与上方字段同栅格，前缀细线分节；缩量放行走 warn 语义色。 */

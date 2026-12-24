@@ -1,25 +1,29 @@
 <script setup lang="ts">
 /**
- * Brinson-Fachler 行业归因与盘后全链路 P&L 归因瀑布卡（2C-Hub-Review）：
- * - 展示 Brinson-Fachler 四项汇总 KPI：主动超额（R_p - R_b）、配置效应（Allocation）、选股效应（Selection）、交互效应（Interaction）；
- * - 双向发散曜石归因瀑布（零轴居中，正向 --nt-up、负向 --nt-down，缺失项实线内嵌灰槽 + NtMissing），串联 Brinson → TCA 滑点/税费 → HITL 干预 Alpha → 净收益；
- * - 行业/板块拆解明细表（组合权重、基准权重、组合收益、配置 A、选股 S、交互 I、总贡献）。
+ * Brinson-Fachler 行业归因与盘后全链路 P&L 归因瀑布卡（Wave 2 升级）：
+ * - 优先消费后端回测报告权威 `latestReport.brinsonAttribution`（通过 `reportBrinson` 传入），缺失时降级至日志聚合 `brinson`；
+ * - 统一 34px nowrap `.nt-card-head` + 28px `.nt-card-subbar` 对齐侧边栏高度；
+ * - 双向发散曜石归因瀑布（含显式 Residual 残差对平项）；
  * - 严守「没取到 ≠ 0」：缺少基准行业权重时严格渲染 —（NtMissing），绝不填 0 伪造配置/选股收益。
  */
 import { computed } from 'vue'
+import type { BrinsonAttribution } from '@/api/backtest'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import { pnlClass, ratioPct } from '@/utils/format'
-import type {
-  BenchmarkRelativeMetrics,
-  BrinsonAttributionResult,
-  PostTradeWaterfallStep,
+import {
+  normalizeBackendBrinson,
+  type BenchmarkRelativeMetrics,
+  type BrinsonAttributionResult,
+  type PostTradeWaterfallStep,
 } from './review-metrics'
 
 const props = withDefaults(
   defineProps<{
     brinson: BrinsonAttributionResult
+    /** 后端报告直出 Brinson-Fachler 归因（存在时优先于交易日志近似归因）。 */
+    reportBrinson?: BrinsonAttribution | null
     waterfall: PostTradeWaterfallStep[]
     benchmark?: BenchmarkRelativeMetrics | null
     benchmarkLabel?: string
@@ -27,12 +31,17 @@ const props = withDefaults(
     offline?: boolean
   }>(),
   {
+    reportBrinson: null,
     benchmark: null,
     benchmarkLabel: '沪深300',
     loading: false,
     offline: false,
   },
 )
+
+const resolvedFromReport = computed(() => normalizeBackendBrinson(props.reportBrinson))
+const activeBrinson = computed<BrinsonAttributionResult>(() => resolvedFromReport.value ?? props.brinson)
+const usingReportSource = computed(() => resolvedFromReport.value !== null)
 
 const activeSteps = computed(() =>
   props.waterfall.filter((s) => s.status === 'ok' && s.value != null && Number.isFinite(s.value)),
@@ -54,31 +63,44 @@ function signedPct(v: number | null | undefined, digits = 2): string {
   return `${v > 0 ? '+' : ''}${ratioPct(v, digits)}`
 }
 
-const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchmark?.excessAlpha ?? null)
+const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.benchmark?.excessAlpha ?? null)
 </script>
 
 <template>
   <section class="br" aria-label="Brinson 归因与盘后 P&L 瀑布">
-    <header class="br__head">
-      <div class="br__title-group">
-        <h2 class="br__title">Brinson 归因与盘后瀑布</h2>
+    <header class="nt-card-head br__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">Brinson 归因与盘后瀑布</h2>
         <NtHint
-          text="Brinson-Fachler (BHB) 主动归因：配置 A_i=(w_p-w_b)(r_b-R_b)、选股 S_i=w_b(r_p-r_b)、交互 I_i=(w_p-w_b)(r_p-r_b)，叠加执行 TCA 滑点税费与 HITL 干预 Alpha。缺基准行业成分权重时严格显 —，绝不假造 0。"
+          text="Brinson-Fachler (BHB) 主动归因：优先消费回测报告原生 brinsonAttribution，缺省时按交易日志聚合。缺基准行业成分权重时严格显 —，绝不假造 0；瀑布含显式 Residual 残差对平项。"
         />
-        <NtBadge tone="neutral">vs {{ benchmarkLabel }}</NtBadge>
-        <NtBadge v-if="offline && !brinson.available" tone="warn">离线待同步</NtBadge>
-        <NtBadge v-else-if="brinson.hasBenchmarkWeights" tone="success">完整 BHB</NtBadge>
-        <NtBadge v-else-if="brinson.available" tone="warn">缺基准行业权重</NtBadge>
+        <NtBadge v-if="offline && !activeBrinson.available" tone="warn">离线待同步</NtBadge>
+        <NtBadge v-else-if="activeBrinson.hasBenchmarkWeights" tone="success">
+          {{ usingReportSource ? '报告完整 BHB' : '完整 BHB' }}
+        </NtBadge>
+        <NtBadge v-else-if="activeBrinson.available" tone="warn">缺基准行业权重</NtBadge>
       </div>
-      <span v-if="benchmark?.informationRatio != null" class="br__meta mono">
-        IR <strong>{{ benchmark.informationRatio.toFixed(2) }}</strong>
-      </span>
+      <div class="nt-card-head__actions">
+        <span v-if="benchmark?.informationRatio != null" class="nt-card-head__meta">
+          IR <strong>{{ benchmark.informationRatio.toFixed(2) }}</strong>
+        </span>
+      </div>
     </header>
 
+    <div class="nt-card-subbar br__subbar">
+      <span class="br__subtag">基准 {{ benchmarkLabel }}</span>
+      <span class="br__subtag mono">
+        {{ usingReportSource ? '口径：报告 Brinson' : '口径：交易日志聚合' }}
+      </span>
+      <span v-if="benchmark?.alignedStartDate && benchmark?.alignedEndDate" class="br__subtag mono">
+        对齐 {{ benchmark.alignedStartDate.slice(5) }}~{{ benchmark.alignedEndDate.slice(5) }} ({{ benchmark.alignedDays }}日)
+      </span>
+    </div>
+
     <div class="br__body">
-      <!-- 4 槽 Brinson KPI 始终占位 -->
+      <!-- 4 槽 Brinson KPI 1px 发丝线矩阵（至多 1 枚焦点数字走 --nt-text-0） -->
       <div class="br__kpis">
-        <div class="br__kpi">
+        <div class="br__kpi br__kpi--focal">
           <span class="br__k">主动超额 (R_p - R_b)</span>
           <span class="br__v mono" :class="pnlClass(headlineActive)">
             <template v-if="headlineActive != null">{{ signedPct(headlineActive, 2) }}</template>
@@ -87,23 +109,23 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
         </div>
         <div class="br__kpi">
           <span class="br__k">配置效应 Allocation</span>
-          <span class="br__v mono" :class="pnlClass(brinson.totalAllocation)">
-            <template v-if="brinson.totalAllocation != null">{{ signedPct(brinson.totalAllocation, 2) }}</template>
-            <NtMissing v-else label="—" :reason="brinson.missingReason || '缺基准行业权重'" />
+          <span class="br__v mono" :class="pnlClass(activeBrinson.totalAllocation)">
+            <template v-if="activeBrinson.totalAllocation != null">{{ signedPct(activeBrinson.totalAllocation, 2) }}</template>
+            <NtMissing v-else label="—" :reason="activeBrinson.missingReason || '缺基准行业权重'" />
           </span>
         </div>
         <div class="br__kpi">
           <span class="br__k">选股效应 Selection</span>
-          <span class="br__v mono" :class="pnlClass(brinson.totalSelection)">
-            <template v-if="brinson.totalSelection != null">{{ signedPct(brinson.totalSelection, 2) }}</template>
-            <NtMissing v-else label="—" :reason="brinson.missingReason || '缺基准行业收益'" />
+          <span class="br__v mono" :class="pnlClass(activeBrinson.totalSelection)">
+            <template v-if="activeBrinson.totalSelection != null">{{ signedPct(activeBrinson.totalSelection, 2) }}</template>
+            <NtMissing v-else label="—" :reason="activeBrinson.missingReason || '缺基准行业收益'" />
           </span>
         </div>
         <div class="br__kpi">
           <span class="br__k">交互效应 Interaction</span>
-          <span class="br__v mono" :class="pnlClass(brinson.totalInteraction)">
-            <template v-if="brinson.totalInteraction != null">{{ signedPct(brinson.totalInteraction, 2) }}</template>
-            <NtMissing v-else label="—" :reason="brinson.missingReason || '缺基准行业权重'" />
+          <span class="br__v mono" :class="pnlClass(activeBrinson.totalInteraction)">
+            <template v-if="activeBrinson.totalInteraction != null">{{ signedPct(activeBrinson.totalInteraction, 2) }}</template>
+            <NtMissing v-else label="—" :reason="activeBrinson.missingReason || '缺基准行业权重'" />
           </span>
         </div>
       </div>
@@ -122,6 +144,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
             class="wf-row"
             :class="{
               'wf-row--net': step.category === 'net',
+              'wf-row--residual': step.category === 'residual',
               'wf-row--missing': step.status === 'missing',
             }"
             :title="step.note"
@@ -133,7 +156,10 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
                 <i
                   v-if="step.value < 0"
                   class="wf-row__bar wf-row__bar--neg"
-                  :class="{ 'wf-row__bar--cost': step.category === 'execution' }"
+                  :class="{
+                    'wf-row__bar--cost': step.category === 'execution',
+                    'wf-row__bar--residual': step.category === 'residual',
+                  }"
                   :style="{ width: barWidth(step.value) }"
                 />
               </span>
@@ -142,6 +168,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
                 <i
                   v-if="step.value > 0"
                   class="wf-row__bar wf-row__bar--pos"
+                  :class="{ 'wf-row__bar--residual': step.category === 'residual' }"
                   :style="{ width: barWidth(step.value) }"
                 />
               </span>
@@ -163,10 +190,10 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
         <header class="br__subhead">
           <span class="br__subtitle">板块 / 行业归因明细</span>
           <span class="br__subhint mono">
-            {{ brinson.sectors.length ? `${brinson.sectors.length} 个板块` : '待交易日志聚合' }}
+            {{ activeBrinson.sectors.length ? `${activeBrinson.sectors.length} 个板块` : '待交易日志或报告聚合' }}
           </span>
         </header>
-        <div v-if="brinson.sectors.length" class="br__scroll">
+        <div v-if="activeBrinson.sectors.length" class="br__scroll">
           <table class="br__tbl" aria-label="Brinson 行业归因明细表">
             <thead>
               <tr>
@@ -181,7 +208,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in brinson.sectors.slice(0, 8)" :key="row.sector">
+              <tr v-for="row in activeBrinson.sectors.slice(0, 8)" :key="row.sector">
                 <td class="br__sec-name">
                   <span>{{ row.sector }}</span>
                   <small v-if="row.tradeCount != null && row.tradeCount > 0" class="mono t3">{{ row.tradeCount }}笔</small>
@@ -219,8 +246,8 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
           </table>
         </div>
         <div v-else class="br__empty-row">
-          <NtMissing label="—" :reason="offline ? '离线待同步' : brinson.missingReason" />
-          <span class="t3">{{ offline ? '后端离线，恢复连接后按交易日志板块自动归因' : brinson.missingReason }}</span>
+          <NtMissing label="—" :reason="offline ? '离线待同步' : activeBrinson.missingReason" />
+          <span class="t3">{{ offline ? '后端离线，恢复连接后按交易日志板块自动归因' : activeBrinson.missingReason }}</span>
         </div>
       </div>
     </div>
@@ -231,56 +258,50 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
 .br {
   min-width: 0;
   border-top: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
 }
 
 .br__head {
+  flex-wrap: nowrap;
+}
+
+.br__subbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 36px;
-  padding: 4px var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.br__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
+.br__subbar::-webkit-scrollbar {
+  display: none;
 }
 
-.br__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.br__meta {
-  font-size: var(--nt-fs-caption);
+.br__subtag {
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
-}
-
-.br__meta strong {
-  color: var(--nt-text-1);
 }
 
 .br__body {
   display: grid;
   gap: 10px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  padding: 12px;
 }
 
 .br__kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  overflow: hidden;
 }
 
 @media (max-width: 720px) {
@@ -294,8 +315,6 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   gap: 4px;
   padding: 8px 10px;
   background: var(--nt-data-bg);
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
   min-width: 0;
 }
 
@@ -315,6 +334,11 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   white-space: nowrap;
 }
 
+.br__kpi--focal .br__v {
+  font-size: var(--nt-fs-num-lg);
+  color: var(--nt-text-0);
+}
+
 .br__wf-box,
 .br__sector-box {
   display: grid;
@@ -322,7 +346,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   padding: 10px 12px;
   background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
+  border-radius: var(--nt-radius-s);
   min-width: 0;
 }
 
@@ -363,12 +387,16 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   padding: 3px 8px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
+}
+
+.wf-row--residual {
+  border-style: dashed;
 }
 
 .wf-row--net {
   background: var(--nt-bg-2);
-  border-color: var(--nt-border-1);
+  border-color: var(--nt-border-2);
   font-weight: 600;
 }
 
@@ -435,6 +463,10 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   background: var(--nt-warn);
 }
 
+.wf-row__bar--residual {
+  background: var(--nt-accent-2);
+}
+
 .wf-row__missing-slot {
   display: flex;
   align-items: center;
@@ -470,7 +502,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
 .br__tbl th,
 .br__tbl td {
   padding: 6px 8px;
-  border-bottom: 1px solid var(--nt-border-0);
+  border-bottom: 1px solid var(--nt-border-1);
   white-space: nowrap;
 }
 
@@ -479,7 +511,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   font-weight: 500;
   color: var(--nt-text-3);
   text-align: left;
-  border-bottom: 1px solid var(--nt-border-1);
+  border-bottom: 1px solid var(--nt-border-2);
 }
 
 .br__tbl tbody tr:last-child td {
@@ -505,7 +537,7 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
   padding: 8px 10px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   font-size: var(--nt-fs-caption);
 }
 
@@ -528,5 +560,10 @@ const headlineActive = computed(() => props.brinson.activeReturn ?? props.benchm
 
 .down {
   color: var(--nt-down);
+}
+
+:global(:root[data-motion='reduced']) .wf-row__bar,
+:global(:root[data-visual-quality='eco']) .wf-row__bar {
+  transition: none;
 }
 </style>

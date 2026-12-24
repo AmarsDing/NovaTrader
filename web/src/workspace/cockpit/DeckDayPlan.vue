@@ -6,7 +6,7 @@
  * - 写：整份保存（覆盖），只读角色只能看。
  * 下一交易日按自然日跳过周末估算，节假日请手动改日期。
  */
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { getDayPlan, saveDayPlan, type DayPlan, type DayPlanItem } from '@/api/journal'
 import SymbolName from '@/display/SymbolName.vue'
 import NtButton from '@/ui/NtButton.vue'
@@ -14,11 +14,24 @@ import NtHint from '@/ui/NtHint.vue'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { messageOf, price, ratioPct } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { normalizeCode } from '@/utils/symbol'
 import { formatDate } from '@/utils/time'
 import { serverNow } from '@/utils/server-clock'
 
-const props = defineProps<{ mode: 'pre' | 'post' }>()
+const props = withDefaults(
+  defineProps<{
+    mode: 'pre' | 'post'
+    /** 可选显式账本（缺省跟随 accountStore.book）。 */
+    book?: 'SIM' | 'LIVE'
+    /** 嵌入抽屉紧凑模式。 */
+    compact?: boolean
+  }>(),
+  {
+    book: undefined,
+    compact: false,
+  },
+)
 const emit = defineEmits<{ (e: 'pick', symbol: string): void }>()
 const account = useAccountStore()
 const auth = useAuthStore()
@@ -35,25 +48,50 @@ const today = formatDate(serverNow())
 const viewDate = ref(today)
 const editDate = ref(props.mode === 'post' ? nextTradingDay(serverNow()) : today)
 const plan = ref<DayPlan | null>(null)
-const state = ref<'loading' | 'ok' | 'error'>('loading')
+const state = ref<'loading' | 'ok' | 'offline' | 'error'>('loading')
 const editing = ref(false)
 const busy = ref(false)
 const err = ref('')
 const form = reactive<{ outlook: string; cap: string; items: DayPlanItem[] }>({ outlook: '', cap: '', items: [] })
+let loadCtrl: AbortController | null = null
+let disposed = false
 
-const book = computed(() => (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
+const book = computed<'SIM' | 'LIVE'>(() => {
+  const raw = props.book ?? account.book
+  return raw === 'LIVE' ? 'LIVE' : 'SIM'
+})
 
-async function load() {
+async function load(forceRetry = false) {
+  loadCtrl?.abort()
+  const ctrl = new AbortController()
+  loadCtrl = ctrl
   state.value = 'loading'
-  try {
-    plan.value = await getDayPlan(book.value, viewDate.value)
+  err.value = ''
+  const res = await withOfflineSettlement(() => getDayPlan(book.value, viewDate.value), {
+    timeoutMs: 3000,
+    fastFailIfOffline: !forceRetry,
+    signal: ctrl.signal,
+  })
+  if (disposed || ctrl.signal.aborted) return
+  if (res.ok) {
+    plan.value = res.data
     state.value = 'ok'
-  } catch (e) {
-    err.value = messageOf(e)
+  } else if (res.offline) {
+    plan.value = null
+    err.value = res.reason
+    state.value = 'offline'
+  } else {
+    plan.value = null
+    err.value = res.reason
     state.value = 'error'
   }
 }
-watch(viewDate, load, { immediate: true })
+watch([viewDate, book], () => void load(false), { immediate: true })
+
+onBeforeUnmount(() => {
+  disposed = true
+  loadCtrl?.abort()
+})
 
 async function startEdit() {
   err.value = ''
@@ -99,17 +137,19 @@ const checkBy = computed(() => new Map((plan.value?.check.items ?? []).map((c) =
 </script>
 
 <template>
-  <div class="plan">
+  <div class="plan" :class="{ 'is-compact': compact }">
     <div class="plan__head">
       <span class="plan__t">{{ mode === 'pre' ? '今日计划' : '计划对账' }}</span>
       <NtHint text="日计划：收盘后写下一交易日的情绪预判、总仓位上限与关注清单（每只票的触发条件和单票上限），第二天盘前在这里看，收盘后自动与当天成交对账：计划内买了几只、计划外买了哪些。" />
       <span class="nd-mono t3">{{ viewDate }}</span>
       <span v-if="plan?.updatedAt" class="t3">· {{ plan.operator || '—' }} 更新于 {{ plan.updatedAt.slice(5, 16).replace('T', ' ') }}</span>
+      <NtButton v-if="!editing" size="sm" variant="ghost" @click="load(true)">刷新</NtButton>
       <NtButton v-if="!editing && !auth.isViewer()" size="sm" class="plan__btn" @click="startEdit">{{ mode === 'post' ? '写下一交易日计划' : '编辑计划' }}</NtButton>
     </div>
 
     <template v-if="!editing">
       <p v-if="state === 'loading'" class="muted">读取中</p>
+      <p v-else-if="state === 'offline'" class="muted">计划对账离线 · 读数 —</p>
       <p v-else-if="state === 'error'" class="muted">计划没有返回：{{ err }}</p>
       <p v-else-if="!plan?.found" class="muted">这天还没有计划。{{ mode === 'post' ? '收盘后可以写下一交易日的计划。' : '' }}</p>
       <template v-else-if="plan">
@@ -182,6 +222,12 @@ const checkBy = computed(() => new Map((plan.value?.check.items ?? []).map((c) =
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--nt-border-0);
+}
+
+.plan.is-compact {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .plan__head {

@@ -1,20 +1,24 @@
 <script setup lang="ts">
 /**
- * 7 阶段策略生命周期流水线（S0→S6，V2-3D）：
+ * 7 阶段策略生命周期流水线（S0→S6，Wave 2 Track D）：
  * - 调用 fetchStrategyLifecycle() 展示 S0 孵化 → S1 离线闸 → S2 影子 → S3 20日SIM → S4 微仓实盘 → S5 全额生产 → S6 衰退重训；
- * - 水平管道呈现各阶段策略数量与准入/门禁状态，支持点击阶段过滤并展开各策略门禁逐项通过/失败/缺失明细与 DDG-DA 重训告警；
+ * - 新增「流水线视图 / 并行对比表」双视图切换（28px .nt-card-subbar），支持并排对比各策略阶段、门禁通过/阻断/缺失、建议权重与 DDG-DA 漂移指标；
+ * - 新增 evaluateStrategyLifecycle() 实时复核裁决触发（经 withOfflineSettlement 包装 + 非查看角色门禁），原地刷新裁决结果；
  * - 接入 offline-guard，后端离线立即呈现结构化空态与 —（绝不展示虚假 0）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
+  evaluateStrategyLifecycle,
   fetchStrategyLifecycle,
   type LifecycleDecisionItem,
   type LifecycleOverview,
 } from '@/api/deep'
+import { useAuthStore } from '@/stores/auth'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
-import { ratioPct } from '@/utils/format'
+import { useToast } from '@/ui/useToast'
+import { messageOf, ratioPct } from '@/utils/format'
 import { withOfflineSettlement, type SettlementStatus } from '@/utils/offline-guard'
 
 interface StageDef {
@@ -40,12 +44,17 @@ const props = withDefaults(
   { compactOffline: false },
 )
 
+const auth = useAuthStore()
+const toast = useToast()
+
 const status = ref<SettlementStatus>('idle')
 const offlineReason = ref('')
 const errorText = ref('')
 const overview = ref<LifecycleOverview | null>(null)
+const viewMode = ref<'pipeline' | 'table'>('pipeline')
 const selectedStage = ref<string>('')
 const expandedStrategy = ref<string>('')
+const evalBusyStrategy = ref<string>('')
 
 let ctrl: AbortController | null = null
 
@@ -64,7 +73,7 @@ const stageNodes = computed(() => {
 
     let dotClass = ''
     if (!isLoaded.value) dotClass = 'is-offline'
-    else if (hasRetrain || def.stage === 'S6' && items.length > 0) dotClass = 'is-danger'
+    else if (hasRetrain || (def.stage === 'S6' && items.length > 0)) dotClass = 'is-danger'
     else if (hasBlocker) dotClass = 'is-warn'
     else if (hasPromote || items.length > 0) dotClass = 'is-ok'
 
@@ -152,6 +161,51 @@ async function load(forceRetry = false): Promise<void> {
   }
 }
 
+async function triggerEvaluate(item: LifecycleDecisionItem): Promise<void> {
+  if (auth.isViewer() || evalBusyStrategy.value || status.value === 'offline') return
+  evalBusyStrategy.value = item.strategy
+  errorText.value = ''
+  try {
+    const res = await withOfflineSettlement(
+      (sig) =>
+        evaluateStrategyLifecycle(
+          {
+            strategy: item.strategy,
+            current_stage: item.currentStage,
+            operator: auth.operatorName,
+          },
+          { signal: sig },
+        ),
+      { timeoutMs: 5000, fastFailIfOffline: false },
+    )
+    if (res.ok) {
+      if (overview.value) {
+        const nextList = overview.value.strategies.map((s) =>
+          s.strategy === item.strategy ? res.data : s,
+        )
+        overview.value = { ...overview.value, strategies: nextList }
+      }
+      toast.success(
+        '生命周期门禁已复核',
+        `${res.data.strategy}：${res.data.currentStage} → ${res.data.nextStage || res.data.currentStage}（${transitionMeta(res.data.transition).label}）`,
+      )
+    } else if (res.offline) {
+      status.value = 'offline'
+      offlineReason.value = res.reason
+      toast.warn('后端离线，生命周期裁决未提交', res.reason)
+    } else {
+      errorText.value = res.reason
+      toast.error('生命周期复核失败', res.reason)
+    }
+  } catch (err) {
+    const msg = messageOf(err)
+    errorText.value = msg
+    toast.error('生命周期复核失败', msg)
+  } finally {
+    evalBusyStrategy.value = ''
+  }
+}
+
 onMounted(() => {
   void load(false)
 })
@@ -191,6 +245,33 @@ defineExpose({ load })
       </div>
     </header>
 
+    <!-- 28px 副栏：流水线 / 并行对比表视图切换 -->
+    <div class="nt-card-subbar lc__subbar">
+      <div class="nd-seg" role="tablist" aria-label="生命周期视图模式">
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="viewMode === 'pipeline'"
+          @click="viewMode = 'pipeline'"
+        >
+          流水线视图
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="nd-seg__btn"
+          :aria-selected="viewMode === 'table'"
+          @click="viewMode = 'table'"
+        >
+          并行对比表
+        </button>
+      </div>
+      <span class="nt-tabular t3 lc__subbar-meta">
+        {{ selectedStage ? `筛选 ${selectedStage}` : 'S0→S6 门禁裁决' }}
+      </span>
+    </div>
+
     <div class="lc__body">
       <div v-if="status === 'offline' && props.compactOffline" class="lc__offline-inline" role="status" aria-live="polite">
         <span class="t2">S0→S6 策略生命周期门禁未连接（均按 — 处理）</span>
@@ -205,97 +286,180 @@ defineExpose({ load })
       </div>
 
       <template v-else>
-      <div v-if="status === 'error'" class="lc__err" role="alert">
-        <span>{{ errorText }}</span>
-        <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
-      </div>
+        <div v-if="status === 'error'" class="lc__err" role="alert">
+          <span>{{ errorText }}</span>
+          <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
+        </div>
 
-      <!-- 水平 7 阶段流水线（S0 -> S6） -->
-      <ol class="lc__pipe" aria-label="S0 到 S6 生命周期阶段">
-        <li v-for="node in stageNodes" :key="node.stage" class="lc__pipe-item">
-          <button
-            type="button"
-            class="lc__node"
-            :class="{ 'is-selected': selectedStage === node.stage, 'has-items': (node.count ?? 0) > 0 }"
-            :aria-pressed="selectedStage === node.stage"
-            :title="`${node.stage} ${node.fullTitle}（${node.tier}）`"
-            @click="toggleStage(node.stage)"
+        <!-- 水平 7 阶段流水线（S0 -> S6） -->
+        <ol class="lc__pipe" aria-label="S0 到 S6 生命周期阶段">
+          <li v-for="node in stageNodes" :key="node.stage" class="lc__pipe-item">
+            <button
+              type="button"
+              class="lc__node"
+              :class="{ 'is-selected': selectedStage === node.stage, 'has-items': (node.count ?? 0) > 0 }"
+              :aria-pressed="selectedStage === node.stage"
+              :title="`${node.stage} ${node.fullTitle}（${node.tier}）`"
+              @click="toggleStage(node.stage)"
+            >
+              <div class="lc__node-top">
+                <span class="lc__stage nt-tabular">{{ node.stage }}</span>
+                <i class="lc__dot" :class="node.dotClass" aria-hidden="true" />
+              </div>
+              <span class="lc__label">{{ node.label }}</span>
+              <strong class="lc__count nt-tabular">{{ node.count ?? '—' }}</strong>
+            </button>
+          </li>
+        </ol>
+
+        <!-- 视图 1：折叠展开式策略门禁列表 -->
+        <div v-if="viewMode === 'pipeline' && isLoaded && filteredStrategies.length" class="lc__list">
+          <div
+            v-for="item in filteredStrategies"
+            :key="item.strategy"
+            class="lc__row"
+            :class="{ 'is-expanded': expandedStrategy === item.strategy }"
           >
-            <div class="lc__node-top">
-              <span class="lc__stage nt-tabular">{{ node.stage }}</span>
-              <i class="lc__dot" :class="node.dotClass" aria-hidden="true" />
-            </div>
-            <span class="lc__label">{{ node.label }}</span>
-            <strong class="lc__count nt-tabular">{{ node.count ?? '—' }}</strong>
-          </button>
-        </li>
-      </ol>
+            <div class="lc__row-head">
+              <button
+                type="button"
+                class="lc__row-btn"
+                :aria-expanded="expandedStrategy === item.strategy"
+                @click="toggleExpand(item.strategy)"
+              >
+                <div class="lc__row-main">
+                  <strong class="lc__strat">{{ item.strategy }}</strong>
+                  <span class="lc__flow nt-tabular">
+                    {{ item.currentStage }}
+                    <template v-if="item.nextStage && item.nextStage !== item.currentStage">
+                      → {{ item.nextStage }}
+                    </template>
+                  </span>
+                  <NtBadge :tone="transitionMeta(item.transition).tone">
+                    {{ transitionMeta(item.transition).label }}
+                  </NtBadge>
+                  <NtBadge v-if="item.retrainTrigger?.triggered" tone="ai">DDG-DA重训</NtBadge>
+                </div>
 
-      <!-- 策略门禁明细表 -->
-      <div v-if="isLoaded && filteredStrategies.length" class="lc__list">
-        <div
-          v-for="item in filteredStrategies"
-          :key="item.strategy"
-          class="lc__row"
-          :class="{ 'is-expanded': expandedStrategy === item.strategy }"
-        >
-          <button
-            type="button"
-            class="lc__row-btn"
-            :aria-expanded="expandedStrategy === item.strategy"
-            @click="toggleExpand(item.strategy)"
-          >
-            <div class="lc__row-main">
-              <strong class="lc__strat">{{ item.strategy }}</strong>
-              <span class="lc__flow nt-tabular">
-                {{ item.currentStage }}
-                <template v-if="item.nextStage && item.nextStage !== item.currentStage">
-                  → {{ item.nextStage }}
-                </template>
-              </span>
-              <NtBadge :tone="transitionMeta(item.transition).tone">
-                {{ transitionMeta(item.transition).label }}
-              </NtBadge>
-              <NtBadge v-if="item.retrainTrigger?.triggered" tone="ai">DDG-DA重训</NtBadge>
+                <div class="lc__row-right nt-tabular">
+                  <span class="lc__gates" title="门禁通过 / 失败 / 缺失">
+                    <em class="ok">{{ gateSummary(item).pass }}过</em>
+                    <em :class="gateSummary(item).fail > 0 ? 'danger' : 't3'">{{ gateSummary(item).fail }}阻</em>
+                    <em :class="gateSummary(item).missing > 0 ? 'warn' : 't3'">{{ gateSummary(item).missing }}缺</em>
+                  </span>
+                  <span class="lc__wt">
+                    {{ item.recommendedWeight != null ? ratioPct(item.recommendedWeight, 1) : '—' }}
+                  </span>
+                </div>
+              </button>
+              <NtButton
+                v-if="!auth.isViewer()"
+                size="sm"
+                variant="quiet"
+                class="lc__eval-btn"
+                :loading="evalBusyStrategy === item.strategy"
+                :disabled="Boolean(evalBusyStrategy) && evalBusyStrategy !== item.strategy"
+                @click="void triggerEvaluate(item)"
+              >
+                裁决
+              </NtButton>
             </div>
 
-            <div class="lc__row-right nt-tabular">
-              <span class="lc__gates" title="门禁通过 / 失败 / 缺失">
-                <em class="ok">{{ gateSummary(item).pass }}过</em>
-                <em :class="gateSummary(item).fail > 0 ? 'danger' : 't3'">{{ gateSummary(item).fail }}阻</em>
-                <em :class="gateSummary(item).missing > 0 ? 'warn' : 't3'">{{ gateSummary(item).missing }}缺</em>
-              </span>
-              <span class="lc__wt">
-                {{ item.recommendedWeight != null ? ratioPct(item.recommendedWeight, 1) : '—' }}
-              </span>
+            <div v-if="expandedStrategy === item.strategy" class="lc__checks">
+              <div v-for="chk in item.checks" :key="chk.key" class="lc__chk">
+                <NtBadge :tone="checkTone(chk.status, chk.passed)">
+                  {{ chk.passed || chk.status === 'pass' ? '通过' : chk.status === 'fail' ? '阻断' : '缺失' }}
+                </NtBadge>
+                <span class="lc__chk-label">{{ chk.label }}</span>
+                <span class="nt-tabular lc__chk-obs">{{ chk.observedText || '—' }}</span>
+                <span class="nt-tabular t3 lc__chk-th">闸 {{ chk.threshold || '—' }}</span>
+              </div>
+              <p v-if="item.blockers.length" class="lc__blocker">
+                阻塞项：{{ item.blockers.join('；') }}
+              </p>
             </div>
-          </button>
-
-          <div v-if="expandedStrategy === item.strategy" class="lc__checks">
-            <div v-for="chk in item.checks" :key="chk.key" class="lc__chk">
-              <NtBadge :tone="checkTone(chk.status, chk.passed)">
-                {{ chk.passed || chk.status === 'pass' ? 'PASS' : chk.status === 'fail' ? 'FAIL' : '缺失' }}
-              </NtBadge>
-              <span class="lc__chk-label">{{ chk.label }}</span>
-              <span class="nt-tabular lc__chk-obs">{{ chk.observedText || '—' }}</span>
-              <span class="nt-tabular t3 lc__chk-th">闸 {{ chk.threshold || '—' }}</span>
-            </div>
-            <p v-if="item.blockers.length" class="lc__blocker">
-              阻塞项：{{ item.blockers.join('；') }}
-            </p>
           </div>
         </div>
-      </div>
 
-      <p v-else-if="isLoaded" class="lc__empty">
-        {{ selectedStage ? `${selectedStage} 阶段当前暂无策略。` : '当前暂无已登记的生命周期评估策略。' }}
-      </p>
+        <!-- 视图 2：并行对比表 -->
+        <div v-else-if="viewMode === 'table' && isLoaded && filteredStrategies.length" class="lc__table-wrap">
+          <table class="nd-tbl lc__tbl">
+            <thead>
+              <tr>
+                <th scope="col">策略</th>
+                <th scope="col">阶段</th>
+                <th scope="col">裁决</th>
+                <th scope="col" class="r">过/阻/缺</th>
+                <th scope="col" class="r">建议权</th>
+                <th scope="col">DDG-DA 漂移</th>
+                <th scope="col" class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filteredStrategies" :key="item.strategy">
+                <td class="lc__strat">{{ item.strategy }}</td>
+                <td class="nt-tabular">
+                  {{ item.currentStage }}<template v-if="item.nextStage && item.nextStage !== item.currentStage">→{{ item.nextStage }}</template>
+                </td>
+                <td>
+                  <NtBadge :tone="transitionMeta(item.transition).tone">
+                    {{ transitionMeta(item.transition).label }}
+                  </NtBadge>
+                </td>
+                <td class="r nt-tabular">
+                  <span class="ok">{{ gateSummary(item).pass }}</span>/<span :class="gateSummary(item).fail > 0 ? 'danger' : 't3'">{{ gateSummary(item).fail }}</span>/<span :class="gateSummary(item).missing > 0 ? 'warn' : 't3'">{{ gateSummary(item).missing }}</span>
+                </td>
+                <td class="r nt-tabular">{{ item.recommendedWeight != null ? ratioPct(item.recommendedWeight, 1) : '—' }}</td>
+                <td class="nt-tabular">
+                  <template v-if="item.retrainTrigger?.triggered">
+                    <NtBadge tone="ai">重训</NtBadge>
+                    <span v-if="item.retrainTrigger.psi != null" class="t3"> PSI {{ item.retrainTrigger.psi.toFixed(2) }}</span>
+                  </template>
+                  <span v-else class="t3">稳定</span>
+                </td>
+                <td class="r">
+                  <NtButton
+                    v-if="!auth.isViewer()"
+                    size="sm"
+                    variant="quiet"
+                    :loading="evalBusyStrategy === item.strategy"
+                    :disabled="Boolean(evalBusyStrategy) && evalBusyStrategy !== item.strategy"
+                    @click="void triggerEvaluate(item)"
+                  >
+                    重新裁决
+                  </NtButton>
+                  <span v-else class="t3">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p v-else-if="isLoaded" class="lc__empty">
+          {{ selectedStage ? `${selectedStage} 阶段当前暂无策略。` : '当前暂无已登记的生命周期评估策略。' }}
+        </p>
       </template>
     </div>
   </section>
 </template>
 
 <style scoped>
+.lc__subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--nt-sp-3);
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+}
+
+.lc__subbar-meta {
+  font-size: var(--nt-fs-micro);
+}
+
 .lc__body {
   display: flex;
   flex-direction: column;
@@ -358,7 +522,6 @@ defineExpose({ load })
   text-align: left;
   cursor: pointer;
   min-width: 0;
-  transition: border-color var(--nt-dur-1) var(--nt-ease), background-color var(--nt-dur-1) var(--nt-ease);
 }
 
 .lc__node:hover {
@@ -446,8 +609,16 @@ defineExpose({ load })
   border-color: var(--nt-border-2);
 }
 
+.lc__row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+}
+
 .lc__row-btn {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -468,6 +639,10 @@ defineExpose({ load })
 .lc__row-btn:focus-visible {
   outline: 2px solid var(--nt-accent);
   outline-offset: -2px;
+}
+
+.lc__eval-btn {
+  flex-shrink: 0;
 }
 
 .lc__row-main {
@@ -551,6 +726,28 @@ defineExpose({ load })
   margin: 4px 0 0;
   font-size: var(--nt-fs-micro);
   color: var(--nt-danger);
+}
+
+.lc__table-wrap {
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-data-bg);
+  overflow-x: auto;
+}
+
+.lc__tbl th:first-child,
+.lc__tbl td:first-child {
+  padding-left: 10px;
+}
+
+.lc__tbl th:last-child,
+.lc__tbl td:last-child {
+  padding-right: 10px;
+}
+
+.lc__tbl td {
+  height: 32px;
+  font-size: var(--nt-fs-caption);
 }
 
 .lc__empty {

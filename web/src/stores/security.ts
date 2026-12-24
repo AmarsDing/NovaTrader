@@ -6,11 +6,12 @@
  *   禁空串冒充、禁拿 code 冒充名称占位不标注；
  * - 填充三路：registerBasicsFetcher 注入的批量补齐（store 不 import api 层，防循环依赖）、
  *   各 API 适配层拿到 name 时顺手 put、GetQuote 单点回填；
- * - ensure 四重去重：已有名 / 待出窗（pending）/ 在飞行（inflight）/ 失败冷却 5min 内不再发；
- *   300ms 批量窗合并；fetcher 未注册时静默 noop；
+ * - basicsLoaded 水合分离：行情/异动仅回填 name/市值快照时 basicsLoaded 保持 false，
+ *   ensure 四重去重只认 basicsLoaded === true / pending / inflight / 冷却 5min，
+ *   避免 quote 先回填名称后导致 F10 永远短路、industry/PE/PB/circMv 停在「—」；
  * - put 合并：name 为 null/undefined/'' 不覆盖已有 name；updatedAt 只认服务端时点、只增
  *   （旧快照整体拒收，无时点补丁不顶新服务端时点）；LRU 淘汰看写入时刻 seenAt；
- * - 持久化：localStorage 'nt.secbasic.v1'，上限 3000 条，超出按 updatedAt 最旧淘汰（LRU）。
+ * - 持久化：localStorage 'nt.secbasic.v1'，上限 3000 条，超出按写入时刻 seenAt 最旧淘汰（LRU）。
  *
  * 注意：useSecurityStore() 必须在函数体内调用，禁模块顶层调用（pinia 初始化时序）。
  */
@@ -30,8 +31,12 @@ export interface SecurityBasic {
   pb?: number | null
   /** 流通市值，元。 */
   circMv?: number | null
+  /** 自由流通市值，元（实际可交易流通盘，缺失为 null）。 */
+  freeFloatMv?: number | null
   /** 总市值，元（字典日级口径；与 Quote 盘中 last×total_share 即席口径分开，勿混）。 */
   totalMv?: number | null
+  /** 是否已完成全量基本面字典水合（仅 fetchSecurityBasics 置 true；quote/alert 回填不置 true，且不覆盖已有 true）。 */
+  basicsLoaded?: boolean
   /** epoch ms，服务端签发（update_time）。stale 闸只认它；无 updatedAt 的补丁（名字回填）不得顶到墙钟。 */
   updatedAt?: number
   /** epoch ms，本端最近一次写入时刻——LRU 淘汰判据（与服务端时点分离，回填只刷新它）。 */
@@ -68,9 +73,14 @@ export function normalizeCode(raw: string): string {
   const prefixed = PREFIX_RE.exec(s)
   if (prefixed) return `${prefixed[2]}.${prefixed[1]}`
   if (CODE_RE.test(s)) {
-    const market = s[0] === '6' ? 'SH'
-      : s[0] === '0' || s[0] === '3' ? 'SZ'
-        : s[0] === '4' || s[0] === '8' || s.startsWith('92') ? 'BJ' : ''
+    const market =
+      s[0] === '6'
+        ? 'SH'
+        : s[0] === '0' || s[0] === '3'
+          ? 'SZ'
+          : s[0] === '4' || s[0] === '8' || s.startsWith('92')
+            ? 'BJ'
+            : ''
     if (market) return `${s}.${market}`
   }
   return s
@@ -83,7 +93,7 @@ export const useSecurityStore = defineStore('security', () => {
   let hydrated = false
   const pending = new Set<string>()
   const inflight = new Set<string>()
-  /** code → 冷却截止 epoch ms（取数失败/查无此名）。 */
+  /** code → 冷却截止 epoch ms（取数失败/查无此票）。 */
   const cooldown = new Map<string, number>()
   let flushTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -99,7 +109,9 @@ export const useSecurityStore = defineStore('security', () => {
   function evictOverflow() {
     const map = basics.value
     if (map.size <= MAX) return
-    const oldestFirst = [...map.values()].sort((a, b) => (a.seenAt ?? a.updatedAt ?? 0) - (b.seenAt ?? b.updatedAt ?? 0))
+    const oldestFirst = [...map.values()].sort(
+      (a, b) => (a.seenAt ?? a.updatedAt ?? 0) - (b.seenAt ?? b.updatedAt ?? 0),
+    )
     for (const entry of oldestFirst.slice(0, map.size - MAX)) map.delete(entry.code)
   }
 
@@ -112,7 +124,7 @@ export const useSecurityStore = defineStore('security', () => {
   }
 
   /** 合并写入：null/undefined/'' 的 name 不覆盖已有名称；updatedAt 回退的旧快照整体拒收；
-   * undefined 的可选字段不覆盖已有值（局部补丁友好）。 */
+   * undefined 的可选字段不覆盖已有值（局部补丁友好）；basicsLoaded 一旦为 true 不被局部补丁覆写回 false。 */
   function put(list: SecurityBasicPatch[]) {
     if (!Array.isArray(list)) return
     let dirty = false
@@ -132,7 +144,9 @@ export const useSecurityStore = defineStore('security', () => {
         peTtm: item.peTtm !== undefined ? item.peTtm : (prev?.peTtm ?? null),
         pb: item.pb !== undefined ? item.pb : (prev?.pb ?? null),
         circMv: item.circMv !== undefined ? item.circMv : (prev?.circMv ?? null),
+        freeFloatMv: item.freeFloatMv !== undefined ? item.freeFloatMv : (prev?.freeFloatMv ?? null),
         totalMv: item.totalMv !== undefined ? item.totalMv : (prev?.totalMv ?? null),
+        basicsLoaded: item.basicsLoaded !== undefined ? (item.basicsLoaded || !!prev?.basicsLoaded) : !!prev?.basicsLoaded,
         // updatedAt 只认服务端签发：无 updatedAt 的补丁（如 GetQuote 顺手回填名字）不得顶到墙钟「现在」，
         // 否则其后 update_time 更早的字典包被上方 stale 闸整包拒收，字典数值（含 totalMv）永久冻结。
         updatedAt: item.updatedAt ?? prev?.updatedAt,
@@ -147,7 +161,8 @@ export const useSecurityStore = defineStore('security', () => {
     }
   }
 
-  /** 缺名代码收进 300ms 批量窗，经注入 fetcher 后台补齐；fetcher 未注册时静默 noop。 */
+  /** 缺全量基本面的代码收进 300ms 批量窗，经注入 fetcher 后台补齐；fetcher 未注册时静默 noop。
+   * 注意：只认 basicsLoaded === true 短路，绝不因 quote/alert 回填了 name 就跳过行业/PE/PB/circMv 水合。 */
   function ensure(codes: string[]) {
     if (!fetcher || !Array.isArray(codes)) return
     const now = Date.now()
@@ -155,8 +170,8 @@ export const useSecurityStore = defineStore('security', () => {
       if (typeof raw !== 'string' || !raw.trim()) continue
       const code = normalizeCode(raw)
       if (!code) continue
-      // 四重去重：已有名 / 已在窗 / 在飞行 / 冷却中。
-      if (basics.value.get(code)?.name) continue
+      // 四重去重：已完成全量 basics 水合 / 已在窗 / 在飞行 / 冷却中。
+      if (basics.value.get(code)?.basicsLoaded) continue
       if (pending.has(code) || inflight.has(code)) continue
       const until = cooldown.get(code)
       if (until != null && until > now) continue
@@ -179,10 +194,16 @@ export const useSecurityStore = defineStore('security', () => {
     pending.clear()
     batch.forEach((c) => inflight.add(c))
     try {
-      put(await fetcher(batch))
-      // 取回仍无名的按「查无此名」冷却，防渲染期反复 ensure 造成请求风暴。
+      const fetched = await fetcher(batch)
+      put(
+        (Array.isArray(fetched) ? fetched : []).map((row) => ({
+          ...row,
+          basicsLoaded: row.basicsLoaded ?? true,
+        })),
+      )
+      // 取回仍未完成全量水合的按「查无此票」冷却，防渲染期反复 ensure 造成请求风暴。
       const missAt = Date.now() + COOLDOWN_MS
-      for (const c of batch) if (!basics.value.get(c)?.name) cooldown.set(c, missAt)
+      for (const c of batch) if (!basics.value.get(c)?.basicsLoaded) cooldown.set(c, missAt)
     } catch {
       // 取数失败冷却 5min；不写 0 不写空名，缺失交 UI 显「名称未返回」。
       const retryAt = Date.now() + COOLDOWN_MS
@@ -230,7 +251,9 @@ export const useSecurityStore = defineStore('security', () => {
           peTtm: typeof e.peTtm === 'number' ? e.peTtm : null,
           pb: typeof e.pb === 'number' ? e.pb : null,
           circMv: typeof e.circMv === 'number' ? e.circMv : null,
+          freeFloatMv: typeof e.freeFloatMv === 'number' ? e.freeFloatMv : null,
           totalMv: typeof e.totalMv === 'number' ? e.totalMv : null,
+          basicsLoaded: typeof e.basicsLoaded === 'boolean' ? e.basicsLoaded : false,
           updatedAt: typeof e.updatedAt === 'number' ? e.updatedAt : 0,
         })
       }

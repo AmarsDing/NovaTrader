@@ -7,6 +7,7 @@
  * 已读态不用整行 opacity（会压穿 WCAG AA）：未读=左侧 2px 实色条+圆点+标题 600，已读=✓+标题 500。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as httpApi from '@/api/http'
 import { listMessages, markRead as markReadServer, normalizeMessage, normalizeNotifySymbol, type NotifyMessage } from '@/api/notify'
 import NtAdminScaffold from '@/display/NtAdminScaffold.vue'
 import NtButton from '@/ui/NtButton.vue'
@@ -17,10 +18,19 @@ import { useNotifyStore, type FeedEntry } from '@/stores/notify'
 import { useSymbolStore } from '@/stores/symbol'
 import { notifyKindEntry } from '@/ui/status-map'
 import { clock, messageOf } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { capNotifReadIds, loadNotifReadIds, saveNotifReadIds } from '@/utils/notify-read'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
 import { getWorkbench } from '@/workspace/inject'
 import { onPush, type WsPushMessage } from '@/ws/hub'
+
+const hasHttpApiError = (() => {
+  try {
+    return Object.prototype.hasOwnProperty.call(httpApi, 'ApiError') && typeof (httpApi as Record<string, unknown>).ApiError === 'function'
+  } catch {
+    return false
+  }
+})()
 
 const PREFS_KEY = 'nt.prefs.notify-center.v1'
 const PREFS_ALLOW = { grade: ['', 'L1', 'L2', 'L3', 'L4'], kind: '*' } as const
@@ -221,9 +231,19 @@ function markOneRead(row: CenterRow) {
   void markReadServer([id]).catch(() => {})
 }
 
-async function load() {
+async function load(force = false) {
   loading.value = true
   error.value = ''
+  if (hasHttpApiError) {
+    const res = await withOfflineSettlement(() => listMessages({ limit: 100 }), {
+      timeoutMs: 3500,
+      fastFailIfOffline: !force,
+    })
+    loading.value = false
+    if (res.ok) items.value = res.data
+    else error.value = res.reason
+    return
+  }
   try {
     items.value = await listMessages({ limit: 100 })
   } catch (err) {
@@ -885,7 +905,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-/* hover/摘要卡：宽 320、高 ≤180，视口内翻转。 */
+/* hover/摘要卡：宽 320、高 ≤180，视口内翻转，对齐 Obsidian overlay token。 */
 .nc-summary {
   position: fixed;
   z-index: 2000;
@@ -893,9 +913,10 @@ onBeforeUnmount(() => {
   max-height: 180px;
   overflow: hidden;
   padding: 12px 12px;
-  border: 1px solid var(--nt-border-2);
+  border: 1px solid var(--nt-overlay-border, var(--nt-border-2));
   border-radius: var(--nt-radius-m);
-  background: var(--nt-bg-glass, var(--nt-bg-1));
+  background: var(--nt-overlay-bg, var(--nt-bg-1));
+  backdrop-filter: var(--nt-overlay-filter);
   color: var(--nt-text-1);
   box-shadow: var(--nt-shadow-depth);
 }
@@ -943,9 +964,10 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow: hidden;
   padding: 16px 16px;
-  border: 1px solid var(--nt-border-2);
+  border: 1px solid var(--nt-overlay-border, var(--nt-border-2));
   border-radius: var(--nt-radius-l);
-  background: var(--nt-bg-glass, var(--nt-bg-1));
+  background: var(--nt-overlay-bg, var(--nt-bg-1));
+  backdrop-filter: var(--nt-overlay-filter);
   color: var(--nt-text-1);
   outline: none;
   box-shadow: var(--nt-shadow-depth);

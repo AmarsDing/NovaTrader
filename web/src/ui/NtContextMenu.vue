@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
- * NtContextMenu：曜石 Obsidian 精密右键上下文菜单。
- * - 视口碰撞翻转（右侧/底部溢出自动向内翻转并钳位至安全边距内）；
+ * NtContextMenu：曜石 Obsidian 精密右键上下文菜单（W1-T3 升级版）。
+ * - ownerDocument 感知 Teleport + defaultView 视口碰撞翻转（多屏 popout 窗口零漂移）；
+ * - 捕获阶段外部滚动自动收起（菜单自身滚动不误关）；
  * - 1px 内描边 + 上沿细光 + 浮层统一令牌（--nt-overlay-*），零裸色；
- * - 接入 useOverlay Esc 栈（先消费 Esc 再退外层）+ 外部点击关闭 + 焦点回退；
- * - 完整键盘导航（ArrowUp/Down、Home/End、Enter/Space、Tab、Esc）；
- * - 图标对齐轴、等宽快捷键提示、勾选态、危险项语义色、分隔线与禁用态。
+ * - 接入 useOverlay LIFO Esc 栈（先消费 Esc 再退外层）+ 外部点击关闭 + 焦点回退；
+ * - 完整键盘导航（ArrowUp/Down、Home/End、Enter/Space、Tab、Esc）。
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import NtIcon from './NtIcon.vue'
@@ -44,7 +44,7 @@ const props = withDefaults(
     ariaLabel?: string
     /** 选中菜单项后是否保持打开（多选列显隐菜单场景）。 */
     keepOpenOnSelect?: boolean
-    /** 默认 Teleport 到 body 防父容器 overflow 裁剪。 */
+    /** 默认 Teleport 到宿主 ownerDocument.body 防父容器 overflow 裁剪。 */
     teleport?: boolean
     /** 外部点击判定忽略的触发元素（防止点击开关按钮时先在 mousedown 关闭、再在 click 立刻重开）。 */
     ignoreOutside?: HTMLElement | null
@@ -69,6 +69,7 @@ const VIEWPORT_PAD = 8
 const ESTIMATED_ITEM_H = 30
 const ESTIMATED_DIVIDER_H = 9
 
+const anchorRef = ref<HTMLElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
 const posX = ref(0)
 const posY = ref(0)
@@ -76,9 +77,25 @@ const flippedX = ref(false)
 const flippedY = ref(false)
 const activeIdx = ref(-1)
 let previousFocus: HTMLElement | null = null
-let docListenersBound = false
+let boundDoc: Document | null = null
+let boundWin: Window | null = null
 let unmounted = false
 let openSeq = 0
+
+function getHostDocument(): Document | null {
+  if (props.ignoreOutside?.ownerDocument) return props.ignoreOutside.ownerDocument
+  if (anchorRef.value?.ownerDocument) return anchorRef.value.ownerDocument
+  return typeof document !== 'undefined' ? document : null
+}
+
+function getHostWindow(doc: Document | null): Window | null {
+  return doc?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+}
+
+const teleportTarget = computed<HTMLElement | string>(() => {
+  const doc = getHostDocument()
+  return doc?.body ?? 'body'
+})
 
 const hasLeadingSlot = computed(() =>
   props.items.some((item) => !item.divider && (item.icon !== undefined || item.checked !== undefined)),
@@ -119,8 +136,10 @@ function estimateMenuHeight(): number {
 }
 
 function updatePosition() {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 720
+  const doc = getHostDocument()
+  const win = getHostWindow(doc)
+  const vw = win?.innerWidth ?? 1280
+  const vh = win?.innerHeight ?? 720
   const rect = menuRef.value?.getBoundingClientRect()
   const w = rect && rect.width > 0 ? rect.width : props.minWidth
   const h = rect && rect.height > 0 ? rect.height : estimateMenuHeight()
@@ -153,22 +172,35 @@ function onDocPointerDown(event: MouseEvent) {
   closeMenu()
 }
 
+function onDocScroll(event: Event) {
+  const target = event.target as Node | null
+  if (target && menuRef.value?.contains(target)) return
+  closeMenu()
+}
+
 function onWindowResize() {
   closeMenu()
 }
 
 function bindDocListeners() {
-  if (docListenersBound || typeof document === 'undefined') return
-  docListenersBound = true
-  document.addEventListener('mousedown', onDocPointerDown, true)
-  window.addEventListener('resize', onWindowResize)
+  if (boundDoc) return
+  const doc = getHostDocument()
+  if (!doc) return
+  const win = getHostWindow(doc)
+  boundDoc = doc
+  boundWin = win
+  doc.addEventListener('mousedown', onDocPointerDown, true)
+  doc.addEventListener('scroll', onDocScroll, true)
+  win?.addEventListener('resize', onWindowResize)
 }
 
 function unbindDocListeners() {
-  if (!docListenersBound || typeof document === 'undefined') return
-  docListenersBound = false
-  document.removeEventListener('mousedown', onDocPointerDown, true)
-  window.removeEventListener('resize', onWindowResize)
+  if (!boundDoc) return
+  boundDoc.removeEventListener('mousedown', onDocPointerDown, true)
+  boundDoc.removeEventListener('scroll', onDocScroll, true)
+  boundWin?.removeEventListener('resize', onWindowResize)
+  boundDoc = null
+  boundWin = null
 }
 
 function focusActiveOrMenu() {
@@ -189,11 +221,9 @@ watch(
   async (isOpen) => {
     const seq = ++openSeq
     if (isOpen) {
-      previousFocus =
-        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null
-      overlay.open()
+      const doc = getHostDocument()
+      previousFocus = doc && doc.activeElement instanceof HTMLElement ? doc.activeElement : null
+      overlay.open({ ownerDocument: doc })
       activeIdx.value = enabledIndices.value[0] ?? -1
       await nextTick()
       if (unmounted || seq !== openSeq || !props.open) return
@@ -270,9 +300,11 @@ function onMenuKeydown(event: KeyboardEvent) {
     const item = props.items[activeIdx.value]
     if (item) selectItem(item)
   } else if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    closeMenu()
+    if (overlay.isTop()) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeMenu()
+    }
   } else if (event.key === 'Tab') {
     event.preventDefault()
     closeMenu()
@@ -294,7 +326,8 @@ const menuStyle = computed(() => ({
 </script>
 
 <template>
-  <Teleport to="body" :disabled="!teleport">
+  <span ref="anchorRef" class="nt-ctx-anchor" aria-hidden="true" />
+  <Teleport :to="teleportTarget" :disabled="!teleport">
     <div
       v-if="open"
       ref="menuRef"
@@ -345,6 +378,10 @@ const menuStyle = computed(() => ({
 </template>
 
 <style scoped>
+.nt-ctx-anchor {
+  display: none;
+}
+
 .nt-ctx {
   position: fixed;
   display: flex;
@@ -396,7 +433,8 @@ const menuStyle = computed(() => ({
   border: none;
   border-radius: var(--nt-radius-s);
   cursor: pointer;
-  transition: background-color var(--nt-dur-1, 120ms) var(--nt-ease, ease),
+  transition:
+    background-color var(--nt-dur-1, 120ms) var(--nt-ease, ease),
     color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
 
@@ -411,8 +449,8 @@ const menuStyle = computed(() => ({
 }
 
 .nt-ctx__item:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: -2px;
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-ctx__item--danger {

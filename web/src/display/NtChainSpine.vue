@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
- * 今日链路（曜石 B3）：数据 → 研判 → 信号 → 风控 → 执行 → 复盘 六个节点一条线，
+ * 今日链路（曜石 B3 + W1-T3）：数据 → 研判 → 信号 → 风控 → 执行 → 复盘 六个节点一条线，
  * 首屏回答「今天能不能做、卡在哪一环」。纯展示组件（禁引 store/router），节点取值由调用方按真状态给出，
  * 取不到写「—」并在 note 里说原因，不拿 0 顶替。
+ * 同时支持 deck-main 与 nd-pane 容器查询断点，窄面板自动切两行三列。
  */
 import NtTooltip from '@/ui/NtTooltip.vue'
 
@@ -168,11 +169,12 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 
 .node__btn {
   width: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
-  padding: 4px 10px 6px 2px;
+  padding: 4px 8px 6px 2px;
   border: 0;
   border-radius: var(--nt-radius-s);
   background: none;
@@ -286,7 +288,7 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 }
 
 .node__metric {
-  margin-top: 5px;
+  margin-top: 4px;
   display: flex;
   align-items: baseline;
   gap: 4px;
@@ -330,8 +332,19 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
   color: var(--nt-text-3);
 }
 
-/* 窄容器：两行三列 */
+/* 窄容器（同时覆盖 deck-main 与 nd-pane）：两行三列 */
 @container deck-main (max-width: 640px) {
+  .spine__nodes {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 20px;
+  }
+
+  .node:nth-child(3n) .node__line {
+    visibility: hidden;
+  }
+}
+
+@container nd-pane (max-width: 640px) {
   .spine__nodes {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     row-gap: 20px;

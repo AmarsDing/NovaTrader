@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
  * NovaBrain 专业待命工作区（曜石 Obsidian）：
- * - 消除空白白板，呈示 2×2 机构量化研判剧本速启矩阵 + 紧凑近期会话历史；
- * - 严守「没取到 ≠ 0」与离线零骨架纪律：后端离线时立显结构化离线态（—）与重试入口；
- * - 全量使用 --nt-* 语义令牌与 Nt* 基础件，零裸色值、零超长说明墙。
+ * - 呈示四席投委会快捷席位 + 2×2 机构量化研判剧本速启矩阵 + 紧凑近期会话历史；
+ * - 已完成（done）检查点支持一键「查看」恢复完整快照（零算力消耗）与「再研」重跑；
+ * - 未选标的时显式提示「未选标的」并禁用强依赖标的的剧本（杜绝静默回落 600519.SH）；
+ * - 严守「没取到 ≠ 0」与离线零骨架纪律：后端离线时立显结构化离线态（—）与重试入口。
  */
 import { computed } from 'vue'
 import type { RunCheckpoint } from '@/api/sse-client'
@@ -54,8 +55,11 @@ const emit = defineEmits<{
   (e: 'launch-role', roleId: 'microstructure' | 'catalyst' | 'capital' | 'cro_veto'): void
   (e: 'resume', cp: RunCheckpoint): void
   (e: 'rerun', cp: RunCheckpoint): void
+  (e: 'restore', cp: RunCheckpoint): void
   (e: 'refresh-sessions'): void
 }>()
+
+const hasSymbol = computed(() => Boolean(props.symbol.trim()))
 
 const recentSessions = computed(() =>
   [...props.checkpoints]
@@ -96,9 +100,10 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
       <header class="ws-head">
         <div class="ws-head__left">
           <h3 class="ws-title">四席投委会</h3>
-          <span class="ws-target mono">
+          <span v-if="hasSymbol" class="ws-target mono">
             {{ symbol }}<template v-if="symbolName"> {{ symbolName }}</template>
           </span>
+          <span v-else class="ws-target ws-target--empty">未选标的</span>
         </div>
         <span class="ws-hint mono">4-Role · Veto</span>
       </header>
@@ -110,7 +115,8 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
           type="button"
           class="role-card"
           :class="`role-card--${seat.tone}`"
-          :disabled="busy"
+          :disabled="busy || !hasSymbol"
+          :title="!hasSymbol ? '请先在工作台选定标的' : undefined"
           @click="emit('launch-role', seat.id)"
         >
           <div class="role-card__top">
@@ -138,7 +144,8 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
           type="button"
           class="playbook-card"
           :class="`playbook-card--${pb.tone}`"
-          :disabled="busy"
+          :disabled="busy || !hasSymbol"
+          :title="!hasSymbol ? '请先在工作台选定标的' : undefined"
           @click="emit('launch-playbook', pb)"
         >
           <div class="playbook-card__top">
@@ -213,24 +220,35 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
             </div>
           </div>
 
-          <button
-            v-if="isResumable(cp)"
-            type="button"
-            class="session-act session-act--resume"
-            :disabled="busy || readonly"
-            @click="emit('resume', cp)"
-          >
-            续跑
-          </button>
-          <button
-            v-else
-            type="button"
-            class="session-act"
-            :disabled="busy || readonly"
-            @click="emit('rerun', cp)"
-          >
-            再研
-          </button>
+          <div class="session-acts">
+            <button
+              v-if="cp.status === 'done'"
+              type="button"
+              class="session-act session-act--restore"
+              :disabled="busy"
+              @click="emit('restore', cp)"
+            >
+              查看
+            </button>
+            <button
+              v-if="isResumable(cp)"
+              type="button"
+              class="session-act session-act--resume"
+              :disabled="busy || readonly"
+              @click="emit('resume', cp)"
+            >
+              续跑
+            </button>
+            <button
+              v-else
+              type="button"
+              class="session-act"
+              :disabled="busy || readonly"
+              @click="emit('rerun', cp)"
+            >
+              再研
+            </button>
+          </div>
         </li>
       </ul>
     </section>
@@ -266,9 +284,6 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   text-align: left;
   overflow: hidden;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition);
 }
 
 .role-card--warn {
@@ -358,6 +373,10 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   text-overflow: ellipsis;
 }
 
+.ws-target--empty {
+  color: var(--nt-text-3);
+}
+
 .ws-count {
   padding: 0 5px;
   border-radius: var(--nt-radius-s);
@@ -386,10 +405,6 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    color var(--nt-transition),
-    background var(--nt-transition);
 }
 
 .ws-refresh:hover:not(:disabled) {
@@ -408,7 +423,6 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   outline-offset: 2px;
 }
 
-/* ── 2×2 机构量化剧本矩阵 ────────────────────────────────────────────────── */
 .playbook-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -432,19 +446,11 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   white-space: normal;
   overflow: hidden;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    transform var(--nt-dur-1, 120ms) var(--nt-ease);
 }
 
 .playbook-card:hover:not(:disabled) {
   border-color: var(--nt-ai-border);
   background: var(--nt-bg-2);
-}
-
-.playbook-card:active:not(:disabled) {
-  transform: scale(0.99);
 }
 
 .playbook-card:disabled {
@@ -537,7 +543,6 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   overflow: hidden;
 }
 
-/* ── 紧凑近期会话历史 ────────────────────────────────────────────────────── */
 .session-list {
   list-style: none;
   margin: 0;
@@ -597,6 +602,13 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   white-space: nowrap;
 }
 
+.session-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .session-act {
   min-height: 24px;
   padding: 0 8px;
@@ -608,10 +620,6 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .session-act:hover:not(:disabled) {
@@ -626,9 +634,10 @@ function tokenTextOf(cp: RunCheckpoint): string | null {
   color: var(--nt-ai);
 }
 
-.session-act--resume:hover:not(:disabled) {
-  border-color: var(--nt-ai);
-  color: var(--nt-ai);
+.session-act--restore {
+  border-color: var(--nt-accent-border);
+  background: var(--nt-accent-soft);
+  color: var(--nt-accent);
 }
 
 .session-act:disabled {

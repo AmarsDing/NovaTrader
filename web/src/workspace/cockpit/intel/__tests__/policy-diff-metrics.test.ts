@@ -35,4 +35,27 @@ describe('policy-diff-metrics Path Factor 词典标尺校准', () => {
     // 正负对称
     expect(policyDeltaBarPct(-3.0)).toBe(w30)
   })
+
+  it('提炼机构级通稿标题并提取因果图谱联动提示词', async () => {
+    const { derivePolicyDocTitle, extractPolicyLinkHints } = await import('../policy-diff-metrics')
+    const rec = {
+      id: 9,
+      sourceDocId: 12,
+      prevDocId: 11,
+      hawkishDovishDelta: -1.8,
+      currStanceScore: -2.0,
+      prevStanceScore: -0.2,
+      addedPhrases: ['适度宽松', '超常规逆周期调节'],
+      removedPhrases: ['稳健中性'],
+      changedPairs: [],
+      pathSurpriseNote: '央行例会措辞显著转鸽。',
+      createdAt: '2026-12-24T01:00:00Z',
+    }
+    const title = derivePolicyDocTitle(rec)
+    expect(title).toContain('高层宏观定调')
+    expect(title).toContain('适度宽松')
+    const hints = extractPolicyLinkHints(rec)
+    expect(hints.rootHint).toBe('macro:policy')
+    expect(hints.keywords).toContain('适度宽松')
+  })
 })

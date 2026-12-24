@@ -5,8 +5,29 @@
  * 一律保留为 number | null，样本不足（n < 3）时绝不伪造 0。
  * 上游路由：backend/app/intel/internal/server/intel_http.go（经 admin gateway 原样透传）。
  */
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
+
+export interface CausalRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: CausalRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: CausalRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
 
 export type NarrativeStage = 'budding' | 'accelerating' | 'consensus' | 'crowded' | 'fading'
 
@@ -24,6 +45,8 @@ export interface NarrativeThread {
   posteriorProb: number | null
   activeUntil: string
   eventCount: number | null
+  profileId?: string
+  clusterId?: string
   createdAt: string
   updatedAt: string
 }
@@ -162,7 +185,7 @@ export interface EventImpactProfile {
   eventStudy: EventStudyStats | null
 }
 
-export interface CausalGraphQuery {
+export interface CausalGraphQuery extends CausalRequestOptions {
   asOf?: string
   root?: string
   nodeType?: string
@@ -302,6 +325,10 @@ function stringList(v: unknown): string[] {
 }
 
 function normalizeNarrative(raw: RawRecord): NarrativeThread {
+  const profileRaw = pick<string | number>(raw, 'profileId', 'profile_id')
+  const clusterRaw = pick<string | number>(raw, 'clusterId', 'cluster_id')
+  const profileId = profileRaw != null && String(profileRaw).trim() !== '' ? String(profileRaw).trim() : undefined
+  const clusterId = clusterRaw != null && String(clusterRaw).trim() !== '' ? String(clusterRaw).trim() : undefined
   return {
     id: num(pick(raw, 'id')),
     threadKey: pick<string>(raw, 'threadKey', 'thread_key') || '',
@@ -312,6 +339,8 @@ function normalizeNarrative(raw: RawRecord): NarrativeThread {
     posteriorProb: num(pick(raw, 'posteriorProb', 'posterior_prob')),
     activeUntil: pick<string>(raw, 'activeUntil', 'active_until') || '',
     eventCount: num(pick(raw, 'eventCount', 'event_count')),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(clusterId !== undefined ? { clusterId } : {}),
     createdAt: pick<string>(raw, 'createdAt', 'created_at') || '',
     updatedAt: pick<string>(raw, 'updatedAt', 'updated_at') || '',
   }
@@ -512,23 +541,31 @@ function normalizePolicyDiff(raw: RawRecord): PolicyDiffRecord {
   }
 }
 
-export async function listNarratives(opts: {
-  stage?: string
-  taxonomy?: string
-  activeOnly?: boolean
-  asOf?: string
-  limit?: number
-} = {}): Promise<{ narratives: NarrativeThread[]; total: number }> {
+export async function listNarratives(
+  opts: {
+    stage?: string
+    taxonomy?: string
+    activeOnly?: boolean
+    asOf?: string
+    limit?: number
+    signal?: AbortSignal
+    timeoutMs?: number
+  } = {},
+): Promise<{ narratives: NarrativeThread[]; total: number }> {
   const data = asRecord(
-    await request('/api/intel/narratives', {
-      query: {
-        stage: opts.stage || undefined,
-        taxonomy: opts.taxonomy || undefined,
-        active_only: opts.activeOnly ? 'true' : undefined,
-        as_of: opts.asOf || undefined,
-        limit: opts.limit,
+    await callReq(
+      '/api/intel/narratives',
+      {
+        query: {
+          stage: opts.stage || undefined,
+          taxonomy: opts.taxonomy || undefined,
+          active_only: opts.activeOnly ? 'true' : undefined,
+          as_of: opts.asOf || undefined,
+          limit: opts.limit,
+        },
       },
-    }),
+      opts,
+    ),
   )
   const narratives = asList<RawRecord>(data, 'narratives', 'items').map(normalizeNarrative)
   return {
@@ -537,48 +574,58 @@ export async function listNarratives(opts: {
   }
 }
 
-export async function getEventImpact(id: number | string, opts: { asOf?: string } = {}): Promise<EventImpactProfile> {
+export async function getEventImpact(
+  id: number | string,
+  opts: { asOf?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<EventImpactProfile> {
   const data = asRecord(
-    await request(`/api/intel/events/${encodeURIComponent(String(id))}/impact`, {
-      query: { as_of: opts.asOf || undefined },
-    }),
+    await callReq(
+      `/api/intel/events/${encodeURIComponent(String(id))}/impact`,
+      { query: { as_of: opts.asOf || undefined } },
+      opts,
+    ),
   )
   return normalizeEventImpact(data)
 }
 
-export async function analyzeEventImpact(req: EventAnalyzeRequest): Promise<EventImpactProfile> {
-  const data = asRecord(await request('/api/intel/events/analyze', { method: 'POST', json: req }))
+export async function analyzeEventImpact(
+  req: EventAnalyzeRequest,
+  opts?: CausalRequestOptions,
+): Promise<EventImpactProfile> {
+  const data = asRecord(await callReq('/api/intel/events/analyze', { method: 'POST', json: req }, opts))
   return normalizeEventImpact(data)
 }
 
 export async function calibrateEventImpact(
   id: number | string,
   req: EventCalibrationRequest,
+  opts?: CausalRequestOptions,
 ): Promise<EventImpactProfile> {
   const data = asRecord(
-    await request(`/api/intel/events/${encodeURIComponent(String(id))}/calibrate`, {
-      method: 'POST',
-      json: req,
-    }),
+    await callReq(`/api/intel/events/${encodeURIComponent(String(id))}/calibrate`, { method: 'POST', json: req }, opts),
   )
   return normalizeEventImpact(data)
 }
 
 export async function queryCausalGraph(opts: CausalGraphQuery = {}): Promise<CausalGraphResponse> {
   const data = asRecord(
-    await request('/api/intel/causal-graph', {
-      query: {
-        as_of: opts.asOf || undefined,
-        root: opts.root || undefined,
-        node_type: opts.nodeType || undefined,
-        q: opts.q || undefined,
-        max_hops: opts.maxHops,
-        magnitude: opts.magnitude,
-        polarity: opts.polarity,
-        limit: opts.limit,
-        seed: opts.seed ? 'true' : undefined,
+    await callReq(
+      '/api/intel/causal-graph',
+      {
+        query: {
+          as_of: opts.asOf || undefined,
+          root: opts.root || undefined,
+          node_type: opts.nodeType || undefined,
+          q: opts.q || undefined,
+          max_hops: opts.maxHops,
+          magnitude: opts.magnitude,
+          polarity: opts.polarity,
+          limit: opts.limit,
+          seed: opts.seed ? 'true' : undefined,
+        },
       },
-    }),
+      opts,
+    ),
   )
   return {
     asOf: pick<string>(data, 'asOf', 'as_of') || '',
@@ -589,26 +636,36 @@ export async function queryCausalGraph(opts: CausalGraphQuery = {}): Promise<Cau
   }
 }
 
-export async function seedCausalGraph(): Promise<{ nodesUpserted: number | null; edgesUpserted: number | null }> {
-  const data = asRecord(await request('/api/intel/causal-graph/seed', { method: 'POST', json: {} }))
+export async function seedCausalGraph(
+  opts?: CausalRequestOptions,
+): Promise<{ nodesUpserted: number | null; edgesUpserted: number | null }> {
+  const data = asRecord(await callReq('/api/intel/causal-graph/seed', { method: 'POST', json: {} }, opts))
   return {
     nodesUpserted: num(pick(data, 'nodesUpserted', 'nodes_upserted')),
     edgesUpserted: num(pick(data, 'edgesUpserted', 'edges_upserted')),
   }
 }
 
-export async function overrideCausalEdge(id: number | string, req: EdgeOverrideRequest): Promise<CausalEdge> {
+export async function overrideCausalEdge(
+  id: number | string,
+  req: EdgeOverrideRequest,
+  opts?: CausalRequestOptions,
+): Promise<CausalEdge> {
   const data = asRecord(
-    await request(`/api/intel/causal-graph/edges/${encodeURIComponent(String(id))}`, {
-      method: 'PUT',
-      json: req,
-    }),
+    await callReq(
+      `/api/intel/causal-graph/edges/${encodeURIComponent(String(id))}`,
+      { method: 'PUT', json: req },
+      opts,
+    ),
   )
   return normalizeEdge(data)
 }
 
-export async function listPolicyDiffs(limit = 20): Promise<{ diffs: PolicyDiffRecord[]; total: number }> {
-  const data = asRecord(await request('/api/intel/policy-diff', { query: { limit } }))
+export async function listPolicyDiffs(
+  limit = 20,
+  opts?: CausalRequestOptions,
+): Promise<{ diffs: PolicyDiffRecord[]; total: number }> {
+  const data = asRecord(await callReq('/api/intel/policy-diff', { query: { limit } }, opts))
   const diffs = asList<RawRecord>(data, 'diffs', 'items').map(normalizePolicyDiff)
   return {
     diffs,
@@ -616,24 +673,35 @@ export async function listPolicyDiffs(limit = 20): Promise<{ diffs: PolicyDiffRe
   }
 }
 
-export async function runPolicyDiff(req: PolicyDiffRequest): Promise<PolicyDiffRecord> {
-  const data = asRecord(await request('/api/intel/policy-diff', { method: 'POST', json: req }))
+export async function runPolicyDiff(
+  req: PolicyDiffRequest,
+  opts?: CausalRequestOptions,
+): Promise<PolicyDiffRecord> {
+  const data = asRecord(await callReq('/api/intel/policy-diff', { method: 'POST', json: req }, opts))
   return normalizePolicyDiff(data)
 }
 
-export async function getHoldingShock(opts: {
-  book?: string
-  asOf?: string
-  lookbackHours?: number
-} = {}): Promise<HoldingShockReport> {
+export async function getHoldingShock(
+  opts: {
+    book?: string
+    asOf?: string
+    lookbackHours?: number
+    signal?: AbortSignal
+    timeoutMs?: number
+  } = {},
+): Promise<HoldingShockReport> {
   const data = asRecord(
-    await request('/api/intel/holding-shock', {
-      query: {
-        book: opts.book || undefined,
-        as_of: opts.asOf || undefined,
-        lookback_hours: opts.lookbackHours,
+    await callReq(
+      '/api/intel/holding-shock',
+      {
+        query: {
+          book: opts.book || undefined,
+          as_of: opts.asOf || undefined,
+          lookback_hours: opts.lookbackHours,
+        },
       },
-    }),
+      opts,
+    ),
   )
   return {
     asOf: pick<string>(data, 'asOf', 'as_of') || '',

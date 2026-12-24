@@ -3,7 +3,17 @@
  * 栈存 dockview toJSON 快照，本测试用任意对象替身——模块对快照内容无感知。
  */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { historySizes, recordLayout, redoLayout, resetHistory, undoLayout } from '../layout-history'
+import {
+  canRedoLayout,
+  canUndoLayout,
+  createLayoutBundle,
+  historySizes,
+  isLayoutBundle,
+  recordLayout,
+  redoLayout,
+  resetHistory,
+  undoLayout,
+} from '../layout-history'
 
 beforeEach(() => resetHistory())
 
@@ -59,5 +69,38 @@ describe('record / undo / redo 语义', () => {
     expect(historySizes().undo).toBe(0)
     expect(drained[0]).toBe('v24')
     expect(drained.at(-1)).toBe('v5')
+  })
+
+  it('W2-TH：原子布局包（DockLayoutBundle）随撤销/重做同步 panelLinkGroups，响应式 canUndo/canRedo 与 resetHistory 联动', () => {
+    expect(canUndoLayout.value).toBe(false)
+    expect(canRedoLayout.value).toBe(false)
+
+    const snap1 = createLayoutBundle({ grid: { root: 'a' } }, { market: 'red', 'trade-bar': 'red' })
+    const snap2 = createLayoutBundle({ grid: { root: 'b' } }, { market: 'blue' })
+    expect(isLayoutBundle(snap1)).toBe(true)
+    expect(isLayoutBundle({ grid: {} })).toBe(false)
+
+    recordLayout(snap1)
+    expect(canUndoLayout.value).toBe(true)
+    expect(canRedoLayout.value).toBe(false)
+
+    const undone = undoLayout(snap2)
+    expect(isLayoutBundle(undone)).toBe(true)
+    if (isLayoutBundle(undone)) {
+      expect(undone.linkGroups).toEqual({ market: 'red', 'trade-bar': 'red' })
+    }
+    expect(canUndoLayout.value).toBe(false)
+    expect(canRedoLayout.value).toBe(true)
+
+    const redone = redoLayout(snap1)
+    expect(isLayoutBundle(redone)).toBe(true)
+    if (isLayoutBundle(redone)) {
+      expect(redone.linkGroups).toEqual({ market: 'blue' })
+    }
+
+    resetHistory()
+    expect(canUndoLayout.value).toBe(false)
+    expect(canRedoLayout.value).toBe(false)
+    expect(historySizes()).toEqual({ undo: 0, redo: 0 })
   })
 })

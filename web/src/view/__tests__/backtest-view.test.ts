@@ -8,7 +8,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import BacktestView from '../BacktestView.vue'
 import NtTrustBar from '@/display/NtTrustBar.vue'
-import type { BacktestReport, BacktestTask, BacktestTaskDetail } from '@/api/backtest'
+import type { BacktestReport, BacktestTask, BacktestTaskDetail, BacktestTrade } from '@/api/backtest'
 
 const task: BacktestTask = {
   id: '1',
@@ -60,7 +60,7 @@ const api = vi.hoisted(() => ({
   listStrategies: vi.fn(async () => []),
   createTask: vi.fn(async () => ({})),
   getReport: vi.fn(async () => report),
-  listTrades: vi.fn(async () => []),
+  listTrades: vi.fn(async (): Promise<BacktestTrade[]> => []),
   getTask: vi.fn(async () => detail),
 }))
 
@@ -147,6 +147,75 @@ describe('详情读口独立降级（缺步灰显，不拖死报告）', () => {
     expect(wrapper.find('[data-step="conclusion"]').text()).toContain('样本内只有 5 笔成交')
     expect(wrapper.findAll('[data-step="assumptions"] [data-slot]')).toHaveLength(8)
     expect(wrapper.find('[data-step="trades"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('Wave 2 · Monte Carlo、Walk-Forward 创建、运行对比与出场分布', () => {
+  it('Step ② 渲染真实 Monte Carlo 分位数，Step ⑤ 切换「出场分布」按文本归类并显式含「未归类」桶', async () => {
+    api.getReport.mockResolvedValue({
+      ...report,
+      monteCarlo: {
+        runs: 500, block: 5, method: 'stationary_bootstrap',
+        returnP2_5: -0.04, returnP5: -0.015, returnP50: 0.11, returnP95: 0.28, returnP97_5: 0.32,
+        drawdownP2_5: 0.01, drawdownP5: 0.02, drawdownP50: 0.05, drawdownP95: 0.11, drawdownP97_5: 0.13, drawdownP99: 0.15,
+        drawdownCVaR95: 0.125, lossProb: 0.14, ddThreshold: 0.1, ddBreach: 0.16,
+      },
+    })
+    api.listTrades.mockResolvedValue([
+      { seq: 1, symbol: '600519.SH', side: 'sell', time: '2026-02-01', price: 100, quantity: 100, amount: 10000, pnl: -300, reason: '触发移动止损' },
+      { seq: 2, symbol: '000001.SZ', side: 'sell', time: '2026-02-03', price: 12, quantity: 100, amount: 1200, pnl: 200, reason: '目标价止盈' },
+      { seq: 3, symbol: '300750.SZ', side: 'sell', time: '2026-02-05', price: 200, quantity: 100, amount: 20000, pnl: 50, reason: '其他备注' },
+    ])
+
+    const wrapper = await openReport()
+    const mc = wrapper.find('[data-testid="bt-monte-carlo"]')
+    expect(mc.exists()).toBe(true)
+    expect(mc.text()).toContain('500 次')
+    expect(mc.text()).toContain('+11.0%')
+    expect(mc.text()).toContain('-12.50%')
+    expect(mc.text()).toContain('14.0%')
+
+    // 切换至 Step ⑤「出场分布」
+    const exitTabBtn = wrapper.findAll('[data-step="trades"] button').find((b) => b.text() === '出场分布')!
+    await exitTabBtn.trigger('click')
+    const exitBox = wrapper.find('[data-testid="bt-exit-dist"]')
+    expect(exitBox.text()).toContain('止损出场')
+    expect(exitBox.text()).toContain('止盈出场')
+    expect(exitBox.text()).toContain('未归类')
+    wrapper.unmount()
+  })
+
+  it('支持创建 walkforward 任务与 2 组运行对比抽屉', async () => {
+    const task2: BacktestTask = { ...task, id: '2', name: '回归 B', kind: 'walkforward', totalReturn: 0.18 }
+    api.listTasks.mockResolvedValue([task, task2])
+    const wrapper = mount(BacktestView, {
+      global: { stubs: { NtEquityCurve: true, NtEChart: true, ResearchJobs: true, Teleport: true } },
+    })
+    await flushPromises()
+
+    // 切至 WF 创建并提交
+    const wfSeg = wrapper.findAll('.bt-kind-bar button').find((b) => b.text().includes('滚动前推'))!
+    await wfSeg.trigger('click')
+    const inputs = wrapper.findAll('form input')
+    await inputs[1].setValue('breakout_ref')
+    await inputs[2].setValue('2026-01-01')
+    await inputs[3].setValue('2026-06-01')
+    const submitBtn = wrapper.findAll('form button').find((b) => b.text().includes('建立 WF 任务'))!
+    await submitBtn.trigger('click')
+    await flushPromises()
+    expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'walkforward' }))
+
+    // 勾选 2 组任务打开对比抽屉
+    const pickBtns = wrapper.findAll('table button').filter((b) => b.text() === '选')
+    await pickBtns[0].trigger('click')
+    await pickBtns[1].trigger('click')
+    const cmpBtn = wrapper.find('[data-testid="bt-compare-btn"]')
+    expect(cmpBtn.attributes('disabled')).toBeUndefined()
+    await cmpBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bt-compare-drawer"]').text()).toContain('回归 A')
+    expect(wrapper.find('[data-testid="bt-compare-drawer"]').text()).toContain('回归 B')
     wrapper.unmount()
   })
 })

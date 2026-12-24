@@ -2,6 +2,8 @@
 import NtIcon from './NtIcon.vue'
 import type { IconName } from './icons'
 
+const hintId = `nt-input-hint-${Math.random().toString(36).slice(2, 9)}`
+
 withDefaults(
   defineProps<{
     modelValue?: string | number | null
@@ -46,19 +48,29 @@ function onBlur(event: FocusEvent) {
   <label class="nt-input">
     <span v-if="label" class="nt-input__label">{{ label }}</span>
     <span class="nt-input__box" :class="{ 'nt-input__box--invalid': invalid }">
-      <NtIcon v-if="icon" :name="icon" :size="14" />
+      <NtIcon v-if="icon" :name="icon" :size="16" />
       <input
         :type="type"
         :value="modelValue"
         :placeholder="placeholder"
         :disabled="disabled"
         :step="type === 'number' ? 'any' : undefined"
+        :aria-invalid="invalid ? 'true' : undefined"
+        :aria-describedby="hint ? hintId : undefined"
         :class="{ 'nt-input__field--mono': mono }"
         @input="onInput"
         @blur="onBlur"
       />
     </span>
-    <span v-if="hint" class="nt-input__hint">{{ hint }}</span>
+    <span
+      v-if="hint"
+      :id="hintId"
+      class="nt-input__hint"
+      :class="{ 'nt-input__hint--invalid': invalid }"
+      :role="invalid ? 'alert' : undefined"
+    >
+      {{ hint }}
+    </span>
   </label>
 </template>
 
@@ -78,9 +90,9 @@ function onBlur(event: FocusEvent) {
 .nt-input__box {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: var(--nt-ctl-h, 32px);
-  padding: 0 10px;
+  padding: 0 8px;
   background: var(--nt-field-bg, var(--nt-bg-0));
   border: 1px solid var(--nt-field-border, var(--nt-border-1));
   border-radius: var(--nt-ctl-radius, var(--nt-radius-m));
@@ -144,5 +156,9 @@ function onBlur(event: FocusEvent) {
 .nt-input__hint {
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
+}
+
+.nt-input__hint--invalid {
+  color: var(--nt-danger);
 }
 </style>

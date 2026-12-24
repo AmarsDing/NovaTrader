@@ -8,7 +8,7 @@
  * 5 相似案例：同模板、同情绪阶段的历史案例及结果。
  * 各格独立取数，失败只影响本格。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getScoreVsPnl, getSignalEvents, getStrategyPerformance, type ScorePnlPoint, type SignalEventItem, type StrategyPerformance } from '@/api/strategy'
 import { similarCases } from '@/api/kb'
 import type { KbCaseHit } from '@/api/types/kb'
@@ -17,11 +17,26 @@ import NtHint from '@/ui/NtHint.vue'
 import type { DeskTicket } from '@/view/decision-desk'
 import { caseSummary, OUTCOME_LABEL, planOf, scoreBand, trustOf } from '@/view/signal-evidence'
 import { clock, phaseName, pnlClass, price, ratioPct, signalStatusLabel, strategyLabel } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 
-const props = defineProps<{ ticket: DeskTicket; phase: string; book: string }>()
+const props = withDefaults(
+  defineProps<{
+    ticket: DeskTicket
+    phase: string
+    book: string
+    /** 窄列（如左栏扫描器展开）紧凑模式，默认 false 保持 5 格宽表完全兼容 */
+    compact?: boolean
+    /** 后端离线时立即收敛为结构化空态，零挂起请求 */
+    offline?: boolean
+  }>(),
+  {
+    compact: false,
+    offline: false,
+  },
+)
 const emit = defineEmits<{ (e: 'ask'): void; (e: 'chart', symbol: string): void }>()
 
-type Cell<T> = { state: 'loading' | 'ok' | 'error'; data: T | null }
+type Cell<T> = { state: 'loading' | 'ok' | 'error' | 'offline'; data: T | null }
 
 /* 模板成绩与评分后验按模板缓存一分钟：同一模板的多条信号来回切换不重复请求 */
 const perfCache = new Map<string, { at: number; perf: StrategyPerformance; points: ScorePnlPoint[] }>()
@@ -31,54 +46,73 @@ const perf = ref<Cell<{ perf: StrategyPerformance; points: ScorePnlPoint[] }>>({
 const events = ref<Cell<SignalEventItem[]>>({ state: 'loading', data: null })
 const cases = ref<Cell<{ hits: KbCaseHit[]; degraded: boolean }>>({ state: 'loading', data: null })
 let seq = 0
+let disposed = false
 
 async function load(t: DeskTicket) {
   const my = ++seq
+  if (props.offline) {
+    perf.value = { state: 'offline', data: null }
+    events.value = { state: 'offline', data: null }
+    cases.value = { state: 'offline', data: null }
+    return
+  }
   const strategy = t.strategy || ''
   const cached = perfCache.get(strategy)
   perf.value = cached && Date.now() - cached.at < CACHE_MS ? { state: 'ok', data: cached } : { state: 'loading', data: null }
   events.value = { state: 'loading', data: null }
   cases.value = { state: 'loading', data: null }
+  const opts = { timeoutMs: 2800, fastFailIfOffline: true }
   const tasks: Promise<unknown>[] = []
   if (perf.value.state === 'loading') {
     tasks.push(
-      Promise.all([getStrategyPerformance(20, strategy), getScoreVsPnl(200, strategy)])
-        .then(([p, s]) => {
-          const entry = { at: Date.now(), perf: p, points: s.points }
-          perfCache.set(strategy, entry)
-          if (my === seq) perf.value = { state: 'ok', data: entry }
-        })
-        .catch(() => {
-          if (my === seq) perf.value = { state: 'error', data: null }
-        }),
+      withOfflineSettlement(
+        async () => {
+          const [p, s] = await Promise.all([getStrategyPerformance(20, strategy), getScoreVsPnl(200, strategy)])
+          return { at: Date.now(), perf: p, points: s.points }
+        },
+        opts,
+      ).then((res) => {
+        if (disposed || my !== seq) return
+        if (res.ok) {
+          perfCache.set(strategy, res.data)
+          perf.value = { state: 'ok', data: res.data }
+        } else {
+          perf.value = { state: res.offline ? 'offline' : 'error', data: null }
+        }
+      }),
     )
   }
   tasks.push(
-    getSignalEvents(t.id)
-      .then((list) => {
-        if (my === seq) events.value = { state: 'ok', data: list }
-      })
-      .catch(() => {
-        if (my === seq) events.value = { state: 'error', data: null }
-      }),
+    withOfflineSettlement(() => getSignalEvents(t.id), opts).then((res) => {
+      if (disposed || my !== seq) return
+      events.value = res.ok
+        ? { state: 'ok', data: res.data }
+        : { state: res.offline ? 'offline' : 'error', data: null }
+    }),
   )
   tasks.push(
-    similarCases({ strategy, emotionPhase: props.phase || undefined, book: props.book || undefined, topK: 5 })
-      .then((r) => {
-        if (my === seq) cases.value = { state: 'ok', data: r }
-      })
-      .catch(() => {
-        if (my === seq) cases.value = { state: 'error', data: null }
-      }),
+    withOfflineSettlement(
+      () => similarCases({ strategy, emotionPhase: props.phase || undefined, book: props.book || undefined, topK: 5 }),
+      opts,
+    ).then((res) => {
+      if (disposed || my !== seq) return
+      cases.value = res.ok
+        ? { state: 'ok', data: res.data }
+        : { state: res.offline ? 'offline' : 'error', data: null }
+    }),
   )
   await Promise.allSettled(tasks)
 }
 
 watch(
-  () => props.ticket.id,
+  () => [props.ticket.id, props.offline] as const,
   () => void load(props.ticket),
   { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  disposed = true
+})
 
 const trust = computed(() => trustOf(perf.value.data?.perf ?? null))
 const band = computed(() => scoreBand(perf.value.data?.points ?? [], props.ticket.score ?? props.ticket.ruleScore))
@@ -93,7 +127,69 @@ function signedPct(v: number | null, digits = 1): string {
 </script>
 
 <template>
-  <div class="evi" aria-label="信号证据">
+  <!-- 扫描器选中行内嵌紧凑证据卡 -->
+  <div v-if="compact" class="evi-compact" aria-label="信号紧凑证据">
+    <div class="evi-compact__row mono">
+      <span class="evi-compact__k">计划</span>
+      <span class="evi-compact__v">
+        入 {{ price(plan.entry, ticket.symbol) }} · 止 <em class="down">{{ price(plan.stop, ticket.symbol) }}</em> · 盈 <em class="up">{{ price(plan.take, ticket.symbol) }}</em>
+        · R:R <em :class="plan.rr != null && plan.rr < 1.5 ? 'warn' : ''">{{ plan.rr != null ? plan.rr.toFixed(1) : '—' }}</em>
+      </span>
+    </div>
+
+    <div class="evi-compact__row mono">
+      <span class="evi-compact__k">模板</span>
+      <span v-if="perf.state === 'ok' && trust && trust.sample" class="evi-compact__v">
+        胜 {{ ratioPct(trust.winRate, 0) }} · 盈亏比 {{ trust.plRatio != null ? trust.plRatio.toFixed(2) : '—' }} · {{ trust.sample }}笔
+      </span>
+      <span v-else class="evi-compact__v t3">
+        {{ perf.state === 'loading' ? '读取中' : perf.state === 'offline' ? '离线 —' : '无后验 —' }}
+      </span>
+    </div>
+
+    <div class="evi-compact__row mono">
+      <span class="evi-compact__k">评分</span>
+      <span class="evi-compact__v">
+        规 {{ ticket.ruleScore ?? '—' }} · 智 {{ ticket.degraded ? '降级' : (ticket.aiScore ?? '—') }} · 综 {{ ticket.score ?? '—' }}
+        <template v-if="caseView.rows.length">
+          · 案例 {{ caseView.wins }}胜{{ caseView.losses }}负
+        </template>
+      </span>
+    </div>
+
+    <div v-if="votes.length" class="evi-compact__votes mono">
+      <span
+        v-for="v in votes"
+        :key="v.key"
+        class="evi-compact__vote"
+        :class="{ 'is-against': v.against }"
+        :title="v.comment || v.label"
+      >
+        {{ v.label.slice(0, 2) }} {{ v.score ?? '—' }}
+      </span>
+    </div>
+
+    <div v-if="ticket.objections.length" class="evi-compact__warn">
+      异议：{{ ticket.objections[0] }}
+    </div>
+
+    <div class="evi-compact__foot">
+      <span class="mono t3">
+        <template v-if="events.state === 'ok' && events.data?.length">
+          {{ clock(events.data[events.data.length - 1]!.at) || '—' }} · {{ signalStatusLabel(events.data[events.data.length - 1]!.toStatus) }}
+        </template>
+        <template v-else>
+          {{ ticket.time ? clock(ticket.time) : '—' }} · {{ signalStatusLabel(ticket.status) }}
+        </template>
+      </span>
+      <div class="evi-compact__acts">
+        <button type="button" class="evi-compact__btn" @click.stop="emit('chart', ticket.symbol)">K线</button>
+        <button type="button" class="evi-compact__btn evi-compact__btn--ai" @click.stop="emit('ask')">✦问智脑</button>
+      </div>
+    </div>
+  </div>
+
+  <div v-else class="evi" aria-label="信号证据">
     <!-- 1 模板成绩 -->
     <section class="evi__cell">
       <h3 class="evi__t">
@@ -394,5 +490,106 @@ function signedPct(v: number | null, digits = 1): string {
     border-left: 0;
     border-top: 1px solid var(--nt-border-0);
   }
+}
+
+/* ── 扫描器内嵌紧凑模式 ── */
+.evi-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--nt-bg-0);
+  border-top: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-micro);
+  line-height: 1.4;
+}
+
+.evi-compact__row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.evi-compact__k {
+  flex: none;
+  font-family: var(--nt-font-sans);
+  color: var(--nt-text-3);
+}
+
+.evi-compact__v {
+  min-width: 0;
+  color: var(--nt-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evi-compact__v em {
+  font-style: normal;
+}
+
+.evi-compact__votes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.evi-compact__vote {
+  padding: 0 4px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+}
+
+.evi-compact__vote.is-against {
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
+.evi-compact__warn {
+  color: var(--nt-warn);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evi-compact__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.evi-compact__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.evi-compact__btn {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--nt-text-2);
+  font: inherit;
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+}
+
+.evi-compact__btn:hover {
+  color: var(--nt-accent);
+}
+
+.evi-compact__btn--ai {
+  color: var(--nt-ai);
+}
+
+.evi-compact__btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+  border-radius: var(--nt-radius-s);
 }
 </style>

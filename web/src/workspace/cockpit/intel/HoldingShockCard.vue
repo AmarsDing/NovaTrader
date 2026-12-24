@@ -1,12 +1,15 @@
 <script setup lang="ts">
 /**
- * 持仓事件冲击透视卡（Holding Event Shock X-Ray，曜石 Obsidian）：
+ * 持仓事件冲击透视卡（Holding Event Shock X-Ray + 持仓排雷雷达，曜石 Obsidian）：
  * - 展示当前持仓/关注池暴露在活跃叙事下的方向极性、衰减冲击分与核心驱动事件；
- * - 未暴露标的自动折叠在紧凑切换条下，保持零视觉噪音；
- * - 支持一键联动 K 线追踪、F10 全景与智脑事件推演。
+ * - 统一融合监管异动（dev3/dev10 + ST）、问询/减持/解禁公告与未来 7–30 日日历事件，
+ *   严格区分「排雷接口异常/离线」与「已核验确实无雷」；
+ * - 支持一键联动 Lane 1 作战台、K 线追踪、F10 全景与智脑事件推演（autoExecute: false）。
  */
 import { computed, ref } from 'vue'
 import type { HoldingShockDriver, HoldingShockItem, HoldingShockReport } from '@/api/causal'
+import type { RegRisk } from '@/api/market'
+import { CALENDAR_KIND_LABEL } from '@/api/intel'
 import SymbolName from '@/display/SymbolName.vue'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
@@ -17,6 +20,28 @@ import NtMissing from '@/ui/NtMissing.vue'
 import NtSegmented, { type SegmentOption } from '@/ui/NtSegmented.vue'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
 import { compactAmount } from '@/utils/format'
+
+export interface HoldingMinefieldAnnouncement {
+  id: string
+  title: string
+  time: string
+  kind: string
+}
+
+export interface HoldingMinefieldCalendar {
+  id: string
+  date: string
+  kind: string
+  title: string
+  inDays: number
+}
+
+export interface HoldingMinefieldEntry {
+  symbol: string
+  regRisk?: RegRisk | null
+  mineAnnouncements: HoldingMinefieldAnnouncement[]
+  calendarEvents: HoldingMinefieldCalendar[]
+}
 
 const BOOK_OPTIONS: SegmentOption[] = [
   { value: '', label: '全部' },
@@ -31,12 +56,18 @@ const props = withDefaults(
     loading?: boolean
     offline?: boolean
     offlineReason?: string
+    minefieldBySymbol?: Record<string, HoldingMinefieldEntry>
+    minefieldStatus?: 'idle' | 'loading' | 'ready' | 'offline' | 'error'
+    minefieldError?: string
   }>(),
   {
     book: '',
     loading: false,
     offline: false,
     offlineReason: '',
+    minefieldBySymbol: () => ({}),
+    minefieldStatus: 'idle',
+    minefieldError: '',
   },
 )
 
@@ -45,16 +76,56 @@ const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'retry'): void
   (e: 'inspect-symbol', symbol: string): void
-  (e: 'open-f10', symbol: string): void
+  (e: 'drill-command', symbol: string): void
+  (e: 'open-f10', symbol: string, tab?: 'quote' | 'announce'): void
   (e: 'ask-ai', item: HoldingShockItem): void
   (e: 'select-driver', driver: HoldingShockDriver): void
 }>()
 
 const showUnexposed = ref(false)
 
+function minefieldOf(symbol: string): HoldingMinefieldEntry | null {
+  return props.minefieldBySymbol[symbol] ?? null
+}
+
+function hasMinefieldHazard(symbol: string): boolean {
+  const mf = minefieldOf(symbol)
+  if (!mf) return false
+  const reg = mf.regRisk
+  const regFlag = Boolean(reg && (reg.st || reg.status === 'near' || reg.status === 'abnormal' || reg.status === 'severe'))
+  return regFlag || mf.mineAnnouncements.length > 0 || mf.calendarEvents.length > 0
+}
+
+function regRiskLabel(reg: RegRisk | null | undefined): { label: string; tone: BadgeTone; title: string } | null {
+  if (!reg) return null
+  const parts: string[] = []
+  if (reg.dev3 != null && Number.isFinite(reg.dev3)) parts.push(`3日偏离 ${reg.dev3 > 0 ? '+' : ''}${reg.dev3.toFixed(1)}%`)
+  if (reg.dev10 != null && Number.isFinite(reg.dev10)) parts.push(`10日偏离 ${reg.dev10 > 0 ? '+' : ''}${reg.dev10.toFixed(1)}%`)
+  if (reg.threshold != null && Number.isFinite(reg.threshold)) parts.push(`阈值 ${reg.threshold.toFixed(0)}%`)
+  const title = parts.join(' · ') || '监管异动监控'
+  if (reg.status === 'severe') return { label: `严重异动${reg.dev10 != null ? ` ${reg.dev10.toFixed(0)}%` : ''}`, tone: 'danger', title }
+  if (reg.status === 'abnormal') return { label: `异动${reg.dev3 != null ? ` 3d:${reg.dev3.toFixed(0)}%` : ''}`, tone: 'danger', title }
+  if (reg.status === 'near') return { label: `近异动${reg.dev3 != null ? ` 3d:${reg.dev3.toFixed(0)}%` : ''}`, tone: 'warn', title }
+  if (reg.st) return { label: 'ST 警示', tone: 'danger', title }
+  return null
+}
+
+const totalMinefieldCount = computed(() => {
+  let count = 0
+  for (const mf of Object.values(props.minefieldBySymbol)) {
+    const reg = mf.regRisk
+    if (reg && (reg.st || reg.status === 'near' || reg.status === 'abnormal' || reg.status === 'severe')) count += 1
+    count += mf.mineAnnouncements.length + mf.calendarEvents.length
+  }
+  return count
+})
+
 const sortedItems = computed(() => {
   const list = props.report?.items ?? []
   return [...list].sort((a, b) => {
+    const ha = hasMinefieldHazard(a.symbol) ? 1 : 0
+    const hb = hasMinefieldHazard(b.symbol) ? 1 : 0
+    if (hb !== ha) return hb - ha
     const sa = a.netShockScore !== null && Number.isFinite(a.netShockScore) ? Math.abs(a.netShockScore) : -1
     const sb = b.netShockScore !== null && Number.isFinite(b.netShockScore) ? Math.abs(b.netShockScore) : -1
     return sb - sa
@@ -62,11 +133,19 @@ const sortedItems = computed(() => {
 })
 
 const exposedItems = computed(() =>
-  sortedItems.value.filter((it) => it.shockLabel !== 'unexposed' && (it.drivers.length > 0 || it.netShockScore !== null)),
+  sortedItems.value.filter(
+    (it) =>
+      (it.shockLabel !== 'unexposed' && (it.drivers.length > 0 || it.netShockScore !== null)) ||
+      hasMinefieldHazard(it.symbol),
+  ),
 )
 
 const unexposedItems = computed(() =>
-  sortedItems.value.filter((it) => it.shockLabel === 'unexposed' || (it.drivers.length === 0 && it.netShockScore === null)),
+  sortedItems.value.filter(
+    (it) =>
+      (it.shockLabel === 'unexposed' || (it.drivers.length === 0 && it.netShockScore === null)) &&
+      !hasMinefieldHazard(it.symbol),
+  ),
 )
 
 const maxAbsShock = computed(() =>
@@ -151,14 +230,20 @@ function formatHop(hop: number | null | undefined): string {
 
 <template>
   <section class="shock" aria-label="持仓事件冲击透视">
-    <header class="shock__head">
+    <header class="shock__head nt-card-head">
       <div class="shock__title-wrap">
         <h2 class="shock__title">持仓事件冲击透视</h2>
         <NtHint
-          text="扫描活跃叙事与 1–3 跳因果传导路径对当前持仓/关注标的的净冲击分与方向极性（红=利好、绿=利空），自动标出泄密或 T4 小作文风险旗标。"
+          text="扫描活跃叙事与 1–3 跳因果传导路径对当前持仓标的的净冲击分与方向极性（红=利好、绿=利空），同步融合监管偏离（dev3/dev10 + ST）、问询/减持/解禁公告与未来 7–30 日日历地雷。"
         />
         <NtBadge v-if="offline && report" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
+        <NtBadge v-else-if="minefieldStatus === 'error'" tone="warn" :title="minefieldError || '持仓排雷接口返回异常'">
+          排雷异常
+        </NtBadge>
+        <NtBadge v-else-if="totalMinefieldCount > 0" tone="danger" class="mono">
+          雷区 {{ totalMinefieldCount }}
+        </NtBadge>
       </div>
 
       <div class="shock__tools">
@@ -229,7 +314,9 @@ function formatHop(hop: number | null | undefined): string {
         <li v-for="item in exposedItems" :key="`${item.book}-${item.symbol}`" class="shock__row">
           <div class="shock__row-top">
             <div class="shock__sym">
-              <SymbolName :code="item.symbol" mode="inline" @click="emit('inspect-symbol', item.symbol)" />
+              <button type="button" class="shock__sym-btn" @click="emit('inspect-symbol', item.symbol)">
+                <SymbolName :code="item.symbol" :name="item.name" mode="inline" :clickable="false" />
+              </button>
               <NtBadge v-if="bookLabel(item.book)" tone="neutral">{{ bookLabel(item.book) }}</NtBadge>
               <NtBadge :tone="polarityMeta(item).tone">{{ polarityMeta(item).label }}</NtBadge>
             </div>
@@ -298,7 +385,45 @@ function formatHop(hop: number | null | undefined): string {
             </NtBadge>
           </div>
 
+          <div v-if="hasMinefieldHazard(item.symbol)" class="shock__minefield" aria-label="持仓排雷提示">
+            <NtBadge
+              v-if="minefieldOf(item.symbol)?.regRisk?.st"
+              tone="danger"
+              title="ST / 风险警示标的"
+            >
+              ST
+            </NtBadge>
+            <NtBadge
+              v-if="regRiskLabel(minefieldOf(item.symbol)?.regRisk)"
+              :tone="regRiskLabel(minefieldOf(item.symbol)?.regRisk)!.tone"
+              :title="regRiskLabel(minefieldOf(item.symbol)?.regRisk)!.title"
+              class="mono"
+            >
+              {{ regRiskLabel(minefieldOf(item.symbol)?.regRisk)!.label }}
+            </NtBadge>
+            <button
+              v-for="ann in (minefieldOf(item.symbol)?.mineAnnouncements ?? []).slice(0, 2)"
+              :key="`ann-${ann.id || ann.title}`"
+              type="button"
+              class="shock__mine-chip shock__mine-chip--danger"
+              :title="ann.title"
+              @click="emit('open-f10', item.symbol, 'announce')"
+            >
+              公告 · {{ ann.title }}
+            </button>
+            <span
+              v-for="ev in (minefieldOf(item.symbol)?.calendarEvents ?? []).slice(0, 2)"
+              :key="`cal-${ev.id}`"
+              class="shock__mine-chip"
+              :class="ev.inDays <= 7 ? 'shock__mine-chip--danger' : 'shock__mine-chip--warn'"
+              :title="`${ev.date} ${ev.title}`"
+            >
+              {{ ev.inDays === 0 ? '今日' : `${ev.inDays}天后` }}{{ CALENDAR_KIND_LABEL[ev.kind] || ev.kind }}
+            </span>
+          </div>
+
           <div class="shock__acts">
+            <button type="button" class="shock__act" @click="emit('drill-command', item.symbol)">作战</button>
             <button type="button" class="shock__act" @click="emit('inspect-symbol', item.symbol)">K线</button>
             <button type="button" class="shock__act" @click="emit('open-f10', item.symbol)">全景</button>
             <button type="button" class="shock__act shock__act--ai" @click="emit('ask-ai', item)">问智脑</button>
@@ -306,7 +431,17 @@ function formatHop(hop: number | null | undefined): string {
         </li>
       </ul>
 
-      <p v-else class="shock__calm">当前持仓未命中高强度活跃叙事冲击。</p>
+      <p v-else class="shock__calm">
+        <template v-if="minefieldStatus === 'error'">
+          排雷接口异常（{{ minefieldError || '未能核验监管/公告/日历地雷' }}），请重试核验。
+        </template>
+        <template v-else-if="minefieldStatus === 'ready'">
+          已核验持仓监管、公告与未来 30 日日历，暂无高危事件冲击。
+        </template>
+        <template v-else>
+          当前持仓未命中高强度活跃叙事冲击。
+        </template>
+      </p>
 
       <div v-if="unexposedItems.length" class="shock__unexposed">
         <button
@@ -360,8 +495,9 @@ function formatHop(hop: number | null | undefined): string {
   gap: 8px;
   min-height: 32px;
   height: var(--nt-card-head-h, 34px);
-  max-height: 36px;
-  padding-bottom: 6px;
+  max-height: 34px;
+  padding: 0 0 6px;
+  background: transparent;
   border-bottom: 1px solid var(--nt-border-0);
   flex-wrap: nowrap;
   flex-shrink: 0;
@@ -495,6 +631,61 @@ function formatHop(hop: number | null | undefined): string {
   gap: 4px;
   min-width: 0;
   flex-wrap: wrap;
+}
+
+.shock__sym-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--nt-text-1);
+  cursor: pointer;
+}
+
+.shock__sym-btn:hover {
+  color: var(--nt-accent);
+}
+
+.shock__minefield {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.shock__mine-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-family: var(--nt-font-sans);
+  font-size: var(--nt-fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.shock__mine-chip {
+  cursor: pointer;
+}
+
+.shock__mine-chip--danger {
+  border-color: color-mix(in srgb, var(--nt-danger) 45%, transparent);
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
+}
+
+.shock__mine-chip--warn {
+  border-color: color-mix(in srgb, var(--nt-warn) 45%, transparent);
+  background: color-mix(in srgb, var(--nt-warn) 10%, transparent);
+  color: var(--nt-warn);
 }
 
 .shock__val {

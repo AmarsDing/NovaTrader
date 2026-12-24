@@ -1,34 +1,29 @@
 <script setup lang="ts">
 /**
- * 自定义标签页：
- * - 8px 4 色符号联动点（Global / Red / Blue / Green / Purple / Unlinked），绑定 useSymbolStore；
- * - 链路异常状态点（异常才现身）+ 标题 + 未读告警角标（§8.6）；
- * - 非单例面板（market / quote-sidebar / intel）提供一键新开分屏实例（+）；
- * - 白名单内支持弹出独立窗口（⧉）+ 关闭（×）。
+ * 自定义标签页（W2-TH 专家多屏升级）：
+ * - 仅标的联动型面板显示 FDC3 通道选择器（非标的运维/配置/复盘面板自动隐藏）；
+ * - 令牌化色觉安全通道点（--nt-link-1..4，零黄/琥珀冲突）+ 色觉无关字母数字徽标（G / 1–4 / ∅）；
+ * - 静默链路状态点（quiet-until-stale：仅断链/陈旧时现身）+ 中文标题无截断保护（非激活/非悬停时隐藏 +/⤢/⧉/×）；
+ * - 双击页签最大化/还原所在面板组；
+ * - ownerDocument 感知 Teleport（弹窗内准确挂载至对应窗口 body）+ useOverlay() 统一 LIFO Esc 调度（零 window capture Esc）；
+ * - 所有紧凑按钮统一 min-height: 0 对齐。
  */
 import { computed, nextTick, onBeforeUnmount, onScopeDispose, ref, watch } from 'vue'
 import type { DockviewPanelApi } from 'dockview-core'
 import NtStatusDot from '@/ui/NtStatusDot.vue'
+import { useOverlay } from '@/ui/useOverlay'
 import { useNotifyStore } from '@/stores/notify'
-import { useSymbolStore, type SymbolLinkGroup } from '@/stores/symbol'
+import { FDC3_CHANNELS, getFdc3Channel, useSymbolStore, type SymbolLinkGroup } from '@/stores/symbol'
 import { isLive, link } from '@/ws/hub'
-import { basePanelId, canPopout, getPanel, getPanelLinkGroup, setPanelLinkGroup } from './panel-registry'
+import {
+  basePanelId,
+  canPopout,
+  getPanel,
+  getPanelLinkGroup,
+  isSymbolLinkedPanel,
+  setPanelLinkGroup,
+} from './panel-registry'
 import { getWorkbench } from './inject'
-
-interface LinkGroupOption {
-  id: SymbolLinkGroup
-  label: string
-  short: string
-}
-
-const LINK_OPTIONS: readonly LinkGroupOption[] = [
-  { id: 'global', label: '全局联动', short: '全局' },
-  { id: 'red', label: '红色联动组', short: '红组' },
-  { id: 'blue', label: '蓝色联动组', short: '蓝组' },
-  { id: 'green', label: '绿色联动组', short: '绿组' },
-  { id: 'purple', label: '紫色联动组', short: '紫组' },
-  { id: 'unlinked', label: '独立不联动', short: '独立' },
-]
 
 const props = defineProps<{
   title: string
@@ -41,37 +36,61 @@ const notify = useNotifyStore()
 
 const baseId = computed(() => basePanelId(props.panelId))
 const panelDef = computed(() => getPanel(props.panelId))
+const showLinkPicker = computed(() => isSymbolLinkedPanel(props.panelId))
 const multiInstance = computed(() => panelDef.value?.singleton === false)
 const poppable = computed(() => canPopout(props.panelId))
 
 const linkGroup = computed<SymbolLinkGroup>(() => getPanelLinkGroup(props.panelId))
-const currentGroupMeta = computed(() => LINK_OPTIONS.find((item) => item.id === linkGroup.value) ?? LINK_OPTIONS[0])
+const currentChannel = computed(() => getFdc3Channel(linkGroup.value))
 const currentGroupSymbol = computed(() => symbolStore.getGroupSymbol(linkGroup.value))
 const linkDotTitle = computed(() => {
   const sym = currentGroupSymbol.value
-  return sym ? `符号联动：${currentGroupMeta.value.label}（${sym}）· 点击切换` : `符号联动：${currentGroupMeta.value.label} · 点击切换`
+  const ch = currentChannel.value
+  return sym
+    ? `符号联动 [${ch.glyph}]：${ch.label}（${sym}）· 点击切换`
+    : `符号联动 [${ch.glyph}]：${ch.label} · 点击切换`
 })
 
 const menuOpen = ref(false)
 const triggerEl = ref<HTMLButtonElement | null>(null)
 const menuEl = ref<HTMLDivElement | null>(null)
-const menuStyle = ref<Record<string, string>>({ top: '0px', left: '0px' })
+const menuStyle = ref<Record<string, string>>({ top: '0px', left: '0px', zIndex: '90' })
+const isMaximized = ref(Boolean(props.api.isMaximized?.()))
+
+/** 多屏 popout 感知宿主文档与窗口，确保菜单落在当前弹窗内而非主窗体。 */
+function ownerDoc(): Document | null {
+  return triggerEl.value?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+}
+
+function ownerWin(): Window | null {
+  return ownerDoc()?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+}
+
+const teleportTarget = computed<HTMLElement | string>(() => ownerDoc()?.body ?? 'body')
+
+const overlay = useOverlay(() => closeMenu(true))
 
 function positionMenu() {
   const rect = triggerEl.value?.getBoundingClientRect()
   if (!rect) return
-  const menuW = 176
-  const menuH = 212
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 720
+  const win = ownerWin()
+  const menuW = 192
+  const menuH = 220
+  const vw = win?.innerWidth ?? 1280
+  const vh = win?.innerHeight ?? 720
   const left = Math.max(8, Math.min(rect.left, vw - menuW - 8))
   const top = rect.bottom + 6 + menuH > vh ? Math.max(8, rect.top - menuH - 6) : rect.bottom + 6
-  menuStyle.value = { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
+  menuStyle.value = {
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    zIndex: String(overlay.zIndex.value),
+  }
 }
 
 function closeMenu(restoreFocus = false) {
   if (!menuOpen.value) return
   menuOpen.value = false
+  overlay.close()
   if (restoreFocus) {
     void nextTick(() => triggerEl.value?.focus())
   }
@@ -82,6 +101,7 @@ function toggleMenu() {
     closeMenu()
     return
   }
+  overlay.open({ ownerDocument: ownerDoc() })
   positionMenu()
   menuOpen.value = true
 }
@@ -103,33 +123,29 @@ function onDocPointerDown(ev: PointerEvent) {
   closeMenu()
 }
 
-function onDocKeydown(ev: KeyboardEvent) {
-  if (!menuOpen.value) return
-  if (ev.key === 'Escape') {
-    ev.preventDefault()
-    ev.stopPropagation()
-    closeMenu(true)
-  }
+let boundWin: Window | null = null
+function unbindMenuListeners() {
+  if (!boundWin) return
+  boundWin.removeEventListener('pointerdown', onDocPointerDown, true)
+  boundWin.removeEventListener('resize', positionMenu)
+  boundWin = null
 }
 
 watch(menuOpen, (open) => {
+  unbindMenuListeners()
   if (open) {
-    window.addEventListener('pointerdown', onDocPointerDown, true)
-    window.addEventListener('keydown', onDocKeydown, true)
-    window.addEventListener('resize', positionMenu)
-  } else {
-    window.removeEventListener('pointerdown', onDocPointerDown, true)
-    window.removeEventListener('keydown', onDocKeydown, true)
-    window.removeEventListener('resize', positionMenu)
+    boundWin = ownerWin()
+    boundWin?.addEventListener('pointerdown', onDocPointerDown, true)
+    boundWin?.addEventListener('resize', positionMenu)
   }
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('pointerdown', onDocPointerDown, true)
-  window.removeEventListener('keydown', onDocKeydown, true)
-  window.removeEventListener('resize', positionMenu)
+  unbindMenuListeners()
+  overlay.close()
 })
 
+/** Quiet-until-stale：在线实时（isLive()===true）不占任何视觉像素，仅异常/陈旧时亮起状态点。 */
 const status = computed<'stale' | 'down' | null>(() => {
   if (isLive()) return null
   if (link.ws === 'open' || link.ws === 'connecting' || link.lastAt) return 'stale'
@@ -143,6 +159,7 @@ const attention = computed(() => notify.attention[props.panelId] ?? notify.atten
 const tabActive = ref(props.api.isActive)
 const disposeActive = props.api.onDidActiveChange((e) => {
   tabActive.value = e.isActive
+  isMaximized.value = Boolean(props.api.isMaximized?.())
 })
 onScopeDispose(() => disposeActive.dispose())
 
@@ -153,6 +170,16 @@ watch(tabActive, (active) => {
     if (baseId.value !== props.panelId) notify.clearAttention(baseId.value)
   }
 })
+
+function toggleMaximize() {
+  if (props.api.isMaximized?.()) {
+    props.api.exitMaximized?.()
+    isMaximized.value = false
+  } else {
+    props.api.maximize?.()
+    isMaximized.value = true
+  }
+}
 
 function spawnSibling() {
   getWorkbench()?.openPanel(baseId.value, { newInstance: true })
@@ -168,51 +195,92 @@ function close() {
 </script>
 
 <template>
-  <span class="nt-tab">
+  <span
+    class="nt-tab"
+    :class="{ 'is-active': tabActive, 'is-menu-open': menuOpen }"
+    title="双击最大化 / 还原面板组"
+    @dblclick.stop="toggleMaximize"
+  >
     <button
+      v-if="showLinkPicker"
       ref="triggerEl"
       type="button"
       class="nt-tab__link-btn"
+      :data-group="linkGroup"
       :title="linkDotTitle"
       :aria-label="linkDotTitle"
       aria-haspopup="menu"
       :aria-expanded="menuOpen"
       @click.stop="toggleMenu"
       @mousedown.stop
+      @dblclick.stop
     >
       <span class="nt-tab__link-dot" :data-group="linkGroup" aria-hidden="true" />
+      <span class="nt-tab__link-glyph" aria-hidden="true">{{ currentChannel.glyph }}</span>
     </button>
 
     <NtStatusDot v-if="status" :status="status" />
     <span class="nt-tab__title">{{ title }}</span>
     <span v-if="attention" class="nt-tab__badge" :data-level="attention.level">×{{ attention.count }}</span>
-    <button
-      v-if="multiInstance"
-      type="button"
-      class="nt-tab__add"
-      title="新开同类型分屏实例"
-      aria-label="新开同类型分屏实例"
-      @click.stop="spawnSibling"
-      @mousedown.stop
-    >
-      +
-    </button>
-    <button v-if="poppable" type="button" class="nt-tab__pop" title="弹出为独立窗口" @click.stop="popout">⧉</button>
-    <button type="button" class="nt-tab__close" title="关闭面板" @click.stop="close">×</button>
 
-    <Teleport to="body">
+    <span class="nt-tab__actions" @dblclick.stop>
+      <button
+        v-if="multiInstance"
+        type="button"
+        class="nt-tab__act nt-tab__add"
+        title="新开同类型分屏实例"
+        aria-label="新开同类型分屏实例"
+        @click.stop="spawnSibling"
+        @mousedown.stop
+      >
+        +
+      </button>
+      <button
+        type="button"
+        class="nt-tab__act nt-tab__max"
+        :title="isMaximized ? '还原面板组' : '最大化面板组'"
+        :aria-label="isMaximized ? '还原面板组' : '最大化面板组'"
+        @click.stop="toggleMaximize"
+        @mousedown.stop
+      >
+        {{ isMaximized ? '⤡' : '⤢' }}
+      </button>
+      <button
+        v-if="poppable"
+        type="button"
+        class="nt-tab__act nt-tab__pop"
+        title="弹出为独立窗口"
+        aria-label="弹出为独立窗口"
+        @click.stop="popout"
+        @mousedown.stop
+      >
+        ⧉
+      </button>
+      <button
+        type="button"
+        class="nt-tab__act nt-tab__close"
+        title="关闭面板"
+        aria-label="关闭面板"
+        @click.stop="close"
+        @mousedown.stop
+      >
+        ×
+      </button>
+    </span>
+
+    <Teleport :to="teleportTarget">
       <div
         v-if="menuOpen"
         ref="menuEl"
         class="nt-link-menu"
         role="menu"
-        aria-label="选择 4 色符号联动组"
+        aria-label="选择 FDC3 符号联动组"
         :style="menuStyle"
         @contextmenu.prevent
       >
-        <div class="nt-link-menu__head">符号联动组</div>
+        <div class="nt-link-menu__head">符号联动通道（FDC3）</div>
         <button
-          v-for="opt in LINK_OPTIONS"
+          v-for="opt in FDC3_CHANNELS"
           :key="opt.id"
           type="button"
           role="menuitemradio"
@@ -222,6 +290,7 @@ function close() {
           @click="selectGroup(opt.id)"
         >
           <span class="nt-tab__link-dot" :data-group="opt.id" aria-hidden="true" />
+          <span class="nt-link-menu__glyph" :data-group="opt.id">{{ opt.glyph }}</span>
           <span class="nt-link-menu__name">{{ opt.label }}</span>
           <span class="nt-link-menu__code">
             {{ opt.id === 'unlinked' ? '局部' : symbolStore.getGroupSymbol(opt.id) || '—' }}
@@ -238,26 +307,34 @@ function close() {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
+  user-select: none;
 }
 
 .nt-tab__link-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
+  gap: 2px;
+  height: 18px;
+  min-height: 0;
+  padding: 0 4px;
+  border: 1px solid var(--nt-border-0);
   border-radius: var(--nt-radius-s);
   background: transparent;
+  color: var(--nt-text-2);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background var(--nt-dur-1, 120ms) var(--nt-ease, ease);
+  transition: background var(--nt-dur-1, 120ms) var(--nt-ease, ease), border-color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
 
 .nt-tab__link-btn:hover {
   background: var(--nt-bg-2);
+  border-color: var(--nt-border-2);
 }
 
 .nt-tab__link-btn:focus-visible {
@@ -267,33 +344,33 @@ function close() {
 
 .nt-tab__link-dot {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: var(--nt-radius-pill);
   flex-shrink: 0;
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
   border: 1px solid transparent;
   box-sizing: border-box;
 }
 
 .nt-tab__link-dot[data-group='global'] {
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
 }
 
 .nt-tab__link-dot[data-group='red'] {
-  background: var(--nt-up);
+  background: var(--nt-link-1, var(--nt-up));
 }
 
 .nt-tab__link-dot[data-group='blue'] {
-  background: var(--nt-info);
+  background: var(--nt-link-2, var(--nt-accent));
 }
 
 .nt-tab__link-dot[data-group='green'] {
-  background: var(--nt-down);
+  background: var(--nt-link-3, var(--nt-down));
 }
 
 .nt-tab__link-dot[data-group='purple'] {
-  background: var(--nt-ai);
+  background: var(--nt-link-4, var(--nt-ai));
 }
 
 .nt-tab__link-dot[data-group='unlinked'] {
@@ -301,9 +378,16 @@ function close() {
   border: 1.5px solid var(--nt-text-3);
 }
 
+.nt-tab__link-glyph {
+  font-weight: 600;
+  line-height: 1;
+  color: var(--nt-text-2);
+}
+
 .nt-tab__title {
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .nt-tab__badge {
@@ -317,6 +401,7 @@ function close() {
   color: var(--nt-accent);
   font-size: var(--nt-fs-micro);
   line-height: 1.5;
+  flex-shrink: 0;
 }
 
 /* §8.6 L3 琥珀单次脉冲；L2 走上面的静态 accent 章。 */
@@ -342,7 +427,6 @@ function close() {
   }
 }
 
-/* 减少动态档：脉冲退化为静态章（全局 animation:none 之外的显式兜底，与 f10-hover 同约）。 */
 :root[data-motion='reduced'] .nt-tab__badge[data-level='L3'] {
   animation: none;
 }
@@ -351,30 +435,51 @@ function close() {
   transition: none;
 }
 
-.nt-tab__add,
-.nt-tab__pop,
-.nt-tab__close {
+/* 非激活/非悬停时收起动作按钮组，释放水平空间避免中文标题截断。 */
+.nt-tab__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nt-tab.is-active .nt-tab__actions,
+.nt-tab:hover .nt-tab__actions,
+.nt-tab:focus-within .nt-tab__actions {
+  max-width: 112px;
+  overflow: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nt-tab__act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  height: 18px;
+  min-width: 18px;
   border: none;
   background: transparent;
   color: var(--nt-text-3);
   cursor: pointer;
   font-size: var(--nt-fs-caption);
   line-height: 1;
-  padding: 2px 4px;
+  padding: 0 3px;
   border-radius: var(--nt-radius-s);
   flex-shrink: 0;
 }
 
-.nt-tab__add:hover,
-.nt-tab__pop:hover,
-.nt-tab__close:hover {
+.nt-tab__act:hover {
   color: var(--nt-tab-on-fg, var(--nt-accent));
   background: var(--nt-row-hover, var(--nt-accent-soft));
 }
 
-.nt-tab__add:focus-visible,
-.nt-tab__pop:focus-visible,
-.nt-tab__close:focus-visible {
+.nt-tab__act:focus-visible {
   outline: 2px solid var(--nt-accent);
   outline-offset: 1px;
 }
@@ -383,8 +488,7 @@ function close() {
 <style>
 .nt-link-menu {
   position: fixed;
-  z-index: 200;
-  width: 176px;
+  width: 192px;
   padding: 4px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-overlay-border, var(--nt-border-2));
@@ -409,9 +513,10 @@ function close() {
 .nt-link-menu__item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   height: 28px;
+  min-height: 0;
   padding: 0 8px;
   border: none;
   border-radius: var(--nt-radius-s);
@@ -439,6 +544,22 @@ function close() {
   outline-offset: -2px;
 }
 
+.nt-link-menu__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-0);
+  border: 1px solid var(--nt-border-0);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-2);
+  flex-shrink: 0;
+}
+
 .nt-link-menu__name {
   flex: 1;
   min-width: 0;
@@ -464,23 +585,23 @@ function close() {
 }
 
 .nt-link-menu__item .nt-tab__link-dot[data-group='global'] {
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
 }
 
 .nt-link-menu__item .nt-tab__link-dot[data-group='red'] {
-  background: var(--nt-up);
+  background: var(--nt-link-1, var(--nt-up));
 }
 
 .nt-link-menu__item .nt-tab__link-dot[data-group='blue'] {
-  background: var(--nt-info);
+  background: var(--nt-link-2, var(--nt-accent));
 }
 
 .nt-link-menu__item .nt-tab__link-dot[data-group='green'] {
-  background: var(--nt-down);
+  background: var(--nt-link-3, var(--nt-down));
 }
 
 .nt-link-menu__item .nt-tab__link-dot[data-group='purple'] {
-  background: var(--nt-ai);
+  background: var(--nt-link-4, var(--nt-ai));
 }
 
 .nt-link-menu__item .nt-tab__link-dot[data-group='unlinked'] {

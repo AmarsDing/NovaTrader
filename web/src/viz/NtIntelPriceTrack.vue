@@ -196,6 +196,7 @@ function fmtDelta(v: number | null): string {
             :aria-label="`${a.tag} ${a.item.title}`"
             @click="selectedAnchorIdx = a.index"
             @keydown.enter.prevent="selectedAnchorIdx = a.index"
+            @keydown.space.prevent="selectedAnchorIdx = a.index"
           >
             <line :x1="xAt(a.barIdx)" :y1="PAD_T" :x2="xAt(a.barIdx)" :y2="H - PAD_B" class="anchor__stem" />
             <circle :cx="xAt(a.barIdx)" :cy="yAt(a.eventPrice)" :r="a.index === selectedAnchorIdx ? 6.5 : 4.8" class="anchor__dot" />
@@ -310,6 +311,21 @@ function fmtDelta(v: number | null): string {
 .anchor {
   cursor: pointer;
   outline: none;
+}
+
+.anchor:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.anchor:focus-visible .anchor__pill {
+  stroke: var(--nt-accent);
+  stroke-width: 2.2;
+}
+
+.anchor:focus-visible .anchor__dot {
+  stroke: var(--nt-accent);
+  stroke-width: 3;
 }
 
 .anchor__stem {

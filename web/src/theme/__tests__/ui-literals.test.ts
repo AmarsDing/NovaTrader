@@ -1,9 +1,8 @@
 /**
  * G4 UI 字面量守护：panels/、display/、viz/、workspace/、ui/、view/、layout/、monitor/、
- * component/ 内禁止裸写颜色字面量（#hex / rgb() / rgba() / hsl() / hsla()），状态色必须走
- * theme/tokens.css 的 --nt-* 令牌。
- * 永不进扫描面的两个目录：theme/（令牌本源）与 style/（global.css 已全令牌 +
- * 厂商 dockview-core.css 属第三方改造豁免）。
+ * component/、widgets/、dev/、style/ 内禁止裸写颜色字面量（#hex / rgb() / rgba() / hsl() / hsla()），
+ * 状态色必须走 theme/tokens.css 与 theme/skin-obsidian.css 的 --nt-* 令牌。
+ * 永不进扫描面的目录：theme/（令牌与皮肤本源）。
  * 移植 gloomberb architecture/ui-literals.test.ts 纪律：
  * - 例外必须登记 ui-literals-allowlist.json 并给出理由；
  * - countLock 只降不升——新增裸色的 PR 直接红，收编令牌的 PR 才允许把锁往下调；
@@ -16,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const SRC_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..')
-const SCAN_DIRS = ['panels', 'display', 'viz', 'workspace', 'ui', 'view', 'layout', 'monitor', 'component']
+const SCAN_DIRS = ['panels', 'display', 'viz', 'workspace', 'ui', 'view', 'layout', 'monitor', 'component', 'widgets', 'dev', 'style']
 const EXTS = new Set(['.vue', '.ts', '.css'])
 const RAW_COLOR = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g
 

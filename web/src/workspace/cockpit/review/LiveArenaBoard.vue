@@ -8,7 +8,7 @@
  *   Level 1：点击任意赛马行 → 展开准入核查项 + 窗口后验 + 持仓/成交/信号决策明细；
  *   Level 2：点击任意 decision_id → 弹出 DecisionSnapshotModal 查历史 AI 研判快照。
  */
-import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts/core'
 import {
   getArenaEntryDetail,
@@ -34,10 +34,12 @@ import DecisionSnapshotModal, { type DecisionSnapshotSeed } from './DecisionSnap
 
 const props = withDefaults(
   defineProps<{
+    book?: 'SIM' | 'LIVE'
+    windowDays?: number
     compact?: boolean
     suppressOfflineBanner?: boolean
   }>(),
-  { compact: false, suppressOfflineBanner: false },
+  { book: 'SIM', windowDays: 90, compact: false, suppressOfflineBanner: false },
 )
 
 const emit = defineEmits<{
@@ -57,12 +59,14 @@ const error = ref('')
 const board = ref<ArenaLeaderboard | null>(null)
 
 const curvesById = ref<Record<string, ArenaCurvePoint[]>>({})
+const recordsById = ref<Record<string, ArenaDrillRecord[]>>({})
 const selectedId = ref('')
 const detailLoading = ref(false)
 const detailError = ref('')
 const detail = ref<ArenaEntryDetail | null>(null)
 let boardSeq = 0
 let detailSeq = 0
+let disposed = false
 
 const snapshotOpen = ref(false)
 const snapshotSeed = ref<DecisionSnapshotSeed | null>(null)
@@ -215,7 +219,8 @@ function simTone(e: ArenaEntry): 'success' | 'accent' | 'warn' {
 }
 
 async function preloadCurves(entries: ArenaEntry[], seq: number, force = false) {
-  const targets = entries.slice(0, 5)
+  // 与 chartOption.slice(0, 6) 严格对齐预加载 6 条曲线与钻取记录
+  const targets = entries.slice(0, 6)
   const settled = await Promise.all(
     targets.map((e) =>
       withOfflineSettlement(() => getArenaEntryDetail(e.id, 30), {
@@ -224,16 +229,19 @@ async function preloadCurves(entries: ArenaEntry[], seq: number, force = false) 
       }),
     ),
   )
-  if (seq !== boardSeq) return
+  if (disposed || seq !== boardSeq) return
   const nextCurves: Record<string, ArenaCurvePoint[]> = { ...curvesById.value }
+  const nextRecords: Record<string, ArenaDrillRecord[]> = { ...recordsById.value }
   settled.forEach((res, idx) => {
     if (res.ok) {
       const id = targets[idx].id
       nextCurves[id] = res.data.curve
+      nextRecords[id] = res.data.records
       if (selectedId.value === id) detail.value = res.data
     }
   })
   curvesById.value = nextCurves
+  recordsById.value = nextRecords
 }
 
 async function loadBoard(force = false) {
@@ -286,11 +294,12 @@ async function loadDetail(id: string, force = false) {
     timeoutMs: 1200,
     fastFailIfOffline: !force,
   })
-  if (seq !== detailSeq) return
+  if (disposed || seq !== detailSeq) return
   detailLoading.value = false
   if (settled.ok) {
     detail.value = settled.data
     curvesById.value = { ...curvesById.value, [id]: settled.data.curve }
+    recordsById.value = { ...recordsById.value, [id]: settled.data.records }
     return
   }
   detailError.value = settled.offline ? '离线待同步' : settled.reason
@@ -317,48 +326,65 @@ function openDecisionFromRecord(rec: ArenaDrillRecord) {
 
 function openLatestDecision(entry: ArenaEntry) {
   if (entry.latestDecisionId == null) return
+  // 优先匹配真实钻取记录填充完整元数据；缺失时绝不把 entry.kind 冒充交易方向 side
+  const cached = recordsById.value[entry.id] ?? (detail.value?.entry.id === entry.id ? detail.value.records : [])
+  const hit = cached.find((r) => r.decisionId === entry.latestDecisionId)
+  if (hit) {
+    openDecisionFromRecord(hit)
+    return
+  }
   snapshotSeed.value = {
     decisionId: entry.latestDecisionId,
     symbol: '',
-    side: entry.kind,
+    side: '',
     decidedAt: entry.updatedAt,
     reason: `来自 Live Arena · ${entry.title || entry.name} 最新决策关联`,
+    status: entry.kind === 'model' ? 'model_decision' : 'strategy_decision',
   }
   snapshotOpen.value = true
 }
 
-watch(kind, () => {
+watch([kind, () => props.book, () => props.windowDays], () => {
   void loadBoard()
 })
 
 onMounted(() => {
   void loadBoard()
 })
+
+onBeforeUnmount(() => {
+  disposed = true
+  boardSeq += 1
+  detailSeq += 1
+})
 </script>
 
 <template>
   <section class="arena" :class="{ 'arena--compact': props.compact }" aria-label="Live Arena 多策略多模型赛马榜">
-    <header class="arena__head">
-      <div class="arena__title-group">
-        <h2 class="arena__title">Live Arena 赛马榜</h2>
+    <header class="nt-card-head arena__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">Live Arena 赛马榜</h2>
         <NtHint
-          text="多策略与多 AI 模型按实时 Mark-to-Market 净值同场赛跑。点击榜单行可展开 1 级钻取（20 日 SIM 准入项、窗口后验、成交与信号明细），点击明细内 decision_id 可 2 级钻取历史 AI 决策快照。"
+          text="多策略与多 AI 模型按实时 Mark-to-Market 净值同场赛跑（对齐前 6 条净值曲线）。点击榜单行可展开 1 级钻取，点击 decision_id 可 2 级钻取历史 AI 决策快照。"
         />
         <NtBadge v-if="offline" tone="warn">离线待同步</NtBadge>
         <NtBadge v-else-if="board?.paperDays != null" tone="neutral">
           SIM <span class="mono">{{ board.paperDays }}/{{ board.requiredDays ?? 20 }}d</span>
         </NtBadge>
       </div>
-
-      <div class="arena__tools">
-        <div class="nd-seg" role="group" aria-label="赛马维度筛选">
-          <button type="button" class="nd-seg__btn" :aria-pressed="kind === ''" @click="kind = ''">全部</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="kind === 'strategy'" @click="kind = 'strategy'">策略</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="kind === 'model'" @click="kind = 'model'">AI 模型</button>
-        </div>
+      <div class="nt-card-head__actions">
         <NtButton size="sm" :loading="loading" @click="loadBoard(true)">刷新</NtButton>
       </div>
     </header>
+
+    <div class="nt-card-subbar arena__subbar">
+      <div class="nd-seg" role="group" aria-label="赛马维度筛选">
+        <button type="button" class="nd-seg__btn" :aria-pressed="kind === ''" @click="kind = ''">全部</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="kind === 'strategy'" @click="kind = 'strategy'">策略</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="kind === 'model'" @click="kind = 'model'">AI 模型</button>
+      </div>
+      <span class="arena__scope-meta mono">{{ props.book }} · {{ props.windowDays }}D</span>
+    </div>
 
     <div class="arena__body">
       <div v-if="error" class="arena__err" role="alert">
@@ -550,42 +576,24 @@ onMounted(() => {
 }
 
 .arena__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
   flex-wrap: nowrap;
 }
 
-.arena--compact .arena__head {
-  padding: 4px 0;
-}
-
-.arena__title-group {
-  display: inline-flex;
+.arena__subbar {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  min-width: 0;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
 }
 
-.arena__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.35;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.arena__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.arena__scope-meta {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
 }
 
 .arena__body {

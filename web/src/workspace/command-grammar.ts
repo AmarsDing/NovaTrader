@@ -373,8 +373,314 @@ export function resolveSymbolJump(
   return null
 }
 
+export type BidirectionalAction = 'panel' | 'f10' | 'lhb' | 'ai'
+
+export interface BidirectionalResolution {
+  action: BidirectionalAction
+  /** 匹配到的助记符（大写，如 F10 / LHB / AI / GP / QB）。 */
+  mnemonic: string
+  /** 归一后的 6 位纯数字代码（如 600519）。 */
+  ticker: string
+  /** 规范全码（如 600519.SH）。 */
+  code: string
+  /** 匹配到的证券简称（缺省为空串）。 */
+  name: string
+  /** action='panel' 时对应的面板定义。 */
+  def?: PanelDef
+  /** action='panel' 时对应的助记符定义。 */
+  shortcut?: PanelShortcut
+  /** 通过拼音/中文解析时附带的候选列表。 */
+  candidates: SymbolJumpMatch[]
+}
+
+export interface OrderPrefillResolution {
+  side: TradeSide
+  /** 严格只预填：命令语法永不自动下单，必须经过 OrderTicketCore 与 M08 风控试算。 */
+  readonly autoExecute: false
+  /** 已解析的 6 位纯数字代码；未完成或无效时为 null。 */
+  ticker: string | null
+  /** 规范全码（如 600519.SH）；未解析时为空串。 */
+  code: string
+  /** 证券简称（未知为空串）。 */
+  name: string
+  /** 可选预填股数（正整数）；未填时为 null。 */
+  qty: number | null
+  /** 参数校验态。 */
+  state: ArgState
+  /** 原始证券词元。 */
+  symbolToken: string
+  /** 原始股数词元。 */
+  qtyToken: string
+  /** 状态说明/错误提示。 */
+  reason: string
+  /** 模糊或前缀联想候选列表。 */
+  candidates: SymbolJumpMatch[]
+}
+
+const ORDER_PREFILL_RE = /^(BUY|SELL|买|卖)(?:\s+(.*))?$/i
+const VIRTUAL_ACTION_MAP: Record<string, Exclude<BidirectionalAction, 'panel'>> = {
+  F10: 'f10',
+  LHB: 'lhb',
+  AI: 'ai',
+}
+
+function resolveSingleSymbol(
+  token: string,
+  candidates: readonly SecurityCandidate[],
+  limit = 10,
+): { ticker: string; code: string; name: string; matches: SymbolJumpMatch[] } | null {
+  const exact = normalizeTicker(token)
+  if (exact) {
+    const found = candidates.find((c) => normalizeTicker(c.code) === exact)
+    const code = found ? normalizeCode(found.code) : normalizeCode(token)
+    const name = found?.name ?? ''
+    return {
+      ticker: exact,
+      code,
+      name,
+      matches: [
+        {
+          code,
+          ticker: exact,
+          name,
+          pinyin: found?.pinyin ? found.pinyin.toLowerCase() : name ? toPinyinInitials(name) : '',
+          matchKind: 'exact_code',
+          score: 100,
+        },
+      ],
+    }
+  }
+  const jump = resolveSymbolJump(token, candidates, limit)
+  if (!jump || !jump.matches.length) return null
+  if (jump.kind === 'prefix_code') return null
+  const top = jump.matches[0]!
+  return {
+    ticker: top.ticker,
+    code: top.code,
+    name: top.name,
+    matches: jump.matches,
+  }
+}
+
+/**
+ * 解析预填下单命令：`BUY/SELL <ticker|pinyin|name> [qty]`（兼容中文 `买`/`卖`）。
+ * 安全铁律：恒返回 `autoExecute: false`，仅预填执行舱并触发 M08 试算，绝不自动报单。
+ */
+export function resolveOrderPrefill(
+  input: string,
+  candidates: readonly SecurityCandidate[] = [],
+  limit = 10,
+): OrderPrefillResolution | null {
+  const trimmed = input.trim()
+  const match = ORDER_PREFILL_RE.exec(trimmed)
+  if (!match) return null
+
+  const head = match[1]!.toUpperCase()
+  const side: TradeSide = head === 'BUY' || head === '买' ? 'buy' : 'sell'
+  const rest = (match[2] ?? '').trim()
+  const sideText = side === 'buy' ? '买入' : '卖出'
+
+  if (!rest) {
+    return {
+      side,
+      autoExecute: false,
+      ticker: null,
+      code: '',
+      name: '',
+      qty: null,
+      state: 'empty',
+      symbolToken: '',
+      qtyToken: '',
+      reason: `输入 6 位代码或拼音预填${sideText}（可选股数，仅预填不自动提交）`,
+      candidates: [],
+    }
+  }
+
+  const parts = rest.split(/\s+/)
+  const symbolToken = parts[0] ?? ''
+  const qtyToken = parts[1] ?? ''
+
+  if (parts.length > 2) {
+    return {
+      side,
+      autoExecute: false,
+      ticker: null,
+      code: '',
+      name: '',
+      qty: null,
+      state: 'invalid',
+      symbolToken,
+      qtyToken,
+      reason: `格式错误：请使用 ${side === 'buy' ? 'BUY' : 'SELL'} <代码|拼音> [股数]`,
+      candidates: [],
+    }
+  }
+
+  // 先判纯数字前缀（1–5 位）→ partial 联想
+  if (/^\d{1,5}$/.test(symbolToken)) {
+    const jump = CODE_PREFIX_RE.test(symbolToken) ? resolveSymbolJump(symbolToken, candidates, limit) : null
+    return {
+      side,
+      autoExecute: false,
+      ticker: null,
+      code: '',
+      name: '',
+      qty: null,
+      state: 'partial',
+      symbolToken,
+      qtyToken,
+      reason: '继续输入 6 位代码或选择联想标的（仅预填不自动提交）',
+      candidates: jump?.matches ?? [],
+    }
+  }
+
+  const sym = resolveSingleSymbol(symbolToken, candidates, limit)
+  if (!sym) {
+    return {
+      side,
+      autoExecute: false,
+      ticker: null,
+      code: '',
+      name: '',
+      qty: null,
+      state: 'invalid',
+      symbolToken,
+      qtyToken,
+      reason: `未匹配证券「${symbolToken}」（请输入 6 位代码、中文简称或拼音）`,
+      candidates: [],
+    }
+  }
+
+  let qty: number | null = null
+  if (qtyToken) {
+    if (!/^\d+$/.test(qtyToken)) {
+      return {
+        side,
+        autoExecute: false,
+        ticker: sym.ticker,
+        code: sym.code,
+        name: sym.name,
+        qty: null,
+        state: 'invalid',
+        symbolToken,
+        qtyToken,
+        reason: '股数须为正整数（如 100 / 200）',
+        candidates: sym.matches,
+      }
+    }
+    const parsedQty = Number(qtyToken)
+    if (!Number.isSafeInteger(parsedQty) || parsedQty <= 0) {
+      return {
+        side,
+        autoExecute: false,
+        ticker: sym.ticker,
+        code: sym.code,
+        name: sym.name,
+        qty: null,
+        state: 'invalid',
+        symbolToken,
+        qtyToken,
+        reason: '股数须大于 0',
+        candidates: sym.matches,
+      }
+    }
+    qty = parsedQty
+  }
+
+  return {
+    side,
+    autoExecute: false,
+    ticker: sym.ticker,
+    code: sym.code,
+    name: sym.name,
+    qty,
+    state: 'valid',
+    symbolToken,
+    qtyToken,
+    reason: `仅预填${sideText}并试算（不自动提交）`,
+    candidates: sym.matches,
+  }
+}
+
+/**
+ * 双向助记符解析：
+ * - 后置助记符：`<ticker|pinyin|name> <MNEMONIC>`，如 `600519 F10`、`gzmt GP`、`600519 LHB`、`600519 AI`、`贵州茅台 F10`；
+ * - 前置虚拟助记符：`<F10|LHB|AI> <ticker|pinyin|name>`，如 `F10 600519`、`LHB gzmt`、`AI 600519`。
+ */
+export function resolveBidirectional(
+  input: string,
+  opts: ResolveCommandOptions = {},
+): BidirectionalResolution | null {
+  const panels = opts.panels ?? listPanels()
+  const candidates = opts.candidates ?? []
+  const limit = opts.limit ?? 10
+  const trimmed = input.trim()
+  if (!trimmed) return null
+
+  const parts = trimmed.split(/\s+/)
+  if (parts.length !== 2) return null
+
+  const [first, second] = parts as [string, string]
+  const firstUpper = first.toUpperCase()
+  const secondUpper = second.toUpperCase()
+  const panelMap = shortcutIndex(panels)
+
+  // 1. 前置虚拟助记符：F10/LHB/AI <symbol>
+  const prefixVirtual = VIRTUAL_ACTION_MAP[firstUpper]
+  if (prefixVirtual) {
+    const sym = resolveSingleSymbol(second, candidates, limit)
+    if (!sym) return null
+    return {
+      action: prefixVirtual,
+      mnemonic: firstUpper,
+      ticker: sym.ticker,
+      code: sym.code,
+      name: sym.name,
+      candidates: sym.matches,
+    }
+  }
+
+  // 2. 后置助记符：<symbol> <F10|LHB|AI|PANEL_MNEMONIC>
+  // 若首词本身已命中已登记面板助记符或 BUY/SELL，交给前置分支优先处理。
+  if (panelMap.has(firstUpper) || ORDER_PREFILL_RE.test(first)) return null
+
+  const suffixVirtual = VIRTUAL_ACTION_MAP[secondUpper]
+  if (suffixVirtual) {
+    const sym = resolveSingleSymbol(first, candidates, limit)
+    if (!sym) return null
+    return {
+      action: suffixVirtual,
+      mnemonic: secondUpper,
+      ticker: sym.ticker,
+      code: sym.code,
+      name: sym.name,
+      candidates: sym.matches,
+    }
+  }
+
+  const panelDef = panelMap.get(secondUpper)
+  if (panelDef?.shortcut) {
+    const sym = resolveSingleSymbol(first, candidates, limit)
+    if (!sym) return null
+    return {
+      action: 'panel',
+      mnemonic: secondUpper,
+      ticker: sym.ticker,
+      code: sym.code,
+      name: sym.name,
+      def: panelDef,
+      shortcut: panelDef.shortcut,
+      candidates: sym.matches,
+    }
+  }
+
+  return null
+}
+
 export type UnifiedCommand =
   | { kind: 'mnemonic'; mnemonic: MnemonicResolution }
+  | { kind: 'order_prefill'; order: OrderPrefillResolution }
+  | { kind: 'bidirectional'; bidirectional: BidirectionalResolution }
   | { kind: 'symbol_jump'; jump: SymbolJumpResult }
 
 export interface ResolveCommandOptions {
@@ -384,25 +690,56 @@ export interface ResolveCommandOptions {
 }
 
 /**
- * 统一命令解析入口：
- * 1. 显式彭博助记符优先（如 `GP 600519`、`DB`、`JY buy`）；
- * 2. 否则尝试键盘精灵证券直达（裸 6 位代码、3–5 位数字前缀、中文简称、拼音首字母）。
+ * 统一命令解析入口（优先级明确且无歧义）：
+ * 1. 预填下单语法 `BUY/SELL <ticker|pinyin> [qty]`（严格 `autoExecute: false`）；
+ * 2. 显式彭博前置助记符（如 `GP 600519`、`DB`、`JY buy`；若 ticker 面板带拼音/简称且命中候选 pool，则桥接双向解析）；
+ * 3. 双向助记符 `<ticker|pinyin> <MNEMONIC>` 与 `<F10|LHB|AI> <ticker|pinyin>`（如 `600519 F10`、`gzmt GP`、`600519 LHB`）；
+ * 4. 键盘精灵证券直达（裸 6 位代码、3–5 位数字前缀、中文简称、拼音首字母）。
  */
 export function resolveCommand(input: string, opts: ResolveCommandOptions = {}): UnifiedCommand | null {
   const panels = opts.panels ?? listPanels()
   const candidates = opts.candidates ?? []
+  const limit = opts.limit ?? 10
   const trimmed = input.trim()
   if (!trimmed) return null
 
-  // 优先匹配显式彭博助记符（必须命中已登记 prefix/alias）
+  // 1. BUY/SELL 预填下单（永不自动执行）
+  const order = resolveOrderPrefill(trimmed, candidates, limit)
+  if (order) return { kind: 'order_prefill', order }
+
+  // 2. 显式彭博前置助记符（必须命中已登记 prefix/alias）
   const parsed = parseMnemonic(trimmed)
   if (parsed && shortcutIndex(panels).has(parsed.prefix)) {
     const mn = resolveMnemonic(trimmed, panels)
-    if (mn) return { kind: 'mnemonic', mnemonic: mn }
+    if (mn) {
+      if (mn.shortcut.argKind === 'ticker' && mn.state === 'invalid' && mn.arg) {
+        const sym = resolveSingleSymbol(mn.arg, candidates, limit)
+        if (sym) {
+          return {
+            kind: 'bidirectional',
+            bidirectional: {
+              action: 'panel',
+              mnemonic: parsed.prefix,
+              ticker: sym.ticker,
+              code: sym.code,
+              name: sym.name,
+              def: mn.def,
+              shortcut: mn.shortcut,
+              candidates: sym.matches,
+            },
+          }
+        }
+      }
+      return { kind: 'mnemonic', mnemonic: mn }
+    }
   }
 
-  // 其次匹配键盘精灵直达
-  const jump = resolveSymbolJump(trimmed, candidates, opts.limit)
+  // 3. 双向助记符（<ticker|pinyin> <MNEMONIC> 或 <F10|LHB|AI> <ticker|pinyin>）
+  const bi = resolveBidirectional(trimmed, { panels, candidates, limit })
+  if (bi) return { kind: 'bidirectional', bidirectional: bi }
+
+  // 4. 键盘精灵证券直达
+  const jump = resolveSymbolJump(trimmed, candidates, limit)
   if (jump) return { kind: 'symbol_jump', jump }
 
   return null

@@ -51,37 +51,24 @@ import {
 } from '@/utils/offline-guard'
 import { normalizeCode } from '@/utils/symbol'
 import { useAccountStore } from '@/stores/account'
+import { useF10Store } from '@/stores/f10'
 import { useSecurityStore } from '@/stores/security'
-import { useSymbolStore, type SymbolLinkGroup } from '@/stores/symbol'
+import { FDC3_CHANNELS, usePanelLinkGroup, useSymbolStore } from '@/stores/symbol'
 import { useTradeStore } from '@/stores/trade'
 import { getWorkbench } from '@/workspace/inject'
 import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
-import { getPanelLinkGroup, setPanelLinkGroup } from '@/workspace/panel-registry'
+import { setPanelLinkGroup } from '@/workspace/panel-registry'
 import * as wsHub from '@/ws/hub'
 import { isLive, onPush, subscribe, type WsPushMessage } from '@/ws/hub'
 import { dataFrame } from '@/ws/data-frame'
 import { quoteFlash, type FlashSample } from '@/utils/quote-flash'
 import NtDepthBoard, { type DepthActiveOrder } from '@/viz/NtDepthBoard.vue'
 
-interface LinkGroupMeta {
-  id: SymbolLinkGroup
-  label: string
-  short: string
-}
-
-const LINK_GROUP_OPTIONS: readonly LinkGroupMeta[] = [
-  { id: 'global', label: '全局联动', short: '全局' },
-  { id: 'red', label: '红色联动组', short: '红组' },
-  { id: 'blue', label: '蓝色联动组', short: '蓝组' },
-  { id: 'green', label: '绿色联动组', short: '绿组' },
-  { id: 'purple', label: '紫色联动组', short: '紫组' },
-  { id: 'unlinked', label: '独立不联动', short: '独立' },
-] as const
-
 const symbolStore = useSymbolStore()
 const security = useSecurityStore()
 const accountStore = useAccountStore()
 const tradeStore = useTradeStore()
+const f10Store = useF10Store()
 const toast = useToast()
 const hasHubLink = (() => {
   try {
@@ -94,10 +81,9 @@ const reachability = hasHubLink ? useBackendReachability() : null
 
 const pageEl = ref<HTMLElement | null>(null)
 const panelId = ref('quote-sidebar')
-const linkGroup = computed(() => getPanelLinkGroup(panelId.value))
-const linkGroupMeta = computed(
-  () => LINK_GROUP_OPTIONS.find((item) => item.id === linkGroup.value) ?? LINK_GROUP_OPTIONS[0]!,
-)
+const panelLink = usePanelLinkGroup(panelId)
+const linkGroup = panelLink.group
+const linkGroupMeta = panelLink.channel
 const localCode = ref('')
 
 const linkMenuOpen = ref(false)
@@ -106,13 +92,14 @@ const linkMenuY = ref(0)
 const linkBtnRef = ref<HTMLElement | null>(null)
 
 const linkMenuItems = computed<NtContextMenuItem[]>(() =>
-  LINK_GROUP_OPTIONS.map((opt) => ({
+  FDC3_CHANNELS.map((opt) => ({
     id: `qs-link-${opt.id}`,
-    label: opt.label,
+    label: `[${opt.glyph}] ${opt.label}`,
     checked: linkGroup.value === opt.id,
     shortcut: opt.id === 'unlinked' ? '局部' : symbolStore.getGroupSymbol(opt.id) || '—',
     action: () => {
       setPanelLinkGroup(panelId.value, opt.id)
+      panelLink.setGroup(opt.id)
       if (opt.id !== 'global' && opt.id !== 'unlinked' && !symbolStore.getGroupSymbol(opt.id) && code.value) {
         symbolStore.setGroupSymbol(opt.id, code.value, `${panelId.value}:group`)
       }
@@ -129,7 +116,7 @@ function openLinkMenu(event: MouseEvent) {
 
 const code = computed(() => {
   if (linkGroup.value === 'unlinked') return localCode.value
-  return symbolStore.getGroupSymbol(linkGroup.value)
+  return panelLink.symbol.value
 })
 
 /** 从联动组切入「独立不联动 (unlinked)」时，用切组前展示的标的为 localCode 预种，避免侧栏瞬间变空。 */
@@ -533,8 +520,9 @@ function setCurrentSymbol(raw: string) {
     localCode.value = norm
     return true
   }
-  const from = panelId.value === 'quote-sidebar' ? 'QL' : panelId.value
-  return symbolStore.setGroupSymbol(linkGroup.value, norm, from)
+  const changed = panelLink.broadcast(norm, undefined, { forceSelfRefetch: false })
+  if (changed) applyStoreCode(norm)
+  return changed
 }
 
 function submitDraft() {
@@ -546,6 +534,7 @@ function submitDraft() {
 watch(
   code,
   (next, before) => {
+    if (panelLink.isSelfEcho.value) return
     if (next && next !== before) applyStoreCode(next)
   },
   { flush: 'sync' },
@@ -696,6 +685,40 @@ function signedPct(v: number | null): string {
   return v == null ? '—' : `${v >= 0 ? '+' : ''}${ratioPct(v)}`
 }
 
+const scalarChips = computed<Array<{ label: string; value: string; miss: boolean }>>(() => {
+  const q = quote.value
+  const b = basic.value
+  const items = [
+    { label: '换手', value: q && q.found && q.turnoverRate > 0 ? ppText(q.turnoverRate) : MISS_FIELD },
+    { label: '振幅', value: q && q.found && q.amplitude > 0 ? ppText(q.amplitude) : MISS_FIELD },
+    { label: '量比', value: q && q.found && q.volumeRatio != null ? q.volumeRatio.toFixed(2) : MISS_FIELD },
+    { label: '流值', value: b?.circMv ? compactAmount(b.circMv) : MISS_FIELD },
+    { label: 'PE', value: b?.peTtm ? b.peTtm.toFixed(1) : MISS_FIELD },
+  ]
+  return items.map((item) => ({ ...item, miss: isMiss(item.value) }))
+})
+
+function quickPrefillOrder(side: 'buy' | 'sell') {
+  const sym = quote.value?.symbol || code.value
+  if (!sym) return
+  const px = quote.value && quote.value.last > 0 ? quote.value.last : undefined
+  window.dispatchEvent(new CustomEvent('nt:quick-price', { detail: { symbol: sym, price: px, side, autoExecute: false } }))
+  getWorkbench()?.openPanel('trade-bar', { symbol: sym, side, ...(px != null ? { price: px } : {}), autoExecute: false })
+}
+
+function openKline() {
+  const sym = quote.value?.symbol || code.value
+  if (!sym) return
+  panelLink.broadcast(sym, quote.value?.name || undefined, { forceSelfRefetch: false })
+  getWorkbench()?.openPanel('market', { symbol: sym, linkGroup: linkGroup.value })
+}
+
+function openF10() {
+  const sym = quote.value?.symbol || code.value
+  if (!sym) return
+  f10Store.openFor(sym, 'quote')
+}
+
 function openIntel(item?: IntelItem) {
   getWorkbench()?.openPanel('intel', {
     symbol: code.value || undefined,
@@ -754,35 +777,39 @@ onBeforeUnmount(() => {
 function onDepthPick(px: number, side: 'buy' | 'sell') {
   const sym = quote.value?.symbol || code.value
   if (!sym) return
-  window.dispatchEvent(new CustomEvent('nt:quick-price', { detail: { symbol: sym, price: px, side } }))
+  window.dispatchEvent(new CustomEvent('nt:quick-price', { detail: { symbol: sym, price: px, side, autoExecute: false } }))
 }
 </script>
 
 <template>
-  <div ref="pageEl" class="nt-page qs">
-    <header class="qs-head">
-      <div class="qs-head__left">
-        <h1 class="qs-head__title">行情侧栏</h1>
+  <div ref="pageEl" class="nt-terminal-card qs">
+    <header class="nt-card-head qs-head">
+      <div class="nt-card-head__left qs-head__left">
+        <h1 class="nt-card-head__title qs-head__title">行情侧栏</h1>
         <NtHint
-          text="随所选 4 色联动组同步标的；盘中五档直消费 WS 定向帧经 15Hz 数据帧合批刷新；支持盘口点价与己方挂单一键撤单。"
+          text="随所选 FDC3 4 色联动组同步标的；盘中五档直消费 WS 定向帧经 15Hz 数据帧合批刷新；支持盘口点价、快捷预填与己方挂单一键撤单。"
           placement="bottom"
         />
       </div>
-      <button
-        ref="linkBtnRef"
-        type="button"
-        class="link-indicator"
-        :title="`当前符号联动组：${linkGroupMeta.label}（${code || '未选'}）· 点击切换`"
-        :aria-label="`符号联动组：${linkGroupMeta.label}`"
-        aria-haspopup="menu"
-        :aria-expanded="linkMenuOpen"
-        @click="openLinkMenu"
-      >
-        <span class="link-dot" :data-group="linkGroup" aria-hidden="true" />
-        <span>{{ linkGroupMeta.short }}</span>
-      </button>
+      <div class="nt-card-head__actions">
+        <button
+          ref="linkBtnRef"
+          type="button"
+          class="link-indicator"
+          :title="`当前符号联动组 [${linkGroupMeta.glyph}]：${linkGroupMeta.label}（${code || '未选'}）· 点击切换`"
+          :aria-label="`符号联动组 [${linkGroupMeta.glyph}]：${linkGroupMeta.label}`"
+          aria-haspopup="menu"
+          :aria-expanded="linkMenuOpen"
+          @click="openLinkMenu"
+        >
+          <span class="link-dot" :data-group="linkGroup" aria-hidden="true" />
+          <span class="link-glyph" aria-hidden="true">{{ linkGroupMeta.glyph }}</span>
+          <span>{{ linkGroupMeta.shortLabel }}</span>
+        </button>
+      </div>
     </header>
 
+    <div class="qs-body">
     <form class="qs-form" @submit.prevent="submitDraft">
       <label class="qs-form__input">
         <span class="qs-form__label">代码</span>
@@ -790,6 +817,14 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
       </label>
       <NtButton size="sm" :loading="loading" @click="submitDraft">刷新</NtButton>
     </form>
+
+    <div v-if="code" class="qs-quick" role="group" aria-label="快捷操作">
+      <button type="button" class="qs-pill qs-pill--up" title="预填买单试算（不自动提交）" @click="quickPrefillOrder('buy')">买</button>
+      <button type="button" class="qs-pill qs-pill--down" title="预填卖单试算（不自动提交）" @click="quickPrefillOrder('sell')">卖</button>
+      <button type="button" class="qs-pill" title="在同组打开 K 线图" @click="openKline">K线</button>
+      <button type="button" class="qs-pill" title="打开 F10 基本面全景" @click="openF10">F10</button>
+      <button type="button" class="qs-pill" title="打开个股情报流" @click="openIntel()">情报</button>
+    </div>
 
     <p v-if="!code" class="nt-empty">还没有当前证券。用命令面板 GP 600519 或在行情面板选一只。</p>
     <div v-else-if="isOffline" class="nt-offline-state" role="status" aria-live="polite">
@@ -839,6 +874,13 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
           </span>
         </div>
       </header>
+
+      <div class="scalar-band" aria-label="关键标量速览">
+        <div v-for="chipItem in scalarChips" :key="chipItem.label" class="scalar-chip">
+          <span class="scalar-chip__k">{{ chipItem.label }}</span>
+          <b class="scalar-chip__v" :class="{ miss: chipItem.miss }">{{ chipItem.value }}</b>
+        </div>
+      </div>
 
       <section class="book nt-panel">
         <h2 class="nt-panel__title">五档盘口</h2>
@@ -968,6 +1010,7 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
         </ul>
       </section>
     </template>
+    </div>
 
     <NtContextMenu
       v-model:open="linkMenuOpen"
@@ -982,17 +1025,20 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
 
 <style scoped>
 .qs {
+  height: 100%;
+  min-height: 0;
   font-size: var(--nt-fs-body);
 }
 
+.qs-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--nt-sp-2) var(--nt-sp-3) var(--nt-sp-3);
+}
+
 .qs-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 36px;
-  min-height: 32px;
-  max-height: 40px;
-  margin-bottom: var(--nt-sp-2);
+  flex-wrap: nowrap;
 }
 
 .qs-head__left {
@@ -1006,14 +1052,105 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
   font-size: var(--nt-fs-panel);
   line-height: 1.35;
   font-weight: 600;
-  color: var(--nt-text-0);
+  color: var(--nt-text-1);
   white-space: nowrap;
+}
+
+.qs-quick {
+  display: flex;
+  align-items: center;
+  gap: var(--nt-sp-1);
+  margin-bottom: var(--nt-sp-2);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.qs-quick::-webkit-scrollbar {
+  display: none;
+}
+
+.qs-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-height: 0;
+  padding: 0 8px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-0);
+  color: var(--nt-text-2);
+  font-family: inherit;
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.qs-pill:hover {
+  color: var(--nt-text-1);
+  background: var(--nt-bg-2);
+  border-color: var(--nt-border-2);
+}
+
+.qs-pill--up {
+  color: var(--nt-up);
+  border-color: color-mix(in srgb, var(--nt-up) 45%, var(--nt-border-1));
+  background: var(--nt-up-soft);
+}
+
+.qs-pill--down {
+  color: var(--nt-down);
+  border-color: color-mix(in srgb, var(--nt-down) 45%, var(--nt-border-1));
+  background: var(--nt-down-soft);
+}
+
+.qs-pill:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -1px;
+}
+
+.scalar-band {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nt-sp-1);
+  margin-bottom: var(--nt-sp-2);
+}
+
+.scalar-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+  font-size: var(--nt-fs-micro);
+  white-space: nowrap;
+}
+
+.scalar-chip__k {
+  color: var(--nt-text-3);
+}
+
+.scalar-chip__v {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.scalar-chip__v.miss {
+  color: var(--nt-text-3);
+  font-weight: 400;
 }
 
 .link-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 24px;
   min-height: 0;
   padding: 0 8px;
@@ -1036,7 +1173,13 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
 
 .link-indicator:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
+  outline-offset: -1px;
+}
+
+.link-glyph {
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
 }
 
 .link-dot {
@@ -1045,28 +1188,28 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
   height: 8px;
   border-radius: var(--nt-radius-pill);
   flex-shrink: 0;
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
   box-sizing: border-box;
 }
 
 .link-dot[data-group='global'] {
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
 }
 
 .link-dot[data-group='red'] {
-  background: var(--nt-up);
+  background: var(--nt-link-1, var(--nt-up));
 }
 
 .link-dot[data-group='blue'] {
-  background: var(--nt-info);
+  background: var(--nt-link-2, var(--nt-accent));
 }
 
 .link-dot[data-group='green'] {
-  background: var(--nt-down);
+  background: var(--nt-link-3, var(--nt-down));
 }
 
 .link-dot[data-group='purple'] {
-  background: var(--nt-ai);
+  background: var(--nt-link-4, var(--nt-ai));
 }
 
 .link-dot[data-group='unlinked'] {
@@ -1235,6 +1378,9 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
 
 .pairs dt {
   color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pairs dd {
@@ -1244,6 +1390,7 @@ function onDepthPick(px: number, side: 'buy' | 'sell') {
   font-variant-numeric: tabular-nums;
   color: var(--nt-text-1);
   min-width: 0;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }

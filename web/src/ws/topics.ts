@@ -86,6 +86,13 @@ export interface PositionPushPayload extends Record<string, unknown> {
 export interface AlertPayload extends Record<string, unknown> {
   kind?: string
   type?: string
+  level?: string
+  severity?: string
+  priority?: string
+  symbol?: string
+  active?: boolean
+  at?: string
+  dedup_key?: string
   account?: string
   accountType?: string
   account_type?: string
@@ -98,12 +105,23 @@ export interface AlertPayload extends Record<string, unknown> {
   reason?: string
 }
 
+/** 服务端定向 ui_lease 行情帧自动捎带的精简五档盘口（镜像 backend/app/admin/internal/gateway/hub.go compactDepth）。 */
+export interface CompactDepth {
+  bids?: [number, number][]
+  asks?: [number, number][]
+  limit_up?: number | null
+  limit_down?: number | null
+  obi_top5?: number | null
+  ts?: string
+}
+
 export interface MarketPushPayload extends Record<string, unknown> {
   symbol?: string
   freq?: string
   bar?: Record<string, unknown>
   bars?: Record<string, unknown>[]
   tick?: Record<string, unknown>
+  depth?: CompactDepth
   asOf?: string
   as_of?: string
 }

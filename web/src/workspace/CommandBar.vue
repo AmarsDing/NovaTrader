@@ -1,7 +1,10 @@
 <script setup lang="ts">
 /**
- * 顶栏 chrome（不进 dock）：我在哪 + 权益/盈亏/待执行 + 搜索与命令 + Kill Switch + 用户与布局菜单。
- * 曜石外壳（2026-12-07）：品牌、智脑、配置入口移到左导航；顶栏实底、只留一条底线。数字保留等宽和稳定对比。
+ * 顶栏 chrome（不进 dock）：我在哪 + 紧凑计数告警弹层 + 权益/盈亏/待执行 + 搜索与命令 + Kill Switch + 用户与布局菜单。
+ * - 收敛多项外壳级提醒（离线/非实时、默认口令等）为单一带计数芯片 + 弹框（Checklist §0 #2）；
+ * - 航道 1 作战中枢时隐藏当日盈亏（避免与 DeckTelemetryStrip 重复展示）；
+ * - 30s 信号轮询受 !document.hidden 守卫；菜单与提醒弹层统一走 useOverlay() Esc 栈；
+ * - 16px 图标尺寸、4/8px 间距倍数、1280–1920px 单行 nowrap。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -9,6 +12,7 @@ import NovaStatusPulse from '@/component/NovaStatusPulse.vue'
 import KillSwitchBar from '@/widgets/KillSwitchBar.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtIcon from '@/ui/NtIcon.vue'
+import { useOverlay } from '@/ui/useOverlay'
 import { useAccountStore } from '@/stores/account'
 import { useAlertsStore } from '@/stores/alerts'
 import { useAuthStore } from '@/stores/auth'
@@ -21,14 +25,27 @@ import { isPendingStatus } from '@/view/decision-desk'
 import { DESKS } from './desks'
 import { getWorkbench } from './inject'
 
+export interface ShellNotice {
+  id: string
+  tone?: 'warn' | 'danger' | 'info'
+  title: string
+  detail: string
+  actionLabel?: string
+  onAction?: () => void
+}
+
 const props = withDefaults(
   defineProps<{
     workspaceMode?: 'cockpit' | 'dock'
     /** 当前所在：航道名或「专家多屏」，由工作台传入。 */
     title?: string
     titleEn?: string
+    /** 外壳级提醒集合：收敛为单一紧凑计数芯片，点击弹框处理。 */
+    notices?: ShellNotice[]
+    /** 作战中枢已有 DeckTelemetryStrip 展示当日盈亏时隐藏顶栏重复项。 */
+    hidePnl?: boolean
   }>(),
-  { workspaceMode: 'cockpit', title: 'NovaTrader', titleEn: '' },
+  { workspaceMode: 'cockpit', title: 'NovaTrader', titleEn: '', notices: () => [], hidePnl: false },
 )
 const emit = defineEmits<{
   (e: 'palette'): void
@@ -50,18 +67,25 @@ function toggleTheme() {
 const displayName = computed(() => auth.user?.displayName || auth.user?.name || '交易员')
 const bookLabel = computed(() => (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
 const bookFullLabel = computed(() => (account.book === 'LIVE' ? '实盘 (LIVE)' : '模拟盘 (SIM)'))
-const pnl = computed(() => account.accountOk ? (account.dayPnl != null ? account.dayPnl : account.unrealized) : null)
+const pnl = computed(() => (account.accountOk ? (account.dayPnl != null ? account.dayPnl : account.unrealized) : null))
 const pnlLabel = computed(() => (account.dayPnl != null ? '当日盈亏' : '浮动盈亏'))
-const accountReadLabel = computed(() => !account.accountOk ? '待核对' :
-  isLive() ? '已核对' : `${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知'} · 非实时`)
-const accountFullTitle = computed(() =>
-  `账户权益 · ${bookFullLabel.value} · ${!account.accountOk ? '待核对' : isLive() ? '已核对（实时）' : `读取于 ${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知时间'} · 非实时`}`,
+const accountReadLabel = computed(() =>
+  !account.accountOk
+    ? '待核对'
+    : isLive()
+      ? '已核对'
+      : `${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知'} · 非实时`,
+)
+const accountFullTitle = computed(
+  () =>
+    `账户权益 · ${bookFullLabel.value} · ${!account.accountOk ? '待核对' : isLive() ? '已核对（实时）' : `读取于 ${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知时间'} · 非实时`}`,
 )
 
-/* P3：「待执行 N」与决策台左栏同一口径，30 秒一拍；点击聚焦决策台面板 */
+/* P3：「待执行 N」与决策台左栏同一口径，30 秒一拍且后台标签页暂停；点击聚焦作战中枢 */
 const signals = useSignalsStore()
-const pendingCount = computed(() => signals.ready && isLive() ?
-  signals.items.filter((item) => isPendingStatus(item.status)).length : null)
+const pendingCount = computed(() =>
+  signals.ready && isLive() ? signals.items.filter((item) => isPendingStatus(item.status)).length : null,
+)
 let signalTimer: ReturnType<typeof setInterval> | null = null
 
 function focusDesk() {
@@ -72,7 +96,52 @@ function focusDesk() {
   getWorkbench()?.openPanel('overview')
 }
 
-const menuOpen = ref(false)
+/* ---------- 紧凑提醒计数芯片 + 弹框（useOverlay LIFO Esc） ---------- */
+
+const noticeTriggerEl = ref<HTMLButtonElement | null>(null)
+const noticeOverlay = useOverlay(() => closeNotices(true))
+const noticeOpen = computed(() => noticeOverlay.visible.value && props.notices.length > 0)
+const hasDangerNotice = computed(() => props.notices.some((n) => n.tone === 'danger'))
+
+function toggleNotices() {
+  if (!props.notices.length) return
+  if (noticeOverlay.visible.value) closeNotices(false)
+  else noticeOverlay.open()
+}
+
+function closeNotices(restoreFocus = false) {
+  noticeOverlay.close()
+  if (restoreFocus) noticeTriggerEl.value?.focus()
+}
+
+function runNoticeAction(item: ShellNotice) {
+  closeNotices(false)
+  item.onAction?.()
+}
+
+function onNoticeDocDown(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (target?.closest?.('.notice-wrap') || target?.closest?.('.notice-popover')) return
+  closeNotices(false)
+}
+
+watch(noticeOpen, (open) => {
+  if (open) document.addEventListener('mousedown', onNoticeDocDown)
+  else document.removeEventListener('mousedown', onNoticeDocDown)
+})
+
+watch(
+  () => props.notices.length,
+  (len) => {
+    if (len === 0 && noticeOverlay.visible.value) closeNotices(false)
+  },
+)
+
+/* ---------- 用户与布局菜单（Esc 统一接入 useOverlay 栈，不再 document.keydown 冒泡） ---------- */
+
+const menuTriggerWrap = ref<HTMLElement | null>(null)
+const menuOverlay = useOverlay(() => closeMenu(true))
+const menuOpen = menuOverlay.visible
 const newName = ref('')
 const nameInput = ref<HTMLInputElement | null>(null)
 const savedHint = ref('')
@@ -83,42 +152,44 @@ const fileEl = ref<HTMLInputElement | null>(null)
 const presetNames = computed(() => Object.keys(layout.presets))
 
 function toggleMenu() {
-  menuOpen.value = !menuOpen.value
+  if (menuOverlay.visible.value) closeMenu(false)
+  else menuOverlay.open()
+}
+
+function closeMenu(restoreFocus = false) {
+  menuOverlay.close()
+  cancelRename()
+  if (restoreFocus) {
+    const btn = menuTriggerWrap.value?.querySelector('button')
+    if (btn instanceof HTMLElement) btn.focus()
+  }
 }
 
 function onDocDown(event: MouseEvent) {
   const target = event.target as HTMLElement | null
   if (target?.closest?.('.preset-wrap') || target?.closest?.('.preset-menu')) return
-  menuOpen.value = false
-}
-
-function onDocKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    menuOpen.value = false
-  }
+  closeMenu(false)
 }
 
 watch(menuOpen, (open) => {
   if (open) {
     document.addEventListener('mousedown', onDocDown)
-    document.addEventListener('keydown', onDocKey)
   } else {
     document.removeEventListener('mousedown', onDocDown)
-    document.removeEventListener('keydown', onDocKey)
     cancelRename()
   }
 })
 
 onMounted(() => {
   void signals.refresh()
-  signalTimer = setInterval(() => void signals.refresh(), 30_000)
+  signalTimer = setInterval(() => {
+    if (!document.hidden) void signals.refresh()
+  }, 30_000)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocDown)
-  document.removeEventListener('keydown', onDocKey)
+  document.removeEventListener('mousedown', onNoticeDocDown)
   if (hintTimer) clearTimeout(hintTimer)
   if (signalTimer) clearInterval(signalTimer)
 })
@@ -138,13 +209,12 @@ function savePreset() {
 }
 
 function applyPreset(name: string) {
-  menuOpen.value = false
+  closeMenu(false)
   getWorkbench()?.applyLayout(layout.presets[name])
 }
 
-/** G6 交易时段桌：一键换整张工作面，Ctrl+Z 可撤销。 */
 function applyDesk(id: string) {
-  menuOpen.value = false
+  closeMenu(false)
   getWorkbench()?.applyDesk(id)
 }
 
@@ -152,7 +222,6 @@ function dropPreset(name: string) {
   layout.removePreset(name)
 }
 
-/** 重命名 = 删旧键 + 存新键（预设值原样迁移）。 */
 function startRename(name: string) {
   renaming.value = name
   renameText.value = name
@@ -177,7 +246,7 @@ function commitRename(name: string) {
 }
 
 function resetLayout() {
-  menuOpen.value = false
+  closeMenu(false)
   getWorkbench()?.resetToDefault()
 }
 
@@ -226,8 +295,55 @@ function logout() {
       <h1 class="where__title">{{ props.title }}</h1>
       <span v-if="props.titleEn" class="where__en">{{ props.titleEn }}</span>
       <NovaStatusPulse :active="isLive()" />
-      <!-- 外壳级提醒（不是实时、默认口令等）：紧凑告警按钮，说明放悬浮提示，不另占一行横幅 -->
-      <slot name="notices" />
+
+      <!-- 统一紧凑计数告警按钮 + 弹框（Checklist §0 #2） -->
+      <div v-if="props.notices.length" class="notice-wrap">
+        <button
+          ref="noticeTriggerEl"
+          type="button"
+          class="notice-chip"
+          :class="{ 'is-danger': hasDangerNotice }"
+          role="status"
+          :aria-expanded="noticeOpen"
+          :title="props.notices.map((n) => n.title).join('；')"
+          @click="toggleNotices"
+        >
+          <NtIcon name="warning" :size="16" />
+          <span class="notice-chip__text">提醒</span>
+          <span class="notice-chip__cnt mono">{{ props.notices.length }}</span>
+        </button>
+        <div
+          v-if="noticeOpen"
+          class="notice-popover"
+          role="dialog"
+          aria-label="系统提醒清单"
+          :style="{ zIndex: noticeOverlay.zIndex.value }"
+        >
+          <p class="notice-popover__head">系统提醒（{{ props.notices.length }}）</p>
+          <ul class="notice-popover__list">
+            <li
+              v-for="item in props.notices"
+              :key="item.id"
+              class="notice-popover__item"
+              :class="`is-${item.tone || 'warn'}`"
+            >
+              <div class="notice-popover__body">
+                <strong class="notice-popover__title">{{ item.title }}</strong>
+                <p class="notice-popover__detail">{{ item.detail }}</p>
+              </div>
+              <button
+                v-if="item.actionLabel && item.onAction"
+                type="button"
+                class="notice-popover__act"
+                @click="runNoticeAction(item)"
+              >
+                {{ item.actionLabel }}
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+      <slot v-else name="notices" />
     </div>
 
     <div class="metrics" aria-label="核心账户指标">
@@ -239,11 +355,13 @@ function logout() {
         </span>
         <span class="value nt-holo-num">{{ amount(account.accountOk ? account.equity : null) }}</span>
       </div>
-      <span class="metrics__sep" aria-hidden="true" />
-      <div class="metric" :class="account.accountOk && isLive() ? pnlClass(pnl) : ''" :title="pnlLabel">
-        <span class="label">{{ pnlLabel }}</span>
-        <span class="value nt-holo-num">{{ signed(pnl) }}</span>
-      </div>
+      <template v-if="!props.hidePnl">
+        <span class="metrics__sep" aria-hidden="true" />
+        <div class="metric" :class="account.accountOk && isLive() ? pnlClass(pnl) : ''" :title="pnlLabel">
+          <span class="label">{{ pnlLabel }}</span>
+          <span class="value nt-holo-num">{{ signed(pnl) }}</span>
+        </div>
+      </template>
       <span class="metrics__sep" aria-hidden="true" />
       <button
         type="button"
@@ -261,23 +379,29 @@ function logout() {
     </div>
 
     <div class="actions">
-      <button type="button" class="search" title="搜索标的、面板或命令（Ctrl+K）" @click="emit('palette')">
+      <button type="button" class="search" title="搜索标的、面板或命令（Ctrl+K 或 /）" @click="emit('palette')">
         <NtIcon name="search" :size="16" />
         <span class="search__ph">搜索标的、面板或命令</span>
         <kbd>Ctrl</kbd><kbd>K</kbd>
       </button>
       <KillSwitchBar />
-      <div class="preset-wrap">
+      <div ref="menuTriggerWrap" class="preset-wrap">
         <NtButton :aria-expanded="menuOpen" @click="toggleMenu">
           {{ displayName }} ▾
         </NtButton>
-        <div v-if="menuOpen" class="preset-menu" role="dialog" aria-label="工作区与视图菜单">
+        <div
+          v-if="menuOpen"
+          class="preset-menu"
+          role="dialog"
+          aria-label="工作区与视图菜单"
+          :style="{ zIndex: menuOverlay.zIndex.value }"
+        >
           <p class="preset-menu__label">视图与外观</p>
           <div class="preset-menu__row">
             <button
               type="button"
               class="preset-menu__name"
-              @click="menuOpen = false; emit('toggle-mode')"
+              @click="closeMenu(false); emit('toggle-mode')"
             >
               {{ props.workspaceMode === 'cockpit' ? '切换至专家多屏（27 面板）' : '返回五航道驾驶舱' }}
             </button>
@@ -288,12 +412,12 @@ function logout() {
             </button>
           </div>
           <div class="preset-menu__row">
-            <button type="button" class="preset-menu__name" @click="menuOpen = false; emit('config')">
+            <button type="button" class="preset-menu__name" @click="closeMenu(false); emit('config')">
               配置中心（数据源、模型、风控、口令）
             </button>
           </div>
           <div class="preset-menu__row">
-            <button type="button" class="preset-menu__name" @click="menuOpen = false; router.push('/monitor')">
+            <button type="button" class="preset-menu__name" @click="closeMenu(false); router.push('/monitor')">
               全链路实时拓扑画布（运维监控）
             </button>
           </div>
@@ -322,10 +446,10 @@ function logout() {
                   <template v-if="layout.hotkeyOfPreset(name) != null">Shift+{{ layout.hotkeyOfPreset(name) }} · </template>{{ name }}
                 </button>
                 <button type="button" class="preset-menu__icon" title="重命名" aria-label="重命名" @click="startRename(name)">
-                  <NtIcon name="edit" :size="14" />
+                  <NtIcon name="edit" :size="16" />
                 </button>
                 <button type="button" class="preset-menu__icon" title="删除预设" aria-label="删除预设" @click="dropPreset(name)">
-                  <NtIcon name="close" :size="14" />
+                  <NtIcon name="close" :size="16" />
                 </button>
               </template>
             </div>
@@ -352,7 +476,7 @@ function logout() {
 
           <div class="preset-menu__foot preset-menu__gap">
             <span class="who">当前：{{ displayName }}</span>
-            <button type="button" @click="menuOpen = false; logout()">退出登录</button>
+            <button type="button" @click="closeMenu(false); logout()">退出登录</button>
           </div>
         </div>
       </div>
@@ -366,11 +490,10 @@ function logout() {
   z-index: 40;
   display: flex;
   align-items: center;
-  gap: 8px 10px;
+  gap: 8px;
   height: var(--nt-topbar-h, 44px);
   min-height: var(--nt-topbar-h, 44px);
   padding: 0 12px 0 8px;
-  /* 常规桌面宽度下单行：三段弹性协调，确保 1280–1440px 下三项 KPI 完整不裁剪 */
   flex-wrap: nowrap;
   background: var(--nt-bg-1);
   border-bottom: 1px solid var(--nt-border-1);
@@ -385,11 +508,6 @@ function logout() {
   min-width: 0;
 }
 
-.where {
-  gap: 8px 10px;
-}
-
-/* 顶栏按钮图文不折行、不被挤扁，高度统一对齐 --nt-ctl-h（AGENTS §6 第 19 条） */
 .actions :deep(.nt-btn) {
   flex-shrink: 0;
   white-space: nowrap;
@@ -426,17 +544,147 @@ function logout() {
   align-self: center;
 }
 
-/* 搜索入口：长得像输入框，点开的是命令面板。 */
+/* 收敛后的紧凑提醒计数芯片 + 弹框 */
+.notice-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.notice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 44%, transparent);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-warn-soft, transparent);
+  color: var(--nt-warn);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--nt-transition);
+}
+
+.notice-chip.is-danger {
+  border-color: color-mix(in srgb, var(--nt-danger) 48%, transparent);
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
+}
+
+.notice-chip:hover {
+  background: color-mix(in srgb, var(--nt-warn) 20%, transparent);
+}
+
+.notice-chip.is-danger:hover {
+  background: color-mix(in srgb, var(--nt-danger) 20%, transparent);
+}
+
+.notice-chip:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.notice-chip__cnt {
+  font-weight: 700;
+}
+
+.notice-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  width: 320px;
+  max-width: 80vw;
+  padding: 12px;
+  background: var(--nt-overlay-bg, var(--nt-glass-bg));
+  -webkit-backdrop-filter: var(--nt-overlay-filter, none);
+  backdrop-filter: var(--nt-overlay-filter, none);
+  border: 1px solid var(--nt-overlay-border, var(--nt-glass-border));
+  border-radius: var(--nt-radius-m);
+  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+}
+
+.notice-popover__head {
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.notice-popover__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notice-popover__item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-data-inset);
+}
+
+.notice-popover__item.is-danger {
+  border-color: color-mix(in srgb, var(--nt-danger) 45%, var(--nt-border-1));
+}
+
+.notice-popover__body {
+  min-width: 0;
+  flex: 1;
+}
+
+.notice-popover__title {
+  display: block;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
+}
+
+.notice-popover__detail {
+  margin: 4px 0 0;
+  font-size: var(--nt-fs-micro);
+  line-height: 1.45;
+  color: var(--nt-text-3);
+}
+
+.notice-popover__act {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--nt-accent-border);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-accent-soft);
+  color: var(--nt-accent);
+  font: inherit;
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.notice-popover__act:hover {
+  background: var(--nt-accent-hover);
+}
+
 .search {
   display: flex;
   align-items: center;
-  gap: 6px;
-  width: clamp(132px, 13vw, 210px);
+  gap: 8px;
+  width: clamp(132px, 13vw, 212px);
   min-width: 104px;
   flex: 0 1 auto;
   height: var(--nt-ctl-h, 32px);
   min-height: var(--nt-ctl-h, 32px);
-  padding: 0 8px 0 10px;
+  padding: 0 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
   background: var(--nt-bg-0);
@@ -486,8 +734,8 @@ function logout() {
   flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-start;
-  gap: 10px;
-  padding-left: 10px;
+  gap: 8px;
+  padding-left: 8px;
   border-left: 1px solid var(--nt-border-1);
   overflow-x: auto;
   overflow-y: hidden;
@@ -509,7 +757,7 @@ function logout() {
   display: inline-flex;
   flex-direction: row;
   align-items: baseline;
-  gap: 6px;
+  gap: 8px;
   height: auto;
   min-height: 0;
   min-width: 0;
@@ -542,7 +790,7 @@ function logout() {
 }
 
 .metric .state-tag {
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
   color: var(--nt-text-3);
@@ -572,7 +820,6 @@ function logout() {
   color: var(--nt-down);
 }
 
-/* 「待执行 N」是可点的 metric：保持 flex: 0 0 auto 永不被 notices 挤裁 */
 button.metric {
   display: inline-flex;
   flex-direction: row;
@@ -581,8 +828,8 @@ button.metric {
   flex: 0 0 auto;
   height: auto;
   min-height: 0;
-  padding: 4px 6px;
-  margin: 0 -6px;
+  padding: 4px 8px;
+  margin: 0 -4px;
   border: none;
   border-radius: var(--nt-radius-s);
   background: transparent;
@@ -636,7 +883,6 @@ button.metric:hover {
   top: calc(100% + 8px);
   width: 280px;
   padding: 12px;
-  z-index: 80;
   background: var(--nt-overlay-bg, var(--nt-glass-bg));
   -webkit-backdrop-filter: var(--nt-overlay-filter, none);
   backdrop-filter: var(--nt-overlay-filter, none);
@@ -761,7 +1007,6 @@ button.metric:hover {
   margin-right: auto;
 }
 
-/* 中等桌面宽（1280–1360px）：隐藏英文副标与收紧搜索快捷键，保三项 KPI 零裁剪 */
 @media (max-width: 1360px) {
   .where__en {
     display: none;
@@ -782,7 +1027,6 @@ button.metric:hover {
   }
 }
 
-/* 窄屏：标题一行、搜索与急停一行、账户指标一行。放在样式末尾，保证盖过上面的桌面规则。 */
 @media (max-width: 879px) {
   .bar {
     height: auto;
@@ -808,7 +1052,7 @@ button.metric:hover {
   .metrics {
     order: 3;
     flex: 1 1 100%;
-    gap: 24px;
+    gap: 16px;
     padding-left: 0;
     border-left: 0;
   }

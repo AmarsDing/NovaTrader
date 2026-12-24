@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * 个股全景 · 盘面：报价、五档（含己方挂单标注与一键撤单）、封板质量、监管风险（N-06）、多周期分时/5m/日K图。
- * 数据：getQuote / getBars / getIndicators / listLimits（今日涨停池按代码过滤）。没取到的显示「—」。
+ * 个股全景 · 盘面：报价（3 位小数适配 ETF/可转债，prevClose<=0 严显 —）、五档（含己方挂单标注与一键撤单）、
+ * 封板质量、监管风险（N-06）、多周期分时/5m/日K图。
+ * 停牌章唯一走 statusOf('quote.suspended')；没取到的严格显「—」。
  */
 import { computed, ref, watch } from 'vue'
 import { getBars, getIndicators, getQuote, listLimits, type QuoteView } from '@/api/market'
@@ -9,16 +10,19 @@ import type { Bar, LimitBoard, MarketIndicator } from '@/api/types/market'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { useTradeStore } from '@/stores/trade'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtHint from '@/ui/NtHint.vue'
+import { statusOf } from '@/ui/status-map'
 import { useToast } from '@/ui/useToast'
 import NtDepthBoard, { type DepthActiveOrder } from '@/viz/NtDepthBoard.vue'
 import NtKline from '@/viz/NtKline.vue'
 import PanoRegRisk from '@/workspace/panorama/PanoRegRisk.vue'
-import { sealOf } from '@/view/panorama'
+import { sameSymbol, sealOf } from '@/view/panorama'
 import { apiFreqOf, barFetchLimit, resampleBars, type VwapPoint } from '@/utils/bar-resample'
 import { canCancelOrder, clock, compactAmount, messageOf, pnlClass, price } from '@/utils/format'
-import { formatDate } from '@/utils/time'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
+import { formatDate } from '@/utils/time'
 
 type PanoChartFreq = 'ts' | '5m' | '1d'
 
@@ -53,13 +57,15 @@ async function loadChart(code: string, freq: PanoChartFreq): Promise<Bar[]> {
   const my = ++chartSeq
   chartState.value = 'loading'
   const limit = freq === '1d' ? 60 : barFetchLimit(freq)
-  const [bRes, indRes] = await Promise.allSettled([
-    getBars(code, apiFreqOf(freq), { limit }),
-    freq === '1d' ? getIndicators(code) : Promise.resolve<MarketIndicator[]>([]),
+  const [bRes, indRes] = await Promise.all([
+    withOfflineSettlement(() => getBars(code, apiFreqOf(freq), { limit }), { fastFailIfOffline: false }),
+    freq === '1d'
+      ? withOfflineSettlement(() => getIndicators(code), { fastFailIfOffline: false })
+      : Promise.resolve({ ok: true as const, data: [] as MarketIndicator[] }),
   ])
   if (my !== chartSeq) return []
-  if (bRes.status === 'fulfilled') {
-    const resampled = resampleBars(bRes.value, freq)
+  if (bRes.ok) {
+    const resampled = resampleBars(bRes.data, freq)
     bars.value = resampled.bars
     vwap.value = resampled.vwap
     chartState.value = 'ok'
@@ -68,39 +74,39 @@ async function loadChart(code: string, freq: PanoChartFreq): Promise<Bar[]> {
     vwap.value = []
     chartState.value = 'error'
   }
-  indicators.value = indRes.status === 'fulfilled' ? indRes.value : []
+  indicators.value = indRes.ok ? indRes.data : []
   return bars.value
 }
 
 async function load(code: string) {
   const my = ++seq
   quoteState.value = 'loading'
-  const [q, chartBars, l] = await Promise.allSettled([
-    getQuote(code),
+  const [qRes, chartBars, lRes] = await Promise.all([
+    withOfflineSettlement((signal) => getQuote(code, { signal }), { fastFailIfOffline: false }),
     loadChart(code, chartFreq.value),
-    listLimits('UP'),
+    withOfflineSettlement((signal) => listLimits('UP', '', { signal }), { fastFailIfOffline: false }),
   ])
   if (my !== seq) return
-  if (q.status === 'fulfilled') {
-    quote.value = q.value
+  if (qRes.ok) {
+    quote.value = qRes.data
     quoteState.value = 'ok'
   } else {
     quote.value = null
     quoteState.value = 'error'
   }
-  boards.value = l.status === 'fulfilled' ? l.value : []
+  boards.value = lRes.ok ? lRes.data : []
   boardsDate.value = ''
-  const loadedBars = chartBars.status === 'fulfilled' ? chartBars.value : []
-  const lastBar = loadedBars[loadedBars.length - 1]
+  const lastBar = chartBars[chartBars.length - 1]
   const lastDay = lastBar ? formatDate(lastBar.time) : (quote.value?.asOf ? formatDate(quote.value.asOf) : '')
-  if (l.status === 'fulfilled' && !l.value.length && lastDay && lastDay !== formatDate(serverNow())) {
-    try {
-      const prev = await listLimits('UP', lastDay)
-      if (my !== seq) return
-      boards.value = prev
+  if (lRes.ok && !lRes.data.length && lastDay && lastDay !== formatDate(serverNow())) {
+    const prev = await withOfflineSettlement(
+      (signal) => listLimits('UP', lastDay, { signal }),
+      { fastFailIfOffline: false },
+    )
+    if (my !== seq) return
+    if (prev.ok) {
+      boards.value = prev.data
       boardsDate.value = lastDay
-    } catch {
-      /* 回看失败就按今天的空池显示 */
     }
   }
 }
@@ -112,12 +118,23 @@ watch(chartFreq, (freq) => {
 
 const seal = computed(() => sealOf(boards.value, props.code))
 const q = computed(() => quote.value)
+const suspendedEntry = statusOf('quote.suspended')
+
+/** prevClose <= 0 是涨跌额/幅、振幅、涨跌停派生的不可算总闸门（契约：0=未知，严禁显 0.00 / 0.00%）。 */
+const hasValidPrevClose = computed(() => Boolean(q.value && q.value.prevClose > 0))
+const quotePnlClass = computed(() => (hasValidPrevClose.value ? pnlClass(q.value?.pctChg) : ''))
+const quoteDeltaText = computed(() => {
+  const cur = q.value
+  if (!cur || !hasValidPrevClose.value) return '—'
+  const chgPart = `${cur.chg > 0 ? '+' : ''}${price(cur.chg, props.code)}`
+  const pctPart = `${cur.pctChg > 0 ? '+' : ''}${cur.pctChg.toFixed(2)}%`
+  return `${chgPart} ${pctPart}`
+})
 
 const activeDepthOrders = computed<DepthActiveOrder[]>(() => {
-  const sym = props.code.toUpperCase()
   const out: DepthActiveOrder[] = []
   for (const o of trade.orders) {
-    if ((o.symbol || '').toUpperCase() !== sym) continue
+    if (!sameSymbol(o.symbol, props.code)) continue
     if (!canCancelOrder(o.status)) continue
     if (o.price == null || !Number.isFinite(o.price) || o.price <= 0) continue
     const side: 'buy' | 'sell' = (o.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy'
@@ -158,21 +175,32 @@ function v(n: number | null | undefined): number | null {
       <p v-else-if="quoteState === 'error' || !q" class="pano-muted">报价没有返回</p>
       <template v-else>
         <div class="px">
-          <strong class="pano-mono px__last" :class="pnlClass(q.pctChg)">{{ price(v(q.last)) }}</strong>
-          <span class="pano-mono" :class="pnlClass(q.pctChg)">{{ q.chg > 0 ? '+' : '' }}{{ price(q.chg) }} {{ q.pctChg > 0 ? '+' : '' }}{{ q.pctChg.toFixed(2) }}%</span>
-          <span v-if="q.tradeStatus === 'SUSPEND'" class="nd-tag nd-tag--warn">停牌</span>
+          <strong class="pano-mono px__last" :class="quotePnlClass">{{ price(v(q.last), code) }}</strong>
+          <span class="pano-mono" :class="quotePnlClass">{{ quoteDeltaText }}</span>
+          <NtBadge v-if="q.tradeStatus === 'SUSPEND'" :tone="suspendedEntry.tone">{{ suspendedEntry.text }}</NtBadge>
         </div>
         <dl class="pano-kv">
-          <div><dt>今开</dt><dd>{{ price(v(q.open)) }}</dd></div>
-          <div><dt>最高</dt><dd>{{ price(v(q.high)) }}</dd></div>
-          <div><dt>最低</dt><dd>{{ price(v(q.low)) }}</dd></div>
-          <div><dt>昨收</dt><dd>{{ price(v(q.prevClose)) }}</dd></div>
+          <div><dt>今开</dt><dd>{{ price(v(q.open), code) }}</dd></div>
+          <div><dt>最高</dt><dd>{{ price(v(q.high), code) }}</dd></div>
+          <div><dt>最低</dt><dd>{{ price(v(q.low), code) }}</dd></div>
+          <div><dt>昨收</dt><dd>{{ price(v(q.prevClose), code) }}</dd></div>
           <div><dt>成交额</dt><dd>{{ compactAmount(v(q.amount)) }}</dd></div>
           <div><dt>换手</dt><dd>{{ v(q.turnoverRate) != null ? `${q.turnoverRate.toFixed(2)}%` : '—' }}</dd></div>
           <div><dt>量比</dt><dd>{{ q.volumeRatio != null ? q.volumeRatio.toFixed(2) : '—' }}</dd></div>
-          <div><dt>振幅</dt><dd>{{ v(q.amplitude) != null ? `${q.amplitude.toFixed(2)}%` : '—' }}</dd></div>
-          <div><dt>涨停 / 跌停</dt><dd>{{ q.noLimit ? '不设涨跌幅' : `${price(v(q.limitUp))} / ${price(v(q.limitDown))}` }}</dd></div>
-          <div><dt>52 周高 / 低</dt><dd>{{ price(q.high52w) }} / {{ price(q.low52w) }}</dd></div>
+          <div><dt>振幅</dt><dd>{{ hasValidPrevClose && v(q.amplitude) != null ? `${q.amplitude.toFixed(2)}%` : '—' }}</dd></div>
+          <div>
+            <dt>涨停 / 跌停</dt>
+            <dd>
+              {{
+                q.noLimit
+                  ? '不设涨跌幅'
+                  : hasValidPrevClose
+                    ? `${price(v(q.limitUp), code)} / ${price(v(q.limitDown), code)}`
+                    : '— / —'
+              }}
+            </dd>
+          </div>
+          <div><dt>52 周高 / 低</dt><dd>{{ price(q.high52w, code) }} / {{ price(q.low52w, code) }}</dd></div>
         </dl>
       </template>
     </section>
@@ -296,9 +324,6 @@ function v(n: number | null | undefined): number | null {
   color: var(--nt-text-3);
   font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
   cursor: pointer;
-  transition:
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .freq-pill:hover {

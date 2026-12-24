@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /**
- * 6 大极端实盘处置剧本布防板（V2-3D）：
+ * 6 大极端实盘处置剧本布防板（Wave 2 Track D）：
  * - 调用 fetchPlaybooks() 展示 PB1–PB6 的实时待命/警戒/触发状态、命中标的、推荐处置动作与审计留痕；
- * - 显式覆盖：一字跌停 / 炸板天地板 / 严重异动停牌线 / 公司行动避雷 / R17 流动性踩踏四级降仓 / MiniQMT 断线幽灵单自愈；
- * - 接入 offline-guard，后端离线立即呈现结构化空态与 —（绝不误报待命或 0 次触发）。
+ * - 完整渲染全部 severeAnomalyHoldings 持仓行（不截断）；
+ * - 90-8-2 静默至越界配色：待命态中性静默，仅警戒（warn）与已触发（danger）点亮；
+ * - 双层 34px .nt-card-head + 28px .nt-card-subbar（承载 R17 危机档位、新开仓状态与禁买标的遥测胶囊）；
+ * - 接入 offline-guard，后端离线立即呈现结构化空态与 —（没取到 ≠ 0）。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchPlaybooks, type PlaybookPosture, type PlaybookStateItem } from '@/api/deep'
@@ -93,7 +95,8 @@ function statusMeta(st: string | undefined, isOffline: boolean): { label: string
   const s = (st || '').toLowerCase()
   if (s === 'triggered') return { label: '已触发', tone: 'danger', cls: 'is-triggered' }
   if (s === 'armed') return { label: '警戒布防', tone: 'warn', cls: 'is-armed' }
-  if (s === 'standby') return { label: '待命守望', tone: 'success', cls: 'is-standby' }
+  // 90-8-2 静默至越界：待命守望采用中性静默，不铺绿色噪声
+  if (s === 'standby') return { label: '待命守望', tone: 'neutral', cls: 'is-standby' }
   if (s === 'degraded_unverified') return { label: '降级未核', tone: 'warn', cls: 'is-armed' }
   return { label: '未核对', tone: 'neutral', cls: 'is-offline' }
 }
@@ -127,7 +130,7 @@ const selectedPlaybook = computed<MergedPlaybook | null>(() => {
 const crisisTierMeta = computed<{ label: string; tone: BadgeTone }>(() => {
   const tier = posture.value?.activeCrisisTier
   if (tier == null) return { label: '—', tone: 'neutral' }
-  if (tier === 0) return { label: 'Lv0 常态', tone: 'success' }
+  if (tier === 0) return { label: 'Lv0 常态', tone: 'neutral' }
   if (tier === 1) return { label: 'Lv1 警戒 60%', tone: 'warn' }
   if (tier === 2) return { label: 'Lv2 收缩 40%', tone: 'danger' }
   return { label: `Lv${tier} 防御 ≤20%`, tone: 'danger' }
@@ -135,24 +138,24 @@ const crisisTierMeta = computed<{ label: string; tone: BadgeTone }>(() => {
 
 const openGateMeta = computed<{ label: string; tone: BadgeTone }>(() => {
   if (!posture.value) return { label: '—', tone: 'neutral' }
-  if (posture.value.haltNewOpens) return { label: '禁止新开仓', tone: 'danger' }
+  // 区分「暂停新开·持仓续管」(Amber warn) 与 KillSwitch L0 (Rose-Magenta danger)
+  if (posture.value.haltNewOpens) return { label: '暂停新开 · 持仓续管', tone: 'warn' }
   if (posture.value.haltSatelliteBuys) return { label: '禁卫星开仓', tone: 'warn' }
-  return { label: '允许开仓', tone: 'success' }
+  return { label: '允许开仓', tone: 'neutral' }
 })
 
+const blockedBuySymbols = computed(() => posture.value?.blockedBuySymbols ?? [])
 const pb3Headroom = computed<SevereAnomalyHeadroomView[]>(() => extractPb3Headroom(posture.value))
 const pb3Tightest = computed<SevereAnomalyHeadroomView | null>(() => pb3Headroom.value[0] ?? null)
 
 function headroomTone(item: SevereAnomalyHeadroomView): BadgeTone {
   if (item.status === 'triggered' || (item.regNextUpHeadroomPct != null && item.regNextUpHeadroomPct < 4)) return 'danger'
   if (item.status === 'armed' || (item.regNextUpHeadroomPct != null && item.regNextUpHeadroomPct < 8)) return 'warn'
-  if (item.status === 'safe' || item.regNextUpHeadroomPct != null) return 'success'
   return 'neutral'
 }
 
 function headroomBarWidth(pct: number | null): string {
   if (pct == null || !Number.isFinite(pct)) return '0%'
-  // 剩余空间 0%~20% 映射为危险接近度（余量越小，红/黄警戒条越满）
   const proximity = Math.max(0, Math.min(20, 20 - pct))
   return `${Math.max(6, Math.round((proximity / 20) * 100))}%`
 }
@@ -187,7 +190,6 @@ async function load(forceRetry = false): Promise<void> {
     posture.value = res.data
     status.value = 'ready'
     emit('posture', res.data)
-    // 若存在已触发的剧本，默认展开首条供交易员即刻检视
     const firstTriggered = res.data.playbooks.find((p) => p.status === 'triggered')
     if (firstTriggered && !selectedId.value) {
       selectedId.value = firstTriggered.id
@@ -231,7 +233,7 @@ defineExpose({ load })
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">6 大极端处置剧本</h2>
         <NtHint
-          text="覆盖 A 股实盘 6 大尾部极端场景（PB1 一字跌停、PB2 炸板天地板、PB3 严重异动停牌线、PB4 公司行动避雷、PB5 R17 流动性踩踏四级降仓、PB6 MiniQMT 断线幽灵单自愈）。所有剧本严格 Fail-Closed，命中高危立即收紧新开仓闸门与仓位上限，所有委托仍须过 R01–R17 风控链。"
+          text="覆盖 A 股实盘 6 大尾部极端场景（PB1 一字跌停、PB2 炸板天地板、PB3 严重异动停牌线、PB4 公司行动避雷、PB5 R17 流动性踩踏四级降仓、PB6 MiniQMT 断线幽灵单自愈）。所有剧本严格 Fail-Closed，命中高危立即收紧新开仓闸门与仓位上限，所有委托仍须过 R01–R19 风控链。"
         />
         <NtBadge
           v-if="posture?.triggeredCount != null && posture.triggeredCount > 0"
@@ -248,13 +250,32 @@ defineExpose({ load })
           警戒 {{ posture.armedCount }}
         </NtBadge>
         <NtBadge v-else-if="status === 'offline'" tone="warn">离线</NtBadge>
-        <NtBadge v-else-if="posture" tone="success" dot>全线布防</NtBadge>
+        <NtBadge v-else-if="posture" tone="neutral">全线守望</NtBadge>
       </div>
 
       <div class="nt-card-head__actions">
         <NtButton size="sm" variant="quiet" :loading="status === 'loading'" @click="load(true)">刷新</NtButton>
       </div>
     </header>
+
+    <!-- 28px 副栏：R17 态势 + 新开仓闸门 + 禁买标的遥测 -->
+    <div class="nt-card-subbar pb__subbar">
+      <div class="pb__subbar-left nt-tabular">
+        <NtBadge :tone="crisisTierMeta.tone">{{ crisisTierMeta.label }}</NtBadge>
+        <NtBadge :tone="openGateMeta.tone">{{ openGateMeta.label }}</NtBadge>
+        <span class="t3">
+          仓位上限 <strong class="t1">{{ posture?.effectivePosCap != null ? ratioPct(posture.effectivePosCap, 0) : '—' }}</strong>
+        </span>
+      </div>
+      <div class="pb__subbar-right nt-tabular t3">
+        <template v-if="blockedBuySymbols.length">
+          禁买 {{ blockedBuySymbols.slice(0, 3).join('、') }}<template v-if="blockedBuySymbols.length > 3"> +{{ blockedBuySymbols.length - 3 }}</template>
+        </template>
+        <template v-else>
+          触发/警戒 {{ posture?.triggeredCount ?? '—' }}/{{ posture?.armedCount ?? '—' }}
+        </template>
+      </div>
+    </div>
 
     <div class="pb__body">
       <div v-if="status === 'offline' && compactOffline" class="pb__offline-inline" role="status" aria-live="polite">
@@ -270,158 +291,155 @@ defineExpose({ load })
       </div>
 
       <template v-else>
-      <div v-if="status === 'error'" class="pb__err" role="alert">
-        <span>{{ errorText }}</span>
-        <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
-      </div>
-
-      <!-- 顶部保护态势摘要带 -->
-      <div class="pb__posture">
-        <div class="pb__pcell">
-          <span class="pb__pk">R17 危机档位</span>
-          <div class="pb__pv">
-            <NtBadge :tone="crisisTierMeta.tone">{{ crisisTierMeta.label }}</NtBadge>
-            <NtBadge v-if="posture?.crisisRecovering" tone="accent">右侧恢复</NtBadge>
-          </div>
+        <div v-if="status === 'error'" class="pb__err" role="alert">
+          <span>{{ errorText }}</span>
+          <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
         </div>
-        <div class="pb__pcell">
-          <span class="pb__pk">有效仓位上限</span>
-          <strong class="pb__pnum nt-tabular">
-            {{ posture?.effectivePosCap != null ? ratioPct(posture.effectivePosCap, 0) : '—' }}
-          </strong>
-        </div>
-        <div class="pb__pcell">
-          <span class="pb__pk">新开仓闸门</span>
-          <div class="pb__pv">
-            <NtBadge :tone="openGateMeta.tone">{{ openGateMeta.label }}</NtBadge>
-          </div>
-        </div>
-        <div class="pb__pcell">
-          <span class="pb__pk">触发 / 警戒</span>
-          <strong class="pb__pnum nt-tabular">
-            {{ posture?.triggeredCount ?? '—' }}
-            <small class="t3">/ {{ posture?.armedCount ?? '—' }}</small>
-          </strong>
-        </div>
-      </div>
 
-      <!-- 2x3 紧凑剧本布防网格 -->
-      <div class="pb__grid">
-        <button
-          v-for="item in mergedPlaybooks"
-          :key="item.id"
-          type="button"
-          class="pb__tile"
-          :class="[item.stateClass, { 'is-selected': selectedId === item.id }]"
-          :aria-pressed="selectedId === item.id"
-          @click="toggleSelect(item.id)"
-        >
-          <div class="pb__tile-top">
-            <span class="pb__code nt-tabular">{{ item.code }}</span>
-            <span class="pb__name">{{ item.title }}</span>
-            <NtBadge class="pb__st" :tone="item.stateTone">{{ item.stateLabel }}</NtBadge>
-          </div>
-
-          <div class="pb__rule">{{ item.guardRule }}</div>
-
-          <div class="pb__tile-foot nt-tabular">
-            <span v-if="item.live?.triggeredSymbols.length" class="pb__syms">
-              命中 {{ item.live.triggeredSymbols.slice(0, 2).join('、') }}
-              <template v-if="item.live.triggeredSymbols.length > 2">
-                +{{ item.live.triggeredSymbols.length - 2 }}
-              </template>
-            </span>
-            <span v-else-if="item.code === 'PB3' && pb3Tightest && pb3Tightest.regNextUpHeadroomPct != null" :class="headroomTone(pb3Tightest) === 'danger' ? 'pb__syms' : headroomTone(pb3Tightest) === 'warn' ? 'warn' : 't3'">
-              最紧 {{ pb3Tightest.symbol }} 余 {{ pb3Tightest.regNextUpHeadroomPct.toFixed(1) }}%
-            </span>
-            <span v-else class="t3">命中 —</span>
-            <span class="t3">计 {{ item.live?.triggerCount ?? '—' }}</span>
-          </div>
-        </button>
-      </div>
-
-      <!-- PB3 严重异动停牌空间单票进度条（仅当态势携带持仓异动空间时呈现） -->
-      <div v-if="pb3Headroom.length" class="pb__headroom" aria-label="PB3 严重异动停牌空间">
-        <div class="pb__hr-head">
-          <span class="pb__hr-title">PB3 严重异动停牌空间（10日+100% / 30日+200%）</span>
-          <span class="nt-tabular t3">&lt;8% 警戒 · &lt;4% 尾盘减半 50%</span>
-        </div>
-        <div class="pb__hr-list">
-          <div
-            v-for="item in pb3Headroom.slice(0, 6)"
-            :key="item.symbol"
-            class="pb__hr-row"
-            :class="`is-${headroomTone(item)}`"
+        <!-- 2x3 紧凑剧本布防网格 -->
+        <div class="pb__grid">
+          <button
+            v-for="item in mergedPlaybooks"
+            :key="item.id"
+            type="button"
+            class="pb__tile"
+            :class="[item.stateClass, { 'is-selected': selectedId === item.id }]"
+            :aria-pressed="selectedId === item.id"
+            @click="toggleSelect(item.id)"
           >
-            <div class="pb__hr-top">
-              <SymbolName :code="item.symbol" mode="inline" :clickable="false" />
-              <span class="nt-tabular t3 pb__hr-cum">
-                10日 {{ fmtSignedReturn(item.cumReturn10dPct) }} · 30日 {{ fmtSignedReturn(item.cumReturn30dPct) }}
-              </span>
-              <span class="pb__hr-right">
-                <NtBadge v-if="item.trimShares != null && item.trimShares > 0" tone="danger">
-                  尾盘减半 {{ item.trimShares }}股
-                </NtBadge>
-                <strong class="nt-tabular pb__hr-pct" :class="headroomTone(item)">
-                  余 {{ item.regNextUpHeadroomPct != null ? `${item.regNextUpHeadroomPct.toFixed(1)}%` : '—' }}
-                </strong>
-              </span>
+            <div class="pb__tile-top">
+              <span class="pb__code nt-tabular">{{ item.code }}</span>
+              <span class="pb__name">{{ item.title }}</span>
+              <NtBadge class="pb__st" :tone="item.stateTone">{{ item.stateLabel }}</NtBadge>
             </div>
+
+            <div class="pb__rule">{{ item.guardRule }}</div>
+
+            <div class="pb__tile-foot nt-tabular">
+              <span v-if="item.live?.triggeredSymbols.length" class="pb__syms">
+                命中 {{ item.live.triggeredSymbols.slice(0, 2).join('、') }}
+                <template v-if="item.live.triggeredSymbols.length > 2">
+                  +{{ item.live.triggeredSymbols.length - 2 }}
+                </template>
+              </span>
+              <span
+                v-else-if="item.code === 'PB3' && pb3Tightest && pb3Tightest.regNextUpHeadroomPct != null"
+                :class="headroomTone(pb3Tightest) === 'danger' ? 'pb__syms' : headroomTone(pb3Tightest) === 'warn' ? 'warn' : 't3'"
+              >
+                最紧 {{ pb3Tightest.symbol }} 余 {{ pb3Tightest.regNextUpHeadroomPct.toFixed(1) }}%
+              </span>
+              <span v-else class="t3">命中 —</span>
+              <span class="t3">计 {{ item.live?.triggerCount ?? '—' }}</span>
+            </div>
+          </button>
+        </div>
+
+        <!-- PB3 严重异动停牌空间：渲染全部 severeAnomalyHoldings 行 -->
+        <div v-if="pb3Headroom.length" class="pb__headroom" aria-label="PB3 严重异动停牌空间">
+          <div class="pb__hr-head">
+            <span class="pb__hr-title">PB3 严重异动停牌空间（共 {{ pb3Headroom.length }} 只 · 10日+100% / 30日+200%）</span>
+            <span class="nt-tabular t3">&lt;8% 警戒 · &lt;4% 尾盘减半 50%</span>
+          </div>
+          <div class="pb__hr-list">
             <div
-              class="pb__hr-bar"
-              role="img"
-              :aria-label="`${item.symbol} 距严重异动停牌剩余空间 ${item.regNextUpHeadroomPct != null ? `${item.regNextUpHeadroomPct.toFixed(1)}%` : '未知'}`"
+              v-for="item in pb3Headroom"
+              :key="item.symbol"
+              class="pb__hr-row"
+              :class="`is-${headroomTone(item)}`"
             >
-              <i :style="{ width: headroomBarWidth(item.regNextUpHeadroomPct) }" />
+              <div class="pb__hr-top">
+                <SymbolName :code="item.symbol" mode="inline" :clickable="false" />
+                <span class="nt-tabular t3 pb__hr-cum">
+                  10日 {{ fmtSignedReturn(item.cumReturn10dPct) }} · 30日 {{ fmtSignedReturn(item.cumReturn30dPct) }}
+                </span>
+                <span class="pb__hr-right">
+                  <NtBadge v-if="item.trimShares != null && item.trimShares > 0" tone="danger">
+                    尾盘减半 {{ item.trimShares }}股
+                  </NtBadge>
+                  <strong class="nt-tabular pb__hr-pct" :class="headroomTone(item)">
+                    余 {{ item.regNextUpHeadroomPct != null ? `${item.regNextUpHeadroomPct.toFixed(1)}%` : '—' }}
+                  </strong>
+                </span>
+              </div>
+              <div
+                class="pb__hr-bar"
+                role="img"
+                :aria-label="`${item.symbol} 距严重异动停牌剩余空间 ${item.regNextUpHeadroomPct != null ? `${item.regNextUpHeadroomPct.toFixed(1)}%` : '未知'}`"
+              >
+                <i :style="{ width: headroomBarWidth(item.regNextUpHeadroomPct) }" />
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <!-- 选中剧本的处置动作与原因展开面板 -->
-      <div v-if="selectedPlaybook" class="pb__detail">
-        <div class="pb__detail-head">
-          <strong class="pb__detail-title">
-            <span class="nt-tabular">{{ selectedPlaybook.code }}</span> · {{ selectedPlaybook.title }}
-          </strong>
-          <NtBadge :tone="selectedPlaybook.stateTone">{{ selectedPlaybook.stateLabel }}</NtBadge>
-          <span v-if="selectedPlaybook.live?.lastEvaluatedAt" class="nt-tabular t3 pb__detail-time">
-            评估 {{ clock(selectedPlaybook.live.lastEvaluatedAt) }}
-          </span>
-        </div>
+        <!-- 选中剧本的处置动作与原因展开面板 -->
+        <div v-if="selectedPlaybook" class="pb__detail">
+          <div class="pb__detail-head">
+            <strong class="pb__detail-title">
+              <span class="nt-tabular">{{ selectedPlaybook.code }}</span> · {{ selectedPlaybook.title }}
+            </strong>
+            <NtBadge :tone="selectedPlaybook.stateTone">{{ selectedPlaybook.stateLabel }}</NtBadge>
+            <span v-if="selectedPlaybook.live?.lastEvaluatedAt" class="nt-tabular t3 pb__detail-time">
+              评估 {{ clock(selectedPlaybook.live.lastEvaluatedAt) }}
+            </span>
+          </div>
 
-        <ul v-if="selectedPlaybook.live?.reasons.length" class="pb__reasons">
-          <li v-for="(r, idx) in selectedPlaybook.live.reasons" :key="idx">{{ r }}</li>
-        </ul>
-        <p v-else class="pb__detail-empty">
-          {{ selectedPlaybook.live ? '当前无异常触发原因，规则持续守望中。' : '后端离线，暂无实时触发明细。' }}
-        </p>
+          <ul v-if="selectedPlaybook.live?.reasons.length" class="pb__reasons">
+            <li v-for="(r, idx) in selectedPlaybook.live.reasons" :key="idx">{{ r }}</li>
+          </ul>
+          <p v-else class="pb__detail-empty">
+            {{ selectedPlaybook.live ? '当前无异常触发原因，规则持续守望中。' : '后端离线，暂无实时触发明细。' }}
+          </p>
 
-        <div v-if="selectedPlaybook.live?.actions.length" class="pb__actions">
-          <div v-for="(act, idx) in selectedPlaybook.live.actions" :key="`${act.code}-${idx}`" class="pb__act-row">
-            <NtBadge :tone="act.mandatory ? 'danger' : 'warn'">{{ act.mandatory ? '强制' : '建议' }}</NtBadge>
-            <span class="nt-tabular pb__act-sym">{{ act.targetSymbol || '全局' }}</span>
-            <span class="pb__act-desc">{{ act.description || act.code }}</span>
-            <span v-if="act.scheduleWindow" class="nt-tabular t3">{{ act.scheduleWindow }}</span>
+          <div v-if="selectedPlaybook.live?.actions.length" class="pb__actions">
+            <div v-for="(act, idx) in selectedPlaybook.live.actions" :key="`${act.code}-${idx}`" class="pb__act-row">
+              <NtBadge :tone="act.mandatory ? 'danger' : 'warn'">{{ act.mandatory ? '强制' : '建议' }}</NtBadge>
+              <span class="nt-tabular pb__act-sym">{{ act.targetSymbol || '全局' }}</span>
+              <span class="pb__act-desc">{{ act.description || act.code }}</span>
+              <span v-if="act.scheduleWindow" class="nt-tabular t3">{{ act.scheduleWindow }}</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <!-- 近期剧本状态切换审计条（仅存在记录时紧凑展示 2 条） -->
-      <div v-if="posture?.auditLogs.length" class="pb__audit">
-        <span class="pb__audit-k">剧本审计留痕</span>
-        <div v-for="log in posture.auditLogs.slice(0, 2)" :key="`${log.id}-${log.at}`" class="pb__audit-row">
-          <span class="nt-tabular t3">{{ clock(log.at) }}</span>
-          <span class="nt-tabular pb__audit-id">{{ log.playbookId.replace(/^Playbook(\d+)_.*/, 'PB$1') }}</span>
-          <span class="pb__audit-sum">{{ log.summary || `${log.prevStatus} → ${log.newStatus}` }}</span>
+        <!-- 近期剧本状态切换审计条 -->
+        <div v-if="posture?.auditLogs.length" class="pb__audit">
+          <span class="pb__audit-k">剧本审计留痕</span>
+          <div v-for="log in posture.auditLogs.slice(0, 2)" :key="`${log.id}-${log.at}`" class="pb__audit-row">
+            <span class="nt-tabular t3">{{ clock(log.at) }}</span>
+            <span class="nt-tabular pb__audit-id">{{ log.playbookId.replace(/^Playbook(\d+)_.*/, 'PB$1') }}</span>
+            <span class="pb__audit-sum">{{ log.summary || `${log.prevStatus} → ${log.newStatus}` }}</span>
+          </div>
         </div>
-      </div>
       </template>
     </div>
   </section>
 </template>
 
 <style scoped>
+.pb__subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--nt-sp-3);
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+  font-size: var(--nt-fs-micro);
+}
+
+.pb__subbar-left,
+.pb__subbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pb__body {
   display: flex;
   flex-direction: column;
@@ -456,47 +474,6 @@ defineExpose({ load })
   font-size: var(--nt-fs-caption);
 }
 
-.pb__posture {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--nt-sp-2);
-}
-
-.pb__pcell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: var(--nt-sp-2) 10px;
-  border-radius: var(--nt-radius-m);
-  border: 1px solid var(--nt-border-0);
-  background: var(--nt-data-bg);
-  min-width: 0;
-}
-
-.pb__pk {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-  white-space: nowrap;
-}
-
-.pb__pv {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.pb__pnum {
-  font-size: var(--nt-fs-panel);
-  font-weight: 600;
-  color: var(--nt-text-1);
-}
-
-.pb__pnum small {
-  font-size: var(--nt-fs-micro);
-  font-weight: 400;
-}
-
 .pb__grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -516,7 +493,6 @@ defineExpose({ load })
   text-align: left;
   cursor: pointer;
   min-width: 0;
-  transition: border-color var(--nt-dur-1) var(--nt-ease), background-color var(--nt-dur-1) var(--nt-ease);
 }
 
 .pb__tile:hover {
@@ -554,8 +530,16 @@ defineExpose({ load })
 .pb__code {
   font-size: var(--nt-fs-micro);
   font-weight: 600;
-  color: var(--nt-accent);
+  color: var(--nt-text-2);
   flex-shrink: 0;
+}
+
+.pb__tile.is-armed .pb__code {
+  color: var(--nt-warn);
+}
+
+.pb__tile.is-triggered .pb__code {
+  color: var(--nt-danger);
 }
 
 .pb__name {
@@ -691,7 +675,7 @@ defineExpose({ load })
 }
 
 .pb__audit-id {
-  color: var(--nt-accent);
+  color: var(--nt-text-2);
   font-weight: 600;
 }
 
@@ -700,6 +684,10 @@ defineExpose({ load })
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.t1 {
+  color: var(--nt-text-1);
 }
 
 .t2 {
@@ -716,10 +704,6 @@ defineExpose({ load })
 
 .danger {
   color: var(--nt-danger);
-}
-
-.success {
-  color: var(--nt-success);
 }
 
 .pb__headroom {
@@ -750,6 +734,8 @@ defineExpose({ load })
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .pb__hr-row {
@@ -808,7 +794,7 @@ defineExpose({ load })
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--nt-success);
+  background: var(--nt-text-3);
 }
 
 .pb__hr-row.is-warn .pb__hr-bar > i {
@@ -819,11 +805,7 @@ defineExpose({ load })
   background: var(--nt-danger);
 }
 
-@container nd-pane (max-width: 560px) {
-  .pb__posture {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
+@container nd-pane (max-width: 480px) {
   .pb__grid {
     grid-template-columns: minmax(0, 1fr);
   }

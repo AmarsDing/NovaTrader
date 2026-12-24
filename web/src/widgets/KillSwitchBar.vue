@@ -4,7 +4,8 @@
  * 触发/恢复二合一弹层，恢复必须输入 CONFIRM；查看角色锁定。
  * 玻璃+发光只在此弹层与按钮 hot 态（发光预算允许）。
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { useRiskStore } from '@/stores/risk'
 import { messageOf } from '@/utils/format'
@@ -12,9 +13,13 @@ import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtModal from '@/ui/NtModal.vue'
+import { isLive } from '@/ws/hub'
 
+const account = useAccountStore()
 const auth = useAuthStore()
 const risk = useRiskStore()
+const isLiveBook = computed(() => String(account.book || '').toUpperCase() === 'LIVE')
+const wsOnline = computed(() => isLive())
 
 const open = ref(false)
 const reason = ref('手动急停')
@@ -58,13 +63,19 @@ async function submit() {
 <template>
   <NtButton
     :variant="risk.killActive ? 'danger' : 'ghost'"
-    :class="risk.killActive ? 'kill--hot' : 'kill--idle'"
+    :class="[risk.killActive ? 'kill--hot' : 'kill--idle', isLiveBook ? 'is-live' : 'is-sim']"
     @click="open = true"
   >
     {{ risk.killActive ? 'Kill Switch 已触发' : 'Kill Switch' }}
   </NtButton>
 
   <NtModal v-model:open="open" :title="risk.killActive ? '恢复 Kill Switch' : '触发 Kill Switch'" width="440px">
+    <p class="kill-book" :class="isLiveBook ? 'is-live' : 'is-sim'">
+      当前账本：{{ isLiveBook ? 'LIVE 实盘' : 'SIM 模拟' }}
+    </p>
+    <p v-if="!wsOnline" class="kill-offline" role="status">
+      实时推送离线：急停指令仍可尝试下发，操作后请核对挂单与风控状态。
+    </p>
     <p class="nt-note">
       {{
         risk.killActive
@@ -97,6 +108,10 @@ async function submit() {
   border-color: color-mix(in srgb, var(--nt-danger) 44%, transparent);
 }
 
+.kill--idle.is-live {
+  border-color: color-mix(in srgb, var(--nt-danger) 72%, transparent);
+}
+
 .kill--idle:hover:not(:disabled) {
   color: var(--nt-danger);
   background: var(--nt-danger-soft, color-mix(in srgb, var(--nt-danger) 12%, transparent));
@@ -108,7 +123,37 @@ async function submit() {
   box-shadow: var(--nt-glow-danger);
 }
 
+.kill-book {
+  margin: 0 0 8px;
+  padding: 4px 8px;
+  border-radius: var(--nt-radius-s);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+}
+
+.kill-book.is-live {
+  border-left: 3px solid var(--nt-danger);
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
+}
+
+.kill-book.is-sim {
+  border-left: 3px solid var(--nt-warn);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
+.kill-offline {
+  margin: 0 0 8px;
+  padding: 4px 8px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+  font-size: var(--nt-fs-micro);
+}
+
 .nt-note {
   margin: 0;
+  font-size: var(--nt-fs-caption);
 }
 </style>

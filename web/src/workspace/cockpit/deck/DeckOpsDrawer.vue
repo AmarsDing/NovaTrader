@@ -5,17 +5,27 @@ export type OpsDrawerTab = 'holdings' | 'closeout' | 'plan'
 <script setup lang="ts">
 /**
  * 作战中枢 · 中栏底部操作抽屉（DeckOpsDrawer · 3-Tab 机构级运营抽屉）：
- * - Tab 1：持仓与 30s 急跌诊断（实时持仓/委托/成交 + 一键 30s 急跌三路定性 diagnoseIntradayDrop：大盘误杀 / 龙头炸板传导 / 个股独立派发）
- * - Tab 2：收盘清点（彻底修复数据诚实 Bug：离线或未核对时严格显示 — / — 与 买 — · 卖 —，绝不显示 0 / 0 或 0.00！）
- * - Tab 3：计划对账 & 异动变点（BOCPD P_cp 变点概率、EWMA-CUSUM、OFI/VPIN 假突破告警 + 离线守卫日计划对账 + 盘中异动流）
+ * - Tab 1：持仓、监管风险（DeckHoldingRisk）、PB3 全部严重异动停牌空间（10d/30d + 尾盘减半试算）、
+ *          止损/止盈距离 + T+1 四分账、30s 急跌三路定性（修复非当前持仓微结构实时拉取与预填卖价）、
+ *          以及 Wave 2A 算法母单跟踪器（含实时撤母单）；
+ * - Tab 2：收盘清点（严守没取到 ≠ 0 + activeBook 严格隔离 + 费用合计 + T+0/T+1 拆分 + 未撤挂单）；
+ * - Tab 3：计划对账（集成可编辑 DeckDayPlan）& 异动变点（BOCPD / EWMA-CUSUM / OFI/VPIN 假突破雷达 + 盘中异动流）。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  cancelAlgoOrder,
   diagnoseIntradayDrop,
+  fetchIntradayT0,
+  fetchMicrostructure,
+  fetchPlaybooks,
+  listAlgoOrders,
+  type AlgoParentOrder,
   type DropDiagnoseResponse,
+  type IntradayT0Status,
+  type PlaybookPosture,
+  type SevereAnomalyHoldingHeadroom,
   type SymbolMicrostructureReport,
 } from '@/api/deep'
-import { getDayPlan, type DayPlan } from '@/api/journal'
 import type { IntradayAlert } from '@/api/market'
 import type { Fill, Order } from '@/api/trade'
 import SymbolName from '@/display/SymbolName.vue'
@@ -23,10 +33,12 @@ import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
+import { useToast } from '@/ui/useToast'
 import {
   amount,
   canCancelOrder,
   clock,
+  messageOf,
   orderStatusLabel,
   pnlClass,
   price,
@@ -36,8 +48,13 @@ import {
 } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
-import { formatDate } from '@/utils/time'
+import { shanghaiParts } from '@/utils/time'
 import type { HoldingRow } from '@/view/deck-pulse'
+import { extractPb3Headroom, type SevereAnomalyHeadroomView } from '@/view/risk-scenario'
+import { isCancellingOrderStatus, isNonTerminalOrderStatus, normalizeBook } from '@/view/trade-draft'
+import DeckDayPlan from '@/workspace/cockpit/DeckDayPlan.vue'
+import DeckHoldingRisk from '@/workspace/cockpit/DeckHoldingRisk.vue'
+import { isLive } from '@/ws/hub'
 
 const props = withDefaults(
   defineProps<{
@@ -63,6 +80,8 @@ const props = withDefaults(
     missedCount: number
     isViewer: boolean
     cancelBusyId: string
+    /* 可选外部注入六大剧本态势（不传则自动拉取 fetchPlaybooks） */
+    playbooks?: PlaybookPosture | null
     /* 微结构与异动 */
     microstructure: SymbolMicrostructureReport | null
     microstructureOffline?: boolean
@@ -72,6 +91,7 @@ const props = withDefaults(
   }>(),
   {
     candidatesReady: false,
+    playbooks: null,
     microstructureOffline: false,
     offline: false,
   },
@@ -80,16 +100,189 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:activeTab', tab: OpsDrawerTab): void
   (e: 'pick-holding', symbol: string): void
-  (e: 'prefill-sell', payload: { symbol: string; shares: number | null }): void
+  (e: 'prefill-sell', payload: { symbol: string; shares: number | null; price?: number | null }): void
   (e: 'cancel-order', orderId: string): void
   (e: 'open-f10', symbol: string): void
   (e: 'open-review'): void
   (e: 'open-trade'): void
 }>()
 
-const ledgerSub = ref<'positions' | 'orders' | 'fills'>('positions')
+const toast = useToast()
+const ledgerSub = ref<'positions' | 'orders' | 'fills' | 'algos'>('positions')
 
-/* ── Tab 1: 30s 急跌三路定性诊断（diagnoseIntradayDrop） ──────────────── */
+const holdingSymbols = computed(() => props.holdingRows.map((h) => h.symbol))
+
+/** 严格按 activeBook 过滤委托，杜绝 SIM/LIVE 跨账本混算。 */
+const scopedOrders = computed<Order[]>(() =>
+  props.orders.filter((o) => {
+    const b = normalizeBook(o.account)
+    return !b || b === props.book
+  }),
+)
+
+/** 各标的在途卖单冻结股数（保留 SUBMITTED / cancelling 非终态语义）。 */
+const pendingSellBySymbol = computed<Map<string, number>>(() => {
+  const m = new Map<string, number>()
+  for (const o of scopedOrders.value) {
+    if (o.side !== 'sell' || !isNonTerminalOrderStatus(o.status)) continue
+    const sym = o.symbol.toUpperCase()
+    const rem = Math.max(0, (o.volume ?? 0) - (o.filled ?? 0))
+    m.set(sym, (m.get(sym) ?? 0) + rem)
+  }
+  return m
+})
+
+function t1SplitOf(pos: HoldingRow): {
+  total: number | null
+  available: number | null
+  todayFrozen: number | null
+  pendingSell: number
+} {
+  const sym = pos.symbol.toUpperCase()
+  const pendingSell = pendingSellBySymbol.value.get(sym) ?? 0
+  const todayFromMap = props.todayQtyOf.get(pos.symbol) ?? props.todayQtyOf.get(sym)
+  const total = pos.quantity
+  const available = pos.available
+  const todayFrozen =
+    todayFromMap != null
+      ? todayFromMap
+      : total != null && available != null
+        ? Math.max(0, total - available - pendingSell)
+        : null
+  return { total, available, todayFrozen, pendingSell }
+}
+
+function holdingPriceOf(symbol: string): number | null {
+  const sym = symbol.trim().toUpperCase()
+  const hit = props.holdingRows.find((h) => h.symbol.toUpperCase() === sym)
+  return hit?.lastPrice != null && Number.isFinite(hit.lastPrice) && hit.lastPrice > 0 ? hit.lastPrice : null
+}
+
+function emitPrefillSellFor(symbol: string, shares: number | null) {
+  emit('prefill-sell', {
+    symbol,
+    shares,
+    price: holdingPriceOf(symbol),
+  })
+}
+
+/* ── PB3 严重异动停牌空间（全部持仓，绝不仅展示 list[0]！） ──────────────── */
+const internalPlaybooks = ref<PlaybookPosture | null>(null)
+let pbCtrl: AbortController | null = null
+let pbSeq = 0
+
+async function loadPlaybooks(forceRetry = false) {
+  if (props.playbooks !== null || typeof fetchPlaybooks !== 'function') return
+  pbCtrl?.abort()
+  const ctrl = new AbortController()
+  pbCtrl = ctrl
+  const seq = ++pbSeq
+  const res = await withOfflineSettlement(
+    (sig) => fetchPlaybooks({ account: props.book }, { signal: sig }),
+    { timeoutMs: 2800, fastFailIfOffline: !forceRetry, signal: ctrl.signal },
+  )
+  if (disposed || seq !== pbSeq || ctrl.signal.aborted) return
+  internalPlaybooks.value = res.ok ? res.data : null
+}
+
+const effectivePlaybooks = computed<PlaybookPosture | null>(() => props.playbooks ?? internalPlaybooks.value)
+
+/** 汇总 PB3 全部严重异动持仓（兼容 severeAnomalyHoldings 与 severeAnomalyHeadroom）。 */
+const severeAnomalyList = computed<SevereAnomalyHeadroomView[]>(() => {
+  const posture = effectivePlaybooks.value
+  if (!posture) return []
+  const bySym = new Map<string, SevereAnomalyHeadroomView>()
+  const ingest = (list: readonly SevereAnomalyHoldingHeadroom[] | undefined) => {
+    if (!Array.isArray(list)) return
+    for (const item of list) {
+      const sym = (item.symbol || '').trim().toUpperCase()
+      if (!sym) continue
+      const headroom = item.regNextUpHeadroomPct
+      let status: SevereAnomalyHeadroomView['status'] = 'unverified'
+      const raw = (item.status || '').toLowerCase()
+      if (raw === 'triggered' || raw === 'armed' || raw === 'safe' || raw === 'unverified') {
+        status = raw
+      } else if (headroom != null) {
+        status = headroom < 4 ? 'triggered' : headroom < 8 ? 'armed' : 'safe'
+      }
+      bySym.set(sym, {
+        symbol: sym,
+        cumReturn10dPct: item.cumReturn10dPct,
+        cumReturn30dPct: item.cumReturn30dPct,
+        regNextUpHeadroomPct: headroom,
+        trimShares: item.trimShares != null && item.trimShares > 0 ? Math.round(item.trimShares) : item.trimShares === 0 ? 0 : null,
+        status,
+      })
+    }
+  }
+  for (const h of extractPb3Headroom(posture)) {
+    bySym.set(h.symbol.toUpperCase(), h)
+  }
+  ingest(posture.severeAnomalyHoldings)
+  for (const pb of posture.playbooks ?? []) {
+    ingest(pb.severeAnomalyHoldings)
+  }
+  return [...bySym.values()].sort((a, b) => {
+    const ah = a.regNextUpHeadroomPct ?? Number.POSITIVE_INFINITY
+    const bh = b.regNextUpHeadroomPct ?? Number.POSITIVE_INFINITY
+    return ah - bh || a.symbol.localeCompare(b.symbol)
+  })
+})
+
+/* ── Wave 2A 算法母单跟踪器（listAlgoOrders + cancelAlgoOrder） ──────────── */
+const algoOrders = ref<AlgoParentOrder[]>([])
+const algoOrdersReady = ref(false)
+const algoCancelBusyId = ref('')
+let algoCtrl: AbortController | null = null
+let algoSeq = 0
+
+async function loadAlgoOrders(forceRetry = false) {
+  if (typeof listAlgoOrders !== 'function') return
+  algoCtrl?.abort()
+  const ctrl = new AbortController()
+  algoCtrl = ctrl
+  const seq = ++algoSeq
+  const res = await withOfflineSettlement(
+    (sig) => listAlgoOrders({ account: props.book }, { signal: sig }),
+    { timeoutMs: 2800, fastFailIfOffline: !forceRetry, signal: ctrl.signal },
+  )
+  if (disposed || seq !== algoSeq || ctrl.signal.aborted) return
+  if (res.ok) {
+    algoOrders.value = res.data
+    algoOrdersReady.value = true
+  } else {
+    algoOrdersReady.value = false
+  }
+}
+
+const activeAlgoCount = computed(() =>
+  algoOrders.value.filter((a) => a.status.toLowerCase() === 'active').length,
+)
+
+async function onCancelAlgoParent(parent: AlgoParentOrder) {
+  if (props.isViewer || !isLive() || algoCancelBusyId.value || typeof cancelAlgoOrder !== 'function') return
+  algoCancelBusyId.value = parent.parentId
+  try {
+    const updated = await cancelAlgoOrder(parent.parentId)
+    algoOrders.value = algoOrders.value.map((item) =>
+      item.parentId === parent.parentId ? updated : item,
+    )
+    void toast.success('算法母单已撤单', `${parent.symbol} · ${parent.algo}`)
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status
+    const msg =
+      status === 403
+        ? '权限受限 (403)：仅 Owner 可撤销机构算法母单'
+        : status === 503
+          ? 'EMS 引擎暂不可用 (503 Fail-Closed)'
+          : messageOf(err)
+    void toast.error('撤母单失败', msg)
+  } finally {
+    algoCancelBusyId.value = ''
+  }
+}
+
+/* ── Tab 1: 30s 急跌三路定性诊断（修复非当前持仓的实时微结构拉取） ──────── */
 const diagBusySymbol = ref('')
 const diagResult = ref<DropDiagnoseResponse | null>(null)
 const diagOffline = ref(false)
@@ -134,9 +327,22 @@ async function runDropDiagnose(symbol: string) {
   diagError.value = ''
   diagOffline.value = false
 
-  const ms = props.microstructure && props.microstructure.symbol.toUpperCase() === clean.toUpperCase()
-    ? props.microstructure
-    : null
+  let ms: SymbolMicrostructureReport | null =
+    props.microstructure && props.microstructure.symbol.toUpperCase() === clean.toUpperCase()
+      ? props.microstructure
+      : null
+
+  // 修复非当前主图标的：实时拉取目标持仓专属微结构（OFI / VPIN / BOCPD），绝不传空漏诊
+  if (!ms && typeof fetchMicrostructure === 'function') {
+    const msRes = await withOfflineSettlement(
+      (sig) => fetchMicrostructure(clean, {}, { signal: sig }),
+      { timeoutMs: 2500, fastFailIfOffline: false, signal: diagCtrl.signal },
+    )
+    if (disposed) return
+    if (msRes.ok && msRes.data.found) {
+      ms = msRes.data
+    }
+  }
 
   const res = await withOfflineSettlement(
     (sig) =>
@@ -165,7 +371,25 @@ async function runDropDiagnose(symbol: string) {
   }
 }
 
-/* ── Tab 2: 收盘清点（严格数据诚实口径：离线/未核对一律 —，绝不 0 / 0） ── */
+/* ── Tab 2: 收盘清点（严格数据诚实 + activeBook 隔离 + 费用 / T+0 拆分 / 未撤挂单） ── */
+const t0Status = ref<IntradayT0Status | null>(null)
+let t0Ctrl: AbortController | null = null
+let t0Seq = 0
+
+async function loadIntradayT0(forceRetry = false) {
+  if (typeof fetchIntradayT0 !== 'function') return
+  t0Ctrl?.abort()
+  const ctrl = new AbortController()
+  t0Ctrl = ctrl
+  const seq = ++t0Seq
+  const res = await withOfflineSettlement(
+    (sig) => fetchIntradayT0({ account: props.book }, { signal: sig }),
+    { timeoutMs: 2800, fastFailIfOffline: !forceRetry, signal: ctrl.signal },
+  )
+  if (disposed || seq !== t0Seq || ctrl.signal.aborted) return
+  t0Status.value = res.ok ? res.data : null
+}
+
 const tradeVerified = computed(() => !props.offline && props.tradeReady)
 const signalsVerified = computed(() => !props.offline && props.signalReady)
 const candidatesVerified = computed(() => !props.offline && props.candidatesReady)
@@ -179,22 +403,53 @@ const closeout = computed(() => {
       sells: null as number | null,
       buyAmt: null as number | null,
       sellAmt: null as number | null,
+      fees: null as number | null,
       orders: null as number | null,
       rejected: null as number | null,
+      uncancelled: null as number | null,
+      t0Trips: null as number | null,
+      t1FrozenShares: null as number | null,
     }
   }
   const buys = props.fills.filter((f) => f.side === 'buy')
   const sells = props.fills.filter((f) => f.side === 'sell')
   const sum = (xs: Fill[]) => xs.reduce((acc, f) => acc + (f.amount ?? (f.price ?? 0) * (f.qty ?? 0)), 0)
-  const rejected = props.orders.filter((o) => /reject|拒/i.test(o.status)).length
+  const rejected = scopedOrders.value.filter((o) => /reject|拒/i.test(o.status)).length
+  const uncancelled = scopedOrders.value.filter((o) => isNonTerminalOrderStatus(o.status)).length
+
+  // 费用汇总：严守「没取到 ≠ 0」——有成交但全部缺失 fee 时返回 null
+  const knownFees = props.fills.filter((f) => f.fee != null && Number.isFinite(f.fee))
+  const fees = props.fills.length === 0 ? 0 : knownFees.length > 0 ? knownFees.reduce((acc, f) => acc + (f.fee ?? 0), 0) : null
+
+  // T+0 回转次数（优先使用后端 fetchIntradayT0 权威值，否则按同日同标的双边成交推导）
+  let t0Trips: number | null = t0Status.value?.totalRoundTripsToday ?? null
+  if (t0Trips == null) {
+    const buySyms = new Set(buys.map((f) => f.symbol.toUpperCase()))
+    const sellSyms = new Set(sells.map((f) => f.symbol.toUpperCase()))
+    let both = 0
+    for (const sym of buySyms) {
+      if (sellSyms.has(sym)) both += 1
+    }
+    t0Trips = both
+  }
+
+  let t1FrozenShares = 0
+  for (const qty of props.todayQtyOf.values()) {
+    if (Number.isFinite(qty) && qty > 0) t1FrozenShares += qty
+  }
+
   return {
     verified: true,
     buys: buys.length,
     sells: sells.length,
     buyAmt: sum(buys),
     sellAmt: sum(sells),
-    orders: props.orders.length,
+    fees,
+    orders: scopedOrders.value.length,
     rejected,
+    uncancelled,
+    t0Trips,
+    t1FrozenShares,
   }
 })
 
@@ -203,44 +458,12 @@ const signalExecRateText = computed(() => {
   return ratioPct(props.signalsExecuted / props.signalsTotal, 0)
 })
 
-/* ── Tab 3: 日计划对账（离线守卫） + BOCPD / 假突破微结构 ──────────────── */
-const dayPlan = ref<DayPlan | null>(null)
-const planLoading = ref(false)
-const planOffline = ref(false)
-const planError = ref('')
-let planCtrl: AbortController | null = null
-
-async function loadDayPlan(forceRetry = false) {
-  planCtrl?.abort()
-  planCtrl = new AbortController()
-  planLoading.value = true
-  planError.value = ''
-  const today = formatDate(serverNow())
-  const res = await withOfflineSettlement(
-    () => getDayPlan(props.book, today),
-    { timeoutMs: 3000, fastFailIfOffline: !forceRetry, signal: planCtrl.signal },
-  )
-  if (disposed) return
-  planLoading.value = false
-  if (res.ok) {
-    dayPlan.value = res.data
-    planOffline.value = false
-  } else {
-    dayPlan.value = null
-    planOffline.value = res.offline
-    planError.value = res.reason
-  }
-}
-
-watch(
-  () => [props.activeTab, props.book] as const,
-  ([tab]) => {
-    if (tab === 'plan') void loadDayPlan(false)
-  },
-  { immediate: true },
-)
-
-const planCheckMap = computed(() => new Map((dayPlan.value?.check.items ?? []).map((c) => [c.symbol, c])))
+/* ── Tab 3: 计划对账（集成可编辑 DeckDayPlan）+ 异动变点 ──────────────── */
+const dayPlanMode = computed<'pre' | 'post'>(() => {
+  const parts = shanghaiParts(serverNow())
+  if (!parts) return 'pre'
+  return parts.hour >= 15 ? 'post' : 'pre'
+})
 
 function fmtProb(val: number | null | undefined): string {
   if (val == null || !Number.isFinite(val)) return '—'
@@ -258,10 +481,34 @@ const ALERT_LABEL: Record<string, { text: string; tone: BadgeTone }> = {
   surge: { text: '急拉', tone: 'warn' },
 }
 
+function onAlgoDirty() {
+  void loadAlgoOrders(true)
+}
+
+watch(
+  () => [props.activeTab, props.book] as const,
+  ([tab]) => {
+    if (tab === 'holdings') {
+      void loadPlaybooks(false)
+      void loadAlgoOrders(false)
+    } else if (tab === 'closeout') {
+      void loadIntradayT0(false)
+    }
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  window.addEventListener('nt:algo-orders-dirty', onAlgoDirty)
+})
+
 onBeforeUnmount(() => {
   disposed = true
   diagCtrl?.abort()
-  planCtrl?.abort()
+  pbCtrl?.abort()
+  algoCtrl?.abort()
+  t0Ctrl?.abort()
+  window.removeEventListener('nt:algo-orders-dirty', onAlgoDirty)
 })
 </script>
 
@@ -322,13 +569,13 @@ onBeforeUnmount(() => {
         <NtButton v-if="activeTab === 'closeout'" size="sm" variant="ghost" @click="emit('open-review')">
           完整复盘 →
         </NtButton>
-        <NtHint text="持仓与 30s 急跌：一键调用确定性三路定性（大盘误杀/龙头炸板传导/个股独立派发）；收盘清点：严守没取到 ≠ 0；计划对账 & 异动变点：BOCPD 变点概率与假突破雷达。" />
+        <NtHint text="持仓与 30s 急跌：含监管风险告警、PB3 严重异动停牌余量与尾盘减半试算、算法母单实时撤单；收盘清点：按账本隔离，严守没取到 ≠ 0；计划对账：支持直接编辑保存日计划。" />
       </div>
     </header>
 
     <!-- ══ Tab 1: 持仓与 30s 急跌诊断 ══ -->
     <div v-if="activeTab === 'holdings'" class="ops-drawer__body" role="tabpanel" aria-label="持仓与 30s 急跌诊断">
-      <!-- 子栏：持仓 / 委托 / 成交 -->
+      <!-- 子栏：持仓 / 委托 / 成交 / 算法母单 + DeckHoldingRisk 监管风险按钮 -->
       <div class="ledger-bar">
         <div class="ledger-seg" role="group" aria-label="账本切片">
           <button
@@ -345,7 +592,7 @@ onBeforeUnmount(() => {
             :class="{ 'is-on': ledgerSub === 'orders' }"
             @click="ledgerSub = 'orders'"
           >
-            委托 <em class="mono">{{ tradeVerified ? orders.length : '—' }}</em>
+            委托 <em class="mono">{{ tradeVerified ? scopedOrders.length : '—' }}</em>
           </button>
           <button
             type="button"
@@ -355,8 +602,55 @@ onBeforeUnmount(() => {
           >
             成交 <em class="mono">{{ tradeVerified ? fills.length : '—' }}</em>
           </button>
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ 'is-on': ledgerSub === 'algos' }"
+            data-testid="ops-algos-tab"
+            @click="ledgerSub = 'algos'; loadAlgoOrders(false)"
+          >
+            算法母单 <em class="mono">{{ algoOrdersReady && !offline ? activeAlgoCount : '—' }}</em>
+          </button>
         </div>
-        <button type="button" class="ops-link" @click="emit('open-trade')">完整账本 →</button>
+
+        <div class="ledger-bar__right">
+          <DeckHoldingRisk :symbols="holdingSymbols" @open="(s) => emit('open-f10', s)" />
+          <button type="button" class="ops-link" @click="emit('open-trade')">完整账本 →</button>
+        </div>
+      </div>
+
+      <!-- PB3 严重异动停牌空间条：渲染全部 severeAnomalyHoldings（绝不截断为 list[0]） -->
+      <div
+        v-if="severeAnomalyList.length"
+        class="pb3-strip"
+        data-testid="pb3-headroom-strip"
+        aria-label="PB3 严重异动停牌余量"
+      >
+        <div
+          v-for="item in severeAnomalyList"
+          :key="item.symbol"
+          class="pb3-chip mono"
+          :class="`is-${item.status}`"
+          data-testid="pb3-headroom-badge"
+        >
+          <SymbolName :code="item.symbol" mode="inline" :clickable="false" />
+          <NtBadge :tone="item.status === 'triggered' ? 'danger' : item.status === 'armed' ? 'warn' : 'neutral'">
+            余量 {{ item.regNextUpHeadroomPct != null ? `${item.regNextUpHeadroomPct.toFixed(1)}%` : '—' }}
+          </NtBadge>
+          <span class="sub-dim">
+            10d {{ item.cumReturn10dPct != null ? `${item.cumReturn10dPct > 0 ? '+' : ''}${item.cumReturn10dPct.toFixed(1)}%` : '—' }}
+            · 30d {{ item.cumReturn30dPct != null ? `${item.cumReturn30dPct > 0 ? '+' : ''}${item.cumReturn30dPct.toFixed(1)}%` : '—' }}
+          </span>
+          <NtButton
+            v-if="item.trimShares != null && item.trimShares > 0"
+            size="sm"
+            variant="danger"
+            data-testid="pb3-trim-btn"
+            @click="emitPrefillSellFor(item.symbol, item.trimShares)"
+          >
+            尾盘减半试算 ({{ item.trimShares }}股)
+          </NtButton>
+        </div>
       </div>
 
       <!-- 30s 急跌三路定性诊断结果卡 -->
@@ -392,7 +686,7 @@ onBeforeUnmount(() => {
                 v-if="diagResult.dropClass === 'LeaderBrokenContagion' || diagResult.dropClass === 'IdiosyncraticDump'"
                 size="sm"
                 variant="danger"
-                @click="emit('prefill-sell', { symbol: diagResult.symbol, shares: diagResult.recommendedShares })"
+                @click="emitPrefillSellFor(diagResult.symbol, diagResult.recommendedShares)"
               >
                 预填卖单试算
               </NtButton>
@@ -410,7 +704,7 @@ onBeforeUnmount(() => {
 
       <!-- 列表滚动区 -->
       <div class="ops-drawer__scroll">
-        <!-- 持仓表 -->
+        <!-- 持仓表（含 T+1 四分账 + 止损/止盈距离） -->
         <template v-if="ledgerSub === 'positions'">
           <div v-if="offline || !positionsOk" class="nt-offline-state ops-empty">
             <span class="nt-offline-state__badge">UNVERIFIED</span>
@@ -421,8 +715,8 @@ onBeforeUnmount(() => {
           <table v-else-if="holdingRows.length" class="ops-tbl">
             <thead>
               <tr>
-                <th scope="col">标的</th>
-                <th scope="col" class="r">持仓 / 可卖</th>
+                <th scope="col">标的 / 止损止盈</th>
+                <th scope="col" class="r">T+1（总/可卖/今冻/在途）</th>
                 <th scope="col" class="r">现价 / 成本</th>
                 <th scope="col" class="r">浮动盈亏</th>
                 <th scope="col" class="r">30s 急跌定性</th>
@@ -436,15 +730,21 @@ onBeforeUnmount(() => {
                 @click="emit('pick-holding', pos.symbol)"
               >
                 <td>
-                  <div class="cell-sym">
-                    <SymbolName :code="pos.symbol" mode="inline" :clickable="false" />
-                    <span v-if="pos.stopHit" class="stop-tag">破止损</span>
+                  <div class="cell-stack">
+                    <div class="cell-sym">
+                      <SymbolName :code="pos.symbol" mode="inline" :clickable="false" />
+                      <span v-if="pos.stopHit" class="stop-tag">破止损</span>
+                    </div>
+                    <span v-if="pos.stop != null || pos.take != null" class="sub-dim mono">
+                      损 {{ price(pos.stop, pos.symbol) }}<template v-if="pos.toStop != null">({{ ratioPct(pos.toStop, 1) }})</template>
+                      · 盈 {{ price(pos.take, pos.symbol) }}<template v-if="pos.toTake != null">(+{{ ratioPct(pos.toTake, 1) }})</template>
+                    </span>
                   </div>
                 </td>
-                <td class="r mono">
-                  {{ pos.quantity ?? '—' }} / {{ pos.available ?? '—' }}
-                  <span v-if="todayQtyOf.get(pos.symbol)" class="sub-dim">
-                    (今{{ todayQtyOf.get(pos.symbol) }})
+                <td class="r mono" data-testid="holding-t1-cell">
+                  {{ t1SplitOf(pos).total ?? '—' }} / {{ t1SplitOf(pos).available ?? '—' }}
+                  <span class="sub-dim">
+                    / 今{{ t1SplitOf(pos).todayFrozen ?? '—' }} / 途{{ t1SplitOf(pos).pendingSell }}
                   </span>
                 </td>
                 <td class="r mono">
@@ -476,13 +776,13 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
-        <!-- 委托表 -->
+        <!-- 委托表（strict activeBook scoping + 非终态 SUBMITTED/cancelling 保留 + !wsOnline 撤单锁定） -->
         <template v-else-if="ledgerSub === 'orders'">
           <div v-if="!tradeVerified" class="nt-offline-state ops-empty">
             <span class="nt-offline-state__badge">UNVERIFIED</span>
             <span class="nt-offline-state__title">委托流水未核对 · 读数 —</span>
           </div>
-          <table v-else-if="orders.length" class="ops-tbl">
+          <table v-else-if="scopedOrders.length" class="ops-tbl">
             <thead>
               <tr>
                 <th scope="col">标的</th>
@@ -493,17 +793,20 @@ onBeforeUnmount(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="o in orders.slice(0, 12)" :key="o.id">
+              <tr v-for="o in scopedOrders.slice(0, 12)" :key="o.id">
                 <td><SymbolName :code="o.symbol" mode="inline" :clickable="false" /></td>
                 <td :class="o.side === 'buy' ? 'is-up' : 'is-down'">{{ sideLabel(o.side) }}</td>
                 <td class="r mono">{{ price(o.price, o.symbol) }} × {{ o.volume ?? '—' }}</td>
-                <td class="sub-dim">{{ orderStatusLabel(o.status) }}</td>
+                <td class="sub-dim">{{ isCancellingOrderStatus(o.status) ? '撤单中…' : orderStatusLabel(o.status) }}</td>
                 <td class="r">
+                  <span v-if="isCancellingOrderStatus(o.status)" class="mono sub-dim">撤单中…</span>
                   <NtButton
-                    v-if="!isViewer && canCancelOrder(o.status)"
+                    v-else-if="!isViewer && canCancelOrder(o.status)"
                     size="sm"
                     variant="ghost"
                     :loading="cancelBusyId === o.id"
+                    :disabled="!isLive()"
+                    :title="!isLive() ? '实时推送离线，暂禁撤单' : '撤销该笔委托'"
                     @click="emit('cancel-order', o.id)"
                   >
                     撤单
@@ -517,7 +820,7 @@ onBeforeUnmount(() => {
         </template>
 
         <!-- 成交表 -->
-        <template v-else>
+        <template v-else-if="ledgerSub === 'fills'">
           <div v-if="!tradeVerified" class="nt-offline-state ops-empty">
             <span class="nt-offline-state__badge">UNVERIFIED</span>
             <span class="nt-offline-state__title">成交回报未核对 · 读数 —</span>
@@ -544,20 +847,71 @@ onBeforeUnmount(() => {
           </table>
           <div v-else class="ops-blank">今日暂无成交回报</div>
         </template>
+
+        <!-- Wave 2A 活跃算法母单跟踪器（含实时撤母单） -->
+        <template v-else>
+          <div v-if="offline || !algoOrdersReady" class="nt-offline-state ops-empty">
+            <span class="nt-offline-state__badge">UNVERIFIED</span>
+            <span class="nt-offline-state__title">{{ book }} 算法母单未核对 · 读数 —</span>
+            <NtButton size="sm" variant="ghost" @click="loadAlgoOrders(true)">重试同步</NtButton>
+          </div>
+          <table v-else-if="algoOrders.length" class="ops-tbl" data-testid="algo-parent-table">
+            <thead>
+              <tr>
+                <th scope="col">标的 / 算法</th>
+                <th scope="col">方向</th>
+                <th scope="col" class="r">已成 / 总量</th>
+                <th scope="col">子单 / 状态</th>
+                <th scope="col" class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="parent in algoOrders" :key="parent.parentId">
+                <td>
+                  <div class="cell-sym">
+                    <SymbolName :code="parent.symbol" mode="inline" :clickable="false" />
+                    <NtBadge tone="accent">{{ parent.algo }}</NtBadge>
+                  </div>
+                </td>
+                <td :class="parent.side === 'buy' ? 'is-up' : 'is-down'">{{ sideLabel(parent.side) }}</td>
+                <td class="r mono">{{ parent.filledVolume ?? 0 }} / {{ parent.totalVolume ?? '—' }}</td>
+                <td class="mono sub-dim">
+                  {{ parent.childOrderIds.length }}片 · {{ parent.status }}
+                </td>
+                <td class="r">
+                  <NtButton
+                    v-if="!isViewer && parent.status.toLowerCase() === 'active'"
+                    size="sm"
+                    variant="danger"
+                    data-testid="cancel-algo-parent-btn"
+                    :loading="algoCancelBusyId === parent.parentId"
+                    :disabled="!isLive()"
+                    :title="!isLive() ? '实时推送离线，暂禁撤母单' : '撤销该算法母单及活跃子单'"
+                    @click="onCancelAlgoParent(parent)"
+                  >
+                    撤母单
+                  </NtButton>
+                  <span v-else class="mono sub-dim">{{ parent.status }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="ops-blank">当前 {{ book }} 账本暂无机构算法母单</div>
+        </template>
       </div>
     </div>
 
-    <!-- ══ Tab 2: 收盘清点（DATA HONESTY FIXED: 离线/未核对一律 — / —，绝不 0 / 0） ══ -->
+    <!-- ══ Tab 2: 收盘清点（DATA HONESTY + activeBook 隔离 + 费用 / T+0 拆分 / 未撤挂单） ══ -->
     <div v-else-if="activeTab === 'closeout'" class="ops-drawer__body" role="tabpanel" aria-label="收盘清点">
       <div class="ops-drawer__scroll">
         <div v-if="offline || (!tradeVerified && !signalsVerified && !accountVerified)" class="closeout-warn" role="status">
           <NtBadge tone="warn">未核对 / 离线</NtBadge>
-          <span>账本与成交流水未核对，全部指标严格显示「—」，绝不用 0 冒充无成交。</span>
+          <span>{{ book }} 账本与成交流水未核对，全部指标严格显示「—」，绝不用 0 冒充无成交。</span>
         </div>
 
         <div class="closeout-grid mono">
           <div class="co-card">
-            <span class="co-card__k">今日成交（买 / 卖）</span>
+            <span class="co-card__k">{{ book }} 今日成交（买 / 卖）</span>
             <strong class="co-card__v" data-testid="closeout-fills">
               <template v-if="closeout.verified">{{ closeout.buys }} / {{ closeout.sells }}</template>
               <template v-else>— / —</template>
@@ -571,12 +925,12 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="co-card">
-            <span class="co-card__k">委托与拒单</span>
+            <span class="co-card__k">委托 / 未撤 / 拒单</span>
             <strong class="co-card__v" data-testid="closeout-orders">
               {{ closeout.verified ? closeout.orders : '—' }}
             </strong>
-            <span class="co-card__s">
-              被拒 {{ closeout.verified ? closeout.rejected : '—' }}
+            <span class="co-card__s" data-testid="closeout-uncancelled">
+              未撤 {{ closeout.verified ? closeout.uncancelled : '—' }} · 被拒 {{ closeout.verified ? closeout.rejected : '—' }}
             </span>
           </div>
 
@@ -592,19 +946,22 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="co-card">
-            <span class="co-card__k">已实现 / 浮动盈亏</span>
+            <span class="co-card__k">盈亏 / 费用 / T+0·T+1</span>
             <strong class="co-card__v" :class="accountVerified ? pnlClass(realized) : ''" data-testid="closeout-pnl">
               {{ accountVerified ? signed(realized) : '—' }}
             </strong>
-            <span class="co-card__s">
+            <span class="co-card__s" data-testid="closeout-fees-t0">
               浮动 {{ accountVerified ? signed(unrealized) : '—' }}
+              · 费用 {{ closeout.verified && closeout.fees != null ? amount(closeout.fees) : '—' }}
+              · T+0 {{ closeout.verified && closeout.t0Trips != null ? `${closeout.t0Trips}回` : '—' }}
+              · T+1冻 {{ closeout.verified ? `${closeout.t1FrozenShares}股` : '—' }}
             </span>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- ══ Tab 3: 计划对账 & 异动变点（BOCPD P_cp + Fake-Breakout + DayPlan） ══ -->
+    <!-- ══ Tab 3: 计划对账（集成可编辑 DeckDayPlan）& 异动变点 ══ -->
     <div v-else class="ops-drawer__body" role="tabpanel" aria-label="计划对账与异动变点">
       <div class="ops-drawer__scroll plan-scroll">
         <!-- 微结构异动变点条（BOCPD P_cp & 假突破指纹） -->
@@ -632,7 +989,7 @@ onBeforeUnmount(() => {
               <span class="ms-cell__k">BOCPD P_cp</span>
               <strong
                 class="ms-cell__v"
-                :class="(microstructure?.bocpd.changePointProb ?? 0) >= 0.7 ? 'is-danger' : ''"
+                :class="(microstructure?.bocpd.changePointProb ?? 0) >= 0.7 ? 'is-danger' : (microstructure?.bocpd.changePointProb ?? 0) >= 0.5 ? 'is-warn' : ''"
                 data-testid="bocpd-prob"
               >
                 {{ microstructure?.found && microstructure.bocpd.available ? fmtProb(microstructure.bocpd.changePointProb) : '—' }}
@@ -692,39 +1049,15 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 日计划对账 + 盘中异动双栏 -->
+        <!-- 日计划查看/编辑（集成 DeckDayPlan）+ 盘中异动双栏 -->
         <div class="plan-split">
-          <div class="plan-box">
-            <div class="plan-box__head">
-              <span>今日计划对账</span>
-              <NtButton size="sm" variant="ghost" :loading="planLoading" @click="loadDayPlan(true)">刷新</NtButton>
-            </div>
-            <div v-if="offline || planOffline" class="plan-muted">
-              计划对账离线 · 读数 <NtMissing label="—" />
-            </div>
-            <div v-else-if="planError" class="plan-muted">{{ planError }}</div>
-            <template v-else-if="dayPlan?.found">
-              <div class="plan-summary mono">
-                <span>仓位上限 {{ dayPlan.positionCap > 0 ? ratioPct(dayPlan.positionCap, 0) : '—' }}</span>
-                <span>计划内已买 {{ dayPlan.check.tradedPlanned }} / {{ dayPlan.check.planned }}</span>
-              </div>
-              <ul v-if="dayPlan.items.length" class="plan-list">
-                <li v-for="it in dayPlan.items.slice(0, 5)" :key="it.symbol" class="plan-row">
-                  <button type="button" class="plan-sym" @click="emit('pick-holding', it.symbol)">
-                    <SymbolName :code="it.symbol" mode="inline" :clickable="false" />
-                  </button>
-                  <span class="plan-trig">{{ it.trigger || '—' }}</span>
-                  <span v-if="planCheckMap.get(it.symbol)?.traded" class="is-accent mono">
-                    已买 {{ planCheckMap.get(it.symbol)?.buyQty }}
-                  </span>
-                  <span v-else class="sub-dim">未买</span>
-                </li>
-              </ul>
-              <p v-if="dayPlan.check.offPlan.length" class="plan-off mono">
-                计划外买入：{{ dayPlan.check.offPlan.join('、') }}
-              </p>
-            </template>
-            <div v-else class="plan-muted">今日尚未录入交易计划</div>
+          <div class="plan-box" data-testid="ops-day-plan-box">
+            <DeckDayPlan
+              :mode="dayPlanMode"
+              :book="book"
+              compact
+              @pick="(s) => emit('pick-holding', s)"
+            />
           </div>
 
           <div class="plan-box">
@@ -846,9 +1179,16 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--nt-border-0);
   background: var(--nt-bg-1);
+  flex-shrink: 0;
+}
+
+.ledger-bar__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -874,6 +1214,7 @@ onBeforeUnmount(() => {
   color: var(--nt-text-3);
   font: inherit;
   font-size: var(--nt-fs-micro);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -894,11 +1235,44 @@ onBeforeUnmount(() => {
   color: var(--nt-accent);
   font: inherit;
   font-size: var(--nt-fs-micro);
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .ops-link:hover {
   text-decoration: underline;
+}
+
+/* ── PB3 严重异动停牌空间条（展示全部触发/警戒标的） ── */
+.pb3-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-0);
+  flex-shrink: 0;
+}
+
+.pb3-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
+  font-size: var(--nt-fs-micro);
+}
+
+.pb3-chip.is-triggered {
+  border-color: color-mix(in srgb, var(--nt-danger) 55%, var(--nt-border-1));
+  background: var(--nt-danger-soft);
+}
+
+.pb3-chip.is-armed {
+  border-color: color-mix(in srgb, var(--nt-warn) 50%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
 }
 
 /* ── 30s 急跌三路定性结果卡 ── */
@@ -990,7 +1364,7 @@ onBeforeUnmount(() => {
   color: var(--nt-text-3);
 }
 
-/* ── 紧凑持仓/委托/成交表 ── */
+/* ── 紧凑持仓/委托/成交/算法母单表 ── */
 .ops-tbl {
   width: 100%;
   border-collapse: collapse;
@@ -1029,6 +1403,12 @@ onBeforeUnmount(() => {
 
 .ops-tbl .r {
   text-align: right;
+}
+
+.cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .cell-sym {
@@ -1197,14 +1577,6 @@ onBeforeUnmount(() => {
   color: var(--nt-text-1);
 }
 
-.plan-summary {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-2);
-}
-
 .plan-list {
   margin: 0;
   padding: 0;
@@ -1239,21 +1611,6 @@ onBeforeUnmount(() => {
 
 .plan-sym:hover {
   color: var(--nt-accent);
-}
-
-.plan-trig {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--nt-text-2);
-}
-
-.plan-off {
-  margin: 0;
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-warn);
 }
 
 .plan-muted {

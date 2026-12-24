@@ -5,6 +5,7 @@
  * 指标行由 api/risk.ts 按计数拼出，缺的计数写「未返回」。
  */
 import { computed, onMounted, ref } from 'vue'
+import * as httpApi from '@/api/http'
 import {
   getRejectRecords,
   getRiskReport,
@@ -15,6 +16,7 @@ import {
 } from '@/api/risk'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtModal from '@/ui/NtModal.vue'
 import NtStatCard from '@/display/NtStatCard.vue'
@@ -24,10 +26,25 @@ import { useChartPalette } from '@/theme/tokens'
 import type { EChartsCoreOption } from 'echarts/core'
 import { statusOf } from '@/ui/status-map'
 import { clock, messageOf } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+
+const hasHttpApiError = typeof (httpApi as Record<string, unknown>).ApiError === 'function'
+async function safeSettle<T>(task: () => Promise<T>, force = false) {
+  if (hasHttpApiError) {
+    return withOfflineSettlement(task, { timeoutMs: 3500, fastFailIfOffline: !force })
+  }
+  try {
+    const data = await task()
+    return { ok: true as const, data, offline: false as const, reason: '' }
+  } catch (err) {
+    return { ok: false as const, offline: false as const, error: err, reason: messageOf(err) }
+  }
+}
 
 const report = ref<RiskReport | null>(null)
 const loading = ref(false)
 const error = ref('')
+const offlineReason = ref('')
 /* 批次 A8：日报日期切换（getRiskReport date 参数早已支持，面板补选择位）；
    空串=服务端默认（最新交易日）。日期是查询输入不是浏览偏好，不入 prefs 档。 */
 const dateInput = ref('')
@@ -78,17 +95,20 @@ const eventRows = computed<EventRow[]>(() =>
   })),
 )
 
-async function load() {
+async function load(force = false) {
   loading.value = true
   error.value = ''
-  try {
-    report.value = await getRiskReport(activeDate.value)
-  } catch (err) {
-    error.value = messageOf(err)
-  } finally {
-    loading.value = false
+  const res = await safeSettle(() => getRiskReport(activeDate.value), force)
+  loading.value = false
+  if (res.ok) {
+    report.value = res.data
+    offlineReason.value = ''
+  } else if (res.offline) {
+    offlineReason.value = res.reason
+  } else {
+    error.value = res.reason
   }
-  void loadTrend()
+  void loadTrend(force)
 }
 
 /** FE-R2：拒绝聚合（BE-11）独立于日报本体加载，失败不拖垮日报。 */
@@ -96,13 +116,14 @@ const trendData = ref<RejectTrend | null>(null)
 const trendError = ref('')
 const palette = useChartPalette()
 
-async function loadTrend() {
+async function loadTrend(force = false) {
   trendError.value = ''
-  try {
-    trendData.value = await getRejectTrend(activeDate.value, 7)
-  } catch (err) {
+  const res = await safeSettle(() => getRejectTrend(activeDate.value, 7), force)
+  if (res.ok) {
+    trendData.value = res.data
+  } else {
     trendData.value = null
-    trendError.value = messageOf(err)
+    trendError.value = res.reason
   }
 }
 
@@ -193,22 +214,26 @@ const detailHasNext = computed(() => {
 async function loadDetail() {
   detailLoading.value = true
   detailError.value = ''
-  try {
-    detailData.value = await getRejectRecords({
-      end: activeDate.value,
-      days: 7,
-      rule: detailRule.value,
-      symbol: detailSymbol.value.trim(),
-      operator: detailOperator.value.trim(),
-      reason: detailReason.value.trim(),
-      offset: detailOffset.value,
-      limit: DETAIL_LIMIT,
-    })
-  } catch (err) {
+  const res = await safeSettle(
+    () =>
+      getRejectRecords({
+        end: activeDate.value,
+        days: 7,
+        rule: detailRule.value,
+        symbol: detailSymbol.value.trim(),
+        operator: detailOperator.value.trim(),
+        reason: detailReason.value.trim(),
+        offset: detailOffset.value,
+        limit: DETAIL_LIMIT,
+      }),
+    true,
+  )
+  detailLoading.value = false
+  if (res.ok) {
+    detailData.value = res.data
+  } else {
     detailData.value = null
-    detailError.value = messageOf(err)
-  } finally {
-    detailLoading.value = false
+    detailError.value = res.reason
   }
 }
 
@@ -314,30 +339,36 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
 
 <template>
   <div class="nt-page">
-    <header class="nt-head">
-      <div>
+    <header class="nt-card-head rr-head">
+      <div class="rr-head__left">
         <h1 class="nt-title">风控日报</h1>
-        <p class="nt-note">
+        <NtHint text="当日风控校验、放行、拒绝计数与近 7 日拦截趋势。点击 TopN 规则行查看对应原始校验记录。" />
+        <span class="rr-date">
           {{ report?.date || '—' }}
-          <span v-if="report?.generatedAt"> · 生成于 {{ clock(report.generatedAt) }}</span>
-        </p>
+          <template v-if="report?.generatedAt"> · {{ clock(report.generatedAt) }}</template>
+        </span>
       </div>
       <div class="head-actions">
         <!-- 批次 A8：日期切换——Enter 或点「切换」生效，避免逐键触发请求。 -->
         <NtInput v-model="dateInput" class="date-input" placeholder="YYYY-MM-DD 默认最新" mono @keydown.enter="applyDate" />
         <NtButton size="sm" :disabled="loading" @click="applyDate">切换</NtButton>
-        <NtButton size="sm" :loading="loading" @click="load">刷新</NtButton>
+        <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
       </div>
     </header>
 
+    <div v-if="offlineReason" class="rr-offline" role="status">
+      <span>风控日报服务离线收敛：{{ offlineReason }}</span>
+      <NtButton size="sm" variant="ghost" @click="load(true)">重试</NtButton>
+    </div>
+
     <NtErrorGuide :error="error" />
 
-    <section v-if="report?.summary" class="nt-panel">
+    <section v-if="report?.summary" class="nt-terminal-card rr-card">
       <h2 class="nt-panel__title">摘要</h2>
       <p class="summary">{{ report.summary }}</p>
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card rr-card">
       <h2 class="nt-panel__title">指标明细</h2>
       <div v-if="kpiRows.length" class="nt-cards">
         <NtStatCard v-for="k in kpiRows" :key="k.metric" :label="k.metric" :value="k.value" :sub="k.note || undefined" />
@@ -345,14 +376,14 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
       <NtTable :columns="columns" :rows="rows" row-key="metric" dense :empty="metricsEmpty" />
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card rr-card">
       <h2 class="nt-panel__title">近 7 日拦截率 <span v-if="trendWindowText" class="window">{{ trendWindowText }}</span></h2>
       <p v-if="trendError" class="trend-note">拒绝趋势未返回——{{ trendError }}</p>
       <NtEChart v-else-if="trendOption" :option="trendOption" height="200px" />
       <p v-else class="trend-note">窗口内没有风控校验记录</p>
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card rr-card">
       <h2 class="nt-panel__title">
         拒绝规则 TopN（近 7 日窗口）
         <span class="window">点击行查看构成该计数的逐条明细</span>
@@ -367,7 +398,7 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
         @row-click="openDetail($event.rule)" />
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card rr-card">
       <h2 class="nt-panel__title">风控事件（急停 / 模式 / 熔断）</h2>
       <NtTable :columns="eventColumns" :rows="eventRows" row-key="at" dense :empty="eventsEmpty" />
     </section>
@@ -399,10 +430,55 @@ const kpiRows = computed<Row[]>(() => rows.value.slice(0, 4))
 </template>
 
 <style scoped>
+.rr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  flex-wrap: nowrap;
+}
+
+.rr-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.rr-date {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.rr-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 45%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-warn);
+}
+
+.rr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
 .head-actions {
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .date-input {

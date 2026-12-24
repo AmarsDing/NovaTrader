@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// NtBlockerCard：闸门就绪引导卡（W3b；UI 宪法 R-UI-30/36）。
-// 只展示与发导航意图：deeplink 原样 emit 给接线面板，本件不碰 router/store（组件三层纪律）。
-// 「没取到≠0」：state=unknown 显「未证实」暗点，不显绿；progress 缺省不画条。
-// GATE_LABEL/GATE_STATE_LABEL 册唯一出处在 utils/gate-labels.ts（W3c 归一，勿回抄本地）。
+// NtBlockerCard：闸门就绪引导卡（W3b + W1-T3 精修；UI 宪法 R-UI-30/36）。
+// - is-ok 走 --nt-success（不再借用 --nt-accent）；
+// - 紧凑操作按钮 min-height: 0，防止被 controls.css 全局 32px 膨胀；
+// - 只展示与发导航意图：deeplink 原样 emit 给接线面板，本件不碰 router/store。
 import { GATE_LABEL, GATE_STATE_LABEL } from '@/utils/gate-labels'
 export interface BlockerItem {
   gate: string
@@ -91,8 +91,8 @@ function pctOf(b: BlockerItem): number | null {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px;
-  background: var(--nt-bg-1);
+  padding: 12px;
+  background: var(--nt-data-bg, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
 }
@@ -107,6 +107,7 @@ function pctOf(b: BlockerItem): number | null {
   margin: 0;
   font-size: var(--nt-fs-caption);
   font-weight: 600;
+  line-height: 1.3;
   color: var(--nt-text-1);
 }
 
@@ -118,6 +119,7 @@ function pctOf(b: BlockerItem): number | null {
 .nt-blocker__asof {
   margin-left: auto;
   font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }
@@ -132,7 +134,7 @@ function pctOf(b: BlockerItem): number | null {
 }
 
 .nt-blocker__row {
-  padding: 8px 8px;
+  padding: 8px;
   background: var(--nt-bg-2, var(--nt-bg-1));
   border: 1px solid var(--nt-border-1);
   border-left-width: 2px;
@@ -162,14 +164,15 @@ function pctOf(b: BlockerItem): number | null {
 }
 
 .nt-blocker__dot.is-ok {
-  background: var(--nt-accent);
+  background: var(--nt-success);
 }
 
 .nt-blocker__dot.is-warn {
   background: var(--nt-warn);
 }
 
-.nt-blocker__dot.is-down {
+.nt-blocker__dot.is-down,
+.nt-blocker__dot.is-bad {
   background: var(--nt-danger);
 }
 
@@ -191,12 +194,15 @@ function pctOf(b: BlockerItem): number | null {
   color: var(--nt-text-2);
 }
 
-/* 次操作：颜色走按钮令牌（Aether 冰青柔底 / 曜石中性底），见 theme/skin-obsidian.css */
+/* 次操作：紧凑高度 min-height: 0，防全局 32px button 泄露 */
 .nt-blocker__go {
   margin-left: auto;
-  padding: 2px 8px;
+  min-height: 0;
+  height: 22px;
+  padding: 0 8px;
   font-size: var(--nt-fs-micro);
   font-weight: var(--nt-btn-weight, 600);
+  line-height: 1;
   color: var(--nt-btn-fg);
   background: var(--nt-btn-bg);
   border: 1px solid var(--nt-btn-border);
@@ -208,6 +214,12 @@ function pctOf(b: BlockerItem): number | null {
 .nt-blocker__go:hover {
   background: var(--nt-btn-bg-hover);
   border-color: var(--nt-btn-border-hover);
+}
+
+.nt-blocker__go:focus-visible {
+  outline: none;
+  border-color: var(--nt-accent);
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-blocker__why {
@@ -240,6 +252,7 @@ function pctOf(b: BlockerItem): number | null {
 
 .nt-blocker__count {
   font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
@@ -251,7 +264,7 @@ function pctOf(b: BlockerItem): number | null {
 }
 
 .is-ok {
-  color: var(--nt-accent);
+  color: var(--nt-success);
 }
 
 .is-bad {

@@ -744,9 +744,9 @@ function riskSections(input: MonitorInput, now: number, extra: DetailExtra): Det
           columns: ['限额', '用量', '上限', '占比', '口径'],
           rows: engineLimits.map((item) => [
             item.name,
-            item.used < 0 ? '不可得' : fmtLimitValue(item.used, item.unit),
-            item.limit < 0 ? '不适用' : fmtLimitValue(item.limit, item.unit),
-            item.ratio < 0 ? '—' : ratioPct(item.ratio, 0),
+            item.used == null || item.used < 0 ? '不可得' : fmtLimitValue(item.used, item.unit),
+            item.limit == null || item.limit < 0 ? '不适用' : fmtLimitValue(item.limit, item.unit),
+            item.ratio == null || item.ratio < 0 ? '—' : ratioPct(item.ratio, 0),
             item.note,
           ]),
           empty: '限额接口没有返回条目',

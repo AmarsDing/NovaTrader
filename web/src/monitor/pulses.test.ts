@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest'
-import { pulseFromPush } from './pulses'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const wsMocks = vi.hoisted(() => ({
+  subscribe: vi.fn(() => vi.fn()),
+  onPush: vi.fn(() => vi.fn()),
+}))
+
+vi.mock('@/ws/hub', () => ({
+  subscribe: wsMocks.subscribe,
+  onPush: wsMocks.onPush,
+}))
+
+import { bindPulses, pulseFromPush, subscribeScopedMarket } from './pulses'
 
 describe('pulseFromPush', () => {
   it('脑链路优先用 trace，没有标识符则丢弃', () => {
@@ -49,5 +60,45 @@ describe('pulseFromPush', () => {
     expect(batch?.identifier).toEqual({ kind: 'source', value: 'tdx · 批次 42' })
     expect(batch?.sourceTime).toBe('')
     expect(pulseFromPush({ topic: 'market', data: { source: 'tdx', count: 0 } }, 100)).toBeNull()
+  })
+})
+
+describe('bindPulses WS market_filters 安全契约', () => {
+  beforeEach(() => {
+    wsMocks.subscribe.mockClear()
+    wsMocks.onPush.mockClear()
+  })
+
+  it('无参调用绝不发起无过滤 subscribe("market")，不劫持全局 market_filters 收窄', () => {
+    const off = bindPulses(() => {}, () => {})
+    expect(wsMocks.subscribe).toHaveBeenCalledTimes(1)
+    expect(wsMocks.subscribe).toHaveBeenCalledWith('brain')
+    expect(wsMocks.subscribe).not.toHaveBeenCalledWith('market')
+    off()
+  })
+
+  it('传入 wildcard: true 仍不放行全量 market 订阅', () => {
+    const off = bindPulses(() => {}, () => {}, { marketInterest: { wildcard: true } })
+    expect(wsMocks.subscribe).toHaveBeenCalledTimes(1)
+    expect(wsMocks.subscribe).toHaveBeenCalledWith('brain')
+    off()
+  })
+
+  it('传入具体标的时仅发起定向 market_filters 订阅，并支持 subscribeScopedMarket 动态收窄', () => {
+    const off = bindPulses(() => {}, () => {}, {
+      marketInterest: { symbol: '600519.SH', freq: '1m', wildcard: true },
+    })
+    expect(wsMocks.subscribe).toHaveBeenCalledWith('market', { symbols: ['600519.SH'], freq: '1m' })
+    expect(wsMocks.subscribe).toHaveBeenCalledWith('brain')
+    off()
+
+    wsMocks.subscribe.mockClear()
+    const offEmpty = subscribeScopedMarket(['  '])
+    expect(wsMocks.subscribe).not.toHaveBeenCalled()
+    offEmpty()
+
+    const offScoped = subscribeScopedMarket(['000001.SZ', '600519.SH', '000001.SZ'])
+    expect(wsMocks.subscribe).toHaveBeenCalledWith('market', { symbols: ['000001.SZ', '600519.SH'] })
+    offScoped()
   })
 })

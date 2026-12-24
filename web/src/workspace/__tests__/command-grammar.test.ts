@@ -9,8 +9,10 @@ import {
   normalizeSide,
   normalizeTicker,
   parseMnemonic,
+  resolveBidirectional,
   resolveCommand,
   resolveMnemonic,
+  resolveOrderPrefill,
   resolveSymbolJump,
   toPinyinInitials,
   type SecurityCandidate,
@@ -226,6 +228,190 @@ describe('键盘精灵直达：裸 6 位码、3-5 位前缀、中文与拼音首
     expect(bare?.kind).toBe('symbol_jump')
     if (bare?.kind === 'symbol_jump') {
       expect(bare.jump.ticker).toBe('300750')
+    }
+  })
+
+  it('支持双向助记符：<ticker|pinyin|name> <MNEMONIC> 与 <F10|LHB|AI> <symbol>', () => {
+    const f10 = resolveCommand('600519 F10', { candidates: SAMPLE_SECURITIES })
+    expect(f10?.kind).toBe('bidirectional')
+    if (f10?.kind === 'bidirectional') {
+      expect(f10.bidirectional.action).toBe('f10')
+      expect(f10.bidirectional.ticker).toBe('600519')
+      expect(f10.bidirectional.name).toBe('贵州茅台')
+    }
+
+    const pyGp = resolveCommand('gzmt GP', { candidates: SAMPLE_SECURITIES })
+    expect(pyGp?.kind).toBe('bidirectional')
+    if (pyGp?.kind === 'bidirectional') {
+      expect(pyGp.bidirectional.action).toBe('panel')
+      expect(pyGp.bidirectional.def?.id).toBe('market')
+      expect(pyGp.bidirectional.ticker).toBe('600519')
+    }
+
+    const lhb = resolveBidirectional('600519 LHB', { candidates: SAMPLE_SECURITIES })
+    expect(lhb?.action).toBe('lhb')
+    expect(lhb?.ticker).toBe('600519')
+
+    const cnF10 = resolveCommand('贵州茅台 F10', { candidates: SAMPLE_SECURITIES })
+    expect(cnF10?.kind).toBe('bidirectional')
+    if (cnF10?.kind === 'bidirectional') {
+      expect(cnF10.bidirectional.action).toBe('f10')
+      expect(cnF10.bidirectional.ticker).toBe('600519')
+    }
+
+    const prefixF10 = resolveCommand('F10 300750', { candidates: SAMPLE_SECURITIES })
+    expect(prefixF10?.kind).toBe('bidirectional')
+    if (prefixF10?.kind === 'bidirectional') {
+      expect(prefixF10.bidirectional.action).toBe('f10')
+      expect(prefixF10.bidirectional.ticker).toBe('300750')
+    }
+
+    const ai = resolveCommand('600519 AI', { candidates: SAMPLE_SECURITIES })
+    expect(ai?.kind).toBe('bidirectional')
+    if (ai?.kind === 'bidirectional') {
+      expect(ai.bidirectional.action).toBe('ai')
+      expect(ai.bidirectional.ticker).toBe('600519')
+    }
+  })
+
+  it('支持 BUY/SELL <ticker|pinyin> [qty] 预填下单语法且严格强制 autoExecute: false', () => {
+    const buy = resolveCommand('BUY 600519 100', { candidates: SAMPLE_SECURITIES })
+    expect(buy?.kind).toBe('order_prefill')
+    if (buy?.kind === 'order_prefill') {
+      expect(buy.order.side).toBe('buy')
+      expect(buy.order.ticker).toBe('600519')
+      expect(buy.order.qty).toBe(100)
+      expect(buy.order.state).toBe('valid')
+      expect(buy.order.autoExecute).toBe(false)
+    }
+
+    const sellPy = resolveOrderPrefill('sell gzmt 200', SAMPLE_SECURITIES)
+    expect(sellPy?.side).toBe('sell')
+    expect(sellPy?.ticker).toBe('600519')
+    expect(sellPy?.qty).toBe(200)
+    expect(sellPy?.state).toBe('valid')
+    expect(sellPy?.autoExecute).toBe(false)
+
+    const partial = resolveOrderPrefill('BUY 600', SAMPLE_SECURITIES)
+    expect(partial?.state).toBe('partial')
+    expect(partial?.autoExecute).toBe(false)
+    expect(partial?.candidates.length).toBeGreaterThan(0)
+
+    const invalidQty = resolveOrderPrefill('BUY 600519 -100', SAMPLE_SECURITIES)
+    expect(invalidQty?.state).toBe('invalid')
+    expect(invalidQty?.autoExecute).toBe(false)
+
+    const empty = resolveOrderPrefill('BUY', SAMPLE_SECURITIES)
+    expect(empty?.state).toBe('empty')
+    expect(empty?.autoExecute).toBe(false)
+  })
+})
+
+describe('W3-T2 回归锁定：双向助记符与 BUY/SELL 严守 autoExecute: false', () => {
+  it('双向助记符支持前后缀对称、大小写与交易所代码归一，且与前置助记符无歧义冲突', () => {
+    // 1. 600519 F10 / 600519.SH F10 / SH600519 f10 / F10 600519 / F10 gzmt / F10 贵州茅台
+    for (const raw of ['600519 F10', '600519.SH F10', 'SH600519 f10', 'F10 600519', 'F10 gzmt', 'F10 贵州茅台']) {
+      const cmd = resolveCommand(raw, { candidates: SAMPLE_SECURITIES })
+      expect(cmd?.kind, raw).toBe('bidirectional')
+      if (cmd?.kind === 'bidirectional') {
+        expect(cmd.bidirectional.action).toBe('f10')
+        expect(cmd.bidirectional.ticker).toBe('600519')
+        expect(cmd.bidirectional.code).toBe('600519.SH')
+        expect(cmd.bidirectional.name).toBe('贵州茅台')
+      }
+    }
+
+    // 2. gzmt GP / GZMT gp / 茅台 GP / GP gzmt（前置 ticker 面板经拼音桥接）/ GP 贵州茅台
+    for (const raw of ['gzmt GP', 'GZMT gp', '茅台 GP', 'GP gzmt', 'GP 贵州茅台']) {
+      const cmd = resolveCommand(raw, { candidates: SAMPLE_SECURITIES })
+      expect(cmd?.kind, raw).toBe('bidirectional')
+      if (cmd?.kind === 'bidirectional') {
+        expect(cmd.bidirectional.action).toBe('panel')
+        expect(cmd.bidirectional.def?.id).toBe('market')
+        expect(cmd.bidirectional.ticker).toBe('600519')
+        expect(cmd.bidirectional.code).toBe('600519.SH')
+      }
+    }
+
+    // 3. LHB / AI 双向支持（含深市与大小写）
+    const lhbPost = resolveCommand('gzmt LHB', { candidates: SAMPLE_SECURITIES })
+    expect(lhbPost?.kind).toBe('bidirectional')
+    if (lhbPost?.kind === 'bidirectional') {
+      expect(lhbPost.bidirectional.action).toBe('lhb')
+      expect(lhbPost.bidirectional.code).toBe('600519.SH')
+    }
+
+    const lhbBiPre = resolveBidirectional('lhb gzmt', { candidates: SAMPLE_SECURITIES })
+    expect(lhbBiPre?.action).toBe('lhb')
+    expect(lhbBiPre?.code).toBe('600519.SH')
+
+    const aiPre = resolveCommand('AI ndsd', { candidates: SAMPLE_SECURITIES })
+    expect(aiPre?.kind).toBe('bidirectional')
+    if (aiPre?.kind === 'bidirectional') {
+      expect(aiPre.bidirectional.action).toBe('ai')
+      expect(aiPre.bidirectional.ticker).toBe('300750')
+      expect(aiPre.bidirectional.code).toBe('300750.SZ')
+    }
+
+    // 4. 歧义防护：首词为已登记面板助记符（GP 600519 / JY buy）不误判为后置双向；3-5 位数字前缀不抢跑；超 2 词返回 null
+    expect(resolveBidirectional('GP 600519', { candidates: SAMPLE_SECURITIES })).toBeNull()
+    expect(resolveBidirectional('JY buy', { candidates: SAMPLE_SECURITIES })).toBeNull()
+    expect(resolveBidirectional('600 F10', { candidates: SAMPLE_SECURITIES })).toBeNull()
+    expect(resolveBidirectional('600519 F10 extra', { candidates: SAMPLE_SECURITIES })).toBeNull()
+    expect(resolveBidirectional('BUY 600519', { candidates: SAMPLE_SECURITIES })).toBeNull()
+  })
+
+  it('BUY/SELL/买/卖 在所有合法/部分/空参/非法形态下恒严守 autoExecute: false', () => {
+    const validCases: Array<{
+      input: string
+      side: 'buy' | 'sell'
+      ticker: string
+      code: string
+      qty: number | null
+    }> = [
+      { input: 'BUY 600519', side: 'buy', ticker: '600519', code: '600519.SH', qty: null },
+      { input: 'BUY 600519 100', side: 'buy', ticker: '600519', code: '600519.SH', qty: 100 },
+      { input: 'buy 600519.sh 300', side: 'buy', ticker: '600519', code: '600519.SH', qty: 300 },
+      { input: 'SELL 300750.SZ', side: 'sell', ticker: '300750', code: '300750.SZ', qty: null },
+      { input: 'sell gzmt 200', side: 'sell', ticker: '600519', code: '600519.SH', qty: 200 },
+      { input: '买 hs300 500', side: 'buy', ticker: '510300', code: '510300.SH', qty: 500 },
+      { input: '卖 宁德时代 400', side: 'sell', ticker: '300750', code: '300750.SZ', qty: 400 },
+    ]
+
+    for (const tc of validCases) {
+      const cmd = resolveCommand(tc.input, { candidates: SAMPLE_SECURITIES })
+      expect(cmd?.kind, tc.input).toBe('order_prefill')
+      if (cmd?.kind === 'order_prefill') {
+        expect(cmd.order.state).toBe('valid')
+        expect(cmd.order.side).toBe(tc.side)
+        expect(cmd.order.ticker).toBe(tc.ticker)
+        expect(cmd.order.code).toBe(tc.code)
+        expect(cmd.order.qty).toBe(tc.qty)
+        expect(cmd.order.autoExecute).toBe(false)
+      }
+    }
+
+    const nonValidCases: Array<{ input: string; state: 'empty' | 'partial' | 'invalid' }> = [
+      { input: 'BUY', state: 'empty' },
+      { input: 'SELL', state: 'empty' },
+      { input: '买', state: 'empty' },
+      { input: 'BUY 600', state: 'partial' },
+      { input: 'SELL 3007', state: 'partial' },
+      { input: 'BUY 600519 0', state: 'invalid' },
+      { input: 'SELL 600519 -200', state: 'invalid' },
+      { input: 'BUY 600519 100.5', state: 'invalid' },
+      { input: 'BUY 600519 abc', state: 'invalid' },
+      { input: 'BUY 600519 100 extra', state: 'invalid' },
+      { input: 'SELL NOTEXIST 100', state: 'invalid' },
+    ]
+
+    for (const tc of nonValidCases) {
+      const cmd = resolveCommand(tc.input, { candidates: SAMPLE_SECURITIES })
+      expect(cmd?.kind, tc.input).toBe('order_prefill')
+      if (cmd?.kind === 'order_prefill') {
+        expect(cmd.order.state, tc.input).toBe(tc.state)
+        expect(cmd.order.autoExecute, tc.input).toBe(false)
+      }
     }
   })
 })

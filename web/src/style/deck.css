@@ -106,7 +106,7 @@
 }
 
 .nd-sec__body {
-  padding: 10px var(--nt-gutter, 20px) 16px;
+  padding: 12px var(--nt-gutter, 20px) 16px;
 }
 
 @container nd-pane (max-width: 560px) {
@@ -128,7 +128,8 @@
 }
 
 .nd-seg__btn {
-  height: 24px;
+  height: calc(var(--nt-ctl-h, 32px) - 8px);
+  min-height: 0;
   padding: 0 8px;
   border: 0;
   border-radius: var(--nt-radius-s);
@@ -163,8 +164,9 @@
 }
 
 .nd-seg__btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--nt-focus-ring);
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 .nd-seg__btn .nd-mono {
@@ -183,7 +185,7 @@
 
 .nd-kpi {
   min-width: 0;
-  padding: 10px var(--nt-gutter, 20px) 12px;
+  padding: 12px var(--nt-gutter, 20px);
 }
 
 .nd-kpi + .nd-kpi {
@@ -235,7 +237,7 @@
 }
 
 .nd-tbl th {
-  height: 30px;
+  height: var(--nt-ctl-h, 32px);
   padding: 0 12px;
   background: var(--nt-th-bg, var(--nt-bg-1));
   border-top: 1px solid var(--nt-border-0);
@@ -304,13 +306,14 @@
 }
 
 .nd-tbl tbody tr[aria-selected='true'] {
-  background: color-mix(in srgb, var(--nt-accent) 9%, var(--nt-bg-2));
+  background: color-mix(in srgb, var(--nt-accent) 7%, var(--nt-bg-2));
   box-shadow: inset 2px 0 0 var(--nt-accent);
 }
 
 .nd-tbl tbody tr:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 /* ── 列表：一行一项，行间发丝线 ────────────────────────────────────────────── */
@@ -325,7 +328,7 @@
   align-items: flex-start;
   gap: 12px;
   min-width: 0;
-  padding: 10px var(--nt-gutter, 20px);
+  padding: 8px var(--nt-gutter, 20px);
   border-top: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-body);
   line-height: 20px;
@@ -344,8 +347,9 @@
 }
 
 .nd-list__row:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 /* ── 标签、状态点、空态、链接 ─────────────────────────────────────────────── */
@@ -363,38 +367,39 @@
   white-space: nowrap;
 }
 
+/* 与 NtBadge 统一 78%/22% 合成前景配方，确保曜石四切片 12% 柔底在 bg-0..bg-3 上均 ≥ WCAG AA 4.5:1 */
 .nd-tag--accent {
-  color: var(--nt-accent);
+  color: color-mix(in srgb, var(--nt-accent) 78%, var(--nt-text-1));
   background: var(--nt-accent-soft);
 }
 
 .nd-tag--ok {
-  color: var(--nt-success);
+  color: color-mix(in srgb, var(--nt-success) 78%, var(--nt-text-1));
   background: var(--nt-success-soft);
 }
 
 .nd-tag--warn {
-  color: var(--nt-warn);
+  color: color-mix(in srgb, var(--nt-warn) 78%, var(--nt-text-1));
   background: var(--nt-warn-soft);
 }
 
 .nd-tag--danger {
-  color: var(--nt-danger);
+  color: color-mix(in srgb, var(--nt-danger) 78%, var(--nt-text-1));
   background: var(--nt-danger-soft);
 }
 
 .nd-tag--ai {
-  color: var(--nt-ai);
+  color: color-mix(in srgb, var(--nt-ai) 78%, var(--nt-text-1));
   background: var(--nt-ai-soft);
 }
 
 .nd-tag--up {
-  color: var(--nt-up);
+  color: color-mix(in srgb, var(--nt-up) 78%, var(--nt-text-1));
   background: var(--nt-up-soft);
 }
 
 .nd-tag--down {
-  color: var(--nt-down);
+  color: color-mix(in srgb, var(--nt-down) 78%, var(--nt-text-1));
   background: var(--nt-down-soft);
 }
 
@@ -459,8 +464,9 @@
 }
 
 .nd-link:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--nt-focus-ring);
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+  box-shadow: none;
   border-radius: var(--nt-radius-s);
 }
 

@@ -120,20 +120,24 @@ import {
   buildDecisionAction,
   buildTickets,
   buildTradeState,
+  computeTicketLiveDistance,
   dimVotes,
   groupMissed,
   isPendingStatus,
   laneBadge,
   laneRemainText,
   objectionsOf,
+  resolveAutoSession,
   riskRewardOf,
   riskRewardValue,
+  rotationRegimeLabel,
   sortDeskTickets,
   sortSectorRoleMembers,
   splitReasons,
   ticketRisk,
   signalBook,
   hasAvailableSource,
+  voteObjectionCount,
   type DecisionContext,
 } from '../decision-desk'
 import type { AuctionSummary } from '@/api/market'
@@ -867,5 +871,48 @@ describe('CommandDeck 扫描器排序与中值盈亏比一致性', () => {
       '600519.SH',
       '000001.SZ',
     ])
+  })
+
+  it('W2-TA: resolveAutoSession / voteObjectionCount / computeTicketLiveDistance / rotationRegimeLabel / CatchUp 补涨排序', () => {
+    expect(resolveAutoSession(Date.parse('2026-12-24T08:45:00+08:00'))).toBe('pre')
+    expect(resolveAutoSession(Date.parse('2026-12-24T09:20:00+08:00'))).toBe('auction')
+    expect(resolveAutoSession(Date.parse('2026-12-24T10:30:00+08:00'))).toBe('intraday')
+    expect(resolveAutoSession(Date.parse('2026-12-24T15:30:00+08:00'))).toBe('post')
+
+    expect(
+      voteObjectionCount({
+        votes: [
+          { key: 'technical', label: '技术面', score: 80, against: false, comment: '' },
+          { key: 'news', label: '消息面', score: 42, against: true, comment: '' },
+        ],
+        objections: ['消息面 42 分，反对', '模型降级，只有规则分'],
+        degraded: true,
+      }),
+    ).toBe(1)
+    expect(voteObjectionCount({ votes: [], objections: ['模型降级，只有规则分'], degraded: true })).toBe(0)
+
+    const liveDist = computeTicketLiveDistance(
+      { side: 'buy', entry: 100, entryLow: 99, entryHigh: 101, stop: 95, take: 115 },
+      { last: 104 },
+    )
+    expect(liveDist.last).toBe(104)
+    expect(liveDist.toEntryPct).toBeCloseTo(0.04, 4)
+    expect(liveDist.chaseRisk).toBe(true)
+
+    const missingDist = computeTicketLiveDistance(
+      { side: 'buy', entry: 100, entryLow: 99, entryHigh: 101, stop: 95, take: 115 },
+      { last: 0 },
+    )
+    expect(missingDist).toEqual({ last: null, toEntryPct: null, toStopPct: null, toTakePct: null, chaseRisk: false })
+
+    expect(rotationRegimeLabel('FastRotation')).toBe('快速轮动')
+    expect(rotationRegimeLabel('')).toBe('—')
+
+    const withCatchUp = [
+      { symbol: 'F', role: 'Follower', contagionTe: 0.9 },
+      { symbol: 'C', role: 'CatchUp', contagionTe: 0.3 },
+      { symbol: 'M', role: 'CapacityCore', contagionTe: 0.2 },
+    ]
+    expect(sortSectorRoleMembers(withCatchUp).map((m) => m.symbol)).toEqual(['M', 'C', 'F'])
   })
 })

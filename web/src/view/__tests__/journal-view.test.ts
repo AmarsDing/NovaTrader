@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { JournalTrip } from '@/api/journal'
-import { attributePnl, groupKeyLabel, journalKpis } from '@/view/journal-view'
+import { attributePnl, filterJournalTrips, groupKeyLabel, journalKpis } from '@/view/journal-view'
 
 function trip(o: Partial<JournalTrip>): JournalTrip {
   return {
@@ -38,6 +38,31 @@ describe('attributePnl', () => {
     expect(a.fees).toBe(-2)
     expect(a.manual).toBe(50)
     expect(a.signal + a.slippage + a.fees + a.manual).toBeCloseTo(a.net)
+  })
+
+  it('slippage <= -1 异常值按手动交易处理，不除零也不翻转符号', () => {
+    const bad = trip({ avgEntry: 10, avgExit: 11, slippage: -1, fees: 2, pnl: 98 })
+    const bad2 = trip({ avgEntry: 10, avgExit: 11, slippage: -1.5, fees: 2, pnl: 50 })
+    const a = attributePnl([bad, bad2])
+    expect(a.trades).toBe(2)
+    expect(a.signal).toBe(0)
+    expect(a.slippage).toBe(0)
+    expect(a.manual).toBe(148)
+    expect(a.net).toBe(148)
+  })
+})
+
+describe('filterJournalTrips', () => {
+  it('支持代码、已平仓、策略、盈亏方向与标签组合过滤', () => {
+    const list = [
+      trip({ symbol: '600519.SH', strategy: 'firstboard', pnl: 100, status: 'closed', labels: ['按计划'] }),
+      trip({ symbol: '000001.SZ', strategy: 'firstboard', pnl: -40, status: 'closed', labels: ['追高'] }),
+      trip({ symbol: '600519.SH', strategy: '', pnl: null, status: 'open', labels: [] }),
+    ]
+    expect(filterJournalTrips(list, { onlyClosed: true, symbolQuery: '600519' })).toHaveLength(1)
+    expect(filterJournalTrips(list, { pnlSign: 'loss' })).toHaveLength(1)
+    expect(filterJournalTrips(list, { label: '追高' })).toHaveLength(1)
+    expect(filterJournalTrips(list, { strategy: 'manual' })).toHaveLength(1)
   })
 })
 

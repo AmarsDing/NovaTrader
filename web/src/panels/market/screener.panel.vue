@@ -33,7 +33,7 @@ import SymbolName from '@/display/SymbolName.vue'
 import { useAiRequestStore } from '@/stores/ai-request'
 import { useF10Store } from '@/stores/f10'
 import { useSecurityStore } from '@/stores/security'
-import { useSymbolStore, type SymbolLinkGroup } from '@/stores/symbol'
+import { FDC3_CHANNELS, usePanelLinkGroup, useSymbolStore } from '@/stores/symbol'
 import NtButton from '@/ui/NtButton.vue'
 import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
@@ -53,7 +53,7 @@ import {
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
 import { normalizeCode } from '@/utils/symbol'
 import { getWorkbench } from '@/workspace/inject'
-import { getPanelLinkGroup, setPanelLinkGroup } from '@/workspace/panel-registry'
+import { setPanelLinkGroup } from '@/workspace/panel-registry'
 import { dataFrame } from '@/ws/data-frame'
 import { onPush, subscribe, type WsPushMessage } from '@/ws/hub'
 
@@ -77,12 +77,6 @@ interface PresetDef {
   }
   defaultSortKey: string
   defaultSortDir: 'asc' | 'desc'
-}
-
-interface LinkGroupMeta {
-  id: SymbolLinkGroup
-  label: string
-  short: string
 }
 
 interface ScreenerRow {
@@ -219,15 +213,6 @@ const SCORE_SOURCE_META: Record<Exclude<ScoreSource, ''>, { label: string; title
   etf: { label: 'ETF', title: 'ETF 动量趋势分（×100）' },
 }
 
-const LINK_GROUP_OPTIONS: readonly LinkGroupMeta[] = [
-  { id: 'global', label: '全局联动', short: '全局' },
-  { id: 'red', label: '红色联动组', short: '红组' },
-  { id: 'blue', label: '蓝色联动组', short: '蓝组' },
-  { id: 'green', label: '绿色联动组', short: '绿组' },
-  { id: 'purple', label: '紫色联动组', short: '紫组' },
-  { id: 'unlinked', label: '独立不联动', short: '独立' },
-] as const
-
 const ROLE_ORDER: Record<RoleTier, number> = {
   space_leader: 5,
   turnover_leader: 4,
@@ -303,16 +288,16 @@ const offlineReason = ref('')
 const freshAt = ref<number | null>(null)
 const selectedSymbol = ref('')
 
-/* ---------- 4 色符号联动组 ---------- */
-const linkGroup = computed<SymbolLinkGroup>(() => getPanelLinkGroup(panelId.value))
-const linkGroupMeta = computed(
-  () => LINK_GROUP_OPTIONS.find((item) => item.id === linkGroup.value) ?? LINK_GROUP_OPTIONS[0]!,
-)
-const activeGroupSymbol = computed(() => symbolStore.getGroupSymbol(linkGroup.value))
+/* ---------- FDC3 4 色符号联动组（usePanelLinkGroup + 回声抑制） ---------- */
+const panelLink = usePanelLinkGroup(panelId)
+const linkGroup = panelLink.group
+const linkGroupMeta = panelLink.channel
+const activeGroupSymbol = panelLink.symbol
 
 watch(
   activeGroupSymbol,
   (sym) => {
+    if (panelLink.isSelfEcho.value) return
     if (sym) selectedSymbol.value = sym
   },
   { immediate: true },
@@ -324,13 +309,14 @@ const linkMenuY = ref(0)
 const linkBtnRef = ref<HTMLElement | null>(null)
 
 const linkMenuItems = computed<NtContextMenuItem[]>(() =>
-  LINK_GROUP_OPTIONS.map((opt) => ({
+  FDC3_CHANNELS.map((opt) => ({
     id: `link-${opt.id}`,
-    label: opt.label,
+    label: `[${opt.glyph}] ${opt.label}`,
     checked: linkGroup.value === opt.id,
     shortcut: opt.id === 'unlinked' ? '局部' : symbolStore.getGroupSymbol(opt.id) || '—',
     action: () => {
       setPanelLinkGroup(panelId.value, opt.id)
+      panelLink.setGroup(opt.id)
       if (opt.id !== 'global' && opt.id !== 'unlinked' && !symbolStore.getGroupSymbol(opt.id) && selectedSymbol.value) {
         symbolStore.setGroupSymbol(opt.id, selectedSymbol.value, `${panelId.value}:group`)
       }
@@ -345,9 +331,9 @@ function openLinkMenu(event: MouseEvent) {
   linkMenuOpen.value = !linkMenuOpen.value
 }
 
-/* ---------- 表格列定义 ---------- */
+/* ---------- 表格列定义（证券固定左列，Veto 固定右列） ---------- */
 const columns: NtTableColumn<ScreenerRow>[] = [
-  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', hideable: false, sortable: true, width: '154px' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', pinned: 'left', hideable: false, sortable: true, width: '154px' },
   {
     key: 'roleLabel',
     title: '位阶',
@@ -384,6 +370,7 @@ const columns: NtTableColumn<ScreenerRow>[] = [
     key: 'vetoStatus',
     title: 'Veto 闸门',
     align: 'center',
+    pinned: 'right',
     width: '84px',
     sortable: true,
     compare: (a, b) => VETO_ORDER[a.vetoStatus] - VETO_ORDER[b.vetoStatus],
@@ -1267,7 +1254,7 @@ function onWsPush(msg: WsPushMessage) {
 function broadcastSymbol(row: ScreenerRow) {
   selectedSymbol.value = row.symbol
   const resolvedName = row.name || securityStore.resolve(row.symbol).name || undefined
-  symbolStore.setGroupSymbol(linkGroup.value, row.symbol, panelId.value, resolvedName)
+  panelLink.broadcast(row.symbol, resolvedName, { forceSelfRefetch: false })
 }
 
 function openGroupKline(row: ScreenerRow) {
@@ -1304,6 +1291,7 @@ function prefillOrderTicket(row: ScreenerRow) {
     side: 'buy' as const,
     price: row.last !== null && row.last > 0 ? row.last : undefined,
     volume: minBuyLot(row.symbol),
+    autoExecute: false as const,
   }
   window.dispatchEvent(new CustomEvent('nt:quick-price', { detail: payload }))
   getWorkbench()?.openPanel('trade-bar', payload)
@@ -1329,7 +1317,7 @@ const ctxItems = computed<NtContextMenuItem[]>(() => {
   return [
     {
       id: 'ctx-kline',
-      label: `切至同组 K 线（${linkGroupMeta.value.short}）`,
+      label: `切至同组 K 线（${linkGroupMeta.value.shortLabel}）`,
       icon: 'chart',
       shortcut: 'GP',
       action: () => openGroupKline(row),
@@ -1374,8 +1362,8 @@ function formatSignedPct(val: number | null): string {
   return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
 }
 
-function formatRatio(val: number | null): string {
-  if (val === null) return '—'
+function formatRatio(val: number | null | undefined): string {
+  if (val == null || !Number.isFinite(val)) return '—'
   return val.toFixed(2)
 }
 
@@ -1445,11 +1433,33 @@ function onPanelIdAssigned() {
 let offPush: (() => void) | undefined
 let unsubMarket: (() => void) | undefined
 let unsubSignal: (() => void) | undefined
+let subscribedMarketKey = ''
+const MAX_WS_MARKET_SYMBOLS = 60
+
+/** 仅按当前命中标的定向收窄订阅 market_filters，严禁无过滤裸订阅破坏全局 market_filters 收窄。 */
+function syncMarketSubscription() {
+  if (disposed) return
+  const symbols = filteredRows.value
+    .slice(0, MAX_WS_MARKET_SYMBOLS)
+    .map((r) => r.symbol)
+    .filter(Boolean)
+  const key = [...symbols].sort().join(',')
+  if (key === subscribedMarketKey) return
+  unsubMarket?.()
+  unsubMarket = undefined
+  subscribedMarketKey = key
+  if (symbols.length > 0) {
+    unsubMarket = subscribe('market', { symbols })
+  }
+}
+
+watch(filteredRows, () => {
+  syncMarketSubscription()
+})
 
 onMounted(() => {
   syncPanelIdFromDom()
   window.addEventListener('nt:panel-id-assigned', onPanelIdAssigned)
-  unsubMarket = subscribe('market')
   unsubSignal = subscribe('signal')
   offPush = onPush(onWsPush)
   void loadData(false)
@@ -1470,6 +1480,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('nt:panel-id-assigned', onPanelIdAssigned)
   offPush?.()
   unsubMarket?.()
+  unsubMarket = undefined
+  subscribedMarketKey = ''
   unsubSignal?.()
 })
 </script>
@@ -1506,14 +1518,15 @@ onBeforeUnmount(() => {
           ref="linkBtnRef"
           type="button"
           class="link-indicator"
-          :title="`当前符号联动组：${linkGroupMeta.label}（${activeGroupSymbol || '未选'}）· 点击切换`"
-          :aria-label="`符号联动组：${linkGroupMeta.label}`"
+          :title="`当前符号联动组 [${linkGroupMeta.glyph}]：${linkGroupMeta.label}（${activeGroupSymbol || '未选'}）· 点击切换`"
+          :aria-label="`符号联动组 [${linkGroupMeta.glyph}]：${linkGroupMeta.label}`"
           aria-haspopup="menu"
           :aria-expanded="linkMenuOpen"
           @click="openLinkMenu"
         >
           <span class="link-dot" :data-group="linkGroup" aria-hidden="true" />
-          <span class="link-indicator__text">{{ linkGroupMeta.short }}</span>
+          <span class="link-glyph" aria-hidden="true">{{ linkGroupMeta.glyph }}</span>
+          <span class="link-indicator__text">{{ linkGroupMeta.shortLabel }}</span>
         </button>
 
         <NtFreshness label="选股" :at="freshAt" :stale-after-ms="45000" />
@@ -1795,7 +1808,7 @@ onBeforeUnmount(() => {
         <span>Kronos <b class="foot-ai">{{ isOffline ? '—' : kronosCoveredCount }}</b></span>
         <span class="foot-link">
           <span class="link-dot" :data-group="linkGroup" aria-hidden="true" />
-          <span>{{ linkGroupMeta.short }}</span>
+          <span>{{ linkGroupMeta.glyph }} {{ linkGroupMeta.shortLabel }}</span>
           <b>{{ activeGroupSymbol || '—' }}</b>
         </span>
       </div>
@@ -1835,7 +1848,7 @@ onBeforeUnmount(() => {
 .screener-head {
   flex-wrap: nowrap;
   gap: var(--nt-sp-2);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .screener-head__left {
@@ -1844,7 +1857,9 @@ onBeforeUnmount(() => {
   gap: var(--nt-sp-2);
   min-width: 0;
   flex: 1 1 auto;
+  padding: 2px 0;
   overflow-x: auto;
+  overflow-y: visible;
   scrollbar-width: none;
 }
 
@@ -1918,14 +1933,14 @@ onBeforeUnmount(() => {
 
 .preset-pill:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
-/* 4 色符号联动指示器 */
+/* 4 色符号联动指示器（CVD 安全 --nt-link-1..4 + 字母数字徽标） */
 .link-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 24px;
   min-height: 0;
   padding: 0 8px;
@@ -1952,7 +1967,14 @@ onBeforeUnmount(() => {
 
 .link-indicator:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
+  outline-offset: -1px;
+}
+
+.link-glyph {
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-2);
 }
 
 .link-dot {
@@ -1961,28 +1983,28 @@ onBeforeUnmount(() => {
   height: 8px;
   border-radius: var(--nt-radius-pill);
   flex-shrink: 0;
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
   box-sizing: border-box;
 }
 
 .link-dot[data-group='global'] {
-  background: var(--nt-accent);
+  background: var(--nt-text-2);
 }
 
 .link-dot[data-group='red'] {
-  background: var(--nt-up);
+  background: var(--nt-link-1, var(--nt-up));
 }
 
 .link-dot[data-group='blue'] {
-  background: var(--nt-info);
+  background: var(--nt-link-2, var(--nt-accent));
 }
 
 .link-dot[data-group='green'] {
-  background: var(--nt-down);
+  background: var(--nt-link-3, var(--nt-down));
 }
 
 .link-dot[data-group='purple'] {
-  background: var(--nt-ai);
+  background: var(--nt-link-4, var(--nt-ai));
 }
 
 .link-dot[data-group='unlinked'] {
@@ -2416,7 +2438,7 @@ onBeforeUnmount(() => {
 }
 
 .score-src--sector {
-  color: var(--nt-info);
+  color: var(--nt-accent-2);
   background: var(--nt-bg-2);
 }
 

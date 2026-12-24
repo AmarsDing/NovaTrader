@@ -12,9 +12,13 @@ const mocks = vi.hoisted(() => ({
   collectDomain: vi.fn(),
   startBackfill: vi.fn(),
   getBackfill: vi.fn(),
+  listBackfills: vi.fn(),
+  getKlineGaps: vi.fn(),
   getOpsReadiness: vi.fn(),
   getOpsDb: vi.fn(),
   getOpsGpu: vi.fn(),
+  getOpsNats: vi.fn(),
+  getOpsBrokerFiles: vi.fn(),
   listTaskRuns: vi.fn(),
   brainUsage: vi.fn(),
   brainLatencyHistogram: vi.fn(),
@@ -47,13 +51,20 @@ vi.mock('@/api/datahub', async (importOriginal) => {
     collectDomain: mocks.collectDomain,
     startBackfill: mocks.startBackfill,
     getBackfill: mocks.getBackfill,
+    listBackfills: mocks.listBackfills,
   }
 })
+
+vi.mock('@/api/market', () => ({
+  getKlineGaps: mocks.getKlineGaps,
+}))
 
 vi.mock('@/api/ops', () => ({
   getOpsReadiness: mocks.getOpsReadiness,
   getOpsDb: mocks.getOpsDb,
   getOpsGpu: mocks.getOpsGpu,
+  getOpsNats: mocks.getOpsNats,
+  getOpsBrokerFiles: mocks.getOpsBrokerFiles,
 }))
 
 vi.mock('@/api/journal', () => ({
@@ -69,6 +80,8 @@ vi.mock('@/api/brain', () => ({
 import PipelineHubView from '../PipelineHubView.vue'
 import PipeTaskRuns from '../PipeTaskRuns.vue'
 import PipeModelUsage from '../PipeModelUsage.vue'
+import PipeBackfill from '../PipeBackfill.vue'
+import NtPipelineTopology from '@/viz/NtPipelineTopology.vue'
 
 const NOW_ISO = new Date().toISOString()
 
@@ -347,6 +360,59 @@ function setupOnlineMocks() {
     brainTokensPerHour: 12500,
     brainCallsToday: 11,
   })
+
+  mocks.getOpsNats.mockResolvedValue({
+    connected: true,
+    note: '',
+    inMsgs: 200,
+    outMsgs: 195,
+    reconnects: 0,
+    stream: { name: 'NT', messages: 200, bytes: 8192 },
+    consumers: [
+      { durable: 'strategy-scan', subject: 'market.bar.*', missing: false, pending: 4, ackPending: 1, deliveredSeq: 196, lag: 4, oldestPendingAgeMs: 1200 },
+    ],
+    lagTotal: 4,
+    pendingTotal: 4,
+  })
+
+  mocks.getOpsBrokerFiles.mockResolvedValue({
+    available: true,
+    note: 'MiniQMT 文件单通道',
+    pending: 1,
+    written: 12,
+    consumed: 11,
+    leftover: 0,
+    lastOk: NOW_ISO,
+  })
+
+  mocks.listBackfills.mockResolvedValue([
+    {
+      id: 'bf-101',
+      domain: 'daily_bar',
+      startDate: '2026-12-20',
+      endDate: '2026-12-24',
+      symbols: [],
+      source: 'tushare',
+      status: 'running',
+      total: 4,
+      done: 2,
+      rows: 10240,
+      error: '',
+      createdAt: NOW_ISO,
+      finishedAt: '',
+    },
+  ])
+
+  mocks.getKlineGaps.mockResolvedValue({
+    tradeDate: '2026-12-24',
+    found: true,
+    universe: 5000,
+    days: [
+      { tradeDate: '2026-12-23', universe: 5000, missing: 12, present: 4988, sample: ['000001.SZ'], asOf: NOW_ISO },
+    ],
+    missingTotal: 12,
+    asOf: NOW_ISO,
+  })
 }
 
 function setupOfflineMocks() {
@@ -357,6 +423,10 @@ function setupOfflineMocks() {
   mocks.listSourceAvailability.mockRejectedValue(err)
   mocks.getOpsReadiness.mockRejectedValue(err)
   mocks.getOpsDb.mockRejectedValue(err)
+  mocks.getOpsNats.mockRejectedValue(err)
+  mocks.getOpsBrokerFiles.mockRejectedValue(err)
+  mocks.listBackfills.mockRejectedValue(err)
+  mocks.getKlineGaps.mockRejectedValue(err)
   mocks.listTaskRuns.mockRejectedValue(err)
   mocks.brainUsage.mockRejectedValue(err)
   mocks.brainLatencyHistogram.mockRejectedValue(err)
@@ -376,17 +446,22 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     const w = mount(PipelineHubView)
     await flushPromises()
 
-    // 1) Toolbar action hierarchy: 凭证与降级链 demoted to ghost, 补采日线 is primary, 发起回补 is ghost
+    // 1) Toolbar action hierarchy: primary CTA = 补采日线, overflow actions moved into ⋯ menu, 发起回补 is ghost
     const headBtns = w.findAll('.pipe-head__actions button')
-    const credBtn = headBtns.find((b) => b.text().includes('凭证与降级链'))
     const collectBtn = headBtns.find((b) => b.text().includes('补采日线'))
-    expect(credBtn?.classes()).toContain('nt-btn--ghost')
-    expect(credBtn?.classes()).not.toContain('nt-btn--primary')
+    const moreBtn = headBtns.find((b) => b.text().includes('⋯'))
     expect(collectBtn?.classes()).toContain('nt-btn--primary')
+    expect(moreBtn?.exists()).toBe(true)
 
     const backfillSubmit = w.find('.bf-submit button')
     expect(backfillSubmit.classes()).toContain('nt-btn--ghost')
     expect(backfillSubmit.classes()).not.toContain('nt-btn--primary')
+
+    // NATS & BrokerFiles telemetry strip
+    expect(w.find('[data-testid="nats-telemetry"]').text()).toContain('积压 4')
+    expect(w.find('[data-testid="nats-telemetry"]').text()).toContain('strategy-scan:4')
+    expect(w.find('[data-testid="broker-files-telemetry"]').text()).toContain('目录在线')
+    expect(w.find('[data-testid="broker-files-telemetry"]').text()).toContain('已消费')
 
     // 2) Cross-domain aggregation does NOT mask eastmoney daily_bar breaker failure
     const kpiText = w.find('.pipe-kpis').text()
@@ -395,11 +470,11 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     expect(kpiText).toContain('主备切换 / 降级流')
     expect(kpiText).toContain('1域')
 
-    // Active failover highlight block
+    // Active failover highlight block (localized circuit-breaker state)
     expect(w.text()).toContain('主备接管 1 域')
-    expect(w.find('.impact--failover').text()).toContain('P0 eastmoney (open) → P1 tushare 主用')
+    expect(w.find('.impact--failover').text()).toContain('P0 eastmoney (熔断) → P1 tushare 主用')
 
-    // 3) src-tbl upgraded columns: P0/P1 + 备源主用, latency/avg SLA breach, consecutiveFailures + open, quota
+    // 3) src-tbl upgraded columns: P0/P1 + 备源主用, latency/avg SLA breach, consecutiveFailures + localized breaker, quota
     const srcTbl = w.find('.src-tbl')
     expect(srcTbl.text()).toContain('主备/优先级')
     expect(srcTbl.text()).toContain('延迟/均值')
@@ -409,9 +484,21 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     expect(srcTbl.text()).toContain('备源主用')
     expect(srcTbl.text()).toContain('2450 / 600ms')
     expect(srcTbl.text()).toContain('480/500')
-    expect(srcTbl.text()).toContain('open')
-    expect(srcTbl.text()).toContain('cov_unk')
+    expect(srcTbl.text()).toContain('熔断')
+    expect(srcTbl.text()).toContain('未验证')
+    expect(srcTbl.text()).not.toContain('cov_unk')
     expect(srcTbl.find('.src-tbl td.danger.sla-strong').exists()).toBe(true)
+
+    // Wire topology @select-node & @collect-domain directly to 补采该域 / 配置源
+    const topo = w.findComponent(NtPipelineTopology)
+    topo.vm.$emit('select-node', { kind: 'domain', id: 'daily_bar', label: '日线', status: 'warn', statusText: '预警' })
+    await flushPromises()
+    expect(w.find('.pipe-topo-actions').text()).toContain('补采该域')
+    expect(w.find('.pipe-topo-actions').text()).toContain('配置源')
+    mocks.collectDomain.mockResolvedValue({})
+    topo.vm.$emit('collect-domain', 'sector')
+    await flushPromises()
+    expect(mocks.collectDomain).toHaveBeenCalledWith('sector')
 
     // 4) Eliminate false-green PIT / survivorship / partition badges
     const pitItems = w.findAll('.pit-item')
@@ -508,10 +595,130 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     expect(gpuBar.text()).toContain('功耗 245W')
     expect(gpuBar.text()).toContain('吞吐 12.5k/h')
 
-    // Latency tail histogram rendered with tail highlight classes
+    // Latency tail histogram rendered with tail highlight classes and '>5s' instead of '+Inf'
     expect(w.findAll('.mu-hist__col')).toHaveLength(7)
+    expect(w.find('.mu-hist').text()).toContain('>5s')
+    expect(w.find('.mu-hist').text()).not.toContain('+Inf')
     expect(w.find('.mu-hist__fill--warn').exists()).toBe(true)
     expect(w.find('.mu-hist__fill--danger').exists()).toBe(true)
+
+    // Split prompt / completion / total tokens + explicit cost '—' column
+    const muTbl = w.find('.mu-tbl')
+    expect(muTbl.text()).toContain('输入 Token')
+    expect(muTbl.text()).toContain('输出 Token')
+    expect(muTbl.text()).toContain('合计 Token')
+    expect(muTbl.text()).toContain('费用')
+
+    // Window selector switches brainUsage('1h') / brainUsage('24h')
+    const btn1h = w.findAll('.mu-subbar button').find((b) => b.text() === '1h')
+    await btn1h!.trigger('click')
+    await flushPromises()
+    expect(mocks.brainUsage).toHaveBeenCalledWith('1h')
+  })
+
+  it('PipeModelUsage：matchTier("122b") 正确识别 tier="large" 档位', async () => {
+    setupOnlineMocks()
+    mocks.brainStats.mockResolvedValue([
+      {
+        tier: 'large',
+        model: 'custom-model',
+        configured: true,
+        calls: 25,
+        failures: 0,
+        p50Ms: 650,
+        p95Ms: 1400,
+        inFlight: 0,
+        queued: 0,
+        circuitOpen: false,
+        kvCacheUsage: 0.5,
+      },
+    ])
+    const w = mount(PipeModelUsage)
+    await flushPromises()
+    const core122b = w.find('[data-core="122b"]')
+    expect(core122b.text()).toContain('在线')
+    expect(core122b.text()).toContain('50%')
+  })
+
+  it('PipeBackfill：挂载水合 listBackfills + 进度条 + getKlineGaps 一键修复 + 完成触发 completed', async () => {
+    setupOnlineMocks()
+    mocks.startBackfill.mockResolvedValue({
+      id: 'bf-202',
+      domain: 'daily_bar',
+      startDate: '2026-12-23',
+      endDate: '2026-12-23',
+      symbols: [],
+      source: 'tushare',
+      status: 'success',
+      total: 1,
+      done: 1,
+      rows: 5000,
+      error: '',
+      createdAt: NOW_ISO,
+      finishedAt: NOW_ISO,
+    })
+    const w = mount(PipeBackfill)
+    await flushPromises()
+
+    expect(mocks.listBackfills).toHaveBeenCalled()
+    expect(mocks.getKlineGaps).toHaveBeenCalledWith(5, expect.anything())
+    expect(w.text()).toContain('#bf-101')
+    expect(w.find('[role="progressbar"]').attributes('aria-valuenow')).toBe('50')
+    expect(w.text()).toContain('发现 1 日缺口')
+
+    // 1-click gap repair emits completed when job finishes
+    const repairBtn = w.find('.bf-gap-chip button')
+    await repairBtn.trigger('click')
+    await flushPromises()
+    expect(mocks.startBackfill).toHaveBeenCalledWith(expect.objectContaining({ domain: 'daily_bar', startDate: '2026-12-23' }))
+    expect(w.emitted('completed')).toBeTruthy()
+    w.unmount()
+  })
+
+  it('Freshness Lag 分级 SLA（quiet-until-stale）：超线显滞后标签，达标静默不刷屏', async () => {
+    setupOnlineMocks()
+    const staleIso = new Date(Date.now() - 25_000).toISOString()
+    mocks.listSources.mockResolvedValue([
+      {
+        id: 'snapshot:tdx',
+        name: 'tdx',
+        kind: 'snapshot',
+        enabled: true,
+        status: 'closed',
+        detail: 'closed',
+        lastAt: staleIso,
+        successRate: 1,
+        latencyMs: 30,
+        avgLatencyMs: 30,
+        active: true,
+        priority: 0,
+        official: true,
+        consecutiveFailures: 0,
+      },
+      {
+        id: 'daily_bar:tushare',
+        name: 'tushare',
+        kind: 'daily_bar',
+        enabled: true,
+        status: 'closed',
+        detail: 'closed',
+        lastAt: new Date().toISOString(),
+        successRate: 1,
+        latencyMs: 120,
+        avgLatencyMs: 120,
+        active: true,
+        priority: 0,
+        official: true,
+        consecutiveFailures: 0,
+      },
+    ])
+    const w = mount(PipelineHubView)
+    await flushPromises()
+    // Only the stale snapshot stream gets a lag badge (quiet-until-stale)
+    const lagTags = w.findAll('.src-lag-tag')
+    expect(lagTags).toHaveLength(1)
+    expect(lagTags[0].text()).toContain('+')
+    w.unmount()
   })
 
   it('全源健康且工单为 0 时仍严禁假绿：分区显「池在线·未核分区」，PIT/退市显「源活跃·未核验覆盖」', async () => {

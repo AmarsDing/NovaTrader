@@ -12,6 +12,8 @@ const mock = vi.hoisted(() => ({
   getQuote: vi.fn(),
   getSignal: vi.fn(),
   createAlertRule: vi.fn(),
+  planAlgoOrder: vi.fn(),
+  submitAlgoOrder: vi.fn(),
   confirm: vi.fn(),
   toast: { success: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   notify: vi.fn(),
@@ -40,6 +42,10 @@ vi.mock('@/api/trade', () => ({ placeOrder: mock.place, getOrder: mock.getOrder 
 vi.mock('@/api/market', () => ({ getQuote: mock.getQuote }))
 vi.mock('@/api/signals', () => ({ getSignal: mock.getSignal }))
 vi.mock('@/api/alert-rules', () => ({ createAlertRule: mock.createAlertRule }))
+vi.mock('@/api/deep', () => ({
+  planAlgoOrder: mock.planAlgoOrder,
+  submitAlgoOrder: mock.submitAlgoOrder,
+}))
 vi.mock('@/stores/confirm', () => ({ askConfirm: mock.confirm }))
 vi.mock('@/ui/useToast', () => ({ useToast: () => mock.toast }))
 vi.mock('@/utils/notify', () => ({ deskNotify: mock.notify }))
@@ -118,6 +124,7 @@ beforeEach(() => {
     refresh: vi.fn(),
   })
   mock.admissionStore = reactive({ liveEnabled: false, brokerConnected: false })
+  mock.tradeStore = reactive({ orders: [] as unknown[], refresh: vi.fn() })
   mock.getQuote.mockResolvedValue(makeQuote())
   mock.preview.mockResolvedValue({
     approved: true,
@@ -374,14 +381,14 @@ describe('OrderTicketCore', () => {
     expect(mock.place).not.toHaveBeenCalled()
   })
 
-  it('reactively attaches/detaches Alt+B hotkeys and fails closed on unknown LIVE channel', async () => {
+  it('does NOT attach a duplicate window Alt+B/Alt+S listener (owned exclusively by globalShortcutRegistry) and fails closed on unknown LIVE channel', async () => {
     wrapper = mount(OrderTicketCore, {
       props: {
         mode: 'compact',
         book: 'LIVE',
         channel: 'unknown',
         symbol: '600519.SH',
-        enableHotkeys: false,
+        enableHotkeys: true,
         externalQuote: makeQuote(),
       },
     })
@@ -390,21 +397,154 @@ describe('OrderTicketCore', () => {
     expect((radios[0]!.element as HTMLButtonElement).disabled).toBe(false)
     expect((radios[1]!.element as HTMLButtonElement).disabled).toBe(true)
 
-    // Switch to SIM and verify reactive enableHotkeys toggle
-    await wrapper.setProps({ book: 'SIM', channel: 'sim' })
+    // Switch to SIM and verify window Alt+B / Alt+S never bypasses globalShortcutRegistry or fires placeOrder
+    await wrapper.setProps({ book: 'SIM', channel: 'sim', enableHotkeys: true })
     await wrapper.find('input[aria-label="委托价格"]').setValue('100.00')
     await wrapper.find('input[aria-label="委托数量"]').setValue('100')
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', altKey: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', altKey: true }))
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
+  })
 
-    await wrapper.setProps({ enableHotkeys: true })
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', altKey: true }))
+  it('enforces A-share price cage (ChiNext STAGED_INACTIVE vs STAR REJECTED + 1-click clamp), 09:19:50 no-cancel lock, call-auction limit-only, maxOrderVolume, ¥5 friction, T+1 split & dock 跌停卖', async () => {
+    // 1. ChiNext (300750.SZ) out-of-cage -> STAGED_INACTIVE warning + 1-click [贴笼价] clamp
+    wrapper = mount(OrderTicketCore, {
+      props: {
+        mode: 'dock',
+        book: 'SIM',
+        channel: 'qmt',
+        symbol: '300750.SZ',
+        side: 'buy',
+        externalQuote: makeQuote({ symbol: '300750.SZ', last: 100, prevClose: 100, ask: [{ price: 100, volume: 50 }], bid: [{ price: 99.9, volume: 50 }], limitUp: 120, limitDown: 80 }),
+      },
+    })
     await flushPromises()
-    expect(mock.place).toHaveBeenCalledTimes(1)
+    await wrapper.find('input[aria-label="委托价格"]').setValue('105.00')
+    await wrapper.find('input[aria-label="委托数量"]').setValue('100')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="price-cage-warn"]').text()).toContain('STAGED_INACTIVE')
+    await wrapper.find('[data-testid="cage-clamp-btn"]').trigger('click')
+    expect((wrapper.find('input[aria-label="委托价格"]').element as HTMLInputElement).value).toBe('102.00')
+
+    // ¥5 min-commission friction hint on notional 10,200 (< 20,000)
+    expect(wrapper.find('[data-testid="min-commission-hint"]').exists()).toBe(true)
+
+    // 2. STAR (688001.SH) out-of-cage -> REJECTED + maxOrderVolume(100,000) block
+    await wrapper.setProps({
+      symbol: '688001.SH',
+      externalQuote: makeQuote({ symbol: '688001.SH', last: 50, prevClose: 50, ask: [{ price: 50, volume: 50 }], bid: [{ price: 49.9, volume: 50 }], limitUp: 60, limitDown: 40 }),
+    })
+    await wrapper.find('input[aria-label="委托价格"]').setValue('52.50')
+    await wrapper.find('input[aria-label="委托数量"]').setValue('100001')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="price-cage-warn"]').text()).toContain('REJECTED')
+
+    // 3. T+1 4-way split & dock 跌停卖 panic flush preset
+    mock.accountStore.positions = [{ symbol: '600519.SH', quantity: 500, available: 200, avgCost: 98, lastPrice: 100 }]
+    mock.tradeStore.orders = [{ id: 'ord-sell-1', symbol: '600519.SH', side: 'sell', status: 'submitted', price: 101, volume: 100, filled: 0 }]
+    await wrapper.setProps({ symbol: '600519.SH', side: 'sell', externalQuote: makeQuote() })
+    await flushPromises()
+    const t1Text = wrapper.find('[data-testid="t1-split"]').text()
+    expect(t1Text).toContain('总持 500')
+    expect(t1Text).toContain('可卖 200')
+    expect(t1Text).toContain('今冻 200')
+    expect(t1Text).toContain('在途卖冻 100')
+    await wrapper.find('[data-testid="panic-limit-down-btn"]').trigger('click')
+    expect((wrapper.find('input[aria-label="委托价格"]').element as HTMLInputElement).value).toBe('89.10')
+
+    // 4. 09:19:55 CST -> no-cancel lock warning + call-auction limit-only guard + cage lifted
+    vi.setSystemTime(new Date('2026-12-24T09:19:55+08:00'))
+    await vi.advanceTimersByTimeAsync(1100)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="no-cancel-warning"]').text()).toContain('不可撤单')
+    const radios = wrapper.findAll('[role="radio"]')
+    expect((radios[1]!.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="price-cage-warn"]').exists()).toBe(false)
+  })
+
+  it('wires all 5 Wave 2A EMS algos (TWAP/UVWAP/POV/ICEBERG/LIMIT_SWEEP), validates child-slice >= minBuyLot, shows cageClamped badge, enforces Viewer RBAC, and handles 403/503 Fail-Closed cleanly', async () => {
+    mock.planAlgoOrder.mockResolvedValue({
+      algo: 'TWAP',
+      symbol: '600519.SH',
+      side: 'buy',
+      totalVolume: 2000,
+      sliceCount: 15,
+      slices: [
+        { sliceIndex: 0, scheduledAt: '2026-12-24T10:01:00+08:00', symbol: '600519.SH', side: 'buy', volume: 100, price: 102.02, priceType: 'limit', algo: 'TWAP', reason: '', cageClamped: true },
+      ],
+    })
+    mock.submitAlgoOrder.mockResolvedValue({
+      parentId: 'algo-p-1',
+      account: 'SIM',
+      symbol: '600519.SH',
+      side: 'buy',
+      algo: 'TWAP',
+      status: 'active',
+      totalVolume: 2000,
+      filledVolume: 0,
+      limitPrice: 100,
+      childOrderIds: ['c1'],
+      reason: '',
+    })
+
+    wrapper = mount(OrderTicketCore, {
+      props: { mode: 'dock', book: 'SIM', channel: 'qmt', symbol: '600519.SH', side: 'buy', externalQuote: makeQuote() },
+    })
+    await flushPromises()
+
+    const select = wrapper.find('[data-testid="ems-algo-select"]')
+    const optionValues = select.findAll('option').map((o) => (o.element as HTMLOptionElement).value)
+    expect(optionValues).toEqual(['direct', 'TWAP', 'UVWAP', 'POV', 'ICEBERG', 'LIMIT_SWEEP'])
+    // Params panel collapsed when direct
+    expect(wrapper.find('[data-testid="ems-params-panel"]').exists()).toBe(false)
+
+    // Select TWAP -> params expand; volume 200 across 15 slices -> child-slice < minBuyLot(100) validation error
+    await select.setValue('TWAP')
+    await wrapper.find('input[aria-label="委托价格"]').setValue('100.00')
+    await wrapper.find('input[aria-label="委托数量"]').setValue('200')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ems-params-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="ems-slice-error"]').exists()).toBe(true)
+
+    // Increase volume to 2000 -> passes slice check -> Stage 1 trial invokes planAlgoOrder & shows cageClamped badge
+    await wrapper.find('input[aria-label="委托数量"]').setValue('2000')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ems-slice-error"]').exists()).toBe(false)
+
+    await wrapper.find('.otc__btn-trial').trigger('click')
+    await flushPromises()
+    expect(mock.planAlgoOrder).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="algo-cage-clamped"]').exists()).toBe(true)
+
+    // Stage 2 submit invokes submitAlgoOrder + emits actionable toast receipt
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(mock.submitAlgoOrder).toHaveBeenCalledTimes(1)
+    expect(mock.toast.success).toHaveBeenCalledWith(
+      '算法母单已受理',
+      expect.any(String),
+      expect.objectContaining({ actionLabel: '查看委托 ›' }),
+    )
+
+    // 503 Fail-Closed error displays clean EMS message
+    mock.planAlgoOrder.mockRejectedValueOnce(Object.assign(new Error('audit unavailable'), { status: 503 }))
+    await wrapper.find('.otc__btn-trial').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ems-plan-preview"]').text()).toContain('503 Fail-Closed')
+
+    // Viewer RBAC disables EMS selector
+    mock.viewer = true
+    wrapper.unmount()
+    wrapper = mount(OrderTicketCore, {
+      props: { mode: 'dock', book: 'SIM', channel: 'qmt', symbol: '600519.SH', side: 'buy', externalQuote: makeQuote() },
+    })
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ems-algo-select"]').element as HTMLSelectElement).disabled).toBe(true)
   })
 
   it('compact mode renders inline 买一/卖一 micro-ticker with click-to-fill and disabled — when quote missing', async () => {

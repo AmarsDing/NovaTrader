@@ -42,6 +42,35 @@ export default tseslint.config(
     },
   },
   {
+    // 组件三层边界门禁（CLAUDE.md §6）：ui/、viz/、display/ 禁止引入运行时 stores/router/workspace/api；
+    // 仅允许 import type 复用接口类型；单测 __tests__ 允许 mock 豁免。
+    files: ['src/ui/**/*.{js,ts,vue}', 'src/viz/**/*.{js,ts,vue}', 'src/display/**/*.{js,ts,vue}'],
+    ignores: ['**/__tests__/**'],
+    rules: {
+      'no-restricted-imports': 'off',
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: '@/stores', message: 'ui/viz/display 层禁止引入 stores（CLAUDE.md §6），请通过 props/emits 或 provide/inject 解耦。', allowTypeImports: true },
+            { name: '@/router', message: 'ui/viz/display 层禁止引入 router（CLAUDE.md §6）。', allowTypeImports: true },
+            { name: 'pinia', message: 'ui/viz/display 层禁止引入 pinia（CLAUDE.md §6）。', allowTypeImports: true },
+            { name: 'vue-router', message: 'ui/viz/display 层禁止引入 vue-router（CLAUDE.md §6）。', allowTypeImports: true },
+            { name: '@/workspace', message: 'ui/viz/display 层禁止引入 workspace（CLAUDE.md §6）。', allowTypeImports: true },
+            { name: '@/api', message: 'ui/viz/display 层禁止引入运行时 api（CLAUDE.md §6），仅允许 import type。', allowTypeImports: true },
+          ],
+          patterns: [
+            {
+              group: ['@/stores/*', '@/router/*', '@/workspace/*', '@/api/*'],
+              message: 'ui/viz/display 层禁止引入 stores/router/workspace/api 运行时模块（CLAUDE.md §6），仅允许 import type。',
+              allowTypeImports: true,
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     rules: {
       'vue/multi-word-component-names': 'off',
       'vue/no-v-html': 'off', // 情报流等富文本来自本地后端，非外部输入

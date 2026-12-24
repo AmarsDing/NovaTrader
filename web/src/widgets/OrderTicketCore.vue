@@ -10,6 +10,14 @@
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { createAlertRule, type AlertRuleDraft } from '@/api/alert-rules'
+import {
+  planAlgoOrder,
+  submitAlgoOrder,
+  type AlgoOrderRequest,
+  type AlgoParentOrder,
+  type AlgoPlanPreview,
+  type AlgoType,
+} from '@/api/deep'
 import { getQuote, type QuoteView } from '@/api/market'
 import { previewOrder, type PreviewBody, type PreviewReply, type RiskStateView } from '@/api/risk'
 import { getSignal } from '@/api/signals'
@@ -27,32 +35,38 @@ import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
+import { getShellBridge } from '@/ui/shell-bridge'
 import { useToast } from '@/ui/useToast'
 import {
+  calcFeeBufferedMaxBuyShares,
   calcLimitPrices,
   isValidOrderVolume,
+  maxOrderVolume,
   minBuyLot,
+  minCommissionFriction,
   roundBuyShares,
   volumeHint,
 } from '@/utils/ashare-lot'
 import { amount, compactAmount, messageOf, orderStatusLabel, pnlClass, price, pricePrecision, sideLabel } from '@/utils/format'
+import { calcPriceCage, isCallAuctionPhase, noCancelWindowCountdown } from '@/utils/limit'
 import { deskNotify } from '@/utils/notify'
 import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
 import { sizeByRisk } from '@/view/signal-evidence'
 import {
+  isNonTerminalOrderStatus,
   normalizeBook,
   pendingTradeKey,
   readPendingTrade,
   signalDraftBlock,
   type SignalDraftContext,
 } from '@/view/trade-draft'
-import { createShortcutRegistry } from '@/workspace/shortcut-registry'
 import { isLive } from '@/ws/hub'
 
 export type OrderTicketMode = 'compact' | 'dock' | 'full'
 export type OrderPriceType = 'limit' | 'opponent' | 'best5_cancel' | 'market'
-export type OrderAlgoMode = 'direct' | 'twap' | 'iceberg'
+export type OrderAlgoMode = 'direct' | 'TWAP' | 'UVWAP' | 'POV' | 'ICEBERG' | 'LIMIT_SWEEP' | 'twap' | 'iceberg'
+export type NormalizedAlgoMode = 'direct' | 'TWAP' | 'UVWAP' | 'POV' | 'ICEBERG' | 'LIMIT_SWEEP'
 export type BrokerChannelKind = 'sim' | 'qmt' | 'emfile' | string
 
 export interface OrderPrefillPatch {
@@ -78,8 +92,31 @@ export interface OrderTypeOption {
 
 const SYMBOL_RE = /^\d{6}\.(SZ|SH|BJ)$/i
 const ECHO_RE = /^\d{6}(?:\.(?:SH|SZ|BJ))?$/i
-const FRACTIONS = [0.25, 0.5, 0.75, 1] as const
+const FRACTIONS = [
+  { pct: 0.25, label: '1/4' },
+  { pct: 1 / 3, label: '1/3' },
+  { pct: 0.5, label: '1/2' },
+  { pct: 1, label: '全仓' },
+] as const
 const RISK_AMOUNT_KEY = 'nt.deck.riskAmount'
+
+const EMS_ALGO_OPTIONS: readonly { value: NormalizedAlgoMode; label: string; desc: string }[] = [
+  { value: 'direct', label: '直报', desc: '常规单笔直接申报' },
+  { value: 'TWAP', label: 'TWAP', desc: '时间加权均匀拆单' },
+  { value: 'UVWAP', label: 'UVWAP', desc: 'U 型成交量曲线加权拆单' },
+  { value: 'POV', label: 'POV', desc: '按成交量参与率跟踪拆单（≤5%）' },
+  { value: 'ICEBERG', label: 'ICEBERG', desc: '冰山显露分批补挂' },
+  { value: 'LIMIT_SWEEP', label: 'LIMIT_SWEEP', desc: '保护限价阶梯扫单' },
+] as const
+
+function normalizeAlgoMode(raw?: OrderAlgoMode): NormalizedAlgoMode {
+  if (!raw || raw === 'direct') return 'direct'
+  const up = String(raw).toUpperCase()
+  if (up === 'TWAP' || up === 'UVWAP' || up === 'POV' || up === 'ICEBERG' || up === 'LIMIT_SWEEP') {
+    return up
+  }
+  return 'direct'
+}
 
 const props = withDefaults(
   defineProps<{
@@ -195,44 +232,41 @@ const isUnknownLiveChannel = computed(() => {
 const limitOnlyChannel = computed(() => isEmFileChannel.value || isUnknownLiveChannel.value)
 
 const orderType = ref<OrderPriceType>('limit')
-const algoMode = ref<OrderAlgoMode>('direct')
+const algoMode = ref<NormalizedAlgoMode>('direct')
 const algoDurationMin = ref<number>(15)
-const algoSlices = ref<number>(5)
-const algoDisplayPct = ref<number>(20)
+const algoSliceIntervalSec = ref<number>(60)
+const algoUrgency = ref<number>(0.5)
+const algoParticipationCap = ref<number>(0.05)
+const algoDisplayQty = ref<number>(minBuyLot(props.symbol || '600519.SH'))
+const algoAggressionTicks = ref<number>(1)
+const algoMaxReprices = ref<number>(3)
+const algoRepriceIntervalSec = ref<number>(15)
+const algoSweepPriceType = ref<'best5_cancel' | 'opponent' | 'limit'>('best5_cancel')
 
-const algoOptions = computed(() => {
-  const limitOnly = limitOnlyChannel.value
-  const reason = isUnknownLiveChannel.value
-    ? '实盘执行通道未确认，暂仅开放直报限价（Fail-Closed）'
-    : '东财文件单通道不支持算法拆单；MiniQMT / SIM 通道支持 TWAP / 冰山'
-  return [
-    {
-      value: 'twap' as const,
-      label: 'TWAP',
-      hint: '时间加权均匀拆单，降低大单对盘口的瞬时冲击。',
-      disabled: limitOnly,
-      disabledReason: limitOnly ? reason : '',
-    },
-    {
-      value: 'iceberg' as const,
-      label: '冰山',
-      hint: '隐藏真实委托总量，仅按显露比例逐批挂出防盘口暴露。',
-      disabled: limitOnly,
-      disabledReason: limitOnly ? reason : '',
-    },
-  ]
+const wsOnline = computed(() => {
+  void clockMs.value
+  return isLive()
+})
+const inCallAuction = computed(() => isCallAuctionPhase(clockMs.value))
+const noCancelInfo = computed(() => noCancelWindowCountdown(clockMs.value))
+const isEmsMode = computed(() => algoMode.value !== 'direct')
+
+const emsDisabled = computed(() => limitOnlyChannel.value || auth.isViewer() || inCallAuction.value)
+const emsDisabledReason = computed(() => {
+  if (auth.isViewer()) return '仅 Owner 角色允许启用机构算法母单（Viewer 只读）'
+  if (inCallAuction.value) return '集合竞价阶段仅支持直报限价，暂停算法拆单'
+  if (isUnknownLiveChannel.value) return '实盘执行通道未确认，暂仅开放直报限价（Fail-Closed）'
+  if (isEmFileChannel.value) return '东财文件单通道不支持算法拆单；MiniQMT / SIM 通道支持 5 种 EMS 算法'
+  return ''
 })
 
-function toggleAlgoMode(mode: 'twap' | 'iceberg') {
-  if (limitOnlyChannel.value) return
-  algoMode.value = algoMode.value === mode ? 'direct' : mode
-}
-
 const orderTypeOptions = computed<OrderTypeOption[]>(() => {
-  const limitOnly = limitOnlyChannel.value
-  const reason = isUnknownLiveChannel.value
-    ? '实盘执行通道未确认，当前仅开放限价委托（Fail-Closed）'
-    : '东财文件单通道仅支持限价委托；MiniQMT / SIM 通道开放全报单类型'
+  const limitOnly = limitOnlyChannel.value || inCallAuction.value
+  const reason = inCallAuction.value
+    ? '集合竞价阶段（09:15–09:25 / 14:57–15:00）仅支持限价申报'
+    : isUnknownLiveChannel.value
+      ? '实盘执行通道未确认，当前仅开放限价委托（Fail-Closed）'
+      : '东财文件单通道仅支持限价委托；MiniQMT / SIM 通道开放全报单类型'
   return [
     {
       value: 'limit',
@@ -269,11 +303,11 @@ const orderTypeOptions = computed<OrderTypeOption[]>(() => {
   ]
 })
 
-watch(limitOnlyChannel, (limitOnly) => {
-  if (limitOnly && orderType.value !== 'limit') {
+watch([limitOnlyChannel, inCallAuction], ([limitOnly, auction]) => {
+  if ((limitOnly || auction) && orderType.value !== 'limit') {
     orderType.value = 'limit'
   }
-  if (limitOnly && algoMode.value !== 'direct') {
+  if ((limitOnly || auction || auth.isViewer()) && algoMode.value !== 'direct') {
     algoMode.value = 'direct'
   }
 })
@@ -551,19 +585,160 @@ const echoOk = computed(() => ECHO_RE.test(form.symbol.trim()))
 const priceNum = computed(() => Number(form.price))
 const volumeNum = computed(() => Number(form.volume))
 const priceOk = computed(() => Number.isFinite(priceNum.value) && priceNum.value > 0)
-const volumeOk = computed(() =>
-  isValidOrderVolume(form.symbol, form.side, volumeNum.value, positionOf.value?.available ?? null),
+const maxSingleVol = computed(() => maxOrderVolume(form.symbol))
+const exceedsMaxVolume = computed(() => Number.isFinite(volumeNum.value) && volumeNum.value > maxSingleVol.value)
+const volumeOk = computed(
+  () =>
+    !exceedsMaxVolume.value &&
+    isValidOrderVolume(form.symbol, form.side, volumeNum.value, positionOf.value?.available ?? null),
 )
 const volumePlaceholder = computed(() => volumeHint(form.symbol, form.side))
 const formOk = computed(() => symbolOk.value && priceOk.value && volumeOk.value)
+
+/* ---------- A 股板块价格笼子、涨跌停边界预检、¥5 最低佣金摩擦与 T+1 四分账 ---------- */
+
+const priceCage = computed(() =>
+  calcPriceCage({
+    symbol: form.symbol,
+    side: form.side,
+    ask1: ask1Price.value,
+    bid1: bid1Price.value,
+    last: anchorPrice.value,
+    prevClose: activeQuote.value?.prevClose ?? null,
+    now: clockMs.value,
+  }),
+)
+
+const cageViolation = computed<{
+  clampPrice: number
+  outOfCageAction: 'REJECTED' | 'STAGED_INACTIVE'
+  reason: string
+} | null>(() => {
+  const cage = priceCage.value
+  if (!cage.active || !priceOk.value) return null
+  const eps = 1e-9
+  if (form.side === 'buy' && cage.upper != null && priceNum.value > cage.upper + eps) {
+    return {
+      clampPrice: cage.upper,
+      outOfCageAction: cage.outOfCageAction,
+      reason:
+        cage.outOfCageAction === 'STAGED_INACTIVE'
+          ? `超出创业板买笼上限 ${formatTickPrice(cage.upper)}（STAGED_INACTIVE 暂存未激活）`
+          : `超出买笼上限 ${formatTickPrice(cage.upper)}（REJECTED 交易所废单）`,
+    }
+  }
+  if (form.side === 'sell' && cage.lower != null && priceNum.value < cage.lower - eps) {
+    return {
+      clampPrice: cage.lower,
+      outOfCageAction: cage.outOfCageAction,
+      reason:
+        cage.outOfCageAction === 'STAGED_INACTIVE'
+          ? `低于创业板卖笼下限 ${formatTickPrice(cage.lower)}（STAGED_INACTIVE 暂存未激活）`
+          : `低于卖笼下限 ${formatTickPrice(cage.lower)}（REJECTED 交易所废单）`,
+    }
+  }
+  return null
+})
+
+function clampToCagePrice() {
+  if (!cageViolation.value) return
+  applyPriceValue(cageViolation.value.clampPrice)
+}
+
+const limitBandViolation = computed<{ clampPrice: number; message: string } | null>(() => {
+  if (!limitAnchor.value || !priceOk.value) return null
+  const eps = 1e-9
+  if (priceNum.value > limitAnchor.value.up + eps) {
+    return {
+      clampPrice: limitAnchor.value.up,
+      message: `委托价高于涨停价 ${formatTickPrice(limitAnchor.value.up)}`,
+    }
+  }
+  if (priceNum.value < limitAnchor.value.down - eps) {
+    return {
+      clampPrice: limitAnchor.value.down,
+      message: `委托价低于跌停价 ${formatTickPrice(limitAnchor.value.down)}`,
+    }
+  }
+  return null
+})
+
+function clampToLimitBand() {
+  if (!limitBandViolation.value) return
+  applyPriceValue(limitBandViolation.value.clampPrice)
+}
 
 const estimate = computed<number | null>(() =>
   priceOk.value && volumeNum.value > 0 ? priceNum.value * volumeNum.value : null,
 )
 
+const commissionFriction = computed(() => minCommissionFriction(estimate.value ?? 0))
+
 const buyable = computed<number | null>(() => {
   if (!priceOk.value || effCash.value == null) return null
-  return roundBuyShares(form.symbol, effCash.value / priceNum.value)
+  return calcFeeBufferedMaxBuyShares(effCash.value, priceNum.value, form.symbol)
+})
+
+/** T+1 持仓四分账：总持 / 可卖 / 今冻 / 在途卖冻（严守没取到 ≠ 0）。 */
+const t1Split = computed<{
+  total: number | null
+  available: number | null
+  todayFrozen: number | null
+  pendingSellFrozen: number
+} | null>(() => {
+  const pos = positionOf.value
+  const sym = form.symbol.trim().toUpperCase()
+  if (!pos && !sym) return null
+  let pendingSellFrozen = 0
+  for (const o of effOrders.value) {
+    if (o.symbol.toUpperCase() !== sym || o.side !== 'sell') continue
+    if (!isNonTerminalOrderStatus(o.status)) continue
+    const rem = Math.max(0, (o.volume ?? 0) - (o.filled ?? 0))
+    pendingSellFrozen += rem
+  }
+  if (!pos && pendingSellFrozen === 0) return null
+  const total = pos?.quantity ?? null
+  const available = pos?.available ?? null
+  const todayFrozen =
+    total != null && available != null ? Math.max(0, total - available - pendingSellFrozen) : null
+  return { total, available, todayFrozen, pendingSellFrozen }
+})
+
+const emsEstimatedSlices = computed<number>(() => {
+  if (algoMode.value === 'TWAP' || algoMode.value === 'UVWAP') {
+    const interval = Math.max(10, Math.round(algoSliceIntervalSec.value || 60))
+    const durSec = Math.max(60, Math.round((algoDurationMin.value || 15) * 60))
+    return Math.max(1, Math.round(durSec / interval))
+  }
+  if (algoMode.value === 'ICEBERG') {
+    const disp = Math.max(1, Math.round(algoDisplayQty.value || minBuyLot(form.symbol)))
+    return volumeNum.value > 0 ? Math.max(1, Math.ceil(volumeNum.value / disp)) : 1
+  }
+  return 1
+})
+
+const emsSliceError = computed<string>(() => {
+  if (!isEmsMode.value || !volumeOk.value) return ''
+  const minLot = minBuyLot(form.symbol)
+  if (algoMode.value === 'TWAP' || algoMode.value === 'UVWAP') {
+    const perSlice = Math.floor(volumeNum.value / emsEstimatedSlices.value)
+    if (perSlice < minLot) {
+      return `子切片均值 ${perSlice} 股低于板块起买手数 ${minLot} 股，请减少切片或增大总量`
+    }
+  } else if (algoMode.value === 'ICEBERG') {
+    const disp = Math.round(algoDisplayQty.value || 0)
+    if (disp < minLot) {
+      return `冰山显露量 ${disp} 股低于板块起买手数 ${minLot} 股`
+    }
+    if (disp > volumeNum.value) {
+      return `冰山显露量不可超过总委托量 ${volumeNum.value} 股`
+    }
+  } else if (algoMode.value === 'POV') {
+    if (!Number.isFinite(algoParticipationCap.value) || algoParticipationCap.value <= 0 || algoParticipationCap.value > 0.05 + 1e-9) {
+      return 'POV 参与率须在 0.5%–5.0% 之间（严守 R14 ≤5% 合规红线）'
+    }
+  }
+  return ''
 })
 
 const orderWeightText = computed(() => {
@@ -577,10 +752,11 @@ function fractionShares(pct: number): { shares: number; reason: string } {
   if (form.side === 'buy') {
     if (effCash.value == null) return { shares: 0, reason: '可用现金未读到——请刷新重试' }
     if (!priceOk.value) return { shares: 0, reason: '请先填正限价，再按可用现金折算' }
-    const shares = roundBuyShares(form.symbol, (effCash.value * pct) / priceNum.value)
+    const maxBuy = calcFeeBufferedMaxBuyShares(effCash.value, priceNum.value, form.symbol)
+    const shares = pct >= 1 ? maxBuy : roundBuyShares(form.symbol, maxBuy * pct)
     return shares > 0
       ? { shares, reason: '' }
-      : { shares: 0, reason: `按此档折算不足起买股数（${volumeHint(form.symbol, 'buy')}）` }
+      : { shares: 0, reason: `按此档（已扣费用缓冲）折算不足起买股数（${volumeHint(form.symbol, 'buy')}）` }
   }
   const available = positionOf.value?.available
   if (available == null || available <= 0) return { shares: 0, reason: '该票不在持仓或无可卖股数（可能受 T+1 冻结）' }
@@ -734,16 +910,17 @@ function settleJournal(clientOrderId: string) {
 function rememberSignalOrder(draft: OrderDraft, order: Order) {
   if (
     draft.signalId &&
-    ((order.filled != null && order.filled > 0) ||
-      !['rejected', 'cancelled', 'canceled', 'expired'].includes(order.status.toLowerCase()))
+    ((order.filled != null && order.filled > 0) || isNonTerminalOrderStatus(order.status))
   ) {
     acknowledgedSignals.add(`${normalizeBook(draft.account)}:${draft.signalId}`)
   }
 }
 
-/* ---------- 阶段一：M08 干跑风控试算 ---------- */
+/* ---------- 阶段一：M08 干跑风控试算 + Wave 2A 5-Algo EMS 拆单预览 ---------- */
 
 const preview = ref<PreviewReply | null>(null)
+const algoPlan = ref<AlgoPlanPreview | null>(null)
+const algoPlanError = ref('')
 const previewOrderId = ref('')
 const previewIntentId = ref('')
 const previewError = ref('')
@@ -751,11 +928,78 @@ const previewing = ref(false)
 let previewSeq = 0
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 
+const algoCageClamped = computed(() => Boolean(algoPlan.value?.slices.some((s) => s.cageClamped)))
+
 function newUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 识别 EMS 403/503 Fail-Closed 业务态，绝不触发离线熔断。 */
+function formatEmsError(err: unknown): string {
+  const status = (err as { status?: number } | null)?.status
+  if (status === 403) {
+    return '权限受限 (403)：仅 Owner 角色可操作机构算法母单（Fail-Closed）'
+  }
+  if (status === 503) {
+    return 'EMS 算法引擎暂不可用 (503 Fail-Closed)：请检查审计链或执行通道就绪状态'
+  }
+  return messageOf(err)
+}
+
+function buildAlgoOrderRequest(parentId?: string): AlgoOrderRequest {
+  const q = activeQuote.value
+  const now = serverNow()
+  const endMs = now + Math.max(1, algoDurationMin.value) * 60_000
+  const req: AlgoOrderRequest = {
+    parent_id: parentId,
+    account: activeBook.value,
+    symbol: form.symbol.trim().toUpperCase(),
+    side: form.side,
+    algo: algoMode.value as AlgoType,
+    total_volume: volumeNum.value,
+    available_volume: form.side === 'sell' ? (positionOf.value?.available ?? undefined) : undefined,
+    limit_price: priceNum.value,
+    decision_price: anchorPrice.value ?? priceNum.value,
+    source: 'manual',
+    operator: auth.operatorName,
+    signal_id: localSignalCtx.value?.signalId,
+    strategy_version: localSignalCtx.value?.strategyVersionId,
+    quote: q
+      ? {
+          symbol: q.symbol,
+          bid1: bid1Price.value ?? undefined,
+          ask1: ask1Price.value ?? undefined,
+          bid1_vol: q.bid?.[0]?.volume,
+          ask1_vol: q.ask?.[0]?.volume,
+          last: q.last > 0 ? q.last : undefined,
+          prev_close: q.prevClose > 0 ? q.prevClose : undefined,
+          limit_up: limitAnchor.value?.up,
+          limit_down: limitAnchor.value?.down,
+          tick_size: tickSize.value,
+        }
+      : undefined,
+  }
+  if (algoMode.value === 'TWAP' || algoMode.value === 'UVWAP') {
+    req.slice_interval_sec = Math.max(10, Math.round(algoSliceIntervalSec.value || 60))
+    req.urgency = algoUrgency.value
+    req.start_time = new Date(now).toISOString()
+    req.end_time = new Date(endMs).toISOString()
+  } else if (algoMode.value === 'POV') {
+    req.participation_cap = algoParticipationCap.value
+    req.slice_interval_sec = Math.max(10, Math.round(algoSliceIntervalSec.value || 60))
+  } else if (algoMode.value === 'ICEBERG') {
+    req.display_qty = Math.round(algoDisplayQty.value || minBuyLot(form.symbol))
+    req.max_reprices = Math.max(0, Math.round(algoMaxReprices.value || 3))
+    req.reprice_interval_sec = Math.max(5, Math.round(algoRepriceIntervalSec.value || 15))
+  } else if (algoMode.value === 'LIMIT_SWEEP') {
+    req.sweep_price_type = algoSweepPriceType.value
+    req.aggression_ticks = Math.max(0, Math.round(algoAggressionTicks.value || 1))
+    req.max_reprices = Math.max(0, Math.round(algoMaxReprices.value || 3))
+  }
+  return req
 }
 
 function previewBodyFor(clientOrderId: string): PreviewBody {
@@ -770,12 +1014,8 @@ function previewBodyFor(clientOrderId: string): PreviewBody {
     source: 'manual',
     operator: auth.operatorName,
   }
-  if (algoMode.value !== 'direct') {
+  if (isEmsMode.value) {
     body.algo_mode = algoMode.value
-    body.algo_params =
-      algoMode.value === 'twap'
-        ? { duration_min: algoDurationMin.value, slices: algoSlices.value }
-        : { display_pct: algoDisplayPct.value }
   }
   return body
 }
@@ -784,17 +1024,42 @@ async function runDryPreview(seq: number, manualTrigger = false) {
   const cid = manualTrigger ? `nt-${newUuid()}` : `preview-${newUuid()}`
   const iid = newUuid()
   try {
-    const result = await previewOrder(previewBodyFor(cid))
+    const riskPromise = previewOrder(previewBodyFor(cid))
+    const algoPromise =
+      isEmsMode.value && !emsSliceError.value
+        ? planAlgoOrder(buildAlgoOrderRequest(cid))
+            .then((plan) => ({ ok: true as const, plan }))
+            .catch((err) => ({ ok: false as const, err }))
+        : Promise.resolve(null)
+
+    const [result, algoRes] = await Promise.all([riskPromise, algoPromise])
     if (disposed || seq !== previewSeq) return
     preview.value = result
     previewOrderId.value = cid
     previewIntentId.value = iid
     previewError.value = ''
+
+    if (algoRes) {
+      if (algoRes.ok) {
+        algoPlan.value = algoRes.plan
+        algoPlanError.value = ''
+      } else {
+        algoPlan.value = null
+        algoPlanError.value = formatEmsError(algoRes.err)
+      }
+    } else {
+      algoPlan.value = null
+      algoPlanError.value = ''
+    }
+
     if (manualTrigger) {
-      if (result.approved) {
+      if (algoPlanError.value) {
+        submitError.value = algoPlanError.value
+      } else if (result.approved) {
         const effVol = result.adjusted && result.volume != null && result.volume > 0 ? result.volume : volumeNum.value
         const adjText = result.adjusted && effVol !== volumeNum.value ? `（风控缩量至 ${effVol} 股）` : ''
-        submitHint.value = `试算通过：${form.symbol.trim().toUpperCase()} ${sideLabel(form.side)} ${effVol} 股 @ ${formatTickPrice(priceNum.value)}${adjText}，已解锁确认下单。`
+        const emsText = algoPlan.value ? ` · ${algoPlan.value.algo} 共 ${algoPlan.value.sliceCount ?? algoPlan.value.slices.length} 片` : ''
+        submitHint.value = `试算通过：${form.symbol.trim().toUpperCase()} ${sideLabel(form.side)} ${effVol} 股 @ ${formatTickPrice(priceNum.value)}${adjText}${emsText}，已解锁确认下单。`
         submitError.value = ''
       } else {
         submitError.value = `风控拒绝${result.blockRule ? `（${result.blockRule}）` : ''}：${result.reason || '未通过试算（Fail-Closed）'}`
@@ -803,6 +1068,8 @@ async function runDryPreview(seq: number, manualTrigger = false) {
   } catch (err) {
     if (disposed || seq !== previewSeq) return
     preview.value = null
+    algoPlan.value = null
+    algoPlanError.value = ''
     previewOrderId.value = ''
     previewIntentId.value = ''
     previewError.value = messageOf(err)
@@ -819,7 +1086,13 @@ async function triggerManualTrial() {
   submitError.value = ''
   submitHint.value = ''
   if (!formOk.value) {
-    submitError.value = `请先填写合法代码、正限价与有效股数（${volumePlaceholder.value}）后再试算。`
+    submitError.value = exceedsMaxVolume.value
+      ? `委托数量超过板块单笔上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股。`
+      : `请先填写合法代码、正限价与有效股数（${volumePlaceholder.value}）后再试算。`
+    return
+  }
+  if (emsSliceError.value) {
+    submitError.value = emsSliceError.value
     return
   }
   previewing.value = true
@@ -827,16 +1100,31 @@ async function triggerManualTrial() {
 }
 
 watch(
-  () => [form.symbol, form.side, form.price, form.volume, orderType.value, algoMode.value, activeBook.value] as const,
+  () => [
+    form.symbol,
+    form.side,
+    form.price,
+    form.volume,
+    orderType.value,
+    algoMode.value,
+    algoDurationMin.value,
+    algoSliceIntervalSec.value,
+    algoParticipationCap.value,
+    algoDisplayQty.value,
+    algoSweepPriceType.value,
+    activeBook.value,
+  ] as const,
   () => {
     preview.value = null
+    algoPlan.value = null
+    algoPlanError.value = ''
     previewOrderId.value = ''
     previewIntentId.value = ''
     previewError.value = ''
     if (previewTimer) clearTimeout(previewTimer)
     previewTimer = undefined
     // dock 模式坚持显式两步按钮试算；compact/full 保持停笔 250ms 自动干跑试算
-    if (props.mode === 'dock' || !formOk.value) return
+    if (props.mode === 'dock' || !formOk.value || Boolean(emsSliceError.value)) return
     const seq = ++previewSeq
     previewTimer = setTimeout(() => {
       previewTimer = undefined
@@ -876,8 +1164,7 @@ const signalOrderBlock = computed(() => {
     (order) =>
       order.signalId === ctx.signalId &&
       (!normalizeBook(order.account) || normalizeBook(order.account) === ctx.book) &&
-      ((order.filled != null && order.filled > 0) ||
-        !['rejected', 'cancelled', 'canceled', 'expired'].includes(order.status.toLowerCase())),
+      ((order.filled != null && order.filled > 0) || isNonTerminalOrderStatus(order.status)),
   )
   return existing ? `此信号已有关联委托 ${existing.id}（${orderStatusLabel(existing.status)}），请先核对原委托` : ''
 })
@@ -915,14 +1202,19 @@ const submitBlock = computed(() => {
   if (uncertainDraft.value) return '上一笔委托结果待核对，暂不重复提交'
   if (signalBlock.value) return signalBlock.value
   if (signalOrderBlock.value) return signalOrderBlock.value
+  if (exceedsMaxVolume.value) return `单笔申报数量超板块上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股`
   if (!formOk.value) return `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
+  if (limitBandViolation.value) return `${limitBandViolation.value.message}，请先点击「贴限价」调整`
+  if (cageViolation.value?.outOfCageAction === 'REJECTED') return `${cageViolation.value.reason}，请点击「贴笼价」`
+  if (emsSliceError.value) return emsSliceError.value
+  if (algoPlanError.value) return algoPlanError.value
   if (form.side === 'buy' && effKillActive.value) return '急停已触发，不能新买入'
   if (form.side === 'buy' && effOpenHalted.value) return effHaltReason.value || '账户已停止新开仓'
   if (form.side === 'buy' && effRiskMode.value === 'L0') return '当前处于 L0 观察模式，不能新买入'
   if (activeBook.value === 'LIVE' && !liveAllowed.value) return '实盘执行权限尚未开放，仅支持 SIM 委托'
   const freshErr = checkFreshnessBlock()
   if (freshErr) return freshErr
-  if (props.mode === 'dock' && !isLive()) return '行情推送离线，暂不放行确认下单'
+  if (!isLive()) return '行情推送离线，提交与撤单已锁定'
   if (props.mode === 'dock' && !preview.value?.approved) return '请先完成「① 风控试算」并放行'
   if (previewError.value) return `试算不可用，暂不放开提交：${previewError.value}`
   if (previewBlocked.value) {
@@ -940,7 +1232,7 @@ function checkDynamicRiskGuards(side: 'buy' | 'sell', book: 'SIM' | 'LIVE'): str
   if (side === 'buy' && effKillActive.value) return '急停已触发，不能新买入'
   if (side === 'buy' && effOpenHalted.value) return effHaltReason.value || '账户已停止新开仓'
   if (side === 'buy' && effRiskMode.value === 'L0') return '当前处于 L0 观察模式，不能新买入'
-  if (props.mode === 'dock' && !isLive()) return '行情推送离线，暂不放行确认下单'
+  if (!isLive()) return '行情推送离线，提交与撤单已锁定'
   return ''
 }
 
@@ -973,8 +1265,24 @@ async function submitOrder() {
     submitError.value = signalOrderBlock.value
     return
   }
+  if (exceedsMaxVolume.value) {
+    submitError.value = `单笔申报数量超板块上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股`
+    return
+  }
   if (!formOk.value) {
     submitError.value = `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
+    return
+  }
+  if (limitBandViolation.value) {
+    submitError.value = `${limitBandViolation.value.message}，请先点击「贴限价」调整`
+    return
+  }
+  if (cageViolation.value?.outOfCageAction === 'REJECTED') {
+    submitError.value = `${cageViolation.value.reason}，请点击「贴笼价」`
+    return
+  }
+  if (emsSliceError.value) {
+    submitError.value = emsSliceError.value
     return
   }
   if (props.mode === 'dock' && !preview.value?.approved) {
@@ -998,8 +1306,7 @@ async function submitOrder() {
   const draft: OrderDraft & {
     priceType?: OrderPriceType
     price_type?: OrderPriceType
-    algoMode?: OrderAlgoMode
-    algoParams?: Record<string, number>
+    algoMode?: NormalizedAlgoMode
   } = {
     clientOrderId,
     account: origBook,
@@ -1015,15 +1322,7 @@ async function submitOrder() {
     referencePrice: anchorPrice.value ?? undefined,
     priceType: origOrderType,
     price_type: origOrderType,
-    ...(origAlgoMode !== 'direct'
-      ? {
-          algoMode: origAlgoMode,
-          algoParams:
-            origAlgoMode === 'twap'
-              ? { durationMin: algoDurationMin.value, slices: algoSlices.value }
-              : { displayPct: algoDisplayPct.value },
-        }
-      : {}),
+    ...(origAlgoMode !== 'direct' ? { algoMode: origAlgoMode } : {}),
   }
 
   let postStarted = false
@@ -1110,11 +1409,13 @@ async function submitOrder() {
       return
     }
 
-    // LIVE 实盘强制 ConfirmSheet 30 秒倒计时确认（含试算摘要 + 幂等键）
+    // LIVE 实盘强制 ConfirmSheet 30 秒倒计时确认（含试算摘要 + 幂等键 + 算法信息）
     if (draft.account === 'LIVE') {
       const decision = await askConfirm(
         {
           ...draft,
+          algo: origAlgoMode !== 'direct' ? origAlgoMode : undefined,
+          sliceCount: origAlgoMode !== 'direct' ? (algoPlan.value?.sliceCount ?? emsEstimatedSlices.value) : undefined,
           previewAmount: pv.amount,
           previewFee: pv.fee,
           previewCashDelta: pv.cashDelta,
@@ -1139,6 +1440,7 @@ async function submitOrder() {
         priceNum.value !== origPrice ||
         volumeNum.value !== origVolume ||
         orderType.value !== origOrderType ||
+        algoMode.value !== origAlgoMode ||
         localSignalCtx.value !== origSignal ||
         activeBook.value !== origBook
       ) {
@@ -1157,7 +1459,46 @@ async function submitOrder() {
       }
     }
 
-    // 防重账本写前再查一次
+    const openOrdersReceiptAction = () => {
+      getShellBridge().openPanel?.('trade', { symbol: draft.symbol, tab: 'orders' })
+    }
+
+    // 分支 A：Wave 2A 5-Algo EMS 机构算法母单（TWAP / UVWAP / POV / ICEBERG / LIMIT_SWEEP）
+    if (origAlgoMode !== 'direct') {
+      const parent: AlgoParentOrder = await submitAlgoOrder(buildAlgoOrderRequest(draft.clientOrderId))
+      const placedOrder: Order = {
+        id: parent.parentId || draft.clientOrderId,
+        account: parent.account || origBook,
+        symbol: parent.symbol || origSymbol,
+        side: parent.side || origSide,
+        status: parent.status || 'submitted',
+        price: parent.limitPrice ?? origPrice,
+        volume: parent.totalVolume ?? origVolume,
+        filled: parent.filledVolume ?? 0,
+        reason: parent.reason || `${origAlgoMode} 算法母单`,
+      }
+      const label = `${origAlgoMode} ${sideLabel(draft.side)} ${draft.symbol} ${draft.volume} 股`
+      submitHint.value = `算法母单已受理 ${label} · 编号 ${placedOrder.id.slice(0, 16)}…`
+      void toast.success('算法母单已受理', `${label} @ ${formatTickPrice(draft.price)}`, {
+        symbol: draft.symbol,
+        account: draft.account,
+        actionLabel: '查看委托 ›',
+        onAction: openOrdersReceiptAction,
+      })
+      void deskNotify(draft.account === 'LIVE' ? '实盘算法母单已受理' : '模拟算法母单已受理', label, 'success')
+      formEditedSinceSymbol = false
+      preview.value = null
+      algoPlan.value = null
+      previewOrderId.value = ''
+      previewIntentId.value = ''
+      void accountStore.refresh()
+      void tradeStore.refresh(origBook)
+      window.dispatchEvent(new CustomEvent('nt:algo-orders-dirty', { detail: { account: origBook, parentId: placedOrder.id } }))
+      emit('submitted', placedOrder, draft)
+      return
+    }
+
+    // 分支 B：常规单笔直报委托（防重账本写前再查一次）
     const existingPending = readPendingTrade(localStorage, journalKey.value)
     if (existingPending) {
       uncertainDraft.value = existingPending
@@ -1178,7 +1519,12 @@ async function submitOrder() {
 
     const label = `${sideLabel(draft.side)} ${draft.symbol} ${draft.volume} 股`
     submitHint.value = `已受理 ${label} · ${orderStatusLabel(placed.status)}${placed.reason ? `（${placed.reason}）` : ''} · 编号 ${draft.clientOrderId.slice(0, 16)}…`
-    void toast.success('委托已受理', `${label} @ ${formatTickPrice(draft.price)}`)
+    void toast.success('委托已受理', `${label} @ ${formatTickPrice(draft.price)}`, {
+      symbol: draft.symbol,
+      account: draft.account,
+      actionLabel: '查看委托 ›',
+      onAction: openOrdersReceiptAction,
+    })
     void deskNotify(draft.account === 'LIVE' ? '实盘委托已受理' : '模拟委托已受理', label, 'success')
 
     if (props.mode === 'compact' && origSide === 'buy') {
@@ -1210,7 +1556,7 @@ async function submitOrder() {
         journalError.value = '本地核对记录未能清除，请先核对原委托'
       }
     }
-    const msg = messageOf(err)
+    const msg = origAlgoMode !== 'direct' ? formatEmsError(err) : messageOf(err)
     if (status === 0) {
       submitError.value = `委托结果未知（网络异常）：编号 ${draft.clientOrderId}，请先核对原单后再决定重试`
       void deskNotify('委托结果待核', draft.clientOrderId, 'warn')
@@ -1330,80 +1676,18 @@ async function reversePosition() {
   }
 }
 
-/* ---------- Alt+B / Alt+S 安全组合热键（绝不绑 F10） ---------- */
-
-const shortcutRegistry = createShortcutRegistry()
-let offHotkeys: (() => void) | undefined
-
-function isVisible(): boolean {
-  let el: HTMLElement | null = rootEl.value
-  while (el) {
-    if (el.style?.display === 'none') return false
-    el = el.parentElement
-  }
-  return true
-}
-
-function hotkeySubmit(side: 'buy' | 'sell') {
-  if (!props.enableHotkeys || submitting.value || !isVisible()) return
-  const prevSide = form.side
-  if (prevSide !== side) {
-    form.side = side
-    preview.value = null
-    previewError.value = ''
-  }
-  if (submitBlock.value) {
-    form.side = prevSide
-    return
-  }
-  void submitOrder()
-}
-
-function onKeydown(e: KeyboardEvent) {
-  if (shortcutRegistry.run(e, 'order-ticket-core')) e.preventDefault()
-}
-
-let hotkeysActive = false
-
-function attachHotkeys() {
-  if (hotkeysActive) return
-  shortcutRegistry.register({ id: 'order-ticket.buy', combo: 'alt+b', desc: '买入（表单合法即提交）', scope: 'order-ticket-core' })
-  shortcutRegistry.register({ id: 'order-ticket.sell', combo: 'alt+s', desc: '卖出（表单合法即提交）', scope: 'order-ticket-core' })
-  shortcutRegistry.bind('order-ticket.buy', () => hotkeySubmit('buy'))
-  shortcutRegistry.bind('order-ticket.sell', () => hotkeySubmit('sell'))
-  window.addEventListener('keydown', onKeydown)
-  offHotkeys = () => window.removeEventListener('keydown', onKeydown)
-  hotkeysActive = true
-}
-
-function detachHotkeys() {
-  if (!hotkeysActive) return
-  offHotkeys?.()
-  offHotkeys = undefined
-  shortcutRegistry.unregisterScope('order-ticket-core')
-  hotkeysActive = false
-}
-
-watch(
-  () => props.enableHotkeys,
-  (enabled) => {
-    if (enabled) attachHotkeys()
-    else detachHotkeys()
-  },
-)
+/* ---------- 全局 Alt+B / Alt+S 已收归 W1-T5 globalShortcutRegistry（禁在组件内挂重复 window keydown，防模态下穿透触发） ---------- */
 
 onMounted(() => {
   clockTimer = setInterval(() => {
     clockMs.value = serverNow()
   }, 1000)
-  if (props.enableHotkeys) attachHotkeys()
 })
 
 onBeforeUnmount(() => {
   disposed = true
   if (previewTimer) clearTimeout(previewTimer)
   if (clockTimer) clearInterval(clockTimer)
-  detachHotkeys()
 })
 
 /* ---------- 暴露给宿主的预填/核对方法 ---------- */
@@ -1433,7 +1717,7 @@ function prefill(patch: OrderPrefillPatch) {
     if (opt && !opt.disabled) orderType.value = patch.orderType
   }
   if (patch.algoMode) {
-    algoMode.value = limitOnlyChannel.value ? 'direct' : patch.algoMode
+    algoMode.value = emsDisabled.value ? 'direct' : normalizeAlgoMode(patch.algoMode)
   }
   if (patch.price !== undefined) {
     if (patch.price === null || patch.price === '') {
@@ -1449,6 +1733,8 @@ function prefill(patch: OrderPrefillPatch) {
     form.volume = String(suggestedSignalShares.value)
   }
   preview.value = null
+  algoPlan.value = null
+  algoPlanError.value = ''
   previewOrderId.value = ''
   previewIntentId.value = ''
   previewError.value = ''
@@ -1460,6 +1746,8 @@ function resetForm() {
   form.price = ''
   form.volume = ''
   preview.value = null
+  algoPlan.value = null
+  algoPlanError.value = ''
   previewOrderId.value = ''
   previewIntentId.value = ''
   previewError.value = ''
@@ -1477,8 +1765,8 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="rootEl" class="otc" :class="`otc--${mode}`">
-    <!-- 报单类型切换（按执行通道动态开放） + compact 内联买一/卖一微行情 -->
+  <div ref="rootEl" class="otc" :class="[`otc--${mode}`, activeBook === 'LIVE' ? 'is-live' : 'is-sim']">
+    <!-- 合并单行：报单类型 + Wave 2A 5-Algo EMS 选择器 + compact 内联买一/卖一微行情 -->
     <div class="otc__type-row">
       <div class="otc__type-seg" role="radiogroup" aria-label="报单类型">
         <button
@@ -1496,29 +1784,27 @@ defineExpose({
           {{ mode === 'dock' ? opt.short : opt.label }}
         </button>
       </div>
-      <div class="otc__algo-seg" role="group" aria-label="算法执行模式">
-        <button
-          v-for="alg in algoOptions"
-          :key="alg.value"
-          type="button"
-          class="otc__algo-btn"
-          :class="{ 'is-active': algoMode === alg.value }"
-          :aria-pressed="algoMode === alg.value"
-          :disabled="alg.disabled"
-          :title="alg.disabled ? alg.disabledReason : alg.hint"
-          @click="toggleAlgoMode(alg.value)"
-        >
-          {{ alg.label }}
-        </button>
-      </div>
+      <select
+        v-model="algoMode"
+        class="otc__ems-select mono"
+        :class="{ 'is-active': isEmsMode }"
+        aria-label="EMS 算法模式"
+        data-testid="ems-algo-select"
+        :disabled="emsDisabled"
+        :title="emsDisabled ? emsDisabledReason : '选择机构算法执行（TWAP/UVWAP/POV/ICEBERG/LIMIT_SWEEP），直报为单笔限价/市价'"
+      >
+        <option v-for="opt in EMS_ALGO_OPTIONS" :key="opt.value" :value="opt.value">
+          {{ opt.label }}
+        </option>
+      </select>
       <NtHint
-        :text="`当前通道 ${effectiveChannel.toUpperCase()}：价格框支持 ↑/↓ 按最小价位（${tickSize} 元）步进；所有报单均须过 M08 风控试算与 Fail-Closed 闸门。`"
+        :text="`当前通道 ${effectiveChannel.toUpperCase()}：价格框支持 ↑/↓ 按最小价位（${tickSize} 元）步进；所有直报与 EMS 算法母单均须过 M08 风控试算与 Fail-Closed 闸门。`"
       />
       <NtBadge v-if="mode !== 'dock' && orderType !== 'limit'" tone="accent">
         {{ orderTypeOptions.find((o) => o.value === orderType)?.short }}
       </NtBadge>
-      <NtBadge v-if="mode !== 'dock' && algoMode !== 'direct'" tone="accent">
-        {{ algoMode === 'twap' ? 'TWAP' : '冰山' }}
+      <NtBadge v-if="mode !== 'dock' && isEmsMode" tone="accent">
+        {{ algoMode }}
       </NtBadge>
 
       <!-- compact 模式：右侧内联 买一 / 卖一 盘口微条（点击直接回填限价，无数据时显 —） -->
@@ -1547,13 +1833,14 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 算法执行参数微条（仅选择 TWAP / 冰山时展开） -->
-    <div v-if="algoMode !== 'direct'" class="otc__algo-params mono" aria-label="算法拆单参数">
-      <template v-if="algoMode === 'twap'">
-        <span class="otc__algo-tag">TWAP 拆单</span>
+    <!-- EMS 算法参数微条（仅选中非直报算法时展开，常态 0px 零占位） -->
+    <div v-if="isEmsMode" class="otc__algo-params mono" data-testid="ems-params-panel" aria-label="EMS 算法拆单参数">
+      <span class="otc__algo-tag">{{ algoMode }}</span>
+
+      <template v-if="algoMode === 'TWAP' || algoMode === 'UVWAP'">
         <label class="otc__algo-field">
           <span>时长</span>
-          <select v-model.number="algoDurationMin" class="otc__algo-sel mono" aria-label="TWAP 时长">
+          <select v-model.number="algoDurationMin" class="otc__algo-sel mono" aria-label="算法时长">
             <option :value="5">5m</option>
             <option :value="15">15m</option>
             <option :value="30">30m</option>
@@ -1561,23 +1848,106 @@ defineExpose({
           </select>
         </label>
         <label class="otc__algo-field">
-          <span>笔数</span>
-          <input v-model.number="algoSlices" type="number" min="2" max="20" class="otc__algo-in mono" aria-label="TWAP 切片数" />
-        </label>
-      </template>
-      <template v-else>
-        <span class="otc__algo-tag">冰山隐藏</span>
-        <label class="otc__algo-field">
-          <span>显露</span>
-          <select v-model.number="algoDisplayPct" class="otc__algo-sel mono" aria-label="冰山显露比例">
-            <option :value="10">10%</option>
-            <option :value="20">20%</option>
-            <option :value="30">30%</option>
+          <span>间隔</span>
+          <select v-model.number="algoSliceIntervalSec" class="otc__algo-sel mono" aria-label="切片间隔">
+            <option :value="30">30s</option>
+            <option :value="60">60s</option>
+            <option :value="120">120s</option>
+            <option :value="300">300s</option>
           </select>
         </label>
-        <span class="otc__algo-note">余量隐藏分批补挂</span>
+        <span class="otc__algo-note">约 {{ emsEstimatedSlices }} 片</span>
       </template>
+
+      <template v-else-if="algoMode === 'POV'">
+        <label class="otc__algo-field">
+          <span>参与率</span>
+          <select v-model.number="algoParticipationCap" class="otc__algo-sel mono" aria-label="POV 参与率上限">
+            <option :value="0.01">1%</option>
+            <option :value="0.02">2%</option>
+            <option :value="0.03">3%</option>
+            <option :value="0.05">5% (R14上限)</option>
+          </select>
+        </label>
+        <label class="otc__algo-field">
+          <span>周期</span>
+          <select v-model.number="algoSliceIntervalSec" class="otc__algo-sel mono" aria-label="POV 检测周期">
+            <option :value="30">30s</option>
+            <option :value="60">60s</option>
+          </select>
+        </label>
+      </template>
+
+      <template v-else-if="algoMode === 'ICEBERG'">
+        <label class="otc__algo-field">
+          <span>显露股数</span>
+          <input
+            v-model.number="algoDisplayQty"
+            type="number"
+            :min="minBuyLot(form.symbol || '600519.SH')"
+            :step="minBuyLot(form.symbol || '600519.SH')"
+            class="otc__algo-in mono"
+            aria-label="冰山显露股数"
+          />
+        </label>
+        <label class="otc__algo-field">
+          <span>追价次</span>
+          <input v-model.number="algoMaxReprices" type="number" min="0" max="10" class="otc__algo-in mono" aria-label="冰山最大追价次数" />
+        </label>
+      </template>
+
+      <template v-else-if="algoMode === 'LIMIT_SWEEP'">
+        <label class="otc__algo-field">
+          <span>扫单型</span>
+          <select v-model="algoSweepPriceType" class="otc__algo-sel mono" aria-label="扫单价格类型">
+            <option value="best5_cancel">五档剩撤</option>
+            <option value="opponent">对手最优</option>
+            <option value="limit">保护限价</option>
+          </select>
+        </label>
+        <label class="otc__algo-field">
+          <span>激进跳</span>
+          <input v-model.number="algoAggressionTicks" type="number" min="0" max="5" class="otc__algo-in mono" aria-label="扫单激进跳数" />
+        </label>
+      </template>
+
       <button type="button" class="otc__algo-clear" title="恢复直报模式" @click="algoMode = 'direct'">直报</button>
+      <p v-if="emsSliceError" class="otc__algo-err" role="alert" data-testid="ems-slice-error">{{ emsSliceError }}</p>
+    </div>
+
+    <!-- 上下文护栏警示条：仅在断线 / 不可撤单锁定期 / 涨跌停越界 / 价格笼子越界时显现（常态 0px 零占位） -->
+    <div v-if="!wsOnline" class="otc__guard-bar is-warn" data-testid="ws-stale-lock" role="alert">
+      <NtBadge tone="warn">链路离线</NtBadge>
+      <span>实时行情推送断开，提交与撤单已锁定</span>
+    </div>
+
+    <div v-if="noCancelInfo.active" class="otc__guard-bar is-danger" data-testid="no-cancel-warning" role="alert">
+      <NtBadge tone="danger">不可撤单</NtBadge>
+      <span class="mono">{{ noCancelInfo.warning }}</span>
+    </div>
+
+    <div v-if="limitBandViolation" class="otc__guard-bar is-danger" data-testid="limit-band-warn" role="alert">
+      <NtBadge tone="danger">超涨跌停</NtBadge>
+      <span class="mono">{{ limitBandViolation.message }}</span>
+      <button type="button" class="otc__clamp-btn mono" data-testid="limit-clamp-btn" @click="clampToLimitBand">
+        贴限价 {{ formatTickPrice(limitBandViolation.clampPrice) }}
+      </button>
+    </div>
+
+    <div
+      v-else-if="cageViolation"
+      class="otc__guard-bar"
+      :class="cageViolation.outOfCageAction === 'STAGED_INACTIVE' ? 'is-warn' : 'is-danger'"
+      data-testid="price-cage-warn"
+      role="alert"
+    >
+      <NtBadge :tone="cageViolation.outOfCageAction === 'STAGED_INACTIVE' ? 'warn' : 'danger'">
+        {{ cageViolation.outOfCageAction === 'STAGED_INACTIVE' ? '暂存未激活' : '超笼废单' }}
+      </NtBadge>
+      <span class="mono">{{ cageViolation.reason }}</span>
+      <button type="button" class="otc__clamp-btn mono" data-testid="cage-clamp-btn" @click="clampToCagePrice">
+        贴笼价 {{ formatTickPrice(cageViolation.clampPrice) }}
+      </button>
     </div>
 
     <form class="otc__form" @submit.prevent="submitOrder">
@@ -1698,9 +2068,10 @@ defineExpose({
 
       <!-- 第 2 排工具带：compact 模式下左右平衡排布快捷价位与仓位/R倍数/反手；dock/full 保持各自独立行 -->
       <div class="otc__tools-row">
-        <!-- 快捷填价条（涨停扫板 / 卖一+1跳 / 对手价 / 现价） -->
+        <!-- 快捷填价条（涨停扫板 / 卖一+1跳 / 对手价 / 现价 / 跌停卖） -->
         <div class="otc__quick-row" role="group" aria-label="快捷价格">
           <button
+            v-if="!(mode === 'dock' && form.side === 'sell')"
             type="button"
             class="otc__qbtn otc__qbtn--up mono"
             :disabled="limitAnchor == null"
@@ -1708,6 +2079,17 @@ defineExpose({
             @click="applyPriceValue(limitAnchor?.up ?? null)"
           >
             涨停扫板<span v-if="limitAnchor && mode !== 'dock'"> {{ formatTickPrice(limitAnchor.up) }}</span>
+          </button>
+          <button
+            v-if="mode === 'dock' && form.side === 'sell'"
+            type="button"
+            class="otc__qbtn otc__qbtn--down mono"
+            data-testid="panic-limit-down-btn"
+            :disabled="limitAnchor == null"
+            :title="limitAnchor ? `恐慌核按钮：按跌停价 ${formatTickPrice(limitAnchor.down)} 预填卖单` : '暂无跌停价数据'"
+            @click="applyPriceValue(limitAnchor?.down ?? null)"
+          >
+            跌停卖
           </button>
           <button
             type="button"
@@ -1747,23 +2129,23 @@ defineExpose({
           </button>
         </div>
 
-        <!-- 仓位快捷分档（A 股手数规整） -->
+        <!-- 仓位快捷分档（[1/4, 1/3, 1/2, 全仓/全清]，费用缓冲最大可买） -->
         <div class="otc__frac-row" role="group" aria-label="仓位快捷比例">
           <span
-            v-for="pct in FRACTIONS"
-            :key="pct"
+            v-for="item in FRACTIONS"
+            :key="item.label"
             class="otc__frac-wrap"
-            :title="fractionTitle(pct)"
-            :aria-label="fractionTitle(pct)"
-            :tabindex="!fractionShares(pct).shares ? 0 : undefined"
+            :title="fractionTitle(item.pct)"
+            :aria-label="fractionTitle(item.pct)"
+            :tabindex="!fractionShares(item.pct).shares ? 0 : undefined"
           >
             <button
               type="button"
               class="otc__frac-btn mono"
-              :disabled="!fractionShares(pct).shares"
-              @click="applyFraction(pct)"
+              :disabled="!fractionShares(item.pct).shares"
+              @click="applyFraction(item.pct)"
             >
-              {{ pct === 1 ? (form.side === 'sell' ? '全清' : 'Max') : `${Math.round(pct * 100)}%` }}
+              {{ item.pct === 1 ? (form.side === 'sell' ? '全清' : '全仓') : item.label }}
             </button>
           </span>
 
@@ -1838,7 +2220,7 @@ defineExpose({
         <NtHint text="股数 = 单笔愿亏 ÷ (限价 − 止损)，按板块手数向下取整，超可用资金按资金封顶。" />
       </div>
 
-      <!-- dock 显式两段风控确认按钮 -->
+      <!-- dock 显式两段风控确认按钮（--nt-on-up / --nt-on-down 方向语义） -->
       <div v-if="mode === 'dock'" class="otc__actions" :class="{ 'has-plan': showPlanAction }">
         <NtButton
           type="button"
@@ -1858,11 +2240,12 @@ defineExpose({
           size="md"
           block
           class="otc__btn-confirm"
+          :class="form.side === 'buy' ? 'is-buy-cta' : 'is-sell-cta'"
           :loading="submitting"
           :disabled="!canSubmit"
           :disabled-reason="submitBlock"
         >
-          ② 确认{{ activeBook === 'LIVE' ? '实盘' : '模拟' }}{{ sideLabel(form.side) }}
+          ② 确认{{ activeBook === 'LIVE' ? '实盘' : '模拟' }}{{ isEmsMode ? algoMode : '' }}{{ sideLabel(form.side) }}
         </NtButton>
         <NtButton
           v-if="showPlanAction"
@@ -1880,16 +2263,40 @@ defineExpose({
       </div>
     </form>
 
-    <!-- 资金与持仓参考行（dock 精简一行购买力速览 / full 完整资金持仓条） -->
+    <!-- T+1 四分账（总持 / 可卖 / 今冻 / 在途卖冻） -->
+    <div v-if="t1Split" class="otc__t1-strip mono" data-testid="t1-split" aria-label="T+1 持仓分账">
+      <span>总持 <strong>{{ t1Split.total ?? '—' }}</strong></span>
+      <span>可卖 <strong class="is-ok-txt">{{ t1Split.available ?? '—' }}</strong></span>
+      <span>今冻 <strong>{{ t1Split.todayFrozen ?? '—' }}</strong></span>
+      <span>在途卖冻 <strong>{{ t1Split.pendingSellFrozen }}</strong></span>
+    </div>
+
+    <!-- 资金与持仓参考行 + ¥5 最低佣金摩擦提示 -->
     <div v-if="mode === 'dock'" class="otc__bp-strip mono" aria-label="购买力速览">
       <span>可用 <strong>{{ effCash != null ? compactAmount(effCash) : '—' }}</strong></span>
       <span>可买 <strong>{{ buyable != null ? `${buyable}股` : '—' }}</strong></span>
       <span>预估 <strong>{{ estimate != null ? compactAmount(estimate) : '—' }}</strong></span>
+      <span
+        v-if="commissionFriction.hitsMinFloor"
+        class="otc__friction-pill"
+        data-testid="min-commission-hint"
+        :title="commissionFriction.warning"
+      >
+        ¥5低佣({{ commissionFriction.effectiveRate != null ? `${(commissionFriction.effectiveRate * 100).toFixed(2)}%` : '—' }})
+      </span>
     </div>
     <div v-else-if="mode === 'full'" class="otc__quote-line mono">
       <span>可用 <strong>{{ amount(effCash) }}</strong></span>
       <span>预估 <strong>{{ estimate == null ? '—' : amount(estimate) }}</strong></span>
       <span>可买 <strong>{{ buyable == null ? '—' : `${buyable} 股` }}</strong></span>
+      <span
+        v-if="commissionFriction.hitsMinFloor"
+        class="otc__friction-pill"
+        data-testid="min-commission-hint"
+        :title="commissionFriction.warning"
+      >
+        {{ commissionFriction.warning }}
+      </span>
       <span v-if="positionOf">
         持仓现价 <strong>{{ price(positionOf.lastPrice, form.symbol) }}</strong>
         / 成本 <strong>{{ price(positionOf.avgCost, form.symbol) }}</strong>
@@ -1904,6 +2311,25 @@ defineExpose({
       <span>{{ localSignalCtx.book || '—' }}</span>
       <span>有效至 {{ localSignalCtx.validUntil || '—' }}</span>
     </p>
+
+    <!-- EMS 算法拆单计划预览（含 cageClamped 徽标） -->
+    <section
+      v-if="isEmsMode && (algoPlan || algoPlanError)"
+      class="otc__algo-preview mono"
+      :class="{ 'is-error': Boolean(algoPlanError) }"
+      data-testid="ems-plan-preview"
+      aria-live="polite"
+    >
+      <template v-if="algoPlanError">
+        <span class="is-bad-txt">{{ algoPlanError }}</span>
+      </template>
+      <template v-else-if="algoPlan">
+        <div class="otc__algo-preview-head">
+          <span>{{ algoPlan.algo }} 计划：共 <strong>{{ algoPlan.sliceCount ?? algoPlan.slices.length }}</strong> 片 · 总 {{ algoPlan.totalVolume ?? volumeNum }} 股</span>
+          <NtBadge v-if="algoCageClamped" tone="warn" data-testid="algo-cage-clamped">已贴笼价</NtBadge>
+        </div>
+      </template>
+    </section>
 
     <!-- M08 风控试算结果条 -->
     <section
@@ -2007,52 +2433,157 @@ defineExpose({
   overflow-x: visible;
 }
 
-.otc__algo-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
+.otc__ems-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
   background: var(--nt-bg-0);
-  box-shadow: inset 0 0 0 1px var(--nt-border-1);
-  flex-shrink: 0;
-}
-
-.otc__algo-btn {
-  height: 22px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: var(--nt-radius-s);
-  background: transparent;
-  color: var(--nt-text-3);
-  font: inherit;
+  color: var(--nt-text-2);
   font-size: var(--nt-fs-micro);
-  font-weight: 500;
-  white-space: nowrap;
+  font-weight: 600;
+  flex-shrink: 0;
   cursor: pointer;
-  transition:
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
-.otc__algo-btn:hover:not(:disabled) {
-  color: var(--nt-text-1);
-  background: var(--nt-bg-2);
+.otc--dock .otc__ems-select {
+  height: 22px;
+  max-width: 92px;
+  padding: 0 4px;
 }
 
-.otc__algo-btn.is-active {
-  color: var(--nt-accent);
+.otc__ems-select.is-active {
+  border-color: var(--nt-accent-border);
   background: var(--nt-accent-soft);
+  color: var(--nt-accent);
 }
 
-.otc__algo-btn:disabled {
-  opacity: 0.4;
+.otc__ems-select:disabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.otc__algo-btn:focus-visible {
+.otc__ems-select:focus-visible {
   outline: 2px solid var(--nt-accent);
   outline-offset: 1px;
+}
+
+.otc__algo-err {
+  flex: 1 1 100%;
+  margin: 2px 0 0;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-danger);
+}
+
+.otc__guard-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 3px 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  font-size: var(--nt-fs-micro);
+  line-height: 1.3;
+  color: var(--nt-text-1);
+}
+
+.otc__guard-bar.is-warn {
+  border-color: color-mix(in srgb, var(--nt-warn) 48%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
+.otc__guard-bar.is-danger {
+  border-color: color-mix(in srgb, var(--nt-danger) 55%, var(--nt-border-1));
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
+}
+
+.otc__clamp-btn {
+  margin-left: auto;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  color: inherit;
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.otc__clamp-btn:hover {
+  background: var(--nt-bg-2);
+}
+
+.otc__t1-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-0);
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.otc__t1-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.otc__t1-strip strong {
+  color: var(--nt-text-1);
+  font-weight: 600;
+}
+
+.otc__friction-pill {
+  color: var(--nt-warn);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.otc__algo-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-accent-border);
+  background: var(--nt-accent-soft);
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-1);
+}
+
+.otc__algo-preview.is-error {
+  border-color: color-mix(in srgb, var(--nt-danger) 55%, var(--nt-border-1));
+  background: var(--nt-danger-soft);
+}
+
+.otc__algo-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.otc__btn-confirm.is-buy-cta:not(:disabled) {
+  background: var(--nt-up);
+  border-color: var(--nt-up);
+  color: var(--nt-on-up);
+}
+
+.otc__btn-confirm.is-sell-cta:not(:disabled) {
+  background: var(--nt-down);
+  border-color: var(--nt-down);
+  color: var(--nt-on-down);
 }
 
 .otc__algo-params {
@@ -2340,7 +2871,7 @@ defineExpose({
 
 .otc__side-btn--buy.is-active {
   background: var(--nt-up);
-  color: var(--nt-on-danger);
+  color: var(--nt-on-up);
   border-color: transparent;
 }
 
@@ -2354,7 +2885,7 @@ defineExpose({
 
 .otc__side-btn--sell.is-active {
   background: var(--nt-down);
-  color: var(--nt-on-success);
+  color: var(--nt-on-down);
   border-color: transparent;
 }
 
@@ -2480,7 +3011,7 @@ defineExpose({
   border-radius: var(--nt-radius-s);
   background: transparent;
   color: var(--nt-text-3);
-  font-size: 8px;
+  font-size: var(--nt-fs-micro);
   line-height: 1;
   cursor: pointer;
 }

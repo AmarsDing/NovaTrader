@@ -1,7 +1,10 @@
 <script setup lang="ts">
 /**
- * 投委会多空博弈分裂条（融合 TradingAgents-CN 多空辩论 + 长桥分裂拔河条 + FinRobot 规则/AI硬隔离）。
- * 增强：支持点击展开红蓝对抗 3-Tab 面板（NtDebatePanel），保持向后兼容既有 props 与 point-dim 事件。
+ * 投委会多空博弈分裂条（W1-T3 升级）：
+ * - 支持 CRO 风控一票否决（croVeto + croVetoReason）覆盖提示并弱化多方评分条；
+ * - 支持显式分歧度 disagreementScore（无值不虚构）；
+ * - 清理非图表区的 --nt-accent-2 泄露，规则轨统一走 --nt-accent、AI 轨走 --nt-ai；
+ * - 支持点击展开红蓝对抗 3-Tab 面板（NtDebatePanel），保持向后兼容既有 props 与 point-dim 事件。
  * 纯展示件：不引入 store/router。
  */
 import { computed, ref, watch } from 'vue'
@@ -20,12 +23,21 @@ const props = withDefaults(
     expanded?: boolean
     /** 可选的红蓝对抗 3-Tab 数据，展开后直接渲染 NtDebatePanel。 */
     debate?: DebateBundle | null
+    /** CRO / 风控一票否决覆盖标志。 */
+    croVeto?: boolean
+    /** CRO 否决原因说明。 */
+    croVetoReason?: string
+    /** 投委会分歧度（0–1 比率或 0–100 百分数；null 表示未返回）。 */
+    disagreementScore?: number | null
   }>(),
   {
     focusDim: '',
     expandable: false,
     expanded: undefined,
     debate: null,
+    croVeto: false,
+    croVetoReason: '',
+    disagreementScore: null,
   },
 )
 
@@ -64,17 +76,28 @@ const bullPct = computed<number | null>(() => {
   return Math.max(5, Math.min(95, Math.round(avg)))
 })
 
+const disagreementInfo = computed<{ text: string; high: boolean } | null>(() => {
+  const v = props.disagreementScore
+  if (v == null || !Number.isFinite(v) || v < 0) return null
+  const pct = v <= 1 ? Math.round(v * 100) : Math.round(v)
+  return { text: `分歧 ${pct}%`, high: pct >= 40 }
+})
+
 function kindOf(key: string): '规则' | 'AI' {
   return key === 'technical' || key === 'capital' ? '规则' : 'AI'
 }
 </script>
 
 <template>
-  <div class="debate-box">
+  <div class="debate-box" :class="{ 'debate-box--veto': croVeto }">
     <div class="debate-head">
       <span class="debate-title">✦ 投委会四维博弈</span>
       <div class="debate-head__right">
-        <span v-if="degraded" class="debate-status warn">模型降级 · 仅规则分</span>
+        <span v-if="disagreementInfo" class="debate-disagree mono" :class="{ 'is-high': disagreementInfo.high }">
+          {{ disagreementInfo.text }}
+        </span>
+        <span v-if="croVeto" class="debate-status danger" role="alert">CRO 一票否决</span>
+        <span v-else-if="degraded" class="debate-status warn">模型降级 · 仅规则分</span>
         <span v-else-if="objections.length" class="debate-status warn">存在 {{ objections.length }} 项异议</span>
         <span v-else-if="bullPct != null" class="debate-status ok">四维方向一致</span>
         <span v-else class="debate-status muted">四维未调用</span>
@@ -91,9 +114,14 @@ function kindOf(key: string): '规则' | 'AI' {
       </div>
     </div>
 
+    <div v-if="croVeto" class="debate-veto-banner" role="alert">
+      <strong>风控否决覆盖：</strong>
+      <span>{{ croVetoReason || '首席风控官（CRO）已触发硬否决，多方评分仅供归因参考。' }}</span>
+    </div>
+
     <div
       class="split-row mono"
-      :class="{ 'is-clickable': canExpand }"
+      :class="{ 'is-clickable': canExpand, 'is-dimmed': croVeto }"
       :role="canExpand ? 'button' : undefined"
       :tabindex="canExpand ? 0 : undefined"
       :aria-expanded="canExpand ? isExpanded : undefined"
@@ -109,7 +137,7 @@ function kindOf(key: string): '规则' | 'AI' {
       <span class="split-bear">{{ bullPct != null ? `阻 ${100 - bullPct}%` : '阻 —' }}</span>
     </div>
 
-    <div class="dim-grid">
+    <div class="dim-grid" :class="{ 'is-dimmed': croVeto }">
       <button
         v-for="vote in votes"
         :key="vote.key"
@@ -160,10 +188,14 @@ function kindOf(key: string): '规则' | 'AI' {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px;
+  padding: 12px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-bg);
+}
+
+.debate-box--veto {
+  border-color: var(--nt-danger);
 }
 
 .debate-head {
@@ -189,6 +221,22 @@ function kindOf(key: string): '规则' | 'AI' {
   white-space: nowrap;
 }
 
+.debate-disagree {
+  padding: 1px 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+  white-space: nowrap;
+}
+
+.debate-disagree.is-high {
+  border-color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
 .debate-status {
   font-size: var(--nt-fs-micro);
   white-space: nowrap;
@@ -202,12 +250,33 @@ function kindOf(key: string): '规则' | 'AI' {
   color: var(--nt-warn);
 }
 
+.debate-status.danger {
+  color: var(--nt-danger);
+  font-weight: 600;
+}
+
 .debate-status.muted {
   color: var(--nt-text-3);
 }
 
+.debate-veto-banner {
+  padding: 6px 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-danger) 45%, transparent);
+  border-left: 2px solid var(--nt-danger);
+  background: var(--nt-danger-soft);
+  color: var(--nt-text-1);
+  font-size: var(--nt-fs-micro);
+  line-height: 1.4;
+}
+
+.debate-veto-banner strong {
+  color: var(--nt-danger);
+}
+
 .debate-expand-btn {
-  min-height: 22px;
+  min-height: 0;
+  height: 22px;
   padding: 0 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-1);
@@ -230,8 +299,8 @@ function kindOf(key: string): '规则' | 'AI' {
 }
 
 .debate-expand-btn:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .split-row {
@@ -240,6 +309,11 @@ function kindOf(key: string): '规则' | 'AI' {
   gap: 8px;
   font-size: var(--nt-fs-caption);
   border-radius: var(--nt-radius-s);
+}
+
+.split-row.is-dimmed,
+.dim-grid.is-dimmed {
+  opacity: 0.58;
 }
 
 .split-row.is-clickable {
@@ -254,8 +328,8 @@ function kindOf(key: string): '规则' | 'AI' {
 }
 
 .split-row.is-clickable:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .split-bull {
@@ -297,7 +371,8 @@ function kindOf(key: string): '规则' | 'AI' {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 8px;
+  min-height: 0;
+  padding: 8px;
   text-align: left;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-1);
@@ -313,8 +388,8 @@ function kindOf(key: string): '规则' | 'AI' {
 }
 
 .dim-item:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .dim-item.against {
@@ -350,11 +425,11 @@ function kindOf(key: string): '规则' | 'AI' {
 }
 
 .dim-kind--rule {
-  color: var(--nt-accent-2);
+  color: var(--nt-accent);
 }
 
 .dim-item__score {
-  color: var(--nt-accent-2);
+  color: var(--nt-accent);
   font-weight: 700;
 }
 
@@ -377,7 +452,7 @@ function kindOf(key: string): '规则' | 'AI' {
 .dim-bar__fill {
   display: block;
   height: 100%;
-  background: var(--nt-accent-2);
+  background: var(--nt-accent);
 }
 
 .dim-item.ai .dim-bar__fill {

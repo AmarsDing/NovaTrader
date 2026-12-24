@@ -2,17 +2,25 @@
  * 自动交易与风控页的纯计算（业务深度方案 + Wave 2 机构级压力测试与尾部风险）：
  * - 情景测试：支持多机制压力模拟（常规 -3%、急跌 -5%、自定义 -1%~-15%、T+1 锁仓连跌停、R17 流动性踩踏），
  *   含在途买单与 L2 条件单 What-if 开关、单票 T+1 冻结二日尾部损失 ((1 - limitPct)^2 - 1) 与边际风险贡献；
+ * - 板块集中度与 R09 分板块敞口聚合（含板块 HHI）；
  * - 组合尾部风险：Acerbi-Tasche 经验 VaR/CVaR（95%/99%）与已核验年化波参数 VaR/CVaR + HHI 集中度；
- * - PB3 严重异动停牌空间（10日+100% / 30日+200%）防崩解析器；
+ * - PB3 严重异动停牌空间（10日+100% / 30日+200%）全持仓防崩解析器；
+ * - 矩阵周度重配 → 离散 A 股整手 / T+1 / 佣金摩擦影子模拟；
  * - 待执行买单与 L2 条件单合并仓位估算、拒单按规则聚合、准入证据最近 N 日、条件单距触发距离。
  * 价格单位元，比例为小数。严守「没取到 ≠ 0」：缺价格/缺收益/缺波动率一律返回 null。
  */
 import type { AdmissionDay } from '@/api/admission'
 import type { ConditionalPlan } from '@/api/automation'
-import type { PlaybookPosture } from '@/api/deep'
+import type { LayerBudgetRow, PlaybookPosture, RebalanceMatrixResult } from '@/api/deep'
 import type { RejectRecordItem, RiskLimitItem } from '@/api/risk'
 import type { Position } from '@/api/types/trade'
-import { limitRatio } from '@/utils/ashare-lot'
+import {
+  formatBoardTier,
+  limitRatio,
+  minBuyLot,
+  minCommissionFriction,
+  roundBuyShares,
+} from '@/utils/ashare-lot'
 
 /* ── 情景压力测试 ─────────────────────────────────────────────────────── */
 
@@ -274,6 +282,106 @@ export function buildStress(
   }
 }
 
+/* ── R09 分板块敞口与板块 HHI 聚合 ─────────────────────────────────────── */
+
+export interface SectorExposureRow {
+  sector: string
+  symbols: string[]
+  count: number
+  value: number
+  /** 占持仓市值比例 */
+  mvShare: number | null
+  /** 占权益比例（对标 R09 max_sector_pct） */
+  equityWeight: number | null
+  /** 当前情景下的板块估算亏损 */
+  activeLoss: number | null
+  /** 占 R09 板块限额比例（传入 sectorLimitCny 时） */
+  limitRatio: number | null
+  /** 是否缺行业归属（以「未归类板块」聚合） */
+  unclassified: boolean
+}
+
+export interface SectorExposureSummary {
+  rows: SectorExposureRow[]
+  /** 板块市值 HHI（Σ(V_s / V)^2），仅对有效计价持仓统计；无持仓为 null */
+  sectorHhi: number | null
+  classifiedCount: number
+  unclassifiedCount: number
+}
+
+export function buildSectorExposure(
+  exposures: ExposureRow[],
+  sectorMap: Record<string, string | undefined>,
+  equity: number | null,
+  sectorLimitCny: number | null = null,
+): SectorExposureSummary {
+  const buckets = new Map<
+    string,
+    {
+      sector: string
+      symbols: string[]
+      value: number
+      lossAcc: number
+      lossCount: number
+      unclassified: boolean
+    }
+  >()
+  let totalMv = 0
+  let classifiedCount = 0
+  let unclassifiedCount = 0
+
+  for (const e of exposures) {
+    if (e.value == null || !(e.value > 0)) continue
+    totalMv += e.value
+    const rawSector = (sectorMap[e.symbol] ?? '').trim()
+    const unclassified = !rawSector
+    if (unclassified) unclassifiedCount++
+    else classifiedCount++
+    const sector = rawSector || '未归类板块'
+    const cur = buckets.get(sector) ?? {
+      sector,
+      symbols: [],
+      value: 0,
+      lossAcc: 0,
+      lossCount: 0,
+      unclassified,
+    }
+    cur.value += e.value
+    if (!cur.symbols.includes(e.symbol)) cur.symbols.push(e.symbol)
+    if (e.activeLoss != null && Number.isFinite(e.activeLoss)) {
+      cur.lossAcc += e.activeLoss
+      cur.lossCount++
+    }
+    buckets.set(sector, cur)
+  }
+
+  let sectorHhi: number | null = null
+  if (totalMv > 0 && buckets.size > 0) {
+    let sumSq = 0
+    for (const b of buckets.values()) {
+      const share = b.value / totalMv
+      sumSq += share * share
+    }
+    sectorHhi = sumSq
+  }
+
+  const rows: SectorExposureRow[] = [...buckets.values()]
+    .map((b) => ({
+      sector: b.sector,
+      symbols: b.symbols,
+      count: b.symbols.length,
+      value: b.value,
+      mvShare: totalMv > 0 ? b.value / totalMv : null,
+      equityWeight: equity != null && equity > 0 ? b.value / equity : null,
+      activeLoss: b.lossCount > 0 ? b.lossAcc : null,
+      limitRatio: sectorLimitCny != null && sectorLimitCny > 0 ? b.value / sectorLimitCny : null,
+      unclassified: b.unclassified,
+    }))
+    .sort((a, b) => b.value - a.value || a.sector.localeCompare(b.sector))
+
+  return { rows, sectorHhi, classifiedCount, unclassifiedCount }
+}
+
 /* ── 组合 VaR / CVaR (95% / 99%) 与 HHI 集中度 ─────────────────────────── */
 
 export interface PortfolioTailRisk {
@@ -401,7 +509,7 @@ export function computePortfolioTailRisk(
   }
 }
 
-/* ── PB3 严重异动停牌空间防崩解析 ─────────────────────────────────────── */
+/* ── PB3 严重异动停牌空间防崩解析（完整返回全部持仓行） ──────────────────── */
 
 export interface SevereAnomalyHeadroomView {
   symbol: string
@@ -419,27 +527,40 @@ function asFiniteNum(raw: unknown): number | null {
 }
 
 /**
- * 从 PlaybookPosture 防御性读取 PB3 单票严重异动停牌空间（兼容 camelCase 与 snake_case）。
- * 严守「没取到 ≠ 0」：缺项保持 null。
+ * 从 PlaybookPosture 防御性读取 PB3 全部单票严重异动停牌空间
+ * （兼容 severeAnomalyHoldings / severeAnomalyHeadroom / snake_case，及 PB3 子项内嵌列表）。
+ * 严守「没取到 ≠ 0」：缺项保持 null；按紧迫度升序返回全部行。
  */
 export function extractPb3Headroom(posture: PlaybookPosture | null | undefined): SevereAnomalyHeadroomView[] {
   if (!posture || typeof posture !== 'object') return []
   const rec = posture as unknown as Record<string, unknown>
-  let rawList = rec.severeAnomalyHeadroom ?? rec.severe_anomaly_headroom
-  if (!Array.isArray(rawList) || !rawList.length) {
-    const pb3 = (posture.playbooks ?? []).find(
-      (p) => p.id === 'Playbook3_SevereAnomalyTrim' || (p.code || '').toUpperCase() === 'PB3',
-    ) as unknown as Record<string, unknown> | undefined
-    rawList = pb3?.severeAnomalyHeadroom ?? pb3?.severe_anomaly_headroom
-  }
-  if (!Array.isArray(rawList)) return []
+  const pb3 = (posture.playbooks ?? []).find(
+    (p) => p.id === 'Playbook3_SevereAnomalyTrim' || (p.code || '').toUpperCase() === 'PB3',
+  ) as unknown as Record<string, unknown> | undefined
 
+  const rawCandidates: unknown[] = []
+  for (const src of [
+    rec.severeAnomalyHoldings,
+    rec.severe_anomaly_holdings,
+    rec.severeAnomalyHeadroom,
+    rec.severe_anomaly_headroom,
+    pb3?.severeAnomalyHoldings,
+    pb3?.severe_anomaly_holdings,
+    pb3?.severeAnomalyHeadroom,
+    pb3?.severe_anomaly_headroom,
+  ]) {
+    if (Array.isArray(src)) rawCandidates.push(...src)
+  }
+  if (!rawCandidates.length) return []
+
+  const seen = new Set<string>()
   const out: SevereAnomalyHeadroomView[] = []
-  for (const item of rawList) {
+  for (const item of rawCandidates) {
     if (!item || typeof item !== 'object') continue
     const r = item as Record<string, unknown>
     const symbol = typeof r.symbol === 'string' ? r.symbol.trim() : ''
-    if (!symbol) continue
+    if (!symbol || seen.has(symbol)) continue
+    seen.add(symbol)
     const cum10 = asFiniteNum(r.cumReturn10dPct ?? r.cumReturn10DPct ?? r.cum_return_10d_pct)
     const cum30 = asFiniteNum(r.cumReturn30dPct ?? r.cumReturn30DPct ?? r.cum_return_30d_pct)
     const headroom = asFiniteNum(r.regNextUpHeadroomPct ?? r.reg_next_up_headroom_pct)
@@ -470,6 +591,209 @@ export function extractPb3Headroom(posture: PlaybookPosture | null | undefined):
     const bh = b.regNextUpHeadroomPct ?? Number.POSITIVE_INFINITY
     return ah - bh || a.symbol.localeCompare(b.symbol)
   })
+}
+
+/* ── 矩阵周度重配 → 离散 A 股整手 / T+1 影子模拟桥 ─────────────────────── */
+
+export interface MatrixRebalanceBridge {
+  asOf: string
+  book: string
+  totalEquity: number | null
+  cashReserveCny: number | null
+  allocation: RebalanceMatrixResult | null
+  layers: LayerBudgetRow[]
+  /** 可选标的级目标权重（如 ETF 轮动入选标的）；未提供时对当前持仓按有效配权做整手 T+1 模拟 */
+  symbolTargets?: { symbol: string; targetWeight: number; referencePrice?: number | null }[]
+}
+
+export interface DiscreteSimRow {
+  symbol: string
+  boardLabel: string
+  minLot: number
+  targetWeight: number
+  referencePrice: number | null
+  currentQty: number
+  availableToSell: number
+  t1Locked: number
+  targetQty: number | null
+  deltaQty: number | null
+  buyQty: number
+  sellQty: number
+  blockedByT1: number
+  minCommWarning: string
+  projectedWeight: number | null
+  status: 'ready' | 't1_constrained' | 'unpriced'
+  note: string
+}
+
+export interface DiscreteSimSummary {
+  equity: number | null
+  availableCash: number | null
+  buyNotional: number
+  sellNotional: number
+  fundingGap: number | null
+  t1BlockedCount: number
+  unpricedCount: number
+  minCommHits: number
+  rows: DiscreteSimRow[]
+  autoExecute: false
+}
+
+export function simulateDiscreteRebalance(
+  bridge: MatrixRebalanceBridge,
+  positions: Position[],
+  accountCash: number | null,
+  accountEquity: number | null,
+): DiscreteSimSummary {
+  const equity = bridge.totalEquity ?? accountEquity
+  const cash = accountCash ?? bridge.cashReserveCny
+  const posBySym = new Map<string, Position>()
+  for (const p of positions) {
+    if (p.symbol) posBySym.set(p.symbol, p)
+  }
+
+  // 合并目标列表：优先使用显式标的级目标（如 ETF Top-3），否则对当前持仓按总目标配权比例缩放模拟
+  const targets: { symbol: string; targetWeight: number; refPrice: number | null }[] = []
+  if (bridge.symbolTargets && bridge.symbolTargets.length > 0) {
+    for (const t of bridge.symbolTargets) {
+      if (!t.symbol || !(t.targetWeight >= 0)) continue
+      const pos = posBySym.get(t.symbol)
+      const refPrice = t.referencePrice && t.referencePrice > 0 ? t.referencePrice : (pos?.lastPrice ?? null)
+      targets.push({ symbol: t.symbol, targetWeight: t.targetWeight, refPrice })
+    }
+  } else if (positions.length > 0) {
+    const targetGross = bridge.allocation?.totalAllocatedWeight ?? null
+    const pricedMv = positions.reduce(
+      (s, p) => s + (p.lastPrice && p.lastPrice > 0 && p.quantity && p.quantity > 0 ? p.lastPrice * p.quantity : 0),
+      0,
+    )
+    for (const p of positions) {
+      const mv = p.lastPrice && p.lastPrice > 0 && p.quantity && p.quantity > 0 ? p.lastPrice * p.quantity : 0
+      const baseWeight =
+        targetGross != null && pricedMv > 0
+          ? (mv / pricedMv) * targetGross
+          : equity != null && equity > 0 && mv > 0
+            ? mv / equity
+            : 0
+      targets.push({ symbol: p.symbol, targetWeight: baseWeight, refPrice: p.lastPrice ?? null })
+    }
+  }
+
+  let buyNotional = 0
+  let sellNotional = 0
+  let t1BlockedCount = 0
+  let unpricedCount = 0
+  let minCommHits = 0
+
+  const rows: DiscreteSimRow[] = targets.map((t) => {
+    const pos = posBySym.get(t.symbol)
+    const currentQty = pos?.quantity != null && Number.isFinite(pos.quantity) ? Math.max(0, Math.round(pos.quantity)) : 0
+    const availableToSell =
+      pos?.available != null && Number.isFinite(pos.available) ? Math.max(0, Math.round(pos.available)) : 0
+    const t1Locked = Math.max(0, currentQty - availableToSell)
+    const tier = formatBoardTier(t.symbol)
+    const minLot = minBuyLot(t.symbol)
+    const refPx = t.refPrice != null && Number.isFinite(t.refPrice) && t.refPrice > 0 ? t.refPrice : null
+
+    if (refPx == null || equity == null || !(equity > 0)) {
+      unpricedCount++
+      return {
+        symbol: t.symbol,
+        boardLabel: tier.label,
+        minLot,
+        targetWeight: t.targetWeight,
+        referencePrice: refPx,
+        currentQty,
+        availableToSell,
+        t1Locked,
+        targetQty: null,
+        deltaQty: null,
+        buyQty: 0,
+        sellQty: 0,
+        blockedByT1: 0,
+        minCommWarning: '',
+        projectedWeight: null,
+        status: 'unpriced',
+        note: refPx == null ? '缺参考价（没取到 ≠ 0）' : '权益未核对',
+      }
+    }
+
+    const rawTargetShares = (equity * t.targetWeight) / refPx
+    const targetQty = roundBuyShares(t.symbol, rawTargetShares)
+    const deltaQty = targetQty - currentQty
+    let buyQty = 0
+    let sellQty = 0
+    let blockedByT1 = 0
+    let status: DiscreteSimRow['status'] = 'ready'
+    let note = '整手与 T+1 约束已核验（影子试算）'
+
+    if (deltaQty > 0) {
+      buyQty = roundBuyShares(t.symbol, deltaQty)
+      buyNotional += buyQty * refPx
+      if (buyQty === 0) note = `增量不足最小申报单位（${minLot} 股），本轮观望`
+    } else if (deltaQty < 0) {
+      const wantSell = Math.abs(deltaQty)
+      const cappedSell = Math.min(wantSell, availableToSell)
+      // 卖出规整：可一次全清可卖余股，否则按 100 股整倍（科创/北交逐股）
+      if (cappedSell === availableToSell) {
+        sellQty = cappedSell
+      } else {
+        sellQty = minLot === 200 || tier.board === 'BSE' ? cappedSell : Math.floor(cappedSell / 100) * 100
+      }
+      sellNotional += sellQty * refPx
+      blockedByT1 = Math.max(0, wantSell - availableToSell)
+      if (blockedByT1 > 0) {
+        t1BlockedCount++
+        status = 't1_constrained'
+        note = `T+1 锁定 ${t1Locked} 股（今买次日可卖），本轮最多可卖 ${sellQty} 股`
+      }
+    } else {
+      note = '当前持仓已贴合目标权重'
+    }
+
+    const tradeNotional = (buyQty > 0 ? buyQty : sellQty) * refPx
+    const friction = tradeNotional > 0 ? minCommissionFriction(tradeNotional) : null
+    const minCommWarning = friction?.hitsMinFloor ? friction.warning : ''
+    if (friction?.hitsMinFloor) minCommHits++
+
+    const projectedQty = currentQty + buyQty - sellQty
+    const projectedWeight = equity > 0 ? (projectedQty * refPx) / equity : null
+
+    return {
+      symbol: t.symbol,
+      boardLabel: tier.label,
+      minLot,
+      targetWeight: t.targetWeight,
+      referencePrice: refPx,
+      currentQty,
+      availableToSell,
+      t1Locked,
+      targetQty,
+      deltaQty,
+      buyQty,
+      sellQty,
+      blockedByT1,
+      minCommWarning,
+      projectedWeight,
+      status,
+      note,
+    }
+  })
+
+  const fundingGap = cash != null ? Math.max(0, buyNotional - cash) : null
+
+  return {
+    equity,
+    availableCash: cash,
+    buyNotional,
+    sellNotional,
+    fundingGap,
+    t1BlockedCount,
+    unpricedCount,
+    minCommHits,
+    rows,
+    autoExecute: false,
+  }
 }
 
 /* ── 待执行买单与 L2 条件单仓位估算 ───────────────────────────────────── */
@@ -504,8 +828,8 @@ export function pendingExposure(
       partial = true
     }
   }
-  const used = totalLimit && totalLimit.used >= 0 ? totalLimit.used : null
-  const limit = totalLimit && totalLimit.limit > 0 ? totalLimit.limit : null
+  const used = totalLimit && totalLimit.used != null && totalLimit.used >= 0 ? totalLimit.used : null
+  const limit = totalLimit && totalLimit.limit != null && totalLimit.limit > 0 ? totalLimit.limit : null
   const after = used != null ? used + addValue : null
   return { count: buys.length, addValue, used, limit, after, ratioAfter: after != null && limit != null ? after / limit : null, partial }
 }

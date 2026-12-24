@@ -1,27 +1,35 @@
 <script setup lang="ts">
 /**
  * 工作台（`/` 默认路由）：
- * - 支持双模式无缝切换（持久化 localStorage）：
- *   1. `cockpit`（默认主入口 · 五航道驾驶舱）：作战中枢 / 情报与追踪 / 自动交易与风控 / 数据管线拓扑 / 复盘与绩效
- *      + 随行 AI 智脑抽屉（主画布物理退后）；
- *   2. `dock`（专家多屏 Dockview 扩展）：保留全部 27 面板、多实例分屏、4 色符号联动、时段桌包与多屏 popout。
- * - 顶栏双脉冲带：CommandBar + 无缝嵌入的 36px 单行 NtRegimeRibbon（内盘 5 态 + 外围 GRAI + L0–L3 + 宏观仓位旋钮）。
- * - 全局禁用浏览器原生右键菜单（AGENTS.md §6 #18）：输入框与已选中文本复制放行，其余静默拦截。
- * - 工作区云同步：启动读 GET /api/workspace/prefs，布局/画线/联动组变更防抖写 PUT /api/workspace/prefs，离线优雅降级 localStorage。
+ * - 双模式无缝切换（持久化 localStorage）+ 统一模式感知 `navigateIntent()` 路由器：
+ *   驾驶舱内的点击标的、F10、风控、情报、AI、告警深链与命令面板直达全部留在驾驶舱航道/抽屉内，
+ *   绝不把操作员意外踢去专家多屏 Dock；
+ * - 分档自适应 AI 抽屉几何：≥1680px 净推回三栏网格；1280–1679px 同位停靠并借助容器查询平滑重排
+ *   （零 scale(0.97)、零 brightness(0.85) 模糊、零横向溢出、绝不覆盖 DeckExecutionDock）；
+ * - LIVE 实盘环境氛围护栏：顶部 2px 语义细线（--nt-warn 授权态 / --nt-danger 未授权或急停态，
+ *   绝不与 --nt-up 红涨撞色）+ 左轨 LIVE 标识；
+ * - 注册 ui/ & display/ 纯接口桥接器（registerShellBridge），ConfigCenter & FunctionIndexOverlay 接入 useOverlay() LIFO 栈；
+ * - 账号切换时调用 resetHistory() 清空布局撤销栈；Dockview popout 窗口同步挂接右键抑制与桌面热键护栏。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { request } from '@/api/http'
 import type { AutonomyLevel } from '@/api/hitl'
+import { getIndexSnapshot } from '@/api/indexSnapshot'
+import { timeline } from '@/api/intel'
 import { getRegimeHistory, type RegimeSnapshot } from '@/api/regime'
+import { getSignalEvents } from '@/api/strategy'
 import ConfirmSheet from '@/widgets/ConfirmSheet.vue'
 import { useAccountStore } from '@/stores/account'
 import { useAdmissionStore } from '@/stores/admission'
+import { useAlertsStore } from '@/stores/alerts'
 import { useAuthStore } from '@/stores/auth'
+import { useClockStore } from '@/stores/clock'
 import { useLayoutStore } from '@/stores/layout'
 import { useMarketStore } from '@/stores/market'
 import { useRegimeStore } from '@/stores/regime'
 import { useRiskStore } from '@/stores/risk'
+import { useSecurityStore } from '@/stores/security'
 import { useSettingsStore } from '@/stores/settings'
 import { useAiRequestStore } from '@/stores/ai-request'
 import { useSymbolStore } from '@/stores/symbol'
@@ -29,33 +37,43 @@ import { useF10Store } from '@/stores/f10'
 import { PAPER_DAYS_REQUIRED } from '@/view/decision-desk'
 import { VISUAL_DOCUMENT_EVENT } from '@/theme/visual-quality'
 import { clock, messageOf } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { registerShellBridge } from '@/ui/shell-bridge'
+import { useOverlay } from '@/ui/useOverlay'
 import { useToast } from '@/ui/useToast'
 import { isLive, link, restartLink } from '@/ws/hub'
 import NtRegimeRibbon from '@/display/NtRegimeRibbon.vue'
-import CommandBar from './CommandBar.vue'
+import CommandBar, { type ShellNotice } from './CommandBar.vue'
 import CommandPalette from './CommandPalette.vue'
 import FunctionIndexOverlay from './FunctionIndexOverlay.vue'
 import StatusBar from './StatusBar.vue'
 import DockHost from './DockHost.vue'
 import AlertCenter from './AlertCenter.vue'
-import F10Drawer from './F10Drawer.vue'
-import ConfigCenter from '@/view/ConfigCenter.vue'
 import NtToast from '@/ui/NtToast.vue'
 import NtIcon from '@/ui/NtIcon.vue'
 import type { IconName } from '@/ui/icons'
-import CommandDeckView from './cockpit/CommandDeckView.vue'
-import IntelHubView from './cockpit/IntelHubView.vue'
-import AutopilotHubView from './cockpit/AutopilotHubView.vue'
-import PipelineHubView from './cockpit/PipelineHubView.vue'
-import ReviewHubView from './cockpit/ReviewHubView.vue'
-import AiCopilotDrawer from './cockpit/AiCopilotDrawer.vue'
 import { startWatchdog } from './connection-watchdog'
 import { getWorkbench } from './inject'
-import { allPanelLinkGroups, hydratePanelLinkGroups } from './panel-registry'
-import { isEditable, startHotkeys } from './shortcuts'
+import { resetHistory } from './layout-history'
+import { allPanelLinkGroups, basePanelId, hydratePanelLinkGroups } from './panel-registry'
+import {
+  attachDesktopWindowGuardrails,
+  startHotkeys,
+  type MissionTabId,
+  type WorkspaceIntent,
+} from './shortcuts'
+
+const F10Drawer = defineAsyncComponent(() => import('./F10Drawer.vue'))
+const ConfigCenter = defineAsyncComponent(() => import('@/view/ConfigCenter.vue'))
+const CommandDeckView = defineAsyncComponent(() => import('./cockpit/CommandDeckView.vue'))
+const IntelHubView = defineAsyncComponent(() => import('./cockpit/IntelHubView.vue'))
+const AutopilotHubView = defineAsyncComponent(() => import('./cockpit/AutopilotHubView.vue'))
+const PipelineHubView = defineAsyncComponent(() => import('./cockpit/PipelineHubView.vue'))
+const ReviewHubView = defineAsyncComponent(() => import('./cockpit/ReviewHubView.vue'))
+const AiCopilotDrawer = defineAsyncComponent(() => import('./cockpit/AiCopilotDrawer.vue'))
 
 type WorkspaceMode = 'cockpit' | 'dock'
-type MissionTab = 'command' | 'intel' | 'autopilot' | 'pipeline' | 'review'
+type MissionTab = MissionTabId
 
 interface WorkspacePrefsPayload {
   dock_layouts: Record<string, unknown>
@@ -70,6 +88,37 @@ const TAB_KEY = 'nt.workbench.mission.v1'
 const WORKSPACE_PREFS_LOCAL_KEY = 'nt.workspace.prefs.v1'
 const PREFS_SYNC_DEBOUNCE_MS = 1500
 const MACRO_KNOB_DEBOUNCE_MS = 350
+
+/** 驾驶舱模式下面板 ID → 归属航道映射（防止 Cockpit 交互意外踢出到 Dock）。 */
+const PANEL_TO_MISSION: Record<string, MissionTab> = {
+  overview: 'command',
+  signals: 'command',
+  market: 'command',
+  'quote-sidebar': 'command',
+  trade: 'command',
+  'trade-bar': 'command',
+  intel: 'intel',
+  'limit-ladder': 'intel',
+  'intraday-alerts': 'intel',
+  'morning-briefing': 'intel',
+  'market-board': 'intel',
+  watchlist: 'intel',
+  screener: 'intel',
+  'notify-center': 'intel',
+  'risk-chain': 'autopilot',
+  'risk-report': 'autopilot',
+  'alert-rules': 'autopilot',
+  'pool-manager': 'autopilot',
+  evolution: 'autopilot',
+  ops: 'pipeline',
+  'datasource-health': 'pipeline',
+  'datasource-center': 'pipeline',
+  'brain-monitor': 'pipeline',
+  'audit-trail': 'pipeline',
+  backtest: 'review',
+  'emotion-review': 'review',
+  'kb-search': 'review',
+}
 
 function readMode(): WorkspaceMode {
   try {
@@ -126,11 +175,15 @@ const route = useRoute()
 const router = useRouter()
 const accountStore = useAccountStore()
 const admissionStore = useAdmissionStore()
+const alertsStore = useAlertsStore()
 const auth = useAuthStore()
+const clockStore = useClockStore()
+const f10Store = useF10Store()
 const layoutStore = useLayoutStore()
 const marketStore = useMarketStore()
 const regimeStore = useRegimeStore()
 const riskStore = useRiskStore()
+const securityStore = useSecurityStore()
 const settings = useSettingsStore()
 const symbolStore = useSymbolStore()
 const toast = useToast()
@@ -139,10 +192,13 @@ const dock = ref<InstanceType<typeof DockHost> | null>(null)
 const cockpitScrollRef = ref<HTMLElement | null>(null)
 const palette = ref<InstanceType<typeof CommandPalette> | null>(null)
 const help = ref<InstanceType<typeof FunctionIndexOverlay> | null>(null)
-const configOpen = ref(false)
+const configOverlay = useOverlay(() => closeConfig())
+const configOpen = configOverlay.visible
 const workspaceMode = ref<WorkspaceMode>(readMode())
 const missionTab = ref<MissionTab>(readTab())
 const aiDrawerOpen = ref(false)
+let configPreviousFocus: HTMLElement | null = null
+
 /* 任何页面登记智脑任务（stores/ai-request）都打开随行智脑抽屉，由抽屉执行任务 */
 const aiRequest = useAiRequestStore()
 watch(
@@ -164,7 +220,7 @@ const MISSIONS: { id: MissionTab; label: string; short: string; en: string; icon
 /** 顶栏的「我在哪」：驾驶舱显示当前航道，专家多屏显示固定标题。 */
 const where = computed(() => {
   if (workspaceMode.value === 'dock') return { title: '专家多屏', en: 'Expert Dock' }
-  const mission = MISSIONS.find((m) => m.id === missionTab.value) ?? MISSIONS[0]
+  const mission = MISSIONS.find((m) => m.id === missionTab.value) ?? MISSIONS[0]!
   return { title: mission.label, en: mission.en }
 })
 
@@ -178,6 +234,37 @@ const banner = computed(() => {
   if (link.lastAt) return `截至 ${clock(link.lastAt)} · 不是实时${local}`
   return `实时通道中断 · 正在重连${local}`
 })
+
+/** 收敛全部外壳级提醒为单一数组交给 CommandBar 紧凑计数芯片 + 弹框（Checklist §0 #2）。 */
+const shellNotices = computed<ShellNotice[]>(() => {
+  const list: ShellNotice[] = []
+  if (banner.value) {
+    list.push({
+      id: 'link-banner',
+      tone: link.health === 'down' ? 'danger' : 'warn',
+      title: '实时链路未就绪',
+      detail: banner.value,
+      actionLabel: '立即重连',
+      onAction: () => restartLink(),
+    })
+  }
+  if (auth.mustChangePassword && !auth.isViewer()) {
+    list.push({
+      id: 'default-password',
+      tone: 'warn',
+      title: '默认口令提醒',
+      detail: '当前账号仍在使用默认口令，建议立即修改以确保账户与交易安全。',
+      actionLabel: '修改口令',
+      onAction: () => openConfigCategory('access'),
+    })
+  }
+  return list
+})
+
+const isLiveBook = computed(() => accountStore.book === 'LIVE')
+const isLiveDanger = computed(
+  () => isLiveBook.value && (riskStore.killActive || !admissionStore.liveEnabled || !admissionStore.brokerConnected),
+)
 
 /* ---------- 顶栏双脉冲带（NtRegimeRibbon）数据与写操作 ---------- */
 
@@ -256,7 +343,7 @@ const ribbonDelta5 = computed<number | null>(() => {
   const prior = sorted.filter((item) => item.asOf !== currentAsOf)
   if (!prior.length) return null
   const baseline = prior[Math.max(0, prior.length - 5)]
-  const baseTemp = deriveSnapshotTemp(baseline)
+  const baseTemp = deriveSnapshotTemp(baseline ?? null)
   if (baseTemp === null) return null
   return Math.round((cur - baseTemp) * 10) / 10
 })
@@ -294,6 +381,10 @@ function autonomyLockReason(level: AutonomyLevel): string {
   return ''
 }
 
+const killLocked = computed(() => riskStore.killActive)
+const l2Locked = computed(() => Boolean(autonomyLockReason('L2')))
+const l3Locked = computed(() => Boolean(autonomyLockReason('L3')))
+
 let macroKnobTimer: ReturnType<typeof setTimeout> | null = null
 let prefsSyncTimer: ReturnType<typeof setTimeout> | null = null
 let disposed = false
@@ -307,7 +398,6 @@ async function onChangeAutonomy(level: AutonomyLevel) {
   }
   autonomySwitching.value = true
   try {
-    // 先经确定性 Go 风控引擎核验与切档（校验 KillSwitch / live_admitted），避免风控与协同双态分裂
     await riskStore.switchMode({ mode: level, operator: auth.operatorName, reason: '顶栏双脉冲带切换协同等级' })
   } catch (err) {
     void toast.error(`风控引擎拒绝切换至 ${level}`, messageOf(err))
@@ -427,15 +517,7 @@ function scheduleWorkspacePrefsPush() {
   }, PREFS_SYNC_DEBOUNCE_MS)
 }
 
-/* ---------- 全局原生右键菜单抑制（AGENTS.md §6 #18） ---------- */
-
-function onGlobalContextMenu(event: MouseEvent) {
-  if (event.defaultPrevented) return
-  if (isEditable(event.target)) return
-  const selection = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : ''
-  if (selection) return
-  event.preventDefault()
-}
+/* ---------- 统一模式感知路由器（navigateIntent）与模式切换 ---------- */
 
 let stopWatchdog: (() => void) | undefined
 let stopHotkeys: (() => void) | undefined
@@ -470,22 +552,173 @@ function selectMission(tab: MissionTab) {
   }
 }
 
-function openLegacyPanel(panelId: string, params?: Record<string, unknown>) {
-  setWorkspaceMode('dock')
-  dock.value?.openPanel(panelId, params)
-}
-
-function inspectSymbolInCommand(code: string) {
-  symbolStore.setSymbol(code, 'review-hub')
-  selectMission('command')
-}
-
 function openConfig() {
-  configOpen.value = true
+  if (!configOverlay.visible.value) {
+    configPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    configOverlay.open()
+  }
 }
 
-function openConfigCategory(category: string) {
+function closeConfig() {
+  configOverlay.close()
+  if (configPreviousFocus && typeof configPreviousFocus.focus === 'function') {
+    configPreviousFocus.focus()
+  }
+  configPreviousFocus = null
+}
+
+function openConfigCategory(category?: string) {
   window.dispatchEvent(new CustomEvent('nt:open-config', { detail: { category } }))
+}
+
+function openF10For(code?: string, tab?: 'quote' | 'chips' | 'overview' | 'announce' | 'signals' | 'mine' | 'ai') {
+  const target = (code ?? symbolStore.code).trim()
+  if (!target) {
+    void toast.info('请先选择标的', '点击任意标的或按 Ctrl+K 搜索代码后再打开 F10 基本面')
+    return
+  }
+  f10Store.openFor(target, tab)
+}
+
+/**
+ * 统一模式感知意图路由器：
+ * - Cockpit 模式下所有标的切换、F10、LHB、AI、下单预填、风险/情报/复盘钻取均留在驾驶舱航道或抽屉内；
+ * - Dock 模式下路由至对应 Dockview 面板；仅当 `forceDock: true` 时显式切入多屏。
+ */
+function navigateIntent(intent: WorkspaceIntent) {
+  switch (intent.kind) {
+    case 'mission':
+      selectMission(intent.tab)
+      return
+
+    case 'symbol': {
+      symbolStore.setSymbol(intent.code, intent.source ?? 'workbench', intent.name)
+      if (workspaceMode.value === 'cockpit') {
+        selectMission('command')
+      } else {
+        dock.value?.openPanel('market', { symbol: intent.code })
+      }
+      return
+    }
+
+    case 'order': {
+      if (intent.symbol) symbolStore.setSymbol(intent.symbol, 'order-intent')
+      if (workspaceMode.value === 'cockpit') {
+        selectMission('command')
+        void nextTick(() => {
+          window.dispatchEvent(
+            new CustomEvent('nt:cockpit-order', {
+              detail: {
+                side: intent.side,
+                symbol: intent.symbol,
+                qty: intent.qty ?? undefined,
+                autoExecute: false,
+              },
+            }),
+          )
+          if (intent.symbol) {
+            window.dispatchEvent(
+              new CustomEvent('nt:prefill-order-trial', {
+                detail: {
+                  side: intent.side,
+                  symbol: intent.symbol,
+                  qty: intent.qty ?? undefined,
+                  autoExecute: false,
+                },
+              }),
+            )
+          }
+        })
+      } else {
+        dock.value?.openPanel('trade', {
+          side: intent.side,
+          ...(intent.symbol ? { symbol: intent.symbol } : {}),
+          ...(intent.qty ? { qty: intent.qty } : {}),
+        })
+      }
+      return
+    }
+
+    case 'f10':
+      openF10For(intent.code, intent.tab)
+      return
+
+    case 'lhb':
+      symbolStore.setSymbol(intent.code, 'lhb-intent')
+      if (workspaceMode.value === 'cockpit') {
+        selectMission('intel')
+      } else {
+        dock.value?.openPanel('intel', { symbol: intent.code })
+      }
+      return
+
+    case 'ai':
+      if (intent.code) symbolStore.setSymbol(intent.code, 'ai-intent')
+      aiDrawerOpen.value = true
+      return
+
+    case 'config':
+      openConfigCategory(intent.category)
+      return
+
+    case 'notify':
+      if (workspaceMode.value === 'cockpit') {
+        selectMission('intel')
+      } else {
+        dock.value?.openPanel('notify-center')
+      }
+      return
+
+    case 'panel': {
+      const baseId = basePanelId(intent.panelId)
+      if (baseId === 'settings') {
+        openConfig()
+        return
+      }
+      if (workspaceMode.value === 'cockpit' && !intent.forceDock) {
+        if (typeof intent.params?.symbol === 'string' && intent.params.symbol) {
+          symbolStore.setSymbol(intent.params.symbol, 'panel-intent')
+        }
+        const side = intent.params?.side
+        if (side === 'buy' || side === 'sell') {
+          navigateIntent({
+            kind: 'order',
+            side,
+            symbol: typeof intent.params?.symbol === 'string' ? intent.params.symbol : undefined,
+            autoExecute: false,
+          })
+          return
+        }
+        const lane = PANEL_TO_MISSION[baseId]
+        if (lane) {
+          selectMission(lane)
+          return
+        }
+      }
+      setWorkspaceMode('dock')
+      dock.value?.openPanel(intent.panelId, intent.params)
+      return
+    }
+  }
+}
+
+function openLegacyPanel(panelId: string, params?: Record<string, unknown>) {
+  navigateIntent({ kind: 'panel', panelId, params })
+}
+
+function inspectSymbolInCommand(code: string, source = 'review-hub') {
+  navigateIntent({ kind: 'symbol', code, source })
+}
+
+function onStatusBarNavigate(target: 'trade' | 'notify' | 'risk' | 'pipeline') {
+  if (target === 'trade') navigateIntent({ kind: 'panel', panelId: 'trade-bar' })
+  else if (target === 'risk') navigateIntent({ kind: 'panel', panelId: 'risk-chain' })
+  else if (target === 'pipeline') navigateIntent({ kind: 'panel', panelId: 'ops' })
+  else navigateIntent({ kind: 'notify' })
+}
+
+function onAlertDetail(payload: { kind: string; panelId: string }) {
+  navigateIntent({ kind: 'panel', panelId: payload.panelId })
 }
 
 function onOpenHelp(event: Event) {
@@ -493,34 +726,66 @@ function onOpenHelp(event: Event) {
   help.value?.open(typeof panelId === 'string' && panelId ? panelId : undefined)
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && !event.defaultPrevented) {
-    if (aiDrawerOpen.value) {
-      aiDrawerOpen.value = false
-      return
-    }
-    if (configOpen.value) {
-      configOpen.value = false
-      return
-    }
-  }
-  if (!event.ctrlKey && !event.metaKey) return
-  const key = event.key.toLowerCase()
-  if (key === 'k' && event.shiftKey) {
-    event.preventDefault()
-    palette.value?.open('command')
-  } else if (key === 'k') {
-    event.preventDefault()
-    palette.value?.open('panel')
-  } else if (key === 'p' && event.shiftKey) {
-    event.preventDefault()
-    palette.value?.open('command')
-  } else if (key === 'z') {
-    if (isEditable(event.target)) return
-    event.preventDefault()
-    if (event.shiftKey) getWorkbench()?.redoLayout()
-    else getWorkbench()?.undoLayout()
-  }
+function registerWorkbenchShellBridge() {
+  registerShellBridge({
+    getNowMs: () => clockStore.now,
+    getToasts: () => alertsStore.toasts,
+    pushToast: (kind, title, body, meta) => alertsStore.pushToast(kind, title, body, meta),
+    dismissToast: (id) => alertsStore.dismissToast(id),
+    resolveSymbol: (code) => {
+      const res = securityStore.resolve(code)
+      const basic = securityStore.get(code)
+      return {
+        code: res.code,
+        name: res.name,
+        hasName: res.hasName,
+        board: basic?.market,
+        industry: basic?.industry,
+        peTtm: basic?.peTtm,
+        pb: basic?.pb,
+        circMv: basic?.circMv,
+        totalMv: basic?.totalMv,
+        isSt: basic?.st,
+      }
+    },
+    ensureSymbols: (codes) => securityStore.ensure(codes),
+    openSymbol: (code, opts) => {
+      if (opts?.f10) {
+        navigateIntent({ kind: 'f10', code })
+        return
+      }
+      // 模式感知：驾驶舱内停留在作战中枢更新当前标的，绝不调 openPanel('quote-sidebar') 踢出到 Dock！
+      if (workspaceMode.value === 'cockpit') {
+        symbolStore.setSymbol(code, opts?.source ?? 'SymbolName')
+        if (missionTab.value !== 'command' && opts?.source !== 'inline-stay') {
+          selectMission('command')
+        }
+        return
+      }
+      symbolStore.setSymbol(code, opts?.source ?? 'SymbolName')
+      dock.value?.openPanel(opts?.panelId || 'quote-sidebar', { symbol: code })
+    },
+    openPanel: (panelId, params) => navigateIntent({ kind: 'panel', panelId, params }),
+    fetchSymbolHoverContext: async (code) => {
+      const settled = await withOfflineSettlement(() => timeline(code))
+      if (!settled.ok) return null
+      return {
+        announcements: settled.data.items
+          .filter((it) => it.kind === 'announcement')
+          .slice(0, 2)
+          .map((it) => ({
+            title: it.title,
+            time: it.time,
+            kind: it.kind,
+            id: it.id,
+            source: it.source,
+            url: it.url,
+          })),
+      }
+    },
+    fetchIndexSnapshot: () => getIndexSnapshot(),
+    fetchSignalEvents: (signalId) => getSignalEvents(signalId),
+  })
 }
 
 function consumeDeepLink() {
@@ -530,19 +795,24 @@ function consumeDeepLink() {
     Object.entries(route.query).forEach(([key, value]) => {
       if (typeof value === 'string') params[key] = value
     })
-    setWorkspaceMode('dock')
-    dock.value?.openPanel(id, params)
+    navigateIntent({ kind: 'panel', panelId: id, params, forceDock: true })
   }
   if (route.path !== '/') void router.replace({ path: '/' })
 }
 
 onMounted(() => {
+  registerWorkbenchShellBridge()
   const api = dock.value?.getApi()
   if (api) {
     const attached = new Map<string, () => void>()
     const attach = (item: { id: string; window: Window }) => {
       attached.get(item.id)?.()
-      attached.set(item.id, settings.attachVisualDocument(item.window.document))
+      const detachVisual = settings.attachVisualDocument(item.window.document)
+      const detachGuardrails = attachDesktopWindowGuardrails(item.window)
+      attached.set(item.id, () => {
+        detachGuardrails()
+        detachVisual()
+      })
       queueMicrotask(() => document.dispatchEvent(new Event(VISUAL_DOCUMENT_EVENT)))
     }
     const detach = (item: { id: string }) => {
@@ -571,23 +841,31 @@ onMounted(() => {
     dock: () => dock.value?.getApi() ?? null,
     openKillSwitch: () => window.dispatchEvent(new CustomEvent('nt:kill-switch')),
     openHelp: () => help.value?.open(),
+    openPalette: (source) => palette.value?.open(source),
     getMode: () => workspaceMode.value,
     selectMissionIndex: (idx) => {
       const target = MISSIONS[idx]
       if (target) selectMission(target.id)
     },
     openCockpitOrder: (side) => {
-      selectMission('command')
-      void nextTick(() => {
-        window.dispatchEvent(new CustomEvent('nt:cockpit-order', { detail: { side } }))
-      })
+      navigateIntent({ kind: 'order', side, autoExecute: false })
     },
     openF10: () => {
-      useF10Store().openFor(symbolStore.code || '600519.SH')
+      navigateIntent({ kind: 'f10' })
+    },
+    openPanel: (panelId, params) => {
+      navigateIntent({ kind: 'panel', panelId, params })
+    },
+    undoLayout: () => Boolean(getWorkbench()?.undoLayout()),
+    redoLayout: () => Boolean(getWorkbench()?.redoLayout()),
+    onLayoutFeedback: (kind, applied) => {
+      if (kind === 'undo') {
+        void toast.info(applied ? '已撤销布局变更' : '没有可撤销的布局记录')
+      } else {
+        void toast.info(applied ? '已重做布局变更' : '没有可重做的布局记录')
+      }
     },
   })
-  window.addEventListener('keydown', onKeydown)
-  window.addEventListener('contextmenu', onGlobalContextMenu)
   window.addEventListener('nt:open-config', openConfig)
   window.addEventListener('nt:open-help', onOpenHelp)
   window.addEventListener('nt:workspace-prefs-dirty', scheduleWorkspacePrefsPush)
@@ -604,8 +882,6 @@ onBeforeUnmount(() => {
   stopWatchdog?.()
   stopHotkeys?.()
   stopPopoutAppearance?.()
-  window.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('contextmenu', onGlobalContextMenu)
   window.removeEventListener('nt:open-config', openConfig)
   window.removeEventListener('nt:open-help', onOpenHelp)
   window.removeEventListener('nt:workspace-prefs-dirty', scheduleWorkspacePrefsPush)
@@ -614,7 +890,10 @@ onBeforeUnmount(() => {
 watch(
   () => auth.user?.name,
   (next, prev) => {
-    if (next && next !== prev) void hydrateWorkspacePrefs()
+    if (next && next !== prev) {
+      resetHistory()
+      void hydrateWorkspacePrefs()
+    }
   },
 )
 
@@ -629,13 +908,26 @@ watch(() => route.fullPath, consumeDeepLink)
 </script>
 
 <template>
-  <div class="shell">
+  <div
+    class="shell"
+    :class="{
+      'shell--live': isLiveBook,
+      'shell--live-danger': isLiveDanger,
+      'shell--ai-open': aiDrawerOpen,
+    }"
+  >
     <nav class="rail" aria-label="业务航道">
       <div class="rail__brand" :class="{ live: isLive() }" :title="isLive() ? 'NovaTrader · 数据实时' : 'NovaTrader · 不是实时'">
         <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
           <path class="rail__brand-o" d="M16 3.5 28.5 16 16 28.5 3.5 16Z" />
           <path class="rail__brand-i" d="M16 10.5 21.5 16 16 21.5 10.5 16Z" />
         </svg>
+        <span
+          v-if="isLiveBook"
+          class="rail__live-badge"
+          :class="{ danger: isLiveDanger }"
+          :title="isLiveDanger ? 'LIVE 实盘（通道未就绪或急停）' : 'LIVE 实盘模式'"
+        >LIVE</span>
       </div>
       <div class="rail__nav">
         <button
@@ -688,35 +980,13 @@ watch(() => route.fullPath, consumeDeepLink)
         :workspace-mode="workspaceMode"
         :title="where.title"
         :title-en="where.en"
+        :notices="shellNotices"
+        :hide-pnl="workspaceMode === 'cockpit' && missionTab === 'command'"
         @palette="palette?.open('panel')"
         @config="openConfig"
         @focus-command="selectMission('command')"
         @toggle-mode="toggleWorkspaceMode"
-      >
-        <template #notices>
-          <button
-            v-if="banner"
-            type="button"
-            class="notice"
-            role="status"
-            :title="`${banner}。点击重连实时通道`"
-            @click="restartLink()"
-          >
-            <NtIcon name="warning" :size="14" />
-            <span class="notice__text">{{ banner }}</span>
-          </button>
-          <button
-            v-if="auth.mustChangePassword && !auth.isViewer()"
-            type="button"
-            class="notice"
-            title="当前账号仍在使用默认口令，建议立即修改以确保账户与交易安全。点击前往修改口令"
-            @click="openConfigCategory('access')"
-          >
-            <NtIcon name="shield" :size="14" />
-            <span class="notice__text">默认口令</span>
-          </button>
-        </template>
-      </CommandBar>
+      />
 
       <!-- 单行双脉冲顶栏带：内盘 5 态 + 外围 GRAI + 跨资产背离 + L0–L3 + 宏观仓位旋钮（32px 紧凑单行） -->
       <div class="shell__ribbon">
@@ -739,6 +1009,9 @@ watch(() => route.fullPath, consumeDeepLink)
           :as-of="regimeStore.snapshot?.asOf || marketStore.sentimentAsOf || ''"
           :saving-autonomy="regimeStore.savingAutonomy || autonomySwitching"
           :disabled="auth.isViewer()"
+          :kill-locked="killLocked"
+          :l2-locked="l2Locked"
+          :l3-locked="l3Locked"
           @change-autonomy="onChangeAutonomy"
           @change-macro-pos="onChangeMacroPos"
           @select-alert="onSelectCrossAssetAlert"
@@ -752,11 +1025,16 @@ watch(() => route.fullPath, consumeDeepLink)
         <div class="cockpit-inner">
           <CommandDeckView
             v-if="missionTab === 'command'"
+            :workspace-mode="workspaceMode"
             @navigate="selectMission"
             @open-panel="openLegacyPanel"
             @open-ai="aiDrawerOpen = true"
           />
-          <IntelHubView v-else-if="missionTab === 'intel'" />
+          <IntelHubView
+            v-else-if="missionTab === 'intel'"
+            @inspect-symbol="(code) => inspectSymbolInCommand(code, 'intel-hub')"
+            @navigate="selectMission"
+          />
           <AutopilotHubView v-else-if="missionTab === 'autopilot'" @open-panel="openLegacyPanel" />
           <PipelineHubView v-else-if="missionTab === 'pipeline'" @open-panel="openLegacyPanel" />
           <ReviewHubView v-else @inspect-symbol="inspectSymbolInCommand" @open-panel="openLegacyPanel" />
@@ -767,16 +1045,39 @@ watch(() => route.fullPath, consumeDeepLink)
     <!-- 自由多屏 Dockview 工作台（常驻挂载保 getWorkbench() 可用，按需切显；任何面板被唤醒自动切入 dock） -->
     <DockHost v-show="workspaceMode === 'dock'" ref="dock" class="shell__main" @panel-activated="setWorkspaceMode('dock')" />
 
-    <StatusBar class="shell__status" />
+    <StatusBar
+      class="shell__status"
+      :workspace-mode="workspaceMode"
+      @navigate="onStatusBarNavigate"
+    />
 
-    <AiCopilotDrawer :open="aiDrawerOpen" @close="aiDrawerOpen = false" />
+    <AiCopilotDrawer :open="aiDrawerOpen" :workspace-mode="workspaceMode" @close="aiDrawerOpen = false" />
     <ConfirmSheet />
-    <CommandPalette ref="palette" />
-    <FunctionIndexOverlay ref="help" />
-    <div v-if="configOpen" class="config-mask" @mousedown.self="configOpen = false">
-      <ConfigCenter overlay @close="configOpen = false" />
+    <CommandPalette
+      ref="palette"
+      :workspace-mode="workspaceMode"
+      :mission-tab="missionTab"
+      @intent="navigateIntent"
+    />
+    <FunctionIndexOverlay
+      ref="help"
+      :workspace-mode="workspaceMode"
+      :mission-tab="missionTab"
+      @select-panel="(id) => navigateIntent({ kind: 'panel', panelId: id })"
+      @select-lane="selectMission"
+    />
+    <div
+      v-if="configOpen"
+      class="config-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-label="配置中心"
+      :style="{ zIndex: configOverlay.zIndex.value }"
+      @mousedown.self="closeConfig()"
+    >
+      <ConfigCenter overlay @close="closeConfig()" />
     </div>
-    <AlertCenter />
+    <AlertCenter :workspace-mode="workspaceMode" @navigate-detail="onAlertDetail" />
     <F10Drawer />
     <NtToast />
   </div>
@@ -785,6 +1086,7 @@ watch(() => route.fullPath, consumeDeepLink)
 <style scoped>
 /* 外壳网格：左导航贯穿顶栏到主区，状态栏通栏。浮层都是 fixed，不占网格。 */
 .shell {
+  --nt-ai-drawer-w: clamp(380px, 28vw, 440px);
   height: 100vh;
   height: 100dvh;
   display: grid;
@@ -792,6 +1094,16 @@ watch(() => route.fullPath, consumeDeepLink)
   grid-template-rows: auto minmax(0, 1fr) var(--nt-footer-h, 26px);
   background: var(--nt-space-bg);
   overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* LIVE 实盘环境氛围护栏：顶部 2px 语义细线（绝不使用易与红涨冲突的橙红色） */
+.shell--live {
+  border-top: 2px solid var(--nt-warn);
+}
+
+.shell--live.shell--live-danger {
+  border-top-color: var(--nt-danger);
 }
 
 .shell__top {
@@ -846,49 +1158,16 @@ watch(() => route.fullPath, consumeDeepLink)
 .shell :deep(.ai-drawer) {
   top: calc(var(--nt-topbar-h, 44px) + 32px);
   bottom: var(--nt-footer-h, 26px);
+  width: var(--nt-ai-drawer-w);
   z-index: 35;
   border-top: 1px solid var(--nt-border-1);
 }
 
-/* 外壳级提醒：顶栏里的紧凑告警按钮，完整说明在悬浮提示里（AGENTS §6 第 19、20 条） */
-.notice {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 180px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--nt-warn) 44%, transparent);
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-warn-soft, transparent);
-  color: var(--nt-warn);
-  font: inherit;
-  font-size: var(--nt-fs-caption);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--nt-transition);
+.shell--live :deep(.ai-drawer) {
+  top: calc(var(--nt-topbar-h, 44px) + 34px);
 }
 
-.notice:hover {
-  background: color-mix(in srgb, var(--nt-warn) 20%, transparent);
-}
-
-.notice:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
-}
-
-.notice__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 导航比舞台暗一档：显式曜石底面与发丝右边界，消除与顶栏的层级反转。 */
+/* 导航比舞台暗一档：显式曜石底面与发丝右边界。 */
 .rail {
   grid-column: 1;
   grid-row: 1 / 3;
@@ -904,9 +1183,29 @@ watch(() => route.fullPath, consumeDeepLink)
 
 .rail__brand {
   flex: none;
-  height: var(--nt-topbar-h, 44px);
-  display: grid;
-  place-items: center;
+  min-height: var(--nt-topbar-h, 44px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 0;
+}
+
+.rail__live-badge {
+  padding: 0 4px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  line-height: 14px;
+  font-weight: 700;
+}
+
+.rail__live-badge.danger {
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
 }
 
 .rail__brand-o {
@@ -947,8 +1246,8 @@ watch(() => route.fullPath, consumeDeepLink)
 .rail__item {
   position: relative;
   flex: none;
-  width: 52px;
-  height: 52px;
+  width: 48px;
+  height: 48px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -987,8 +1286,8 @@ watch(() => route.fullPath, consumeDeepLink)
 .rail__item.active::before {
   content: '';
   position: absolute;
-  left: -6px;
-  top: 16px;
+  left: -8px;
+  top: 14px;
   width: 2px;
   height: 20px;
   border-radius: var(--nt-radius-pill);
@@ -1011,17 +1310,37 @@ watch(() => route.fullPath, consumeDeepLink)
 .cockpit-stage {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow-x: hidden;
+  transition: padding-right var(--nt-dur-2, 200ms) var(--nt-ease);
+}
+
+/* 分档自适应 AI 抽屉几何：≥1680px 净推回主三栏；1280–1679px 同位停靠并触发容器查询平滑重排，零 scale/blur、零横向溢出 */
+@media (min-width: 1680px) {
+  .cockpit-stage.receded {
+    padding-right: var(--nt-ai-drawer-w);
+  }
+}
+
+@media (min-width: 1280px) and (max-width: 1679px) {
+  .shell {
+    --nt-ai-drawer-w: 360px;
+  }
+
+  .cockpit-stage.receded {
+    padding-right: var(--nt-ai-drawer-w);
+  }
 }
 
 .cockpit-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   container-type: inline-size;
-  padding: 8px 12px 8px 4px;
+  padding: 8px 12px 8px 8px;
 }
 
-/* 内容区不设像素上限，随窗口铺满（AGENTS §6 第 10 条） */
 .cockpit-inner {
   width: 100%;
   min-width: 0;
@@ -1037,6 +1356,7 @@ watch(() => route.fullPath, consumeDeepLink)
   .shell :deep(.ai-drawer) {
     top: 0;
     bottom: 0;
+    width: min(420px, 100vw);
     z-index: 80;
     border-top: 0;
   }
@@ -1083,7 +1403,7 @@ watch(() => route.fullPath, consumeDeepLink)
   }
 
   .rail__item.active::before {
-    left: 16px;
+    left: 14px;
     top: 0;
     width: 20px;
     height: 2px;
@@ -1091,10 +1411,6 @@ watch(() => route.fullPath, consumeDeepLink)
 
   .shell__status {
     grid-row: 4;
-  }
-
-  .notice__text {
-    max-width: 96px;
   }
 
   .cockpit-scroll {
@@ -1105,7 +1421,6 @@ watch(() => route.fullPath, consumeDeepLink)
 .config-mask {
   position: fixed;
   inset: 0;
-  z-index: 70;
   display: flex;
   align-items: center;
   justify-content: center;

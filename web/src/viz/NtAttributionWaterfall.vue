@@ -44,6 +44,11 @@ const props = withDefaults(
     vetoReasons?: string[]
     baseScore?: number | null
     finalScore?: number | null
+    /** 后端真实 TreeSHAP 概率口径别名（base_prob -> final_prob），优先于 baseScore/finalScore。 */
+    baseProb?: number | null
+    finalProb?: number | null
+    /** 归因失效条件（后端 DriverAttribution.invalidation_cond）。 */
+    invalidationCond?: string
     /** 'prob' 按概率口径（乘 100 显 pp / %）；'score' 按分值口径（原值显示）。 */
     scoreUnit?: 'prob' | 'score'
     roleTag?: string
@@ -59,6 +64,9 @@ const props = withDefaults(
     vetoReasons: () => [],
     baseScore: null,
     finalScore: null,
+    baseProb: null,
+    finalProb: null,
+    invalidationCond: '',
     scoreUnit: 'prob',
     roleTag: '',
     title: 'TreeSHAP 归因瀑布',
@@ -109,19 +117,20 @@ const totalContribution = computed<number | null>(() => {
   return activeDrivers.value.reduce((acc, item) => acc + (item.contribution ?? 0), 0)
 })
 
+const effectiveBase = computed<number | null>(() => props.baseProb ?? props.baseScore ?? null)
+const effectiveFinal = computed<number | null>(() => props.finalProb ?? props.finalScore ?? null)
+
 const residual = computed<number | null>(() => {
   if (
-    props.baseScore === null ||
-    props.baseScore === undefined ||
-    !Number.isFinite(props.baseScore) ||
-    props.finalScore === null ||
-    props.finalScore === undefined ||
-    !Number.isFinite(props.finalScore) ||
+    effectiveBase.value === null ||
+    !Number.isFinite(effectiveBase.value) ||
+    effectiveFinal.value === null ||
+    !Number.isFinite(effectiveFinal.value) ||
     totalContribution.value === null
   ) {
     return null
   }
-  const diff = props.finalScore - (props.baseScore + totalContribution.value)
+  const diff = effectiveFinal.value - (effectiveBase.value + totalContribution.value)
   const displayMag = props.scoreUnit === 'prob' ? Math.abs(diff * 100) : Math.abs(diff)
   return displayMag >= 0.05 ? diff : null
 })
@@ -157,8 +166,8 @@ function formatScore(val: number | null): string | null {
   return val.toFixed(1)
 }
 
-const baseScoreText = computed(() => formatScore(props.baseScore))
-const finalScoreText = computed(() => formatScore(props.finalScore))
+const baseScoreText = computed(() => formatScore(effectiveBase.value))
+const finalScoreText = computed(() => formatScore(effectiveFinal.value))
 const totalContributionText = computed(() =>
   totalContribution.value !== null ? formatContribution(totalContribution.value) : null,
 )
@@ -390,6 +399,9 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
         </span>
         <span v-if="residualText !== null" class="nt-shap__rec-residual" title="代理特征归因与综合分之间的残差">
           残差 {{ residualText }}
+        </span>
+        <span v-if="invalidationCond" class="nt-shap__rec-invalid">
+          失效条件：{{ invalidationCond }}
         </span>
       </footer>
     </div>
@@ -861,8 +873,24 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
   white-space: nowrap;
 }
 
+.nt-shap__rec-invalid {
+  flex-basis: 100%;
+  font-family: var(--nt-font-sans);
+  color: var(--nt-warn);
+  font-size: var(--nt-fs-micro);
+}
+
 .mono {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+:global(:root[data-motion='reduced']) .nt-shap__body,
+:global(:root[data-visual-quality='eco']) .nt-shap__body,
+:global(:root[data-motion='reduced']) .nt-shap__bar,
+:global(:root[data-visual-quality='eco']) .nt-shap__bar,
+:global(:root[data-motion='reduced']) .nt-shap__row,
+:global(:root[data-visual-quality='eco']) .nt-shap__row {
+  transition: none;
 }
 </style>

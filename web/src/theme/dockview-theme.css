@@ -131,6 +131,7 @@
   justify-content: center;
   width: 16px;
   height: 16px;
+  min-height: 0;
   border: none;
   border-radius: var(--nt-radius-s);
   padding: 0;
@@ -225,14 +226,26 @@ html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host {
   background: var(--nt-bg-1);
 }
 
-/* 承载边到边 .nt-terminal-card 面板时剥离外层宿主内边距与卡片外框，杜绝双层套框与无效留白 */
+/* 紧凑密度：Dockview 页签栏高度同步收紧至 32px（与 --nt-card-head-h 齐平） */
+:root[data-density='compact'] .dockview-theme-nt,
+html[data-skin='obsidian'][data-density='compact'] .dockview-theme-nt {
+  --dv-tabs-and-actions-container-height: 32px;
+}
+
+/* 承载边到边 .nt-terminal-card / .nt-admin / .board 面板时剥离外层宿主内边距与卡片外框，杜绝双层套框与无效留白 */
 .dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card),
-html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card) {
+.dockview-theme-nt .nt-panel-host:has(> .nt-admin),
+.dockview-theme-nt .nt-panel-host:has(> .board),
+html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card),
+html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host:has(> .nt-admin),
+html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host:has(> .board) {
   padding: 0;
   overflow: hidden;
 }
 
-.dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card) > .nt-terminal-card {
+.dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card) > .nt-terminal-card,
+.dockview-theme-nt .nt-panel-host:has(> .nt-admin) > .nt-admin,
+.dockview-theme-nt .nt-panel-host:has(> .board) > .board {
   border: none;
   border-radius: 0;
 }

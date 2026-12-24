@@ -10,8 +10,10 @@ import type {
   SseTerminalEvent,
 } from '@/api/sse-client'
 import NtDebatePanel from '@/display/NtDebatePanel.vue'
+import { useAiRequestStore } from '@/stores/ai-request'
 import { useF10Store } from '@/stores/f10'
 import { useSymbolStore } from '@/stores/symbol'
+import { registerShellBridge, resetShellBridge } from '@/ui/shell-bridge'
 import { registerWorkbench, unregisterWorkbench, type WorkbenchApi } from '@/workspace/inject'
 import AiCopilotDrawer from '../../AiCopilotDrawer.vue'
 import CheckpointDropdown from '../CheckpointDropdown.vue'
@@ -30,6 +32,8 @@ import {
   formatTokenCount,
   mapDebatePayloadToBundle,
   QUANT_PLAYBOOKS,
+  restoreCheckpointSnapshot,
+  serializeAskWithContext,
 } from '../types'
 
 const sseMocks = vi.hoisted(() => ({
@@ -1192,6 +1196,250 @@ describe('AiCopilotDrawer 真 SSE、控制栏、自愈与辩论集成', () => {
     expect(jumpSpy).toHaveBeenCalledTimes(2)
 
     window.removeEventListener('nt:evidence-jump', jumpSpy)
+    unregisterWorkbench()
+  })
+
+  it('数据诚实纪律：禁止硬编码 verified:true、禁止编造 85/55/30 空方权重与 100-disagreement 裁决信念', () => {
+    const bundleNoVal = mapDebatePayloadToBundle(
+      {
+        bull_thesis: [{ point: '量价齐升', evidence: ['F:close'], confidence: 76, round: 1 }],
+        bear_premortem: [{ failure_mode: '高位滞涨', trigger: '跌破 1480', severity: 'high', evidence: ['F:vol'], round: 1 }],
+        invalidation_redline: '跌破 1480 元',
+        disagreement_score: 35,
+        judge_summary: '分歧中等',
+        judge_evidence: ['F:close'],
+      },
+      '600519.SH',
+      null,
+    )
+    expect(bundleNoVal?.bear?.confidence).toBeNull()
+    expect(bundleNoVal?.bear?.severity).toBe('high')
+    expect(bundleNoVal?.judge?.conviction).toBeNull()
+    expect(bundleNoVal?.judge?.disagreementScore).toBe(35)
+    expect(bundleNoVal?.bull?.citations?.[0]?.verified).toBeUndefined()
+
+    const bundleFailedCheck = mapDebatePayloadToBundle(
+      {
+        bull_thesis: [{ point: '量价齐升', evidence: ['F:close'], confidence: 76, round: 1 }],
+        bear_premortem: [],
+        judge_summary: '测试',
+      },
+      '600519.SH',
+      {
+        passed: false,
+        degraded: true,
+        repairAttempted: false,
+        repairSucceeded: false,
+        checks: [{ id: 'c1', kind: 'evidence_grounding', field: 'bull', claim: 'F:close', expected: 'valid', passed: false, severity: 'error', message: '未命中 F:close' }],
+        failedCount: 1,
+        summary: '校验失败',
+      },
+    )
+    expect(bundleFailedCheck?.bull?.citations?.[0]?.verified).toBe(false)
+
+    // 上下文挂载序列化严守 64 rune pane 与 500 rune question 上限
+    const ser = serializeAskWithContext({
+      question: '分析风险',
+      attachments: [
+        { id: 'ctx-pos', kind: 'position', paneTag: 'pos', label: '持仓', summary: '持仓1000股 可卖500 T+1锁500', enabled: true },
+      ],
+    })
+    expect(ser.pane).toBe('ai-copilot|pos')
+    expect(ser.question).toContain('[上下文] 持仓:')
+    expect(ser.question.endsWith('分析风险')).toBe(true)
+    expect(Array.from(ser.question).length).toBeLessThanOrEqual(500)
+  })
+
+  it('无标的时不静默回落 600519.SH；支持牛/熊/裁决/四席实时流式通道、标的错配横幅、新会话清空、错误内联重试与 done 快照恢复', async () => {
+    // 1. 清空全局标的：绝不回落 600519.SH
+    useSymbolStore().code = ''
+    const wEmpty = mountDrawer({ open: true })
+    await flushPromises()
+    expect(wEmpty.text()).toContain('未选标的')
+    expect(wEmpty.text()).not.toContain('600519.SH')
+    const analyzeBtnEmpty = wEmpty.findAll('button').find((b) => b.text().trim() === '深研')!
+    expect(analyzeBtnEmpty.attributes('disabled')).toBeDefined()
+    wEmpty.unmount()
+
+    // 2. 选定 300750.SZ，验证 bull/bear/judge/committee_* 流式通道直达 NtDebatePanel
+    useSymbolStore().setSymbol('300750.SZ', 'test')
+    const doneCp: RunCheckpoint = {
+      ...SAMPLE_CHECKPOINT,
+      threadId: 'thr-done-restore',
+      symbol: '600519.SH',
+      mode: 'deep',
+      status: 'done',
+      completedStages: [
+        {
+          stage: 'dimension',
+          agent: '4d_analysts',
+          tool: 'llm.4d_parallel',
+          status: 'ok',
+          elapsedMs: 650,
+          output: { analysis: { symbol: '600519.SH', composite: 81, summary: '历史快照恢复结论' } },
+          at: '2026-12-24T09:40:00Z',
+        },
+      ],
+    }
+    sseMocks.listBrainCheckpoints.mockResolvedValue([doneCp])
+    sseMocks.getBrainCheckpoint.mockResolvedValue(doneCp)
+
+    let ctrl!: ControlledHandle
+    sseMocks.streamBrainAnalyze.mockImplementation((_body: unknown, opts: SseRequestOptions) => {
+      ctrl = makeControlledStream(opts, 'thr-stream-debate')
+      return ctrl.handle
+    })
+
+    const w = mountDrawer({ open: true })
+    await flushPromises()
+
+    // 点击历史 done 会话「查看」恢复快照（走 getBrainCheckpoint，不调 streamBrainAnalyze）
+    const restoreBtn = w.findAll('.session-act--restore')[0]
+    expect(restoreBtn).toBeDefined()
+    await restoreBtn.trigger('click')
+    await flushPromises()
+    expect(sseMocks.getBrainCheckpoint).toHaveBeenCalledWith('thr-done-restore')
+    expect(w.text()).toContain('历史快照恢复结论')
+    expect(restoreCheckpointSnapshot(doneCp).analysis?.score).toBe(81)
+
+    // 新会话清空
+    await w.find('button[aria-label="新会话 / 清空"]').trigger('click')
+    await flushPromises()
+    expect(w.text()).not.toContain('历史快照恢复结论')
+
+    // 发起深度研判并推送 bull / bear / committee_technical 流式通道
+    await w.findAll('button').find((b) => b.text().trim() === '深研')!.trigger('click')
+    ctrl.options.onTokenDelta?.({
+      event: 'token_delta',
+      id: 'd1',
+      threadId: 'thr-stream-debate',
+      channel: 'bull',
+      delta: '[R1 多头 置信80] 放量突破前高',
+      batchCount: 1,
+    })
+    ctrl.options.onTokenDelta?.({
+      event: 'token_delta',
+      id: 'd2',
+      threadId: 'thr-stream-debate',
+      channel: 'committee_technical',
+      delta: '[TechnicalMicroAnalyst bullish 确信82] 均线多头排列',
+      batchCount: 1,
+    })
+    await flushPromises()
+    expect(w.findComponent(NtDebatePanel).exists()).toBe(true)
+    expect(w.text()).toContain('放量突破前高')
+    expect(w.text()).toContain('均线多头排列')
+
+    // 触发失败后 .err-box 提供内联「重试」与「切极速 7B 重试」
+    ctrl.options.onFailed?.({
+      event: 'failed',
+      id: 'f1',
+      threadId: 'thr-stream-debate',
+      status: 'failed',
+      error: '模型响应超时',
+      raw: {},
+    })
+    ctrl.resolve(null)
+    await flushPromises()
+    expect(w.find('.err-box').text()).toContain('模型响应超时')
+    expect(w.find('.err-btn--fast').exists()).toBe(true)
+
+    // 切标的触发标的错配横幅
+    useSymbolStore().setSymbol('000001.SZ', 'test')
+    await flushPromises()
+    expect(w.find('.mismatch-banner').exists()).toBe(true)
+    expect(w.find('.mismatch-banner').text()).toContain('300750.SZ')
+    expect(w.find('.mismatch-banner').text()).toContain('000001.SZ')
+
+    // 上下文挂载条 + 500 字计数器 + `/` 斜杠快指
+    useAiRequestStore().pinContext({ id: 'sig-1', kind: 'signal', label: '首板信号', summary: '评分88' })
+    await flushPromises()
+    expect(w.find('.ctx-bar').text()).toContain('首板信号')
+    expect(w.find('.rune-counter').text()).toContain('/500')
+    await w.find('.ask-input').setValue('/de')
+    await flushPromises()
+    expect(w.find('.slash-menu').exists()).toBe(true)
+    expect(w.find('.slash-menu').text()).toContain('/deep')
+  })
+
+  it('CopilotTelemetryStrip 支持 is-paused / is-aborted 态与 prompt/completion/stageLatencyMs 明细提示；InlineActionCard 支持模式感知智能联动、add_watchlist 与 create_conditional_plan', async () => {
+    const strip = mount(CopilotTelemetryStrip, {
+      props: {
+        stages: buildInitialStages('standard', 'analyze'),
+        telemetry: {
+          promptTokens: 320,
+          completionTokens: 180,
+          totalTokens: 500,
+          toolCalls: 2,
+          llmCalls: 1,
+          elapsedMs: 950,
+          stageLatencyMs: { facts: 120, synthesis: 830 },
+        },
+        runStatus: 'paused',
+      },
+    })
+    expect(strip.find('.telemetry-strip').classes()).toContain('is-paused')
+    expect(strip.text()).toContain('已暂停')
+    expect(strip.html()).toContain('输入 320')
+    expect(strip.html()).toContain('事实采集 120ms')
+    await strip.setProps({ runStatus: 'aborted' })
+    expect(strip.find('.telemetry-strip').classes()).toContain('is-aborted')
+    expect(strip.text()).toContain('已中止')
+    strip.unmount()
+
+    // InlineActionCard 模式感知：优先 shell-bridge.openPanel，不误踢出 Cockpit
+    const bridgeOpenSpy = vi.fn()
+    const dockOpenSpy = vi.fn()
+    registerShellBridge({ openPanel: bridgeOpenSpy })
+    registerWorkbench({
+      openPanel: dockOpenSpy,
+      captureLayout: () => ({}),
+      applyLayout: () => {},
+      resetToDefault: () => {},
+      applyDesk: () => false,
+      undoLayout: () => false,
+      redoLayout: () => false,
+      popoutPanel: () => {},
+      activePanelId: () => undefined,
+      panels: [],
+      desks: [],
+    } satisfies WorkbenchApi)
+
+    const evCard = mount(InlineActionCard, { props: { card: SAMPLE_CARDS[2] } })
+    await evCard.findAll('.jump-chip').find((b) => b.text().includes('风控链'))!.trigger('click')
+    expect(bridgeOpenSpy).toHaveBeenCalledWith('risk-chain', { symbol: '600519.SH' })
+    expect(dockOpenSpy).not.toHaveBeenCalled()
+    evCard.unmount()
+
+    // create_conditional_plan 严守 autoExecute: false
+    const planSpy = vi.fn()
+    window.addEventListener('nt:prefill-conditional-plan', planSpy)
+    const planCard = mount(InlineActionCard, {
+      props: {
+        card: {
+          id: 'card-plan-1',
+          type: 'create_conditional_plan',
+          title: '条件执行计划 · 510300.SH',
+          subtitle: '回踩均线触发',
+          symbol: '510300.SH',
+          readOnlyPrefill: true,
+          autoExecute: false,
+          payload: { entry_low: 4.125, entry_high: 4.155, stop_loss: 4.02, take_profit: 4.35, signal_id: 12 },
+        },
+      },
+    })
+    expect(planCard.text()).toContain('4.125–4.155')
+    await planCard.findAll('button').find((b) => b.text().includes('预填条件计划'))!.trigger('click')
+    expect(planSpy).toHaveBeenCalledTimes(1)
+    expect((planSpy.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
+      symbol: '510300.SH',
+      autoExecute: false,
+      readOnlyPrefill: true,
+    })
+    window.removeEventListener('nt:prefill-conditional-plan', planSpy)
+    planCard.unmount()
+
+    resetShellBridge()
     unregisterWorkbench()
   })
 })

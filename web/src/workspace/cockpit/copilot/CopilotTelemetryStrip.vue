@@ -2,15 +2,16 @@
 /**
  * 实时进度圆点条 + 4 枚等宽遥测微芯片（曜石 Obsidian）：
  * - 空闲待命态同样常驻展示多智能体管线轨道（7路分析师 → 多空辩论 → Dexter验真 → 综合裁决）与 4 枚遥测芯片；
- * - 横向阶段圆点：done(--nt-success) / running(--nt-ai 呼吸脉冲) / degraded(--nt-warn) / failed(--nt-danger) / pending(muted ready)；
- * - 4 项 tabular-nums 遥测芯片：LLM调用 / 工具调用 / 耗时 / Tokens；
+ * - 0px 位移预留阶段胶囊（固定边宽、高度与字重，切换状态零抖动）；
+ * - 支持 is-paused（已暂停）与 is-aborted（已中止）语义色阶；
+ * - 耗时与 Tokens 芯片悬停展示 prompt/completion 拆解与分阶段 stageLatencyMs 明细；
  * - 严守「没取到 ≠ 0」：null 值显示 NtMissing（—），绝不伪造 0。
  */
 import { computed } from 'vue'
 import type { SseTokenTelemetry } from '@/api/sse-client'
 import NtMissing from '@/ui/NtMissing.vue'
 import NtTooltip from '@/ui/NtTooltip.vue'
-import { formatElapsedMs, formatTokenCount, type PipelineStageItem } from './types'
+import { formatElapsedMs, formatTokenCount, stageLabelCn, type PipelineStageItem } from './types'
 
 const props = withDefaults(
   defineProps<{
@@ -18,15 +19,47 @@ const props = withDefaults(
     telemetry: SseTokenTelemetry
     streaming?: boolean
     idle?: boolean
+    runStatus?: 'idle' | 'running' | 'paused' | 'done' | 'aborted' | 'failed'
   }>(),
   {
     streaming: false,
     idle: false,
+    runStatus: undefined,
   },
 )
 
+const isPaused = computed(() => props.runStatus === 'paused')
+const isAborted = computed(() => props.runStatus === 'aborted')
+
 const elapsedText = computed(() => formatElapsedMs(props.telemetry.elapsedMs))
 const tokenText = computed(() => formatTokenCount(props.telemetry.totalTokens))
+
+const statusTagText = computed<string | null>(() => {
+  if (isPaused.value) return '已暂停'
+  if (isAborted.value) return '已中止'
+  if (props.idle) return '待命'
+  return null
+})
+
+const tokenDetailTooltip = computed(() => {
+  const prompt = formatTokenCount(props.telemetry.promptTokens) ?? '—'
+  const completion = formatTokenCount(props.telemetry.completionTokens) ?? '—'
+  const total = tokenText.value ?? '—'
+  return `输入 ${prompt} · 输出 ${completion} · 合计 ${total}`
+})
+
+const latencyDetailTooltip = computed(() => {
+  const entries = Object.entries(props.telemetry.stageLatencyMs ?? {})
+    .map(([k, v]) => {
+      const fmt = formatElapsedMs(v)
+      return fmt ? `${stageLabelCn(k)} ${fmt}` : null
+    })
+    .filter((v): v is string => v !== null)
+  if (!entries.length) {
+    return elapsedText.value ? `总耗时 ${elapsedText.value}` : '暂无分阶段耗时'
+  }
+  return entries.join(' · ')
+})
 
 function stageTooltip(stage: PipelineStageItem): string {
   const parts = [stage.label]
@@ -52,7 +85,12 @@ function stageTooltip(stage: PipelineStageItem): string {
 <template>
   <section
     class="telemetry-strip"
-    :class="{ 'is-idle': idle, 'is-streaming': streaming }"
+    :class="{
+      'is-idle': idle,
+      'is-streaming': streaming,
+      'is-paused': isPaused,
+      'is-aborted': isAborted,
+    }"
     aria-label="研判实时进度与遥测"
     aria-live="polite"
   >
@@ -80,7 +118,14 @@ function stageTooltip(stage: PipelineStageItem): string {
           />
         </li>
       </ol>
-      <span v-if="idle" class="ready-tag mono" title="多智能体 SSE 通道就绪">待命</span>
+      <span
+        v-if="statusTagText"
+        class="ready-tag mono"
+        :class="{ 'is-paused': isPaused, 'is-aborted': isAborted }"
+        title="多智能体 SSE 通道状态"
+      >
+        {{ statusTagText }}
+      </span>
     </div>
 
     <div class="telemetry-chips" aria-label="调用遥测">
@@ -94,16 +139,20 @@ function stageTooltip(stage: PipelineStageItem): string {
         <span v-if="telemetry.toolCalls !== null" class="t-chip__val mono">{{ telemetry.toolCalls }}</span>
         <NtMissing v-else label="—" />
       </div>
-      <div class="t-chip">
-        <span class="t-chip__label">耗时</span>
-        <span v-if="elapsedText !== null" class="t-chip__val mono" :class="{ 'is-live': streaming }">{{ elapsedText }}</span>
-        <NtMissing v-else label="—" />
-      </div>
-      <div class="t-chip">
-        <span class="t-chip__label">Tokens</span>
-        <span v-if="tokenText !== null" class="t-chip__val mono">{{ tokenText }}</span>
-        <NtMissing v-else label="—" />
-      </div>
+      <NtTooltip :text="latencyDetailTooltip" placement="bottom">
+        <div class="t-chip" :title="latencyDetailTooltip">
+          <span class="t-chip__label">耗时</span>
+          <span v-if="elapsedText !== null" class="t-chip__val mono" :class="{ 'is-live': streaming }">{{ elapsedText }}</span>
+          <NtMissing v-else label="—" />
+        </div>
+      </NtTooltip>
+      <NtTooltip :text="tokenDetailTooltip" placement="bottom">
+        <div class="t-chip" :title="tokenDetailTooltip">
+          <span class="t-chip__label">Tokens</span>
+          <span v-if="tokenText !== null" class="t-chip__val mono">{{ tokenText }}</span>
+          <NtMissing v-else label="—" />
+        </div>
+      </NtTooltip>
     </div>
   </section>
 </template>
@@ -124,12 +173,23 @@ function stageTooltip(stage: PipelineStageItem): string {
   border-color: var(--nt-ai-border);
 }
 
+.telemetry-strip.is-paused {
+  border-color: color-mix(in srgb, var(--nt-warn) 55%, var(--nt-border-1));
+  background: color-mix(in srgb, var(--nt-warn) 4%, var(--nt-data-bg));
+}
+
+.telemetry-strip.is-aborted {
+  border-color: color-mix(in srgb, var(--nt-danger) 42%, var(--nt-border-1));
+  background: color-mix(in srgb, var(--nt-danger) 3%, var(--nt-data-bg));
+}
+
 .stage-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  min-height: 24px;
 }
 
 .stage-track {
@@ -157,14 +217,19 @@ function stageTooltip(stage: PipelineStageItem): string {
   gap: 2px;
 }
 
+/* 0px 位移预留：固定高度、透明 1px 边框与恒定字重，状态变化零重排 */
 .stage-pill {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
+  height: 22px;
+  padding: 0 6px;
   border-radius: var(--nt-radius-s);
+  border: 1px solid transparent;
   font-size: var(--nt-fs-micro);
-  line-height: 1.35;
+  font-weight: 500;
+  line-height: 1;
   color: var(--nt-text-3);
   background: transparent;
   white-space: nowrap;
@@ -176,6 +241,7 @@ function stageTooltip(stage: PipelineStageItem): string {
 
 .stage-pill--running {
   color: var(--nt-ai);
+  border-color: var(--nt-ai-border);
   background: var(--nt-ai-soft);
 }
 
@@ -186,15 +252,18 @@ function stageTooltip(stage: PipelineStageItem): string {
 
 .stage-pill--degraded {
   color: var(--nt-warn);
+  border-color: color-mix(in srgb, var(--nt-warn) 38%, transparent);
   background: var(--nt-warn-soft);
 }
 
 .stage-pill--failed {
   color: var(--nt-danger);
+  border-color: color-mix(in srgb, var(--nt-danger) 42%, transparent);
   background: var(--nt-danger-soft);
 }
 
 .stage-dot {
+  box-sizing: border-box;
   width: 7px;
   height: 7px;
   border-radius: var(--nt-radius-pill);
@@ -250,6 +319,18 @@ function stageTooltip(stage: PipelineStageItem): string {
   font-size: var(--nt-fs-micro);
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.ready-tag.is-paused {
+  border-color: color-mix(in srgb, var(--nt-warn) 48%, transparent);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
+.ready-tag.is-aborted {
+  border-color: color-mix(in srgb, var(--nt-danger) 42%, transparent);
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
 }
 
 .telemetry-chips {

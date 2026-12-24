@@ -1,18 +1,25 @@
 <script setup lang="ts">
 /**
- * MFE/MAE 退出效率 & TCA 四维滑点校准卡（V2-3C）：
- * - 调用 GET /api/backtest/tca（fetchTcaCalibration），经 offline-guard 有界超时保护（<1.5s 收敛）；
- * - 展示 4 维 Implementation Shortfall 堆叠拆分（延迟成本 + 盘口滑点 + 漏单机会成本 + 双边税费，bps）；
- * - 展示 MFE / MAE / 退出效率 (ExitEff%) KPI，并在 ExitEff < 40% 时自动高亮「退出过早/回吐过重」诊断徽标；
- * - 展示三档流动性分桶校准表（ADV <2亿 / 2-10亿 / >10亿）对比实测与建议 SlippageTicks & VolumeCap；
- * - 严守「没取到 ≠ 0」与曜石 Obsidian 零裸色纪律。
+ * MFE/MAE 退出效率 & TCA 四维滑点校准卡（Wave 2 真实 Live TCA + 即时校准 + sim/match.go Diff 预览）：
+ * - 接入真实 `fetchTcaCalibration()` + `fetchLiveTca()`（Perold 4-Way IS）+ `runTcaCalibration()` + `computeMetrics28()`；
+ * - 统一 34px nowrap `.nt-card-head` + 28px `.nt-card-subbar`；
+ * - 全部图表与指示灯严格使用合法语义令牌（`--nt-accent-2` 等），零裸色；
+ * - 展示三档流动性分桶置信度（confidence）与只读 `sim/match.go` 参数 Diff 预览（autoExecute: false）；
+ * - 严守「没取到 ≠ 0」与有界超时离线收敛。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { fetchTcaCalibration, type LiquidityBucketTca, type TcaCalibrationReport } from '@/api/deep'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as deepApi from '@/api/deep'
+import type {
+  LiquidityBucketTca,
+  LiveTcaSummary,
+  Metrics28Report,
+  TcaCalibrationReport,
+} from '@/api/deep'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
+import { useToast } from '@/ui/useToast'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { amount, ratioPct } from '@/utils/format'
 
@@ -20,12 +27,16 @@ const props = withDefaults(
   defineProps<{
     strategy?: string
     taskId?: number
+    book?: 'SIM' | 'LIVE'
+    windowDays?: number
     compact?: boolean
     suppressOfflineBanner?: boolean
   }>(),
   {
     strategy: '',
     taskId: undefined,
+    book: 'SIM',
+    windowDays: 90,
     compact: false,
     suppressOfflineBanner: false,
   },
@@ -33,35 +44,73 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'loaded', report: TcaCalibrationReport): void
+  (e: 'metrics28-updated', report: Metrics28Report): void
 }>()
+
+const toast = useToast()
 
 type TcaSource = 'all' | 'live' | 'sim'
 
 const source = ref<TcaSource>('all')
 const loading = ref(false)
+const calibrating = ref(false)
 const offline = ref(false)
 const offlineReason = ref('')
 const error = ref('')
 const report = ref<TcaCalibrationReport | null>(null)
+const liveTca = ref<LiveTcaSummary | null>(null)
+const showDiff = ref(false)
 let reqSeq = 0
+let disposed = false
 
 interface ShortfallLeg {
   key: 'delay' | 'slippage' | 'opportunity' | 'fees'
   label: string
   bps: number | null
   sharePct: number | null
-  tone: 'accent' | 'warn' | 'danger' | 'info'
+  tone: 'accent' | 'warn' | 'danger' | 'secondary'
 }
 
+const activeDelayBps = computed(() =>
+  source.value === 'live' && liveTca.value?.delayBps != null ? liveTca.value.delayBps : report.value?.delayBps ?? null,
+)
+const activeSlippageBps = computed(() =>
+  source.value === 'live' && liveTca.value?.arrivalSlippageBps != null
+    ? liveTca.value.arrivalSlippageBps
+    : report.value?.slippageBps ?? null,
+)
+const activeOpportunityBps = computed(() =>
+  source.value === 'live' && liveTca.value?.opportunityBps != null
+    ? liveTca.value.opportunityBps
+    : report.value?.opportunityBps ?? null,
+)
+const activeFeesBps = computed(() =>
+  source.value === 'live' && liveTca.value?.explicitFeeBps != null
+    ? liveTca.value.explicitFeeBps
+    : report.value?.feesBps ?? null,
+)
+const activeTotalIsBps = computed(() =>
+  source.value === 'live' && liveTca.value?.totalIsBps != null
+    ? liveTca.value.totalIsBps
+    : report.value?.totalIsBps ?? null,
+)
+const activeFillRate = computed(() =>
+  source.value === 'live' && liveTca.value?.fillRate != null
+    ? liveTca.value.fillRate
+    : report.value?.fillRate ?? null,
+)
+
 const shortfallLegs = computed<ShortfallLeg[]>(() => {
-  const r = report.value
   const raw: Array<{ key: ShortfallLeg['key']; label: string; bps: number | null; tone: ShortfallLeg['tone'] }> = [
-    { key: 'delay', label: '延迟成本', bps: r?.delayBps ?? null, tone: 'accent' },
-    { key: 'slippage', label: '盘口滑点', bps: r?.slippageBps ?? null, tone: 'warn' },
-    { key: 'opportunity', label: '漏单机会成本', bps: r?.opportunityBps ?? null, tone: 'danger' },
-    { key: 'fees', label: '双边税费', bps: r?.feesBps ?? null, tone: 'info' },
+    { key: 'delay', label: '延迟成本', bps: activeDelayBps.value, tone: 'accent' },
+    { key: 'slippage', label: '盘口滑点', bps: activeSlippageBps.value, tone: 'warn' },
+    { key: 'opportunity', label: '漏单机会成本', bps: activeOpportunityBps.value, tone: 'danger' },
+    { key: 'fees', label: '双边税费', bps: activeFeesBps.value, tone: 'secondary' },
   ]
-  const absSum = raw.reduce((acc, item) => acc + (item.bps != null && Number.isFinite(item.bps) ? Math.abs(item.bps) : 0), 0)
+  const absSum = raw.reduce(
+    (acc, item) => acc + (item.bps != null && Number.isFinite(item.bps) ? Math.abs(item.bps) : 0),
+    0,
+  )
   return raw.map((item) => ({
     ...item,
     sharePct:
@@ -120,6 +169,7 @@ interface NormalizedBucketRow {
   actualVolCap: number | null
   simVolCap: number | null
   deltaVolCap: number | null
+  limitFill: string
   calibrated: boolean
   confidence: string
   rationale: string
@@ -144,6 +194,7 @@ function mapBucketRow(key: string, label: string, src?: LiquidityBucketTca): Nor
     actualVolCap: rec?.empiricalParticipation ?? null,
     simVolCap: rec?.recommendedVolumeCap ?? null,
     deltaVolCap: rec?.deltaVolumeCap ?? null,
+    limitFill: rec?.recommendedLimitFill || '',
     calibrated: Boolean(rec?.calibrated),
     confidence: rec?.confidence || '',
     rationale: rec?.rationale || '',
@@ -166,7 +217,6 @@ const bucketRows = computed<NormalizedBucketRow[]>(() => {
     }
     return mapBucketRow(spec.key, spec.label)
   })
-  // 附带任何未归入标准三桶的额外桶，零截断
   incoming.forEach((b, i) => {
     if (!used.has(i)) {
       matched.push(mapBucketRow(b.bucket || `bucket-${i}`, b.label || b.bucket || `分桶 ${i + 1}`, b))
@@ -174,6 +224,39 @@ const bucketRows = computed<NormalizedBucketRow[]>(() => {
   })
   return matched
 })
+
+/** 生成只读 sim/match.go 参数校准 Diff 预览（永不自动写文件）。 */
+const simMatchDiffText = computed(() => {
+  const calibrated = bucketRows.value.filter((b) => b.simTicks != null || b.simVolCap != null)
+  if (!calibrated.length) return ''
+  const lines = [
+    '// sim/match.go · LiquidityBucketRule 建议校准 Diff（只读预览，需人工审阅后应用）',
+    `// strategy=${props.strategy || 'default'} task_id=${props.taskId ?? 'latest'} book=${props.book}`,
+  ]
+  for (const row of calibrated) {
+    lines.push(`@@ bucket: ${row.key} (${row.label}) [confidence=${row.confidence || 'unknown'}] @@`)
+    if (row.actualTicks != null || row.simTicks != null) {
+      lines.push(`- SlippageTicks: ${row.actualTicks != null ? row.actualTicks.toFixed(2) : '—'}`)
+      lines.push(`+ SlippageTicks: ${row.simTicks != null ? row.simTicks.toFixed(2) : '—'} // Δ ${row.deltaTicks != null ? `${row.deltaTicks > 0 ? '+' : ''}${row.deltaTicks.toFixed(2)}` : '—'}`)
+    }
+    if (row.actualVolCap != null || row.simVolCap != null) {
+      lines.push(`- VolumeCap:     ${row.actualVolCap != null ? (row.actualVolCap * 100).toFixed(2) + '%' : '—'}`)
+      lines.push(`+ VolumeCap:     ${row.simVolCap != null ? (row.simVolCap * 100).toFixed(2) + '%' : '—'}`)
+    }
+    if (row.limitFill) {
+      lines.push(`+ LimitFillMode: "${row.limitFill}"`)
+    }
+  }
+  return lines.join('\n')
+})
+
+function confidenceLabel(conf: string): { text: string; tone: 'success' | 'warn' | 'neutral' } {
+  const c = conf.trim().toLowerCase()
+  if (c === 'high') return { text: '高置信', tone: 'success' }
+  if (c === 'medium') return { text: '中置信', tone: 'warn' }
+  if (c === 'low') return { text: '低置信', tone: 'neutral' }
+  return { text: '—', tone: 'neutral' }
+}
 
 const isPnlBasis = computed(() => (report.value?.excursion.basis || '').trim().toLowerCase() === 'pnl')
 
@@ -219,27 +302,50 @@ function fmtDeltaTicks(v: number | null): string {
   return `${v > 0 ? '+' : ''}${v.toFixed(1)}`
 }
 
+function safeDeepFn<K extends keyof typeof deepApi>(key: K): ((typeof deepApi)[K]) | null {
+  try {
+    const fn = deepApi[key]
+    return typeof fn === 'function' ? fn : null
+  } catch {
+    return null
+  }
+}
+
 async function load(force = false) {
   const seq = ++reqSeq
   loading.value = true
   error.value = ''
-  const settled = await withOfflineSettlement(
-    (signal) =>
-      fetchTcaCalibration(
-        {
-          strategy: props.strategy || undefined,
-          taskId: props.taskId,
-          source: source.value,
-        },
-        { signal },
-      ),
-    {
-      timeoutMs: 1200,
-      fastFailIfOffline: !force,
-    },
-  )
-  if (seq !== reqSeq) return
+  const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
+  const tcaFn = safeDeepFn('fetchTcaCalibration')
+  const liveFn = safeDeepFn('fetchLiveTca')
+  const tcaPromise = tcaFn
+    ? withOfflineSettlement(
+        (signal) =>
+          tcaFn(
+            {
+              strategy: props.strategy || undefined,
+              taskId: props.taskId,
+              source: source.value,
+            },
+            { signal },
+          ),
+        opts,
+      )
+    : Promise.resolve({ ok: false as const, offline: false, reason: 'fetchTcaCalibration unavailable' })
+  const livePromise = liveFn
+    ? withOfflineSettlement(
+        (signal) => liveFn({ account: props.book }, { signal }),
+        opts,
+      )
+    : Promise.resolve(null)
+
+  const [settled, liveSettled] = await Promise.all([tcaPromise, livePromise])
+  if (disposed || seq !== reqSeq) return
   loading.value = false
+
+  if (liveSettled && liveSettled.ok) {
+    liveTca.value = liveSettled.data
+  }
   if (settled.ok) {
     offline.value = false
     offlineReason.value = ''
@@ -256,37 +362,100 @@ async function load(force = false) {
   error.value = settled.reason
 }
 
-watch([source, () => props.strategy, () => props.taskId], () => {
+async function triggerCalibration() {
+  if (calibrating.value) return
+  calibrating.value = true
+  error.value = ''
+  const seq = ++reqSeq
+  try {
+    const payload: Record<string, unknown> = {
+      strategy: props.strategy || undefined,
+      task_id: props.taskId,
+      source: source.value,
+      account: props.book,
+      window_days: props.windowDays,
+    }
+    const runCalFn = safeDeepFn('runTcaCalibration')
+    if (runCalFn) {
+      const calRes = await withOfflineSettlement((signal) => runCalFn(payload, { signal }), {
+        timeoutMs: 2500,
+      })
+      if (disposed || seq !== reqSeq) return
+      if (calRes.ok) {
+        report.value = calRes.data
+        offline.value = false
+        emit('loaded', calRes.data)
+        toast.success('TCA 即时校准完成', `总 IS ${fmtBps(calRes.data.totalIsBps)}`)
+      } else {
+        error.value = calRes.offline ? '后端离线，无法执行即时校准' : calRes.reason
+      }
+    }
+    const compM28Fn = safeDeepFn('computeMetrics28')
+    if (compM28Fn) {
+      const m28Res = await withOfflineSettlement((signal) => compM28Fn(payload, { signal }), {
+        timeoutMs: 2500,
+      })
+      if (!disposed && seq === reqSeq && m28Res.ok) {
+        emit('metrics28-updated', m28Res.data)
+      }
+    }
+  } finally {
+    if (!disposed) calibrating.value = false
+  }
+}
+
+async function copyDiff() {
+  if (!simMatchDiffText.value || typeof navigator === 'undefined' || !navigator.clipboard) return
+  try {
+    await navigator.clipboard.writeText(simMatchDiffText.value)
+    toast.success('已复制 sim/match.go Diff', '请人工审阅后再应用')
+  } catch {
+    toast.error('复制失败', '当前环境不支持剪贴板写入')
+  }
+}
+
+watch([source, () => props.strategy, () => props.taskId, () => props.book, () => props.windowDays], () => {
   void load(false)
 })
 
 onMounted(() => {
   void load(false)
 })
+
+onBeforeUnmount(() => {
+  disposed = true
+  reqSeq += 1
+})
 </script>
 
 <template>
   <section class="tca" :class="{ 'tca--compact': compact }" aria-label="MFE/MAE 退出效率与 TCA 四维滑点校准">
-    <header class="tca__head">
-      <div class="tca__title-group">
-        <h2 class="tca__title">TCA & MFE/MAE 校准</h2>
+    <header class="nt-card-head tca__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">TCA &amp; MFE/MAE 校准</h2>
         <NtHint
-          text="四维 Implementation Shortfall 实现缺口（延迟 + 盘口滑点 + 漏单机会成本 + 双边税费）与逐笔 MFE/MAE 退出效率归因，并按 ADV 流动性三档回写校准 sim/match.go 撮合参数。退出效率 <40% 自动标记「退出过早/回吐过重」。"
+          text="Perold 四维 Implementation Shortfall 实现缺口（延迟 + 盘口滑点 + 漏单机会成本 + 双边税费）与逐笔 MFE/MAE 退出效率归因，支持实盘 Live TCA 遥测与 sim/match.go 撮合参数 Diff 预览（只读不自动改写）。"
         />
         <NtBadge v-if="offline" tone="warn">离线待同步</NtBadge>
         <NtBadge v-else-if="report?.degraded" tone="warn">样本缺省</NtBadge>
         <NtBadge v-else-if="report && report.totalIsBps != null" tone="success">已校准</NtBadge>
       </div>
-
-      <div class="tca__tools">
-        <div class="nd-seg" role="group" aria-label="TCA 数据源筛选">
-          <button type="button" class="nd-seg__btn" :aria-pressed="source === 'all'" @click="source = 'all'">全部</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="source === 'live'" @click="source = 'live'">实盘</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="source === 'sim'" @click="source = 'sim'">模拟</button>
-        </div>
+      <div class="nt-card-head__actions">
+        <NtButton size="sm" variant="quiet" :loading="calibrating" @click="triggerCalibration">重算校准</NtButton>
         <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
       </div>
     </header>
+
+    <div class="nt-card-subbar tca__subbar">
+      <div class="nd-seg" role="group" aria-label="TCA 数据源筛选">
+        <button type="button" class="nd-seg__btn" :aria-pressed="source === 'all'" @click="source = 'all'">全部</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="source === 'live'" @click="source = 'live'">实盘</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="source === 'sim'" @click="source = 'sim'">模拟</button>
+      </div>
+      <span v-if="liveTca && liveTca.validOrders != null" class="tca__live-meta mono" data-testid="live-tca-strip">
+        Live Perold: {{ liveTca.validOrders }}/{{ liveTca.totalOrders ?? '—' }}单 · VWAP滑点 {{ fmtBps(liveTca.avgVwapSlippageBps) }} · 参与率 {{ liveTca.avgParticipationRate != null ? ratioPct(liveTca.avgParticipationRate, 1) : '—' }}
+      </span>
+    </div>
 
     <div class="tca__body">
       <div v-if="error" class="tca__err" role="alert">
@@ -306,19 +475,19 @@ onMounted(() => {
       <div class="is-box">
         <header class="is-box__top">
           <div class="is-box__title-wrap">
-            <span class="is-box__title">4 维实现缺口 (Implementation Shortfall)</span>
+            <span class="is-box__title">4 维实现缺口 (Perold IS)</span>
             <NtHint text="总实现缺口 IS = 延迟成本 + 盘口滑点 + 漏单机会成本 + 双边税费（单位 bps，1 bps = 0.01%）。" />
           </div>
           <div class="is-box__totals mono">
             <span class="is-box__total-k">总 IS</span>
             <strong class="is-box__total-v">
-              <template v-if="report?.totalIsBps != null">{{ fmtBps(report.totalIsBps) }}</template>
+              <template v-if="activeTotalIsBps != null">{{ fmtBps(activeTotalIsBps) }}</template>
               <NtMissing v-else label="—" reason="待成交归因" />
             </strong>
             <span class="is-box__sep">·</span>
             <span class="is-box__total-k">成交率</span>
             <strong class="is-box__fill">
-              {{ report?.fillRate != null ? ratioPct(report.fillRate, 1) : '—' }}
+              {{ activeFillRate != null ? ratioPct(activeFillRate, 1) : '—' }}
             </strong>
           </div>
         </header>
@@ -410,11 +579,22 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 3. 流动性分桶校准表（ADV <2亿 / 2-10亿 / >10亿） -->
+      <!-- 3. 流动性分桶校准表（ADV <2亿 / 2-10亿 / >10亿 + 置信度 + sim/match.go Diff 预览） -->
       <div class="bucket-box">
         <header class="bucket-box__top">
-          <span class="bucket-box__title">流动性分桶撮合校准 (sim/match.go)</span>
-          <NtHint text="按日均成交额（ADV <2亿 / 2-10亿 / >10亿）对比实测均值与建议模拟参数 SlippageTicks 与 VolumeCap，自动回写消除实盘与回测滑点漂移。" />
+          <div class="is-box__title-wrap">
+            <span class="bucket-box__title">流动性分桶撮合校准 (sim/match.go)</span>
+            <NtHint text="按日均成交额（ADV <2亿 / 2-10亿 / >10亿）对比实测均值与建议模拟参数 SlippageTicks 与 VolumeCap，附置信度评级与只读 Diff 预览。" />
+          </div>
+          <button
+            v-if="simMatchDiffText"
+            type="button"
+            class="nd-link"
+            data-testid="tca-diff-toggle"
+            @click="showDiff = !showDiff"
+          >
+            {{ showDiff ? '收起 Diff 预览' : 'sim/match.go Diff 预览' }}
+          </button>
         </header>
         <div class="bucket-scroll">
           <table class="bucket-tbl" aria-label="流动性分桶滑点与量比校准表">
@@ -424,6 +604,7 @@ onMounted(() => {
                 <th scope="col" class="r">总 IS</th>
                 <th scope="col" class="r">SlippageTicks (实/拟)</th>
                 <th scope="col" class="r">VolumeCap (实/拟)</th>
+                <th scope="col" class="r">置信度</th>
                 <th scope="col" class="r">状态</th>
               </tr>
             </thead>
@@ -448,6 +629,12 @@ onMounted(() => {
                   <strong class="sim-val">{{ fmtVolCap(row.simVolCap) }}</strong>
                 </td>
                 <td class="r">
+                  <NtBadge v-if="row.confidence" :tone="confidenceLabel(row.confidence).tone">
+                    {{ confidenceLabel(row.confidence).text }}
+                  </NtBadge>
+                  <NtMissing v-else label="—" reason="样本不足" />
+                </td>
+                <td class="r">
                   <NtBadge :tone="row.calibrated ? 'success' : 'neutral'">
                     {{ row.calibrated ? '已校准' : '待样本' }}
                   </NtBadge>
@@ -455,6 +642,14 @@ onMounted(() => {
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div v-if="showDiff && simMatchDiffText" class="diff-box" data-testid="tca-diff-preview">
+          <header class="diff-box__head">
+            <span class="diff-box__title mono">sim/match.go · 只读参数 Diff 预览</span>
+            <NtButton size="sm" variant="quiet" @click="copyDiff">复制 Diff</NtButton>
+          </header>
+          <pre class="diff-box__pre">{{ simMatchDiffText }}</pre>
         </div>
       </div>
     </div>
@@ -465,6 +660,7 @@ onMounted(() => {
 .tca {
   min-width: 0;
   border-top: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
 }
 
 .tca--compact {
@@ -472,53 +668,41 @@ onMounted(() => {
 }
 
 .tca__head {
+  flex-wrap: nowrap;
+}
+
+.tca__subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: nowrap;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.tca--compact .tca__head {
-  padding: 0;
+.tca__subbar::-webkit-scrollbar {
+  display: none;
 }
 
-.tca__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.tca__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.tca__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.tca__live-meta {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
   white-space: nowrap;
 }
 
 .tca__body {
   display: grid;
   gap: 10px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  padding: 12px;
 }
 
 .tca--compact .tca__body {
-  padding: 12px 0 4px;
+  padding: 8px 0 4px;
 }
 
 .tca__err {
@@ -527,7 +711,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: var(--nt-radius-m);
+  border-radius: var(--nt-radius-s);
   border: 1px solid color-mix(in srgb, var(--nt-danger) 40%, transparent);
   background: var(--nt-danger-soft);
   color: var(--nt-danger);
@@ -557,7 +741,7 @@ onMounted(() => {
   padding: 10px 12px;
   background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
+  border-radius: var(--nt-radius-s);
   min-width: 0;
 }
 
@@ -598,9 +782,10 @@ onMounted(() => {
   font-family: var(--nt-font-sans);
 }
 
+/* 单卡唯一焦点大字走 --nt-text-0 */
 .is-box__total-v {
   color: var(--nt-text-0);
-  font-size: var(--nt-fs-body);
+  font-size: var(--nt-fs-num-lg);
   font-weight: 600;
 }
 
@@ -620,14 +805,14 @@ onMounted(() => {
   border-radius: var(--nt-radius-pill);
   overflow: hidden;
   background: var(--nt-bg-0);
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   gap: 1px;
 }
 
 .is-stack__seg {
   height: 100%;
   min-width: 2px;
-  transition: width var(--nt-dur-2, 200ms) var(--nt-ease, ease);
+  transition: width var(--nt-transition);
 }
 
 .is-stack__seg--accent {
@@ -642,8 +827,8 @@ onMounted(() => {
   background: var(--nt-danger);
 }
 
-.is-stack__seg--info {
-  background: var(--nt-info);
+.is-stack__seg--secondary {
+  background: var(--nt-accent-2);
 }
 
 .is-stack__empty {
@@ -652,28 +837,34 @@ onMounted(() => {
   background: var(--nt-bg-2);
 }
 
-.is-legs {
+.is-legs,
+.excursion-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  overflow: hidden;
 }
 
 @media (max-width: 720px) {
-  .is-legs {
+  .is-legs,
+  .excursion-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.is-leg {
+.is-leg,
+.ex-kpi {
   display: grid;
-  gap: 2px;
+  gap: 3px;
   padding: 6px 8px;
-  border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
 }
 
-.is-leg__k {
+.is-leg__k,
+.ex-kpi__k {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -701,8 +892,8 @@ onMounted(() => {
   background: var(--nt-danger);
 }
 
-.is-dot--info {
-  background: var(--nt-info);
+.is-dot--secondary {
+  background: var(--nt-accent-2);
 }
 
 .is-leg__v {
@@ -711,11 +902,7 @@ onMounted(() => {
   color: var(--nt-text-1);
 }
 
-.is-leg__share {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
-
+.is-leg__share,
 .excursion-box__sample {
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
@@ -728,36 +915,8 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.excursion-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-
-@media (max-width: 720px) {
-  .excursion-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.ex-kpi {
-  display: grid;
-  gap: 4px;
-  padding: 8px 10px;
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
-}
-
 .ex-kpi--alert {
-  border-color: color-mix(in srgb, var(--nt-danger) 50%, var(--nt-border-1));
-  background: color-mix(in srgb, var(--nt-danger) 8%, var(--nt-data-bg));
-}
-
-.ex-kpi__k {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-  white-space: nowrap;
+  background: color-mix(in srgb, var(--nt-danger) 10%, var(--nt-data-bg));
 }
 
 .ex-kpi__v {
@@ -786,7 +945,7 @@ onMounted(() => {
 .bucket-tbl th,
 .bucket-tbl td {
   padding: 6px 8px;
-  border-bottom: 1px solid var(--nt-row-border, var(--nt-border-0));
+  border-bottom: 1px solid var(--nt-border-1);
   white-space: nowrap;
 }
 
@@ -795,15 +954,11 @@ onMounted(() => {
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   text-align: left;
-  border-bottom: 1px solid var(--nt-th-border, var(--nt-border-1));
+  border-bottom: 1px solid var(--nt-border-2);
 }
 
 .bucket-tbl tbody tr:last-child td {
   border-bottom: 0;
-}
-
-.bucket-tbl tbody tr:hover td {
-  background: var(--nt-row-hover, var(--nt-bg-2));
 }
 
 .bucket-tbl .r {
@@ -832,14 +987,53 @@ onMounted(() => {
 }
 
 .delta {
-  margin-left: 4px;
   font-style: normal;
+  margin-left: 4px;
   font-size: var(--nt-fs-micro);
 }
 
-.mono {
+.diff-box {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
+}
+
+.diff-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diff-box__title {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
+}
+
+.diff-box__pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
   font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  line-height: 1.5;
+  color: var(--nt-text-1);
+  white-space: pre;
+}
+
+.tca-success {
+  color: var(--nt-success);
+}
+
+.tca-warn {
+  color: var(--nt-warn);
+}
+
+.tca-danger {
+  color: var(--nt-danger);
 }
 
 .up {
@@ -850,15 +1044,13 @@ onMounted(() => {
   color: var(--nt-down);
 }
 
-.tca-danger {
-  color: var(--nt-danger);
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
-.tca-warn {
-  color: var(--nt-warn);
-}
-
-.tca-success {
-  color: var(--nt-success);
+:global(:root[data-motion='reduced']) .is-stack__seg,
+:global(:root[data-visual-quality='eco']) .is-stack__seg {
+  transition: none;
 }
 </style>

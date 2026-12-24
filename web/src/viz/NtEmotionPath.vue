@@ -34,7 +34,7 @@ const option = computed(() => (props.points.length ? buildEmotionPathOption(prop
 </script>
 
 <template>
-  <NtSkeleton v-if="loading && !ready" :rows="3" />
+  <NtSkeleton v-if="loading && !points.length" :rows="3" />
   <NtEmpty
     v-else-if="!ready"
     state="missing"

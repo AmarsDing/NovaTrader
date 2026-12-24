@@ -1,15 +1,15 @@
 <script setup lang="ts">
 /**
- * NtFreshness（方案 §7.3）：面板头右上「数据新鲜度」徽注。
+ * NtFreshness（方案 §7.3，W1-T3 零 store 解耦）：面板头右上「数据新鲜度」徽注。
  * 合同：「{label} {相对年龄}」（超阈染 warn）/「断 · 最后 HH:mm:ss」（warn）/
  * 「{label} v{n}·已生效」（version 优先生效，但不掩盖 cut）/「{label} 时点未知」（text-3 弱化）。
  * 数据纪律：无时间证据绝不冒充 0s/当前时刻；未来时间钳到 0s（时钟微偏不算未知）。
- * 读秒复用全局单例 useClockStore()（全站唯一 1s 定时器，杜绝多实例重复 setInterval）。
+ * 读秒优先消费 shell-bridge 的 getNowMs（宿主接入全局单例时钟）；未注册桥接时使用
+ * shell-bridge 内置的共享单实例 1s 时钟，杜绝多实例重复 setInterval。
  */
-import { computed } from 'vue'
-import { useClockStore } from '@/stores/clock'
-import { serverNow } from '@/utils/server-clock'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { formatClock, formatDate, formatDateTime, formatMinute } from '@/utils/time'
+import { getFallbackNowMs, getShellBridge, releaseFallbackClock, retainFallbackClock } from './shell-bridge'
 
 const props = withDefaults(
   defineProps<{
@@ -23,17 +23,34 @@ const props = withDefaults(
     cut?: boolean
     /** 配置类版本号：显「v{n}·已生效」，优先于年龄分支但不掩盖 cut。 */
     version?: string | number | null
+    /** 可选显式当前时间戳（覆盖全局时钟）。 */
+    nowMs?: number | null
   }>(),
-  { at: null, staleAfterMs: 30000, cut: false, version: null },
+  { at: null, staleAfterMs: 30000, cut: false, version: null, nowMs: null },
 )
 
-let clock: ReturnType<typeof useClockStore> | null = null
-try {
-  clock = useClockStore()
-} catch {
-  clock = null
-}
-const now = computed(() => (clock ? clock.now : serverNow()))
+let retainedFallback = false
+
+onMounted(() => {
+  if (props.nowMs == null && !getShellBridge().getNowMs) {
+    retainFallbackClock()
+    retainedFallback = true
+  }
+})
+
+onBeforeUnmount(() => {
+  if (retainedFallback) {
+    releaseFallbackClock()
+    retainedFallback = false
+  }
+})
+
+const now = computed(() => {
+  if (typeof props.nowMs === 'number' && Number.isFinite(props.nowMs)) return props.nowMs
+  const bridge = getShellBridge()
+  if (bridge.getNowMs) return bridge.getNowMs()
+  return getFallbackNowMs()
+})
 
 /** 合法时间证据：有限数值；其余一律视为缺失（数据纪律：没取到 ≠ 0）。 */
 const atMs = computed(() => (typeof props.at === 'number' && Number.isFinite(props.at) ? props.at : null))

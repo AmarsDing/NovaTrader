@@ -39,6 +39,10 @@ const props = defineProps({
   height: { type: String, default: '240px' },
 })
 
+const emit = defineEmits<{
+  (e: 'chart-click', params: unknown): void
+}>()
+
 const el = ref<HTMLDivElement | null>(null)
 const palette = useChartPalette()
 const visual = useVisualRendering(el)
@@ -47,6 +51,26 @@ let observer: ResizeObserver | null = null
 let resizeRaf: number | null = null
 
 type MotionSeries = { id?: string | number; animation?: boolean; [key: string]: unknown }
+
+function readCssToken(name: string): string {
+  if (typeof document === 'undefined') return ''
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+}
+
+function resolveOverlayBg(p: Palette): string {
+  const raw = readCssToken('--nt-overlay-bg')
+  // ECharts tooltip backgroundColor requires a single CSS color (reject multi-layer gradients from non-obsidian fallback).
+  if (raw && !raw.includes('gradient') && !raw.includes('var(')) return raw
+  return p.bg2
+}
+
+function resolveMonoFont(): string {
+  return readCssToken('--nt-font-mono') || CHART_TEXT_STYLE.fontFamily
+}
+
+function resolveTooltipTextColor(p: Palette): string {
+  return readCssToken('--nt-text-0') || p.text1
+}
 
 function motionOption(includeData: boolean) {
   const allowed = visual.value.visible && !visual.value.reducedMotion
@@ -60,25 +84,28 @@ function motionOption(includeData: boolean) {
 }
 
 function buildTooltipTheme(p: Palette) {
-  const fontFamily = CHART_TEXT_STYLE.fontFamily
+  const monoFont = resolveMonoFont()
+  const bg = resolveOverlayBg(p)
+  const textColor = resolveTooltipTextColor(p)
   return {
     confine: true,
-    backgroundColor: p.bg2,
-    borderColor: p.border2,
+    backgroundColor: bg,
+    borderColor: p.border1,
     borderWidth: 1,
     padding: [6, 10],
-    textStyle: { color: p.text1, fontSize: 12, fontFamily },
+    extraCssText: 'font-variant-numeric: tabular-nums;',
+    textStyle: { color: textColor, fontSize: 12, fontFamily: monoFont },
     axisPointer: {
       type: 'cross' as const,
       lineStyle: { color: p.border2, type: 'dashed' as const, width: 1 },
       crossStyle: { color: p.border2, type: 'dashed' as const, width: 1 },
       label: {
         backgroundColor: p.bg3,
-        color: p.text0,
-        borderColor: p.border2,
+        color: textColor,
+        borderColor: p.border1,
         borderWidth: 1,
         fontSize: 10,
-        fontFamily,
+        fontFamily: monoFont,
       },
     },
   }
@@ -145,6 +172,9 @@ function scheduleResize() {
 onMounted(() => {
   if (!el.value) return
   chart = echarts.init(el.value, null, { renderer: 'canvas' })
+  chart.on?.('click', (params: unknown) => {
+    emit('chart-click', params)
+  })
   render()
   observer = new ResizeObserver(scheduleResize)
   observer.observe(el.value)

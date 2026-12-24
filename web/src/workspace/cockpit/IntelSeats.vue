@@ -1,71 +1,256 @@
 <script setup lang="ts">
 /**
- * 情报与追踪 ·「席位追踪」区块（业务深度方案第一期 D6，2026-12-07）：龙虎榜活跃席位近 60 个交易日的
- * 上榜次数与次日、5 日胜率和平均收益。全市场口径，按上榜次数排序，样本少于 30 标「样本不足」。
+ * 情报与追踪 ·「席位追踪」区块（统一 UnifiedLhbSeatRow 口径，Wave 2 Track C）：
+ * - 与 LhbSeatEcologyCard 共用 lhb-seat-ecology.ts 四维画像 Schema、1日榜 vs 3日榜口径隔离、
+ *   盘中强制「T-1 龙虎榜」交易日期戳、T+1/T+5 胜率、净买额与席位协同/陷阱信号；
+ * - 接入 withOfflineSettlement() + AbortSignal 透传，离线 <1s 收敛并支持重试；
+ * - 样本少于 30 标 `*` 提示「样本不足」。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getSeatStats, type SeatStatsReply } from '@/api/market'
+import SymbolName from '@/display/SymbolName.vue'
+import NtBadge from '@/ui/NtBadge.vue'
+import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
-import { pnlClass, ratioPct } from '@/utils/format'
+import NtMissing from '@/ui/NtMissing.vue'
+import NtSegmented, { type SegmentOption } from '@/ui/NtSegmented.vue'
+import { compactAmount, pnlClass } from '@/utils/format'
+import { withOfflineSettlement, type SettlementStatus } from '@/utils/offline-guard'
+import { serverNow } from '@/utils/server-clock'
+import {
+  adaptSeatStatsToUnified,
+  evaluateSeatSynergy,
+  evaluateSeatWarning,
+  filterSeatsByScope,
+  formatLhbDateStamp,
+  formatSeatPremium,
+  formatSeatWinRate,
+  seatDimensionOf,
+  shortSeatName,
+  type LhbScope,
+  type UnifiedLhbSeatRow,
+} from '@/workspace/cockpit/intel/lhb-seat-ecology'
 
+const SCOPE_OPTIONS: SegmentOption[] = [
+  { value: '1d', label: '1日榜' },
+  { value: '3d', label: '3日榜' },
+]
+
+const props = withDefaults(
+  defineProps<{
+    nowMs?: number
+  }>(),
+  {
+    nowMs: undefined,
+  },
+)
+
+const emit = defineEmits<{
+  (e: 'inspect-symbol', symbol: string): void
+  (e: 'select-seat', seat: UnifiedLhbSeatRow): void
+}>()
+
+const SETTLE_TIMEOUT_MS = 900
 const data = ref<SeatStatsReply | null>(null)
-const state = ref<'loading' | 'ok' | 'error'>('loading')
+const status = ref<SettlementStatus>('loading')
+const offlineReason = ref('')
+const scope = ref<LhbScope>('1d')
 
-onMounted(async () => {
-  try {
-    data.value = await getSeatStats('', 30)
-    state.value = 'ok'
-  } catch {
-    state.value = 'error'
+let loadSeq = 0
+let activeCtrl: AbortController | null = null
+
+async function load(force = false): Promise<void> {
+  const seq = ++loadSeq
+  activeCtrl?.abort()
+  const ctrl = new AbortController()
+  activeCtrl = ctrl
+
+  status.value = 'loading'
+  offlineReason.value = ''
+
+  const res = await withOfflineSettlement((signal) => getSeatStats('', 30, { signal }), {
+    timeoutMs: SETTLE_TIMEOUT_MS,
+    fastFailIfOffline: !force,
+    signal: ctrl.signal,
+  })
+  if (seq !== loadSeq || ctrl.signal.aborted) return
+
+  if (res.ok) {
+    data.value = res.data
+    status.value = 'ready'
+    return
   }
+  if (res.offline) {
+    status.value = 'offline'
+    offlineReason.value = res.reason
+    return
+  }
+  status.value = 'error'
+}
+
+onMounted(() => {
+  void load(false)
 })
 
-const rows = computed(() => [...(data.value?.rows ?? [])].sort((a, b) => b.sample - a.sample).slice(0, 12))
-/** 席位名去掉公司后缀，留下能区分营业部的部分；完整名放在悬停提示里 */
-function shortSeat(name: string): string {
-  return name
-    .replace(/证券股份有限公司|证券有限责任公司|证券有限公司/g, '证券')
-    .replace(/股份有限公司|有限责任公司|有限公司/g, '')
-    .replace(/证券营业部$/, '营业部')
-}
-function signedPct(v: number | null): string {
-  return v == null ? '—' : `${v > 0 ? '+' : ''}${ratioPct(v, 1)}`
-}
+onBeforeUnmount(() => {
+  activeCtrl?.abort()
+  activeCtrl = null
+})
+
+defineExpose({ refresh: () => load(true) })
+
+const unifiedRows = computed(() => adaptSeatStatsToUnified(data.value))
+const scopedRows = computed(() =>
+  [...filterSeatsByScope(unifiedRows.value, scope.value)]
+    .sort((a, b) => (b.sampleCnt ?? 0) - (a.sampleCnt ?? 0))
+    .slice(0, 12),
+)
+
+const dateStamp = computed(() => formatLhbDateStamp(data.value?.tradeDate, props.nowMs ?? serverNow()))
 </script>
 
 <template>
   <section class="nd-sec" aria-label="席位追踪">
-    <header class="nd-sec__head">
+    <header class="nd-sec__head nt-card-head">
       <h2 class="nd-sec__title">席位追踪</h2>
-      <NtHint text="龙虎榜席位近 60 个交易日的表现：上榜次数，以及上榜股次日（T+1）和 5 日（T+5）的胜率与平均收益。全市场口径，不按个股拆分。样本少于 30 次只作参考。" />
-      <span v-if="data?.tradeDate" class="nd-sec__hint nd-mono">截至 {{ data.tradeDate }}</span>
+      <NtHint text="龙虎榜活跃席位近 60 个交易日 T+1 与 T+5 胜率、平均溢价及四维席位标签。盘中强制标示「T-1 龙虎榜」，严格区分 1 日榜与 3 日榜口径。样本少于 30 次只作参考。" />
+      <NtBadge :tone="dateStamp.isTMinusOne ? 'warn' : 'neutral'" class="nd-mono" :title="dateStamp.tooltip">
+        {{ dateStamp.text }}
+      </NtBadge>
+      <div class="nd-sec__meta">
+        <NtSegmented
+          :model-value="scope"
+          :options="SCOPE_OPTIONS"
+          size="sm"
+          @update:model-value="scope = $event === '3d' ? '3d' : '1d'"
+        />
+      </div>
     </header>
-    <p v-if="state === 'loading'" class="nd-blank">读取中</p>
-    <p v-else-if="state === 'error'" class="nd-blank">席位统计没有返回。</p>
-    <p v-else-if="!data?.found || !rows.length" class="nd-blank">这个交易日没有席位统计（龙虎榜为空或任务还没跑）。</p>
+
+    <div v-if="status === 'loading'" class="nd-blank">读取中</div>
+    <div v-else-if="status === 'offline'" class="nd-blank seat-state" role="status">
+      <span>暂无数据 · 离线（{{ offlineReason || '后端不可达' }}）</span>
+      <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
+    </div>
+    <div v-else-if="status === 'error'" class="nd-blank seat-state" role="alert">
+      <span>席位统计没有返回。</span>
+      <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
+    </div>
+    <p v-else-if="scope === '3d' && !scopedRows.length" class="nd-blank">
+      当前 3 日龙虎榜口径暂无统计数据（与 1 日榜严格隔离）。
+    </p>
+    <p v-else-if="!data?.found || !scopedRows.length" class="nd-blank">
+      这个交易日没有席位统计（龙虎榜为空或任务还没跑）。
+    </p>
     <table v-else class="nd-tbl">
       <thead>
-        <tr><th scope="col">席位</th><th scope="col" class="r">上榜</th><th scope="col" class="r">T+1 胜率</th><th scope="col" class="r">T+1 均</th><th scope="col" class="r">T+5 胜率</th></tr>
+        <tr>
+          <th scope="col">席位 / 生态</th>
+          <th scope="col" class="r">上榜</th>
+          <th scope="col" class="r">T+1 胜率</th>
+          <th scope="col" class="r">T+1 均</th>
+          <th scope="col" class="r">T+5 胜率</th>
+          <th scope="col" class="r">净买额</th>
+          <th scope="col" class="r">信号</th>
+        </tr>
       </thead>
       <tbody>
-        <tr v-for="r in rows" :key="r.seat">
-          <td class="seat" :title="r.seat">{{ shortSeat(r.seat) }}</td>
-          <td class="r nd-mono">{{ r.sample }}<span v-if="r.sample < 30" class="t3">*</span></td>
-          <td class="r nd-mono">{{ ratioPct(r.winRateT1, 0) }}</td>
-          <td class="r nd-mono" :class="pnlClass(r.avgRetT1)">{{ signedPct(r.avgRetT1) }}</td>
-          <td class="r nd-mono">{{ r.sampleT5 ? ratioPct(r.winRateT5, 0) : '—' }}</td>
+        <tr v-for="r in scopedRows" :key="r.seatName">
+          <td class="seat" :title="r.seatName">
+            <div class="seat-wrap">
+              <NtBadge :tone="seatDimensionOf(r.seatTag).tone">{{ seatDimensionOf(r.seatTag).shortLabel }}</NtBadge>
+              <button type="button" class="seat-btn" @click="emit('select-seat', r)">{{ shortSeatName(r.seatName) }}</button>
+              <button
+                v-for="refItem in (r.recentSymbols ?? []).slice(0, 1)"
+                :key="refItem.symbol"
+                type="button"
+                class="seat-sym"
+                @click="emit('inspect-symbol', refItem.symbol)"
+              >
+                <SymbolName :code="refItem.symbol" :name="refItem.name" mode="compact" :clickable="false" />
+              </button>
+            </div>
+          </td>
+          <td class="r nd-mono">
+            {{ r.sampleCnt ?? '—' }}<span v-if="r.sampleCnt != null && r.sampleCnt < 30" class="t3">*</span>
+          </td>
+          <td class="r nd-mono">{{ formatSeatWinRate(r.winRateT1) ?? '—' }}</td>
+          <td class="r nd-mono" :class="pnlClass(r.avgPremiumT1)">{{ formatSeatPremium(r.avgPremiumT1) ?? '—' }}</td>
+          <td class="r nd-mono">{{ formatSeatWinRate(r.winRateT5) ?? '—' }}</td>
+          <td class="r nd-mono" :class="pnlClass(r.netBuyAmount)">
+            <template v-if="r.netBuyAmount != null">{{ r.netBuyAmount > 0 ? '+' : '' }}{{ compactAmount(r.netBuyAmount) }}</template>
+            <NtMissing v-else label="—" />
+          </td>
+          <td class="r">
+            <NtBadge
+              v-if="evaluateSeatWarning(r)"
+              :tone="evaluateSeatWarning(r)!.tone"
+              :title="evaluateSeatWarning(r)!.reason"
+            >
+              {{ evaluateSeatWarning(r)!.label }}
+            </NtBadge>
+            <NtBadge
+              v-else-if="evaluateSeatSynergy(r, scopedRows)"
+              :tone="evaluateSeatSynergy(r, scopedRows)!.tone"
+              :title="evaluateSeatSynergy(r, scopedRows)!.reason"
+            >
+              {{ evaluateSeatSynergy(r, scopedRows)!.label }}
+            </NtBadge>
+            <NtMissing v-else label="—" />
+          </td>
         </tr>
       </tbody>
     </table>
-    <p v-if="rows.some((r) => r.sample < 30)" class="nd-blank foot">* 样本不足 30 次</p>
+    <p v-if="scopedRows.some((r) => r.sampleCnt != null && r.sampleCnt < 30)" class="nd-blank foot">* 样本不足 30 次</p>
   </section>
 </template>
 
 <style scoped>
 .seat {
-  max-width: 180px;
+  max-width: 220px;
+}
+
+.seat-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.seat-btn {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nt-text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.seat-btn:hover {
+  color: var(--nt-accent);
+  text-decoration: underline;
+}
+
+.seat-sym {
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-accent);
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+}
+
+.seat-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .t3 {

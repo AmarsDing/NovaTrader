@@ -1,5 +1,37 @@
 import type { Book } from '@/api/types/trade'
 
+/** 终态委托状态集合（终态之外均视为活跃/在途，断线重连期间绝不提前判定终结）。 */
+export const TERMINAL_ORDER_STATUSES = new Set(['filled', 'rejected', 'cancelled', 'canceled', 'expired'])
+
+/** 非终态委托状态集合（显式保留 submitted / cancelling / canceling 跨断线非终态语义）。 */
+export const NON_TERMINAL_ORDER_STATUSES = new Set([
+  'new',
+  'pending',
+  'accepted',
+  'submitted',
+  'pending_confirm',
+  'partial',
+  'cancelling',
+  'canceling',
+])
+
+export function isTerminalOrderStatus(status: unknown): boolean {
+  const key = String(status ?? '').trim().toLowerCase()
+  return key !== '' && TERMINAL_ORDER_STATUSES.has(key)
+}
+
+export function isNonTerminalOrderStatus(status: unknown): boolean {
+  const key = String(status ?? '').trim().toLowerCase()
+  if (!key) return false
+  if (NON_TERMINAL_ORDER_STATUSES.has(key)) return true
+  return !TERMINAL_ORDER_STATUSES.has(key)
+}
+
+export function isCancellingOrderStatus(status: unknown): boolean {
+  const key = String(status ?? '').trim().toLowerCase()
+  return key === 'cancelling' || key === 'canceling'
+}
+
 /** 仅承载信号身份与展示依据；不是已通过风控的订单。 */
 export interface SignalDraftContext {
   signalId: string

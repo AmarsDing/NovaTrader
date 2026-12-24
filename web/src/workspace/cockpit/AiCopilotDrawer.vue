@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /**
- * NovaBrain 随行智脑研判抽屉（曜石 Obsidian · 真 SSE 流式升级版）：
- * - 独立 SSE 客户端（50ms 批刷合并 + AbortController 秒停 + thread_id 断点续连），彻底替换旧同步假步骤；
- * - 顶部 34px 紧凑控制栏：3 档算力模式（极速 7B / 标准四维 / 深度辩论）+ 暂停/继续/停止 + 未完成(N) 检查点续跑；
- * - 实时进度圆点条 + 4 枚 tabular-nums 遥测芯片（LLM调用 / 工具调用 / 耗时 / Tokens）；
- * - 缺失取数自愈紧凑徽章（缺失项 N → 单点重试补数 / 用补齐数据重算），严守「没取到 ≠ 0」与 AGENTS §6 #19；
- * - 安全动态内联动作卡（预填风控试算卡 / 一键布防告警卡 / 证据溯源跳板卡，绝不自动下单）；
- * - 嵌入 NtDebatePanel 红蓝对抗事前验尸 + Dexter Validator 自验证状态章 + 一键 Markdown 导出。
+ * NovaBrain 随行智脑研判抽屉（曜石 Obsidian · 真 SSE 流式多智能体版）：
+ * - 独立 SSE 客户端（50ms 批刷合并 + AbortController 秒停 + thread_id 断点续连）；
+ * - 真实后端 `bull` / `bear` / `judge` / 4 席 `committee_*` 通道渐进流式直达 NtDebatePanel；
+ * - 顶部 34px 紧凑控制栏：3 档算力模式 + 暂停/继续/停止（<460px 自动切紧凑图标按钮）+ 未完成(N) 检查点；
+ * - 一键上下文挂载条（当前标的 + 4 色联动组 + 持仓/T+1 + 当日信号 + 市场状态机 + pinnedContexts），
+ *   受控序列化入后端 pane(≤64)/question(≤500) 上限，配合可见 500 字计数器与 `/` 斜杠快指；
+ * - 运行前清空陈旧 latestAnalysis、标的错配提醒横幅、「新会话/清空」重置、done 检查点快照真恢复、
+ *   暂停/中止偏置遥测回显、错误条内联重试 / 切极速 7B 重试；
+ * - 严守数据诚实纪律：引用按 validationReport.checks 交叉核验，不硬编码 verified: true，不静默回落 600519.SH。
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { Analysis } from '@/api/brain'
@@ -28,27 +30,37 @@ import {
   type SseTokenTelemetry,
   type SseValidationReport,
 } from '@/api/sse-client'
-import NtDebatePanel, { type DebateBundle, type DebateCitation } from '@/display/NtDebatePanel.vue'
+import NtDebatePanel, {
+  type DebateBundle,
+  type DebateCitation,
+  type DebateStreamChannels,
+} from '@/display/NtDebatePanel.vue'
 import { useAccountStore } from '@/stores/account'
 import { AI_TASK_LABEL, questionOf, useAiRequestStore, type AiTask } from '@/stores/ai-request'
 import { useAuthStore } from '@/stores/auth'
 import { useF10Store } from '@/stores/f10'
-import { useSymbolStore } from '@/stores/symbol'
+import { useRegimeStore } from '@/stores/regime'
+import { useSignalsStore } from '@/stores/signals'
+import { getFdc3Channel, useSymbolStore } from '@/stores/symbol'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtIcon from '@/ui/NtIcon.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import NtTooltip from '@/ui/NtTooltip.vue'
+import { getShellBridge } from '@/ui/shell-bridge'
 import { useOverlay } from '@/ui/useOverlay'
 import { useToast } from '@/ui/useToast'
-import { clock, messageOf } from '@/utils/format'
+import { clock, messageOf, num, phaseName, pick, price, strategyLabel, type RawRecord } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { normalizeCode } from '@/utils/symbol'
 import { getWorkbench } from '@/workspace/inject'
 import RuleScreen from '@/workspace/cockpit/RuleScreen.vue'
 import CheckpointDropdown from './copilot/CheckpointDropdown.vue'
 import CopilotIdleWorkspace from './copilot/CopilotIdleWorkspace.vue'
 import CopilotTelemetryStrip from './copilot/CopilotTelemetryStrip.vue'
 import InlineActionCard from './copilot/InlineActionCard.vue'
+import MissingTasksPopover from './copilot/MissingTasksPopover.vue'
 import {
   applyCompletedStages,
   applyStepToStages,
@@ -56,27 +68,37 @@ import {
   buildIdlePipelineStages,
   buildInitialStages,
   buildPlaybookPrompt,
+  buildVerifiedCitation,
   COMPUTE_MODE_OPTIONS,
+  COPILOT_SLASH_COMMANDS,
+  countRunes,
   dimLabelCn,
+  emptyDebateStreams,
   emptyTelemetry,
   extractAnswerRecord,
   mapAnalysisPayload,
   mapDebatePayloadToBundle,
+  MAX_ASK_QUESTION_RUNES,
+  restoreCheckpointSnapshot,
+  serializeAskWithContext,
+  type ContextAttachmentItem,
   type CopilotChatEntry,
   type CopilotPlaybook,
+  type CopilotSlashCommand,
   type PipelineStageItem,
 } from './copilot/types'
-import MissingTasksPopover from './copilot/MissingTasksPopover.vue'
 
 const SSE_THROTTLE_MS = 50
 
-const props = defineProps<{ open: boolean }>()
+const props = defineProps<{ open: boolean; workspaceMode?: 'cockpit' | 'dock' }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const auth = useAuthStore()
 const symbolStore = useSymbolStore()
 const aiRequest = useAiRequestStore()
 const account = useAccountStore()
+const signalsStore = useSignalsStore()
+const regimeStore = useRegimeStore()
 const f10 = useF10Store()
 const toast = useToast()
 const overlay = useOverlay(() => {
@@ -94,6 +116,7 @@ const question = ref('')
 const error = ref('')
 const statusNote = ref('')
 const showRuleScreen = ref(false)
+const lastAskQuestion = ref('')
 
 const stages = ref<PipelineStageItem[]>([])
 const telemetry = ref<SseTokenTelemetry>(emptyTelemetry())
@@ -102,20 +125,240 @@ const retryingTaskId = ref('')
 const validationReport = ref<SseValidationReport | null>(null)
 const latestAnalysis = ref<Analysis | null>(null)
 const debateBundle = ref<DebateBundle | null>(null)
+const debateStreams = ref<DebateStreamChannels>(emptyDebateStreams())
 const debateDegraded = ref(false)
+const activeCommitteeRole = ref('')
 const reportInlineCards = ref<SseInlineCard[]>([])
 const liveStreamText = ref('')
 const messages = ref<CopilotChatEntry[]>([])
 
 const drawerRef = ref<HTMLElement | null>(null)
+const askInputRef = ref<HTMLInputElement | null>(null)
 const checkpoints = ref<RunCheckpoint[]>([])
 const checkpointsLoading = ref(false)
 const checkpointsOffline = ref(false)
 
-/** 任务指定的标的优先于全局当前标的 */
+/** 任务指定的标的优先于全局当前标的；绝不静默回落 600519.SH。 */
 const taskSymbol = ref('')
 const taskLabel = ref('')
-const activeSymbol = computed(() => taskSymbol.value || symbolStore.code || '600519.SH')
+const sessionSymbol = ref('')
+const dismissMismatchFor = ref('')
+
+const activeSymbol = computed(() => {
+  const raw = taskSymbol.value || symbolStore.code || ''
+  return raw ? normalizeCode(raw) : ''
+})
+const hasActiveSymbol = computed(() => Boolean(activeSymbol.value))
+
+const symbolMismatch = computed(() => {
+  const sess = sessionSymbol.value ? normalizeCode(sessionSymbol.value) : ''
+  const cur = symbolStore.code ? normalizeCode(symbolStore.code) : ''
+  if (!sess || !cur || sess === cur) return false
+  if (dismissMismatchFor.value === `${sess}->${cur}`) return false
+  return hasReportSurface.value || messages.value.length > 0
+})
+
+/* ---------- 一键上下文挂载条（1-click 开关，未点选时不污染原始问句） ---------- */
+
+const enabledContextIds = ref<Set<string>>(new Set())
+
+function toggleContextId(id: string) {
+  const next = new Set(enabledContextIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  enabledContextIds.value = next
+}
+
+const activeLinkGroup = computed(() => symbolStore.getPanelGroup('ai-copilot'))
+const activeLinkMeta = computed(() => getFdc3Channel(activeLinkGroup.value))
+
+const activePosition = computed(() => {
+  const sym = activeSymbol.value
+  if (!sym) return null
+  return account.positions.find((p) => normalizeCode(p.symbol) === sym) ?? null
+})
+
+const activeSignal = computed(() => {
+  const sym = activeSymbol.value
+  if (!sym) return null
+  return signalsStore.items.find((s) => normalizeCode(s.symbol) === sym) ?? null
+})
+
+const contextAttachments = computed<ContextAttachmentItem[]>(() => {
+  const list: ContextAttachmentItem[] = []
+
+  // 1. 4 色联动组
+  const grp = activeLinkMeta.value
+  list.push({
+    id: 'ctx-link',
+    kind: 'link',
+    paneTag: `G:${grp.glyph}`,
+    label: `联动${grp.shortLabel}(${grp.glyph})`,
+    summary: activeSymbol.value ? `${grp.label} ${activeSymbol.value}` : grp.label,
+    enabled: enabledContextIds.value.has('ctx-link'),
+  })
+
+  // 2. 持仓 / T+1 锁定状态
+  const pos = activePosition.value
+  if (pos) {
+    const qty = pos.quantity ?? null
+    const avail = pos.available ?? null
+    const t1Locked = qty !== null && avail !== null ? Math.max(0, qty - avail) : null
+    const summaryParts = [
+      qty !== null ? `持仓${qty}股` : '持仓中',
+      avail !== null ? `可卖${avail}` : '',
+      t1Locked !== null && t1Locked > 0 ? `T+1锁${t1Locked}` : '',
+      pos.avgCost != null ? `成本${price(pos.avgCost, activeSymbol.value)}` : '',
+    ].filter(Boolean)
+    list.push({
+      id: 'ctx-position',
+      kind: 'position',
+      paneTag: 'pos',
+      label: t1Locked && t1Locked > 0 ? '持仓·T+1' : '持仓',
+      summary: summaryParts.join(' '),
+      enabled: enabledContextIds.value.has('ctx-position'),
+    })
+  }
+
+  // 3. 当前标的活跃信号
+  const sig = activeSignal.value
+  if (sig) {
+    const sc = sig.score ?? sig.ruleScore
+    list.push({
+      id: 'ctx-signal',
+      kind: 'signal',
+      paneTag: 'sig',
+      label: `信号·${strategyLabel(sig.strategy)}`,
+      summary: `${strategyLabel(sig.strategy)} ${sig.side === 'sell' ? '卖' : '买'} 分${sc ?? '—'} 入${price(sig.entry, activeSymbol.value)}`,
+      enabled: enabledContextIds.value.has('ctx-signal'),
+    })
+  }
+
+  // 4. 双轴市场状态机 Regime
+  if (regimeStore.stage || regimeStore.overlayState || regimeStore.graiZscore !== null) {
+    const parts = [
+      regimeStore.stage ? phaseName(regimeStore.stage.toUpperCase()) : '',
+      regimeStore.overlayState || '',
+      regimeStore.graiZscore !== null ? `GRAI ${regimeStore.graiZscore.toFixed(2)}` : '',
+    ].filter(Boolean)
+    list.push({
+      id: 'ctx-regime',
+      kind: 'regime',
+      paneTag: 'reg',
+      label: `状态机·${regimeStore.stage ? phaseName(regimeStore.stage.toUpperCase()) : 'Regime'}`,
+      summary: parts.join(' '),
+      enabled: enabledContextIds.value.has('ctx-regime'),
+    })
+  }
+
+  // 5. 跨面板钉选上下文（pinnedContexts 默认生效，可一键移除）
+  for (const pin of aiRequest.pinnedContexts) {
+    list.push({
+      id: `pin:${pin.id}`,
+      kind: 'pinned',
+      paneTag: `pin:${pin.kind.slice(0, 6)}`,
+      label: pin.label,
+      summary: pin.summary,
+      enabled: true,
+      removable: true,
+    })
+  }
+
+  return list
+})
+
+const serializedPreview = computed(() =>
+  serializeAskWithContext({
+    question: question.value,
+    paneBase: 'ai-copilot',
+    attachments: contextAttachments.value,
+  }),
+)
+
+const effectiveQuestionRunes = computed(() => countRunes(serializedPreview.value.question))
+const rawQuestionRunes = computed(() => countRunes(question.value))
+const questionOverCap = computed(() => rawQuestionRunes.value > MAX_ASK_QUESTION_RUNES)
+
+/* ---------- `/` 斜杠快指菜单 ---------- */
+
+const slashActiveIdx = ref(0)
+const slashMatches = computed<CopilotSlashCommand[]>(() => {
+  const q = question.value.trimStart()
+  if (!q.startsWith('/')) return []
+  const token = q.split(/\s+/)[0].toLowerCase()
+  return COPILOT_SLASH_COMMANDS.filter(
+    (c) => c.command.startsWith(token) || c.label.includes(token.slice(1)),
+  )
+})
+const slashMenuOpen = computed(() => !busy.value && slashMatches.value.length > 0 && question.value.trimStart().startsWith('/'))
+
+watch(slashMatches, () => {
+  slashActiveIdx.value = 0
+})
+
+async function executeSlashCommand(cmd: CopilotSlashCommand) {
+  question.value = ''
+  switch (cmd.action) {
+    case 'analyze-deep':
+      computeMode.value = 'deep'
+      await runAnalyze('deep')
+      return
+    case 'analyze-fast':
+      computeMode.value = 'fast'
+      await runAnalyze('fast')
+      return
+    case 'prompt-veto':
+      if (!hasActiveSymbol.value) {
+        toast.info('请先选择标的', '选定标的后再执行排雷与 Veto 排查')
+        return
+      }
+      await sendQuestion(`对 ${activeSymbol.value} 执行排雷与 Veto 排查：核验 ST、解禁减持、严重异动空间与逻辑证伪红线。`)
+      return
+    case 'prompt-chips':
+      if (!hasActiveSymbol.value) {
+        toast.info('请先选择标的', '选定标的后再执行筹码与席位透视')
+        return
+      }
+      await sendQuestion(`拆解 ${activeSymbol.value} 的主力净流入、筹码分布集中度与四维席位结构。`)
+      return
+    case 'prompt-risk':
+      if (!hasActiveSymbol.value) {
+        toast.info('请先选择标的', '选定标的后再执行反面异议核验')
+        return
+      }
+      await sendQuestion(`总结 ${activeSymbol.value} 需要注意的反面异议、事前验尸失败假设与证伪风险。`)
+      return
+    case 'task-mine':
+      await runTask('mine')
+      return
+    case 'reset':
+      resetSession()
+      return
+  }
+}
+
+function onAskKeydown(ev: KeyboardEvent) {
+  if (!slashMenuOpen.value) return
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault()
+    slashActiveIdx.value = (slashActiveIdx.value + 1) % slashMatches.value.length
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault()
+    slashActiveIdx.value = (slashActiveIdx.value - 1 + slashMatches.value.length) % slashMatches.value.length
+  } else if (ev.key === 'Enter' && !ev.shiftKey) {
+    const picked = slashMatches.value[slashActiveIdx.value]
+    if (picked) {
+      ev.preventDefault()
+      void executeSlashCommand(picked)
+    }
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault()
+    ev.stopPropagation()
+    question.value = ''
+  }
+}
+
+/* ---------- 管线 / 生命周期派生状态 ---------- */
 
 const displayStages = computed<PipelineStageItem[]>(() =>
   stages.value.length ? stages.value : buildIdlePipelineStages(computeMode.value),
@@ -133,14 +376,25 @@ const canResume = computed(
 )
 const canStop = computed(() => busy.value)
 
+const hasDebateStream = computed(
+  () =>
+    Boolean(debateStreams.value.bull || debateStreams.value.bear || debateStreams.value.judge) ||
+    Object.values(debateStreams.value.committee ?? {}).some(Boolean),
+)
+
 const hasReportSurface = computed(
   () =>
     Boolean(latestAnalysis.value) ||
     Boolean(debateBundle.value) ||
+    hasDebateStream.value ||
     Boolean(validationReport.value) ||
     Boolean(liveStreamText.value) ||
     missingTasks.value.length > 0 ||
     reportInlineCards.value.length > 0,
+)
+
+const canResetSession = computed(
+  () => !busy.value && (hasReportSurface.value || messages.value.length > 0 || Boolean(error.value) || Boolean(statusNote.value)),
 )
 
 const canExportMarkdown = computed(
@@ -179,6 +433,7 @@ const validatorPill = computed<{ label: string; tone: BadgeTone; tip: string } |
 
 interface CommitteeRoleVerdict {
   id: 'microstructure' | 'catalyst' | 'capital' | 'cro_veto'
+  committeeRole: string
   role: string
   subtitle: string
   score: number | null
@@ -223,6 +478,7 @@ const committeeVerdicts = computed<CommitteeRoleVerdict[]>(() => {
   else if (extDim?.score != null) capSummaryParts.push(`外围情绪 ${extDim.score}`)
 
   const isVetoed =
+    debate?.judge?.riskVetoTriggered ||
     debate?.judge?.actionBias === 'veto' ||
     /veto|reject|block|禁入|否决/i.test(analysis?.verdict || '') ||
     (riskDim?.score != null && riskDim.score < 40)
@@ -256,6 +512,7 @@ const committeeVerdicts = computed<CommitteeRoleVerdict[]>(() => {
   return [
     {
       id: 'microstructure',
+      committeeRole: 'TechnicalMicroAnalyst',
       role: '技术微结构',
       subtitle: techDim ? dimLabelCn(techDim.name) : '量价 / OFI',
       score: techDim?.score ?? null,
@@ -265,6 +522,7 @@ const committeeVerdicts = computed<CommitteeRoleVerdict[]>(() => {
     },
     {
       id: 'catalyst',
+      committeeRole: 'FundamentalCatalystAnalyst',
       role: '基本面催化',
       subtitle: newsDim ? dimLabelCn(newsDim.name) : '业绩 / 公告',
       score: newsDim?.score ?? null,
@@ -274,6 +532,7 @@ const committeeVerdicts = computed<CommitteeRoleVerdict[]>(() => {
     },
     {
       id: 'capital',
+      committeeRole: 'CapitalLHBAnalyst',
       role: '资金席位',
       subtitle: capDim ? dimLabelCn(capDim.name) : '主力 / 龙虎榜',
       score: capDim?.score ?? null,
@@ -283,6 +542,7 @@ const committeeVerdicts = computed<CommitteeRoleVerdict[]>(() => {
     },
     {
       id: 'cro_veto',
+      committeeRole: 'RiskPreMortemOfficer',
       role: '首席风控官 Veto',
       subtitle: 'R01–R17 · 证伪红线',
       score: riskDim?.score ?? null,
@@ -292,23 +552,6 @@ const committeeVerdicts = computed<CommitteeRoleVerdict[]>(() => {
     },
   ]
 })
-
-function citationFromId(rawId: string, label?: string): DebateCitation {
-  const id = rawId.trim()
-  const source = id.startsWith('N:')
-    ? '情报'
-    : id.startsWith('C:')
-      ? '案例'
-      : id.startsWith('F:lhb_') || id.startsWith('F:capital.')
-        ? '资金'
-        : '事实包'
-  return {
-    id,
-    label: label || id.replace(/^[A-Z]:/, ''),
-    source,
-    verified: true,
-  }
-}
 
 const reportCitations = computed<DebateCitation[]>(() => {
   const seen = new Set<string>()
@@ -333,7 +576,7 @@ const reportCitations = computed<DebateCitation[]>(() => {
     for (const row of items) {
       const id = typeof row.id === 'string' ? row.id.trim() : ''
       const lbl = typeof row.label === 'string' ? row.label.trim() : ''
-      if (id) push(citationFromId(id, lbl || undefined))
+      if (id) push(buildVerifiedCitation(id, validationReport.value, lbl || undefined))
     }
   }
 
@@ -347,7 +590,7 @@ const reportCitations = computed<DebateCitation[]>(() => {
   const citeRe = /\b([FNC]:[A-Za-z0-9_.-]+)\b/g
   for (const line of textPool) {
     for (const m of line.matchAll(citeRe)) {
-      if (m[1]) push(citationFromId(m[1]))
+      if (m[1]) push(buildVerifiedCitation(m[1], validationReport.value))
     }
   }
   return out.slice(0, 12)
@@ -411,14 +654,44 @@ function closeActiveHandle() {
   stopElapsedTicker()
 }
 
-async function loadCheckpoints() {
+function resetSession() {
+  if (busy.value) return
+  closeActiveHandle()
+  runStatus.value = 'idle'
+  currentThreadId.value = ''
+  error.value = ''
+  statusNote.value = ''
+  taskSymbol.value = ''
+  taskLabel.value = ''
+  sessionSymbol.value = ''
+  dismissMismatchFor.value = ''
+  stages.value = []
+  telemetry.value = emptyTelemetry()
+  missingTasks.value = []
+  validationReport.value = null
+  latestAnalysis.value = null
+  debateBundle.value = null
+  debateStreams.value = emptyDebateStreams()
+  debateDegraded.value = false
+  activeCommitteeRole.value = ''
+  reportInlineCards.value = []
+  liveStreamText.value = ''
+  messages.value = []
+}
+
+async function loadCheckpoints(force = false) {
   checkpointsLoading.value = true
   try {
-    checkpoints.value = await listBrainCheckpoints(30)
-    checkpointsOffline.value = false
-  } catch {
-    /* 检查点服务离线时立显结构化离线空态（—），不挂无限骨架 */
-    checkpointsOffline.value = true
+    const settled = await withOfflineSettlement(
+      () => listBrainCheckpoints(30),
+      { fastFailIfOffline: !force },
+    )
+    if (settled.ok) {
+      checkpoints.value = settled.data
+      checkpointsOffline.value = false
+    } else {
+      checkpointsOffline.value = true
+    }
   } finally {
     checkpointsLoading.value = false
   }
@@ -427,6 +700,38 @@ async function loadCheckpoints() {
 function openModelConfig() {
   requestClose()
   window.dispatchEvent(new CustomEvent('nt:open-config'))
+}
+
+function extractPartialTokenUsage(raw: RawRecord | undefined): SseTokenTelemetry | null {
+  if (!raw) return null
+  const src = (raw.tokenUsage ?? raw.token_usage) as RawRecord | undefined
+  if (!src || typeof src !== 'object') return null
+  const stageRaw = (src.stageLatencyMs ?? src.stage_latency_ms) as RawRecord | undefined
+  const stageLatencyMs: Record<string, number | null> = {}
+  if (stageRaw && typeof stageRaw === 'object') {
+    for (const [k, v] of Object.entries(stageRaw)) stageLatencyMs[k] = num(v)
+  }
+  return {
+    promptTokens: num(pick(src, 'promptTokens', 'prompt_tokens')),
+    completionTokens: num(pick(src, 'completionTokens', 'completion_tokens')),
+    totalTokens: num(pick(src, 'totalTokens', 'total_tokens')),
+    toolCalls: num(pick(src, 'toolCalls', 'tool_calls')),
+    llmCalls: num(pick(src, 'llmCalls', 'llm_calls')),
+    elapsedMs: num(pick(src, 'elapsedMs', 'elapsed_ms')),
+    stageLatencyMs,
+  }
+}
+
+async function hydratePartialTelemetry(tid: string) {
+  if (!tid) return
+  const settled = await withOfflineSettlement(() => getBrainCheckpoint(tid), { fastFailIfOffline: false })
+  if (settled.ok && settled.data.tokenUsage) {
+    telemetry.value = {
+      ...telemetry.value,
+      ...settled.data.tokenUsage,
+      elapsedMs: settled.data.tokenUsage.elapsedMs ?? telemetry.value.elapsedMs,
+    }
+  }
 }
 
 function buildStreamCallbacks(opts: {
@@ -441,6 +746,7 @@ function buildStreamCallbacks(opts: {
   return {
     onRunStarted(ev) {
       if (ev.threadId) currentThreadId.value = ev.threadId
+      if (ev.symbol) sessionSymbol.value = normalizeCode(ev.symbol)
       statusNote.value = ev.resumed ? `已从检查点 ${ev.threadId.slice(0, 12)} 续跑` : ''
     },
     onStepUpdate(ev) {
@@ -456,6 +762,24 @@ function buildStreamCallbacks(opts: {
     },
     onTokenDelta(ev) {
       if (ev.threadId) currentThreadId.value = ev.threadId
+      const ch = (ev.channel || '').toLowerCase()
+      if (ch === 'bull' || ch === 'bear' || ch === 'judge') {
+        debateStreams.value = {
+          ...debateStreams.value,
+          [ch]: `${debateStreams.value[ch] || ''}${ev.delta}`,
+        }
+        return
+      }
+      if (ch.startsWith('committee_')) {
+        debateStreams.value = {
+          ...debateStreams.value,
+          committee: {
+            ...(debateStreams.value.committee ?? {}),
+            [ch]: `${debateStreams.value.committee?.[ch] || ''}${ev.delta}`,
+          },
+        }
+        return
+      }
       if (opts.kind === 'ask') {
         const entry = getChatEntry()
         if (entry) {
@@ -495,6 +819,7 @@ function buildStreamCallbacks(opts: {
       missingTasks.value = ev.missingTasks
 
       const resolvedSymbol = ev.symbol || opts.symbol
+      if (resolvedSymbol) sessionSymbol.value = normalizeCode(resolvedSymbol)
       if (ev.analysis) {
         const mapped = mapAnalysisPayload(ev.analysis, resolvedSymbol)
         if (mapped) {
@@ -536,6 +861,12 @@ function buildStreamCallbacks(opts: {
       stopElapsedTicker()
       stages.value = applyCompletedStages(stages.value, ev.completedStages)
       if (ev.missingTasks.length) missingTasks.value = ev.missingTasks
+      const partial = extractPartialTokenUsage(ev.raw)
+      if (partial) {
+        telemetry.value = { ...telemetry.value, ...partial }
+      } else if (ev.threadId) {
+        void hydratePartialTelemetry(ev.threadId)
+      }
       const entry = getChatEntry()
       if (entry) entry.streaming = false
       statusNote.value = '研判已暂停并落盘检查点，可随时点击「继续」恢复'
@@ -546,6 +877,12 @@ function buildStreamCallbacks(opts: {
       runStatus.value = 'aborted'
       stopElapsedTicker()
       stages.value = applyCompletedStages(stages.value, ev.completedStages)
+      const partial = extractPartialTokenUsage(ev.raw)
+      if (partial) {
+        telemetry.value = { ...telemetry.value, ...partial }
+      } else if (ev.threadId) {
+        void hydratePartialTelemetry(ev.threadId)
+      }
       const entry = getChatEntry()
       if (entry) entry.streaming = false
       statusNote.value = '已中止当前流式研判并释放算力'
@@ -571,21 +908,30 @@ function buildStreamCallbacks(opts: {
 
 async function runAnalyze(customMode?: ComputeMode) {
   if (busy.value) return
-  const mode = customMode ?? computeMode.value
   const sym = activeSymbol.value
+  if (!sym) {
+    error.value = '请先在工作台选择标的代码，再发起深度研判'
+    return
+  }
+  const mode = customMode ?? computeMode.value
 
   closeActiveHandle()
   error.value = ''
   statusNote.value = ''
   currentKind.value = 'analyze'
   currentThreadId.value = ''
+  sessionSymbol.value = sym
+  dismissMismatchFor.value = ''
   runStatus.value = 'running'
   stages.value = buildInitialStages(mode, 'analyze')
   telemetry.value = emptyTelemetry()
   missingTasks.value = []
   validationReport.value = null
+  latestAnalysis.value = null
   debateBundle.value = null
+  debateStreams.value = emptyDebateStreams()
   debateDegraded.value = false
+  activeCommitteeRole.value = ''
   reportInlineCards.value = []
   liveStreamText.value = ''
   startElapsedTicker()
@@ -614,24 +960,55 @@ async function runAnalyze(customMode?: ComputeMode) {
   }
 }
 
-async function sendQuestion(custom?: string) {
-  const q = (custom ?? question.value).trim()
-  if (!q || busy.value) return
+async function sendQuestion(custom?: string, overrideMode?: ComputeMode) {
+  const raw = (custom ?? question.value).trim()
+  if (!raw || busy.value) return
+
+  // 斜杠快指拦截（仅当用户在输入框直接提交时）
+  if (custom === undefined && raw.startsWith('/')) {
+    const exact = COPILOT_SLASH_COMMANDS.find((c) => c.command === raw.split(/\s+/)[0].toLowerCase())
+    if (exact) {
+      await executeSlashCommand(exact)
+      return
+    }
+  }
+
+  const sym = activeSymbol.value
+  const decisionIdNum =
+    latestAnalysis.value && latestAnalysis.value.symbol === sym && latestAnalysis.value.decisionId
+      ? Number(latestAnalysis.value.decisionId) || undefined
+      : undefined
+
+  if (!sym && !decisionIdNum) {
+    error.value = '请先在工作台选择标的，再向智脑追问'
+    return
+  }
+
+  const serialized = serializeAskWithContext({
+    question: raw,
+    paneBase: 'ai-copilot',
+    attachments: contextAttachments.value,
+  })
+  const finalQuestion = serialized.question
+  const finalPane = serialized.pane
+
   question.value = ''
   error.value = ''
   statusNote.value = ''
+  lastAskQuestion.value = raw
 
-  const sym = activeSymbol.value
-  const mode = computeMode.value
+  const mode = overrideMode ?? computeMode.value
   const userId = `u-${Date.now()}`
   const aiId = `a-${Date.now() + 1}`
 
-  messages.value.push({ id: userId, role: 'user', text: q })
+  messages.value.push({ id: userId, role: 'user', text: raw })
   messages.value.push({ id: aiId, role: 'ai', text: '', streaming: true })
 
   closeActiveHandle()
   currentKind.value = 'ask'
   currentThreadId.value = ''
+  if (sym) sessionSymbol.value = sym
+  dismissMismatchFor.value = ''
   runStatus.value = 'running'
   stages.value = buildInitialStages(mode, 'ask')
   telemetry.value = emptyTelemetry()
@@ -639,17 +1016,12 @@ async function sendQuestion(custom?: string) {
   validationReport.value = null
   startElapsedTicker()
 
-  const decisionIdNum =
-    latestAnalysis.value && latestAnalysis.value.symbol === sym && latestAnalysis.value.decisionId
-      ? Number(latestAnalysis.value.decisionId) || undefined
-      : undefined
-
   const handle = streamBrainAsk(
     {
       ...(decisionIdNum ? { decision_id: decisionIdNum } : {}),
-      symbol: sym,
-      question: q,
-      pane: 'ai-copilot',
+      symbol: sym || undefined,
+      question: finalQuestion,
+      pane: finalPane,
       mode,
     },
     {
@@ -670,11 +1042,29 @@ async function sendQuestion(custom?: string) {
   }
 }
 
+async function handleRetryAfterError(fallbackFast = false) {
+  if (busy.value) return
+  if (fallbackFast) computeMode.value = 'fast'
+  const nextMode: ComputeMode = fallbackFast ? 'fast' : computeMode.value
+  if (currentKind.value === 'ask' && lastAskQuestion.value) {
+    await sendQuestion(lastAskQuestion.value, nextMode)
+    return
+  }
+  await runAnalyze(nextMode)
+}
+
 async function handlePause() {
   if (!canPause.value) return
   const tid = currentThreadId.value
   try {
-    await pauseBrainCheckpoint(tid)
+    const cp = await pauseBrainCheckpoint(tid)
+    if (cp?.tokenUsage) {
+      telemetry.value = {
+        ...telemetry.value,
+        ...cp.tokenUsage,
+        elapsedMs: cp.tokenUsage.elapsedMs ?? telemetry.value.elapsedMs,
+      }
+    }
     statusNote.value = '已发送暂停指令，将在当前阶段落盘检查点…'
   } catch (err) {
     error.value = messageOf(err)
@@ -694,6 +1084,7 @@ async function handleResume(cp?: RunCheckpoint) {
       : computeMode.value
 
   if (cp?.symbol) taskSymbol.value = cp.symbol
+  if (sym) sessionSymbol.value = normalizeCode(sym)
   computeMode.value = mode
   currentKind.value = kind
   currentThreadId.value = tid
@@ -731,10 +1122,50 @@ async function handleResume(cp?: RunCheckpoint) {
   }
 }
 
+/** 真正通过 getBrainCheckpoint(threadId) 恢复已完成检查点的结构化研判快照（不重跑 LLM）。 */
+async function handleRestoreCheckpoint(cp: RunCheckpoint) {
+  if (busy.value || !cp.threadId) return
+  error.value = ''
+  statusNote.value = `正在加载检查点快照 ${cp.threadId.slice(0, 12)}…`
+  const settled = await withOfflineSettlement(
+    () => getBrainCheckpoint(cp.threadId),
+    { fastFailIfOffline: false },
+  )
+  if (!settled.ok) {
+    error.value = settled.reason || '无法读取检查点快照'
+    statusNote.value = ''
+    return
+  }
+  const view = restoreCheckpointSnapshot(settled.data)
+  if (view.symbol) {
+    taskSymbol.value = view.symbol
+    sessionSymbol.value = normalizeCode(view.symbol)
+  }
+  computeMode.value = view.mode
+  currentKind.value = view.kind
+  currentThreadId.value = settled.data.threadId
+  stages.value = view.stages
+  missingTasks.value = view.missingTasks
+  telemetry.value = view.telemetry
+  validationReport.value = view.validation
+  latestAnalysis.value = view.analysis
+  debateBundle.value = view.debate
+  debateDegraded.value = view.debateDegraded
+  debateStreams.value = emptyDebateStreams()
+  liveStreamText.value = ''
+  if (view.messages.length) {
+    messages.value = view.messages
+  }
+  runStatus.value = 'done'
+  statusNote.value = `已恢复历史检查点快照（${view.symbol || '—'} · 零算力消耗）`
+}
+
 function handleStop() {
   if (!canStop.value) return
   const tid = currentThreadId.value
+  const elapsed = runStartedAtMs > 0 ? Math.max(0, Date.now() - runStartedAtMs) : telemetry.value.elapsedMs
   closeActiveHandle()
+  telemetry.value = { ...telemetry.value, elapsedMs: elapsed }
   runStatus.value = 'aborted'
   statusNote.value = '已秒停流式研判并释放算力'
   for (const m of messages.value) {
@@ -742,6 +1173,15 @@ function handleStop() {
   }
   if (tid) {
     void abortBrainCheckpoint(tid)
+      .then((cp) => {
+        if (cp?.tokenUsage) {
+          telemetry.value = {
+            ...telemetry.value,
+            ...cp.tokenUsage,
+            elapsedMs: cp.tokenUsage.elapsedMs ?? elapsed,
+          }
+        }
+      })
       .catch(() => {
         /* 流已主动断连，服务端若已结束则忽略 */
       })
@@ -759,7 +1199,6 @@ async function handleRetrySingleMissing(item: SseMissingTask) {
   runStatus.value = 'running'
   startElapsedTicker()
 
-  // rerun=false 时后端只落库重试结果并正常 EOF（零帧），必须关掉 autoReconnect 防止误触发 /resume 整次重跑。
   const handle = retryBrainMissingStream(
     tid,
     { task_id: item.id, tool: item.tool, rerun: false },
@@ -776,7 +1215,6 @@ async function handleRetrySingleMissing(item: SseMissingTask) {
       toast.error('补数请求失败', `${item.tool}：${term.error}`)
       return
     }
-    // 主动拉取最新检查点同步 missingTasks / recovered / retryCount / lastError 状态。
     try {
       const latest = await getBrainCheckpoint(tid)
       missingTasks.value = latest.missingTasks
@@ -827,8 +1265,6 @@ async function handleRerunWithRecovered() {
 
   let finishedCleanly = false
   try {
-    // 若所有缺失项已在单点重试中补齐（recovered=true），后端 RetryMissing 会跳过已恢复项且不再重算；
-    // 此时直接调 resumeBrainCheckpoint 用最新检查点重算下游阶段。
     if (!hasUnrecovered) {
       const resumeHandle = resumeBrainCheckpoint(tid, {
         throttleMs: SSE_THROTTLE_MS,
@@ -841,7 +1277,6 @@ async function handleRerunWithRecovered() {
       return
     }
 
-    // 仍有未补齐项：先带 rerun=true 且 autoReconnect=false 执行补数+重算
     const retryHandle = retryBrainMissingStream(
       tid,
       { rerun: true },
@@ -862,7 +1297,6 @@ async function handleRerunWithRecovered() {
       return
     }
 
-    // 后端未发终态帧（EOF）：同步检查点查看是否已有前期单点补齐项可重算
     const latest = await getBrainCheckpoint(tid)
     missingTasks.value = latest.missingTasks
     telemetry.value = latest.tokenUsage
@@ -897,15 +1331,24 @@ async function handleRerunWithRecovered() {
   }
 }
 
+function openPanelSmart(panelId: string, params?: Record<string, unknown>) {
+  const bridgeOpen = getShellBridge().openPanel
+  if (bridgeOpen) {
+    bridgeOpen(panelId, params)
+    return
+  }
+  getWorkbench()?.openPanel(panelId, params)
+}
+
 function handleSelectDebateCitation(citation: DebateCitation) {
   const sym = activeSymbol.value
   if (citation.id.startsWith('N:')) {
-    getWorkbench()?.openPanel('intel', { symbol: sym, highlight: citation.id })
+    openPanelSmart('intel', { symbol: sym, highlight: citation.id })
   } else if (citation.id.startsWith('C:')) {
-    getWorkbench()?.openPanel('kb-search', { symbol: sym, query: citation.id })
+    openPanelSmart('kb-search', { symbol: sym, query: citation.id })
   } else if (citation.id.startsWith('F:lhb_') || citation.id.startsWith('F:capital.')) {
-    f10.openFor(sym, 'chips')
-  } else {
+    if (sym) f10.openFor(sym, 'chips')
+  } else if (sym) {
     f10.openFor(sym, 'quote')
   }
   window.dispatchEvent(
@@ -917,12 +1360,20 @@ function handleSelectDebateCitation(citation: DebateCitation) {
 
 function handleSelectCitationId(rawId: string) {
   if (!rawId.trim()) return
-  handleSelectDebateCitation(citationFromId(rawId))
+  handleSelectDebateCitation(buildVerifiedCitation(rawId, validationReport.value))
+}
+
+function handleSelectCommitteeCard(roleName: string) {
+  activeCommitteeRole.value = roleName
 }
 
 async function handleLaunchCommitteeRole(roleId: 'microstructure' | 'catalyst' | 'capital' | 'cro_veto') {
   if (busy.value) return
   const sym = activeSymbol.value
+  if (!sym) {
+    error.value = '请先选定标的再启动投委会研判'
+    return
+  }
   if (roleId === 'cro_veto') {
     computeMode.value = 'deep'
     taskLabel.value = '首席风控官 Veto'
@@ -952,7 +1403,7 @@ async function handleLaunchCommitteeRole(roleId: 'microstructure' | 'catalyst' |
 async function handleExportMarkdown() {
   if (!canExportMarkdown.value) return
   const md = buildCopilotMarkdown({
-    symbol: activeSymbol.value,
+    symbol: activeSymbol.value || sessionSymbol.value || '未选标的',
     symbolName: taskSymbol.value ? '' : symbolStore.name || '',
     mode: computeMode.value,
     threadId: currentThreadId.value,
@@ -977,7 +1428,7 @@ async function handleExportMarkdown() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `NovaBrain-${activeSymbol.value.replace(/[^A-Za-z0-9._-]/g, '_')}.md`
+    a.download = `NovaBrain-${(activeSymbol.value || 'report').replace(/[^A-Za-z0-9._-]/g, '_')}.md`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -985,11 +1436,15 @@ async function handleExportMarkdown() {
   } catch {
     /* jsdom 等无 Blob URL 环境静默兜底 */
   }
-  toast.success('已导出 Markdown 研判报告', `${activeSymbol.value}（同时已尝试写入剪贴板）`)
+  toast.success('已导出 Markdown 研判报告', `${activeSymbol.value || '报告'}（同时已尝试写入剪贴板）`)
 }
 
 async function handleLaunchPlaybook(playbook: CopilotPlaybook) {
   if (busy.value) return
+  if (!hasActiveSymbol.value) {
+    error.value = '请先在工作台选定标的再运行量化剧本'
+    return
+  }
   computeMode.value = playbook.recommendedMode
   taskLabel.value = playbook.title
   const holdings = account.positions.map((p) => p.symbol).filter(Boolean)
@@ -1003,6 +1458,18 @@ async function handleRerunSession(cp: RunCheckpoint) {
     cp.mode === 'fast' || cp.mode === 'deep' || cp.mode === 'standard' ? cp.mode : computeMode.value
   computeMode.value = mode
   await runAnalyze(mode)
+}
+
+async function handleSyncMismatchAndAnalyze() {
+  taskSymbol.value = ''
+  dismissMismatchFor.value = ''
+  await runAnalyze()
+}
+
+function handleKeepCurrentSessionSymbol() {
+  if (sessionSymbol.value && symbolStore.code) {
+    dismissMismatchFor.value = `${normalizeCode(sessionSymbol.value)}->${normalizeCode(symbolStore.code)}`
+  }
 }
 
 /** 执行一个固定任务：diagnose 走流式研判，其余拼成结构化问题走流式追问。 */
@@ -1092,18 +1559,31 @@ onBeforeUnmount(() => {
           text="AI 仅产出评分、理由与证据索引，永不直接下单；价格与仓位由确定性规则计算并过 R01–R17 风控链。独立 SSE 50ms 批刷流式通道，支持随时暂停与 Abort 秒停释放 GPU 算力。"
           placement="bottom"
         />
-        <span class="drawer-symbol mono">
+        <span v-if="hasActiveSymbol" class="drawer-symbol mono">
           {{ activeSymbol }}<template v-if="!taskSymbol && symbolStore.name"> {{ symbolStore.name }}</template>
         </span>
+        <span v-else class="drawer-symbol drawer-symbol--empty">未选标的</span>
         <NtBadge v-if="taskLabel" tone="ai">{{ taskLabel }}</NtBadge>
       </div>
 
       <div class="drawer-head__right">
+        <NtTooltip text="清空当前对话与研判表面，开始新会话" placement="bottom">
+          <button
+            type="button"
+            class="reset-btn"
+            :disabled="!canResetSession"
+            aria-label="新会话 / 清空"
+            @click="resetSession"
+          >
+            新会话
+          </button>
+        </NtTooltip>
         <NtButton
           v-if="!auth.isViewer()"
           size="sm"
           variant="primary"
           :loading="busy"
+          :disabled="!hasActiveSymbol"
           @click="runAnalyze()"
         >
           深研
@@ -1146,7 +1626,7 @@ onBeforeUnmount(() => {
               <rect x="6" y="5" width="4" height="14" rx="1" />
               <rect x="14" y="5" width="4" height="14" rx="1" />
             </svg>
-            <span>暂停</span>
+            <span class="life-btn__txt">暂停</span>
           </button>
         </NtTooltip>
 
@@ -1161,7 +1641,7 @@ onBeforeUnmount(() => {
             <svg class="life-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <polygon points="6 4 20 12 6 20 6 4" />
             </svg>
-            <span>继续</span>
+            <span class="life-btn__txt">继续</span>
           </button>
         </NtTooltip>
 
@@ -1176,7 +1656,7 @@ onBeforeUnmount(() => {
             <svg class="life-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="1.5" />
             </svg>
-            <span>停止</span>
+            <span class="life-btn__txt">停止</span>
           </button>
         </NtTooltip>
 
@@ -1188,30 +1668,63 @@ onBeforeUnmount(() => {
           :disabled="auth.isViewer()"
           :active-thread-id="currentThreadId"
           @resume="handleResume"
-          @refresh="loadCheckpoints"
+          @refresh="loadCheckpoints(true)"
         />
       </div>
     </div>
 
-    <!-- 常驻多智能体管线轨道 + 4 枚等宽遥测芯片（空闲待命态亦始终呈示） -->
+    <!-- 常驻多智能体管线轨道 + 4 枚等宽遥测芯片 -->
     <div class="telemetry-dock">
       <CopilotTelemetryStrip
         :stages="displayStages"
         :telemetry="telemetry"
         :streaming="busy"
         :idle="isIdlePipeline"
+        :run-status="runStatus"
       />
     </div>
 
     <div class="drawer-body">
-      <p v-if="statusNote" class="status-note" aria-live="polite">{{ statusNote }}</p>
-      <p v-if="error" class="err-box" role="alert">{{ error }}</p>
+      <!-- 标的错配提醒横幅（中途切换工作台标的时提醒，避免张冠李戴） -->
+      <div v-if="symbolMismatch" class="mismatch-banner" role="status">
+        <span class="mismatch-banner__text">
+          当前研判为 <strong class="mono">{{ sessionSymbol }}</strong>，工作台已切换至 <strong class="mono">{{ symbolStore.code }}</strong>
+        </span>
+        <div class="mismatch-banner__acts">
+          <button type="button" class="quick-chip is-on" :disabled="busy" @click="handleSyncMismatchAndAnalyze">
+            切换并深研
+          </button>
+          <button type="button" class="quick-chip" @click="handleKeepCurrentSessionSymbol">
+            保留当前
+          </button>
+        </div>
+      </div>
 
-      <!-- 主研判报告卡：含单行工具栏（Validator 章 / 缺失项自愈徽章 / 导出 MD）+ 实时流 + 四维 + NtDebatePanel -->
+      <p v-if="statusNote" class="status-note" aria-live="polite">{{ statusNote }}</p>
+
+      <div v-if="error" class="err-box" role="alert">
+        <span class="err-box__msg">{{ error }}</span>
+        <div class="err-box__acts">
+          <button type="button" class="err-btn" :disabled="busy" @click="handleRetryAfterError(false)">
+            重试
+          </button>
+          <button
+            v-if="computeMode !== 'fast'"
+            type="button"
+            class="err-btn err-btn--fast"
+            :disabled="busy"
+            @click="handleRetryAfterError(true)"
+          >
+            切极速 7B 重试
+          </button>
+        </div>
+      </div>
+
+      <!-- 主研判报告卡 -->
       <section v-if="hasReportSurface" class="report-card" aria-label="智脑研判报告">
         <header class="report-toolbar">
           <div class="report-toolbar__left">
-            <strong class="report-sym mono">{{ latestAnalysis?.symbol || activeSymbol }}</strong>
+            <strong class="report-sym mono">{{ latestAnalysis?.symbol || sessionSymbol || activeSymbol || '—' }}</strong>
             <span v-if="latestAnalysis" class="report-score mono">
               <template v-if="latestAnalysis.aiDegraded">
                 规则 {{ latestAnalysis.ruleScore ?? '—' }}
@@ -1257,13 +1770,17 @@ onBeforeUnmount(() => {
           <p class="stream-preview__text">{{ liveStreamText }}<span v-if="busy" class="stream-caret" aria-hidden="true" /></p>
         </div>
 
-        <!-- 四席投委会裁决矩阵（技术微结构 / 基本面催化 / 资金席位 / 首席风控官 Veto） -->
+        <!-- 四席投委会裁决矩阵（点击任意席位可联动钻取 NtDebatePanel 对应席位） -->
         <div v-if="committeeVerdicts.length" class="committee-grid" aria-label="四席投委会裁决">
           <article
             v-for="seat in committeeVerdicts"
             :key="seat.id"
             class="committee-card"
-            :class="`committee-card--${seat.id}`"
+            :class="[`committee-card--${seat.id}`, { 'is-selected': activeCommitteeRole === seat.committeeRole }]"
+            role="button"
+            tabindex="0"
+            @click="handleSelectCommitteeCard(seat.committeeRole)"
+            @keydown.enter.prevent="handleSelectCommitteeCard(seat.committeeRole)"
           >
             <header class="committee-card__head">
               <div class="committee-card__title">
@@ -1289,6 +1806,7 @@ onBeforeUnmount(() => {
               :key="c.id"
               type="button"
               class="cite-chip mono"
+              :class="{ 'is-verified': c.verified === true, 'is-failed': c.verified === false }"
               :title="`点击溯源：${c.source || '事实包'} ${c.id}`"
               @click="handleSelectDebateCitation(c)"
             >
@@ -1314,25 +1832,35 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
-        <!-- 嵌入红蓝对抗与事前验尸面板（embedded 避免盒子套盒子） -->
+        <!-- 嵌入红蓝对抗与事前验尸面板（支持渐进流式 bull/bear/judge/committee 通道与四席钻取） -->
         <NtDebatePanel
-          v-if="debateBundle || isDebateLoading"
+          v-if="debateBundle || hasDebateStream || isDebateLoading"
           embedded
           :bull="debateBundle?.bull"
           :bear="debateBundle?.bear"
           :judge="debateBundle?.judge"
+          :committee="debateBundle?.committee"
+          :streaming-channels="debateStreams"
+          :streaming="busy"
+          :active-committee-role="activeCommitteeRole"
           :degraded="debateDegraded"
-          :loading="isDebateLoading && !debateBundle"
+          :loading="isDebateLoading && !debateBundle && !hasDebateStream"
           @select-citation="handleSelectDebateCitation"
+          @select-committee-role="(role) => (activeCommitteeRole = role)"
         />
       </section>
 
       <!-- 安全动态内联动作卡区（报告级） -->
       <section v-if="reportInlineCards.length" class="cards-stack" aria-label="可执行安全建议卡片">
-        <InlineActionCard v-for="card in reportInlineCards" :key="card.id" :card="card" />
+        <InlineActionCard
+          v-for="card in reportInlineCards"
+          :key="card.id"
+          :card="card"
+          :workspace-mode="props.workspaceMode"
+        />
       </section>
 
-      <!-- 对话与追问流（含流式吐字 + 动态内联卡片） -->
+      <!-- 对话与追问流 -->
       <div v-if="messages.length" class="chat-stream" aria-label="追问对话流">
         <div v-for="m in messages" :key="m.id" class="msg" :class="`msg--${m.role}`">
           <div v-if="m.role === 'ai' && m.validation" class="msg__head">
@@ -1357,7 +1885,12 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div v-if="m.inlineCards?.length" class="msg__cards">
-            <InlineActionCard v-for="card in m.inlineCards" :key="card.id" :card="card" />
+            <InlineActionCard
+              v-for="card in m.inlineCards"
+              :key="card.id"
+              :card="card"
+              :workspace-mode="props.workspaceMode"
+            />
           </div>
           <span v-if="m.model || m.at" class="msg__meta mono">
             {{ m.model || '' }}{{ m.model && m.at ? ' · ' : '' }}{{ m.at ? clock(m.at) : '' }}
@@ -1365,7 +1898,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 专业待命工作区：2×2 机构量化研判剧本速启矩阵 + 紧凑近期会话历史 -->
+      <!-- 专业待命工作区 -->
       <CopilotIdleWorkspace
         v-if="!hasReportSurface && !messages.length && !busy"
         :symbol="activeSymbol"
@@ -1379,18 +1912,37 @@ onBeforeUnmount(() => {
         @launch-role="handleLaunchCommitteeRole"
         @resume="handleResume"
         @rerun="handleRerunSession"
-        @refresh-sessions="loadCheckpoints"
+        @restore="handleRestoreCheckpoint"
+        @refresh-sessions="loadCheckpoints(true)"
       />
 
-      <!-- 可折叠一句话选股（按需展开，不挤占主研判视口） -->
+      <!-- 可折叠一句话选股 -->
       <div v-if="showRuleScreen" class="screen-box">
         <RuleScreen />
       </div>
     </div>
 
     <footer class="drawer-foot">
+      <!-- 1-click 上下文挂载条 -->
+      <div class="ctx-bar" role="toolbar" aria-label="一键上下文挂载">
+        <span class="ctx-bar__tag mono">{{ activeSymbol || '未选标的' }}</span>
+        <button
+          v-for="item in contextAttachments"
+          :key="item.id"
+          type="button"
+          class="ctx-chip"
+          :class="{ 'is-on': item.enabled, 'is-pinned': item.kind === 'pinned' }"
+          :aria-pressed="item.enabled"
+          :title="item.summary"
+          @click="item.removable ? aiRequest.unpinContext(item.id.slice(4)) : toggleContextId(item.id)"
+        >
+          <span>{{ item.label }}</span>
+          <span v-if="item.removable" class="ctx-chip__x" aria-hidden="true">×</span>
+        </button>
+      </div>
+
       <div class="quick-row">
-        <button type="button" class="quick-chip" :disabled="busy" @click="runTask('diagnose')">
+        <button type="button" class="quick-chip" :disabled="busy || !hasActiveSymbol" @click="runTask('diagnose')">
           诊断这只票
         </button>
         <button type="button" class="quick-chip" :disabled="busy" @click="runTask('mine')">
@@ -1399,7 +1951,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="quick-chip"
-          :disabled="busy"
+          :disabled="busy || !hasActiveSymbol"
           @click="sendQuestion(`总结 ${activeSymbol} 需要注意的反面异议与证伪风险`)"
         >
           反面异议
@@ -1414,18 +1966,52 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <form class="ask-form" @submit.prevent="sendQuestion()">
-        <input
-          v-model="question"
-          type="text"
-          class="ask-input"
-          :placeholder="`向智脑追问 ${activeSymbol}（SSE 实时流式作答）…`"
-          :disabled="busy"
-        />
-        <NtButton type="submit" size="sm" variant="primary" :loading="busy" :disabled="!question.trim()">
-          发送
-        </NtButton>
-      </form>
+      <div class="ask-wrap">
+        <!-- `/` 斜杠快指浮层 -->
+        <ul v-if="slashMenuOpen" class="slash-menu" role="listbox" aria-label="斜杠快捷指令">
+          <li
+            v-for="(cmd, idx) in slashMatches"
+            :key="cmd.command"
+            class="slash-item"
+            :class="{ 'is-active': idx === slashActiveIdx }"
+            role="option"
+            :aria-selected="idx === slashActiveIdx"
+            @mousedown.prevent="executeSlashCommand(cmd)"
+          >
+            <strong class="slash-item__cmd mono">{{ cmd.command }}</strong>
+            <span class="slash-item__label">{{ cmd.label }}</span>
+            <span class="slash-item__hint">{{ cmd.hint }}</span>
+          </li>
+        </ul>
+
+        <form class="ask-form" @submit.prevent="sendQuestion()">
+          <input
+            ref="askInputRef"
+            v-model="question"
+            type="text"
+            class="ask-input"
+            :placeholder="hasActiveSymbol ? `向智脑追问 ${activeSymbol}（输入 / 呼出快指）…` : '先选定标的，或输入 /clear /mine …'"
+            :disabled="busy"
+            @keydown="onAskKeydown"
+          />
+          <span
+            class="rune-counter mono"
+            :class="{ 'is-warn': effectiveQuestionRunes >= 420 && !questionOverCap, 'is-over': questionOverCap }"
+            :title="`后端问题上限 ${MAX_ASK_QUESTION_RUNES} 字（含已勾选上下文）`"
+          >
+            {{ effectiveQuestionRunes }}/{{ MAX_ASK_QUESTION_RUNES }}
+          </span>
+          <NtButton
+            type="submit"
+            size="sm"
+            variant="primary"
+            :loading="busy"
+            :disabled="!question.trim() || questionOverCap"
+          >
+            发送
+          </NtButton>
+        </form>
+      </div>
     </footer>
   </aside>
 </template>
@@ -1516,6 +2102,11 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
+.drawer-symbol--empty {
+  color: var(--nt-text-3);
+}
+
+.reset-btn,
 .close-btn {
   display: inline-flex;
   align-items: center;
@@ -1526,20 +2117,28 @@ onBeforeUnmount(() => {
   border: 1px solid var(--nt-border-2);
   background: transparent;
   color: var(--nt-text-2);
-  font: 500 var(--nt-fs-micro)/1 var(--nt-font-mono);
+  font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    color var(--nt-transition);
 }
 
+.close-btn {
+  font-family: var(--nt-font-mono);
+}
+
+.reset-btn:hover:not(:disabled),
 .close-btn:hover {
   border-color: var(--nt-accent);
   color: var(--nt-accent);
 }
 
+.reset-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.reset-btn:focus-visible,
 .close-btn:focus-visible {
   outline: 2px solid var(--nt-accent);
   outline-offset: 2px;
@@ -1587,9 +2186,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .mode-pill:hover:not(:disabled) {
@@ -1634,10 +2230,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .life-btn:hover:not(:disabled) {
@@ -1666,6 +2258,22 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+/* <460px 时生命周期按钮自动收成紧凑图标按钮，防止控制栏挤压换行 */
+@container (max-width: 460px) {
+  .life-btn {
+    padding: 0 6px;
+  }
+
+  .life-btn__txt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 .drawer-body {
   flex: 1;
   overflow-y: auto;
@@ -1674,6 +2282,27 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.mismatch-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 50%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+  font-size: var(--nt-fs-micro);
+}
+
+.mismatch-banner__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .status-note {
@@ -1687,6 +2316,11 @@ onBeforeUnmount(() => {
 }
 
 .err-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin: 0;
   padding: 8px 12px;
   border-radius: var(--nt-radius-s);
@@ -1694,6 +2328,39 @@ onBeforeUnmount(() => {
   background: var(--nt-danger-soft);
   color: var(--nt-danger);
   font-size: var(--nt-fs-caption);
+}
+
+.err-box__msg {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.err-box__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.err-btn {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-danger) 55%, var(--nt-border-1));
+  background: var(--nt-bg-1);
+  color: var(--nt-danger);
+  font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
+  cursor: pointer;
+}
+
+.err-btn--fast {
+  border-color: var(--nt-ai-border);
+  color: var(--nt-ai);
+}
+
+.err-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* 研判报告卡 */
@@ -1757,9 +2424,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .export-btn:hover:not(:disabled) {
@@ -1818,6 +2482,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset);
   min-width: 0;
+  cursor: pointer;
+}
+
+.committee-card.is-selected {
+  border-color: var(--nt-ai-border);
+  background: var(--nt-bg-2);
 }
 
 .committee-card--cro_veto {
@@ -1912,10 +2582,14 @@ onBeforeUnmount(() => {
   color: var(--nt-text-2);
   font-size: var(--nt-fs-micro);
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    color var(--nt-transition);
+}
+
+.cite-chip.is-verified {
+  border-color: color-mix(in srgb, var(--nt-success) 45%, var(--nt-border-1));
+}
+
+.cite-chip.is-failed {
+  border-color: color-mix(in srgb, var(--nt-danger) 50%, var(--nt-border-1));
 }
 
 .cite-chip:hover {
@@ -1938,7 +2612,7 @@ onBeforeUnmount(() => {
   color: var(--nt-ai);
 }
 
-@container (max-width: 440px) {
+@container (max-width: 390px) {
   .ctrl-bar {
     flex-wrap: wrap;
     row-gap: 6px;
@@ -2066,7 +2740,71 @@ onBeforeUnmount(() => {
   background: var(--nt-bg-1);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+}
+
+/* 1-click 上下文挂载条 */
+.ctx-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-wrap: nowrap;
+  min-height: 24px;
+}
+
+.ctx-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.ctx-bar__tag {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-inset);
+  border: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: var(--nt-radius-pill);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-data-inset);
+  color: var(--nt-text-3);
+  font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ctx-chip:hover {
+  border-color: var(--nt-accent-border);
+  color: var(--nt-text-1);
+}
+
+.ctx-chip.is-on {
+  border-color: var(--nt-ai-border);
+  background: var(--nt-ai-soft);
+  color: var(--nt-ai);
+}
+
+.ctx-chip.is-pinned {
+  border-color: var(--nt-accent-border);
+  background: var(--nt-accent-soft);
+  color: var(--nt-accent);
+}
+
+.ctx-chip__x {
+  font-weight: 700;
+  opacity: 0.8;
 }
 
 .quick-row {
@@ -2092,10 +2830,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .quick-chip:hover:not(:disabled),
@@ -2115,10 +2849,68 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
+.ask-wrap {
+  position: relative;
+}
+
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-overlay-border);
+  background: var(--nt-overlay-bg);
+  -webkit-backdrop-filter: var(--nt-overlay-filter);
+  backdrop-filter: var(--nt-overlay-filter);
+  box-shadow: var(--nt-shadow-depth);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--nt-radius-s);
+  cursor: pointer;
+  font-size: var(--nt-fs-micro);
+}
+
+.slash-item.is-active,
+.slash-item:hover {
+  background: var(--nt-ai-soft);
+}
+
+.slash-item__cmd {
+  color: var(--nt-ai);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.slash-item__label {
+  color: var(--nt-text-1);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.slash-item__hint {
+  color: var(--nt-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ask-form {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .ask-input {
@@ -2138,6 +2930,22 @@ onBeforeUnmount(() => {
   outline: none;
   border-color: var(--nt-ai);
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
+}
+
+.rune-counter {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rune-counter.is-warn {
+  color: var(--nt-warn);
+}
+
+.rune-counter.is-over {
+  color: var(--nt-danger);
+  font-weight: 600;
 }
 
 .mono {

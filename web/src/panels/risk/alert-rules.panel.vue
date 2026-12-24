@@ -7,6 +7,7 @@
  * - 编辑/重置布防是服务端白名单重建（清触发态、重立基线，防幽灵基线），表单本地仅做形状校验。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as httpApi from '@/api/http'
 import {
   createAlertRule,
   deleteAlertRule,
@@ -21,6 +22,7 @@ import { useAuthStore } from '@/stores/auth'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSelect from '@/ui/NtSelect.vue'
 import NtSwitch from '@/ui/NtSwitch.vue'
@@ -34,16 +36,33 @@ import {
   quietSyncVersion,
   scheduleQuietPush,
 } from '@/utils/alert-quiet-server'
-import { clock } from '@/utils/format'
+import { clock, messageOf } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { normalizeCode } from '@/utils/symbol'
+import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
 
 const REFRESH_MS = 15000
 
 const auth = useAuthStore()
 
+const hasHttpApiError = typeof (httpApi as Record<string, unknown>).ApiError === 'function'
+async function safeSettle<T>(task: () => Promise<T>, force = false) {
+  if (hasHttpApiError) {
+    return withOfflineSettlement(task, { timeoutMs: 3500, fastFailIfOffline: !force })
+  }
+  try {
+    const data = await task()
+    return { ok: true as const, data, offline: false as const, reason: '' }
+  } catch (err) {
+    return { ok: false as const, offline: false as const, error: err, reason: messageOf(err) }
+  }
+}
+
 const rules = ref<AlertRule[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
+const offlineReason = ref('')
 
 /* 引擎语义严格对齐 pkg/alert.rule.Step()：above/below 严格比较（贴线不响）、crosses 为现价相对上一笔基线越过目标价任一侧。 */
 const CONDITION_OPTIONS = [
@@ -86,19 +105,64 @@ const columns: NtTableColumn<RuleRow>[] = [
 /** 写口成功后递增：轮询在途期间若已有写成功批次，本批陈旧读到站即弃（防「提交前旧快照覆盖权威全量」）。 */
 let epoch = 0
 
-async function load() {
+async function load(force = false) {
   const burst = epoch
   loading.value = true
   error.value = ''
-  try {
-    const next = await listAlertRules()
-    if (burst === epoch) rules.value = next
-  } catch (e) {
-    if (burst === epoch) error.value = e instanceof Error ? e.message : '规则列表读取失败'
-  } finally {
-    loading.value = false
+  const res = await safeSettle(() => listAlertRules(), force)
+  loading.value = false
+  if (burst !== epoch) return
+  if (res.ok) {
+    rules.value = res.data
+    offlineReason.value = ''
+  } else if (res.offline) {
+    offlineReason.value = res.reason
+  } else {
+    error.value = res.reason || '规则列表读取失败'
   }
 }
+
+/** 面板参数与图表拖拽预警线/AI 行动卡预填入口（严格 autoExecute: false，仅预填表单待用户点击保存）。 */
+function applyAlertParams(params: Record<string, unknown>) {
+  const nested =
+    params.prefill && typeof params.prefill === 'object' && !Array.isArray(params.prefill)
+      ? (params.prefill as Record<string, unknown>)
+      : null
+  const src: Record<string, unknown> = nested ? { ...params, ...nested } : params
+  const alertId = typeof src.alertId === 'string'
+    ? src.alertId.trim()
+    : typeof src.id === 'string'
+      ? src.id.trim()
+      : ''
+  if (alertId) {
+    const existing = rules.value.find((r) => r.id === alertId)
+    if (existing) startEdit(existing)
+    else editingId.value = alertId
+  }
+  const rawSym = typeof src.symbol === 'string' ? src.symbol.trim() : ''
+  if (rawSym) {
+    form.value.symbol = normalizeCode(rawSym) || rawSym.toUpperCase()
+  }
+  const rawCond = typeof src.condition === 'string' ? src.condition.trim().toLowerCase() : ''
+  if (rawCond === 'above' || rawCond === 'below' || rawCond === 'crosses') {
+    form.value.condition = rawCond
+  }
+  const rawTarget = src.targetPrice ?? src.price
+  if (rawTarget != null && Number.isFinite(Number(rawTarget)) && Number(rawTarget) > 0) {
+    form.value.targetPrice = String(rawTarget)
+  }
+  const rawNote = typeof (src.note ?? src.title) === 'string' ? String(src.note ?? src.title).trim() : ''
+  if (rawNote && !form.value.note) {
+    form.value.note = rawNote
+  }
+}
+
+function onPrefillAlert(ev: Event) {
+  const detail = (ev as CustomEvent<Record<string, unknown>>).detail
+  if (detail && typeof detail === 'object') applyAlertParams(detail)
+}
+
+const offPanelParams = onPanelParams('alert-rules', applyAlertParams)
 
 function resetForm() {
   editingId.value = ''
@@ -239,6 +303,10 @@ function setQuietLevel(w: QuietWindow, level: AlertLevel, on: boolean) {
 
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
+  const staged = consumePanelParams('alert-rules')
+  if (staged) applyAlertParams(staged)
+  window.addEventListener('nt:prefill-alert', onPrefillAlert)
+  window.addEventListener('nt:prefill-alert-rule', onPrefillAlert)
   void load()
   /* 每上下文只 prime 一次（boot 已先发）：面板挂载补打覆盖 boot 失败那一路。 */
   void primeQuietFromServer().then((ok) => {
@@ -251,6 +319,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  offPanelParams()
+  window.removeEventListener('nt:prefill-alert', onPrefillAlert)
+  window.removeEventListener('nt:prefill-alert-rule', onPrefillAlert)
   clearInterval(timer)
   clearTimeout(armTimer)
 })
@@ -258,18 +329,21 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="nt-page">
-    <header class="nt-head">
-      <div>
+    <header class="nt-card-head ar-head">
+      <div class="ar-head__left">
         <h1 class="nt-title">盯盘告警规则</h1>
-        <p class="nt-note">
-          价格三态盯盘 · 引擎 2s 节拍评估（M08）· 触发一次后转「已触发」不再响，经 outbox 出站通知（M10）·
-          编辑/重置布防按白名单重建防幽灵基线 · {{ rules.length }} 条规则
-        </p>
+        <NtHint text="价格三态盯盘（M08 2s 节拍评估，触发一次后转已触发并经 M10 出站；编辑/重置布防按白名单重建防幽灵基线）。支持从图表拖拽预警线预填。" />
+        <NtBadge tone="neutral" class="mono">{{ rules.length }} 条</NtBadge>
       </div>
-      <NtButton size="sm" :loading="loading" @click="load">刷新</NtButton>
+      <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
     </header>
 
-    <section class="nt-panel">
+    <div v-if="offlineReason" class="ar-offline" role="status">
+      <span>盯盘规则服务离线收敛：{{ offlineReason }}</span>
+      <NtButton size="sm" variant="ghost" @click="load(true)">重试</NtButton>
+    </div>
+
+    <section class="nt-terminal-card ar-card">
       <h2 class="nt-panel__title">{{ editingId ? '编辑规则（按白名单重建布防）' : '新建规则' }}</h2>
       <div class="form">
         <NtInput v-model="form.symbol" placeholder="600519.SH" mono class="form__symbol" />
@@ -284,7 +358,7 @@ onBeforeUnmount(() => {
       <NtErrorGuide :error="formError" />
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card ar-card">
       <h2 class="nt-panel__title">规则列表</h2>
       <NtTable :columns="columns" :rows="rows" row-key="id" dense :empty="emptyText">
         <template #cell-condition="{ row }">
@@ -314,7 +388,7 @@ onBeforeUnmount(() => {
       <NtErrorGuide :error="error" />
     </section>
 
-    <section class="nt-panel">
+    <section class="nt-terminal-card ar-card">
       <h2 class="nt-panel__title">汇聚与静默</h2>
       <div class="quiet">
         <div class="quiet__cooldown">
@@ -359,6 +433,48 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.ar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  flex-wrap: nowrap;
+}
+
+.ar-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ar-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 45%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-warn);
+}
+
+.ar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .form {
   display: flex;
   gap: 8px;

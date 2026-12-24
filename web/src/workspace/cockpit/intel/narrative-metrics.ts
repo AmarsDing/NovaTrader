@@ -14,6 +14,17 @@ export type RadarSortMode = 'impact' | 'time'
 
 export type RadarFilterMode = 'all' | 'gpra' | 'leakage' | 'no_t4'
 
+export type NarrativeStageFilter = 'all' | 'budding' | 'accelerating' | 'consensus' | 'crowded' | 'fading'
+
+export const NARRATIVE_STAGE_FILTERS: ReadonlyArray<{ value: NarrativeStageFilter; label: string }> = [
+  { value: 'all', label: '全阶段' },
+  { value: 'budding', label: '萌芽' },
+  { value: 'accelerating', label: '加速' },
+  { value: 'consensus', label: '共识' },
+  { value: 'crowded', label: '拥挤' },
+  { value: 'fading', label: '退潮' },
+] as const
+
 export type CalibrationPresetKey = 'priced_in' | 'rumor' | 'red_alert'
 
 export interface CalibrationPreset {
@@ -459,21 +470,49 @@ export function compareRadarItems(a: NarrativeRadarItem, b: NarrativeRadarItem, 
   return String(b.updatedAt).localeCompare(String(a.updatedAt))
 }
 
-export function filterRadarItems(items: NarrativeRadarItem[], filter: RadarFilterMode): NarrativeRadarItem[] {
-  if (filter === 'all') return items
+export function filterRadarItems(
+  items: NarrativeRadarItem[],
+  filter: RadarFilterMode,
+  stage: NarrativeStageFilter = 'all',
+): NarrativeRadarItem[] {
+  let list = items
+  if (stage !== 'all') {
+    list = list.filter((item) => (item.lifecycleStage || '').trim().toLowerCase() === stage)
+  }
+  if (filter === 'all') return list
   if (filter === 'gpra') {
-    return items.filter((item) => gprBadgeOf(item.actOrThreat)?.code === 'GPRA')
+    return list.filter((item) => gprBadgeOf(item.actOrThreat)?.code === 'GPRA')
   }
   if (filter === 'leakage') {
-    return items.filter((item) => item.leakageHigh || (item.pricedInPct !== null && item.pricedInPct > 60))
+    return list.filter((item) => item.leakageHigh || (item.pricedInPct !== null && item.pricedInPct > 60))
   }
   if (filter === 'no_t4') {
-    return items.filter((item) => {
+    return list.filter((item) => {
       const tier = (item.credibilityTier || '').trim().toUpperCase()
       return tier !== 'T4' && item.autoBuyAllowed !== false
     })
   }
-  return items
+  return list
+}
+
+/**
+ * 从叙事关联的因果传导目标中提取首个合法 A 股标的（6 位代码.SH/SZ/BJ）；
+ * 无个股级传导目标时返回空串，绝不误拿无关默认标的冒充。
+ */
+export function resolvePrimaryPropagationSymbol(item: NarrativeRadarItem | null | undefined): string {
+  if (!item?.profile?.propagations.length) return ''
+  const sorted = [...item.profile.propagations].sort((a, b) => {
+    const sa = a.propagatedScore !== null && Number.isFinite(a.propagatedScore) ? Math.abs(a.propagatedScore) : -1
+    const sb = b.propagatedScore !== null && Number.isFinite(b.propagatedScore) ? Math.abs(b.propagatedScore) : -1
+    return sb - sa
+  })
+  for (const hit of sorted) {
+    const raw = (hit.targetKey || '').trim().toUpperCase()
+    if (/^\d{6}\.(SH|SZ|BJ)$/.test(raw)) return raw
+    const prefixed = /^(?:STOCK:|SYM:)?(\d{6}\.(?:SH|SZ|BJ))$/.exec(raw)
+    if (prefixed?.[1]) return prefixed[1]
+  }
+  return ''
 }
 
 export function sortAndPartitionRadar(

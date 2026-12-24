@@ -15,6 +15,7 @@ import { useAccountStore } from '@/stores/account'
 import { useMarketStore } from '@/stores/market'
 import { useRiskStore } from '@/stores/risk'
 import { useSignalsStore } from '@/stores/signals'
+import { usePanelLinkGroup } from '@/stores/symbol'
 import { createPageRefresh } from './page-refresh'
 import {
   buildDecisionAction,
@@ -67,11 +68,30 @@ const PREFS_ALLOW = {
 // 浏览筛选回显（非查询输入）；读档须在挂载拉数前完成。
 const savedPrefs = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW)
 
+const rootEl = ref<HTMLElement | null>(null)
+const panelId = ref('signals')
+const panelLink = usePanelLinkGroup(panelId)
+
 const signalStore = useSignalsStore()
 const rows = computed(() => signalStore.ready ? signalStore.items : [])
 const account = useAccountStore()
 const market = useMarketStore()
 const risk = useRiskStore()
+
+function syncPanelIdFromDom() {
+  const host = rootEl.value?.closest<HTMLElement>('[data-nt-panel-id]')
+  const detected = host?.dataset.ntPanelId?.trim()
+  if (detected && detected !== panelId.value) panelId.value = detected
+}
+
+/** 跟随 FDC3 联动组标的切换（带 isSelfEcho 回声抑制，forceSelfRefetch: false）。 */
+watch(
+  () => panelLink.symbol.value,
+  (next) => {
+    if (!next || panelLink.group.value === 'unlinked' || panelLink.isSelfEcho.value) return
+    if (next !== query.value.trim()) query.value = next
+  },
+)
 const decisionContext = ref<DecisionContext | null>(null)
 const error = ref('')
 const loading = ref(false)
@@ -256,6 +276,7 @@ function openTrade(item: SignalItem) {
     ).canOpenTrade
   )
     return
+  panelLink.broadcast(item.symbol)
   getWorkbench()?.openPanel('trade', {
     symbol: item.symbol,
     side: item.side,
@@ -266,6 +287,7 @@ function openTrade(item: SignalItem) {
     validUntil: item.validUntil,
     traceId: item.traceId,
     requestedPositionPct: item.positionPct,
+    autoExecute: false,
   })
 }
 
@@ -325,6 +347,8 @@ function onVisible() {
 }
 
 onMounted(() => {
+  syncPanelIdFromDom()
+  window.addEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   void load()
   // FE-O2：冷启动暂存的 symbol 参数在首拉前消费，预置代码搜索词（漏选行点击定位）。
   const staged = consumePanelParams('signals')
@@ -352,6 +376,7 @@ onBeforeUnmount(() => {
   offPush?.()
   offResync?.()
   offPanelParams?.()
+  window.removeEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   document.removeEventListener('visibilitychange', onVisible)
   if (tickTimer) clearInterval(tickTimer)
   if (refreshTimer) clearInterval(refreshTimer)
@@ -368,7 +393,7 @@ watch(
 </script>
 
 <template>
-  <div class="nt-page">
+  <div ref="rootEl" class="nt-page">
     <header class="nt-head sig-head">
       <div class="sig-head__left">
         <h1 class="nt-title">信号中枢</h1>

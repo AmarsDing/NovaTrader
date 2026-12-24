@@ -5,12 +5,14 @@ import type { PlaybookPosture } from '@/api/deep'
 import type { RejectRecordItem, RiskLimitItem } from '@/api/risk'
 import {
   admissionDots,
+  buildSectorExposure,
   buildStress,
   computePortfolioTailRisk,
   extractPb3Headroom,
   groupRejects,
   pendingExposure,
   planDistance,
+  simulateDiscreteRebalance,
 } from '@/view/risk-scenario'
 
 describe('buildStress', () => {
@@ -243,5 +245,45 @@ describe('planDistance', () => {
     expect(planDistance(plan, 9.9, 0).inZone).toBe(true)
     expect(planDistance(plan, 9.9, Date.parse('2026-12-09T00:00:00+08:00')).expired).toBe(true)
     expect(planDistance(plan, null).toEntry).toBeNull()
+  })
+})
+
+describe('buildSectorExposure & simulateDiscreteRebalance', () => {
+  it('按行业聚合敞口与板块 HHI，缺行业标示「未归类板块」', () => {
+    const s = buildStress(
+      [
+        { symbol: '600000.SH', quantity: 1000, available: 1000, avgCost: 10, lastPrice: 10 },
+        { symbol: '300750.SZ', quantity: 100, available: 100, avgCost: 200, lastPrice: 200 },
+      ],
+      100_000,
+      0.03,
+    )
+    const sec = buildSectorExposure(s.exposures, { '600000.SH': '银行' }, 100_000, 30_000)
+    expect(sec.rows).toHaveLength(2)
+    expect(sec.rows[0]!.sector).toBe('未归类板块')
+    expect(sec.rows[1]!.sector).toBe('银行')
+    expect(sec.sectorHhi).toBeCloseTo((20 / 30) ** 2 + (10 / 30) ** 2)
+  })
+
+  it('矩阵重配桥接离散 A 股整手与 T+1 冻结模拟（autoExecute: false）', () => {
+    const sim = simulateDiscreteRebalance(
+      {
+        asOf: '2026-12-24T15:00:00+08:00',
+        book: 'SIM',
+        totalEquity: 100_000,
+        cashReserveCny: 20_000,
+        allocation: null,
+        layers: [],
+        symbolTargets: [
+          { symbol: '600000.SH', targetWeight: 0.1, referencePrice: 10 }, // want 1000, hold 2000 (avail 500, locked 1500)
+        ],
+      },
+      [{ symbol: '600000.SH', quantity: 2000, available: 500, avgCost: 10, lastPrice: 10 }],
+      20_000,
+      100_000,
+    )
+    expect(sim.autoExecute).toBe(false)
+    expect(sim.t1BlockedCount).toBe(1)
+    expect(sim.rows[0]).toMatchObject({ sellQty: 500, blockedByT1: 500, status: 't1_constrained' })
   })
 })

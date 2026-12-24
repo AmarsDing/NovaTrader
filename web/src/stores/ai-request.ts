@@ -7,6 +7,9 @@
  * - mine     今天和我有关的事：持仓与关注池的情报、异动、风险汇总；
  * - event    事件推演：一条消息可能影响的题材与个股，以及历史同类情况。
  * 大模型只给评分与理由，不给价格和仓位，不下单。
+ *
+ * 新增 pinnedContexts（显式上下文钉选）：允许用户从任意面板钉选信号/持仓/事件/指标卡片，
+ * 随 Copilot 追问一并拼入受控字数上限内的 pane/question 上下文。
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
@@ -22,6 +25,22 @@ export interface AiRequest {
   nonce: number
 }
 
+export interface PinnedContext {
+  id: string
+  /** 来源分类：symbol | signal | holding | event | rule | metric | custom */
+  kind: string
+  /** 展示胶囊短标题 */
+  label: string
+  /** 供 Copilot 注入的结构化上下文摘要 */
+  summary: string
+  symbol?: string
+  pinnedAt: number
+}
+
+export type PinnedContextDraft = Omit<PinnedContext, 'pinnedAt'> & { pinnedAt?: number }
+
+export const MAX_PINNED_CONTEXTS = 8
+
 export const AI_TASK_LABEL: Record<AiTask, string> = {
   diagnose: '诊断这只票',
   explain: '解释这条信号',
@@ -31,13 +50,60 @@ export const AI_TASK_LABEL: Record<AiTask, string> = {
 
 export const useAiRequestStore = defineStore('ai-request', () => {
   const current = ref<AiRequest | null>(null)
+  const pinnedContexts = ref<PinnedContext[]>([])
   let seq = 0
 
   function ask(task: AiTask, symbol?: string, context?: string) {
     current.value = { task, symbol, context, nonce: ++seq }
   }
 
-  return { current, ask }
+  /** 钉选一条作用域上下文（同 id 幂等更新，超出上限按最旧淘汰）。 */
+  function pinContext(draft: PinnedContextDraft): PinnedContext | null {
+    const id = draft.id.trim()
+    const label = draft.label.trim()
+    const summary = draft.summary.trim()
+    if (!id || (!label && !summary)) return null
+    const entry: PinnedContext = {
+      id,
+      kind: draft.kind.trim() || 'custom',
+      label: label || id,
+      summary: summary || label,
+      ...(draft.symbol?.trim() ? { symbol: draft.symbol.trim() } : {}),
+      pinnedAt: draft.pinnedAt ?? Date.now(),
+    }
+    const idx = pinnedContexts.value.findIndex((item) => item.id === id)
+    if (idx >= 0) {
+      pinnedContexts.value.splice(idx, 1, entry)
+    } else {
+      pinnedContexts.value.push(entry)
+      if (pinnedContexts.value.length > MAX_PINNED_CONTEXTS) {
+        pinnedContexts.value.splice(0, pinnedContexts.value.length - MAX_PINNED_CONTEXTS)
+      }
+    }
+    return entry
+  }
+
+  /** 移除指定 id 的钉选上下文。 */
+  function unpinContext(id: string): boolean {
+    const key = id.trim()
+    const before = pinnedContexts.value.length
+    pinnedContexts.value = pinnedContexts.value.filter((item) => item.id !== key)
+    return pinnedContexts.value.length < before
+  }
+
+  /** 清空全部钉选上下文。 */
+  function clearPinnedContexts(): void {
+    pinnedContexts.value = []
+  }
+
+  return {
+    current,
+    pinnedContexts,
+    ask,
+    pinContext,
+    unpinContext,
+    clearPinnedContexts,
+  }
 })
 
 /** 把任务转成发给 /api/brain/ask 的问题；diagnose 走四维研判接口，不在这里拼问题。 */
@@ -46,6 +112,18 @@ export const MAX_QUESTION = 500
 
 export function questionOf(req: AiRequest): string {
   return questionText(req).slice(0, MAX_QUESTION)
+}
+
+/** 将钉选上下文压缩序列化为有界字符串，安全拼入 /api/brain/ask 的 pane 或 context 字段。 */
+export function formatPinnedContextsSummary(items: readonly PinnedContext[], maxChars = 240): string {
+  if (!items.length || maxChars <= 0) return ''
+  return items
+    .map((item) => {
+      const head = item.symbol ? `[${item.label} ${item.symbol}]` : `[${item.label}]`
+      return `${head} ${item.summary}`
+    })
+    .join('；')
+    .slice(0, maxChars)
 }
 
 function questionText(req: AiRequest): string {

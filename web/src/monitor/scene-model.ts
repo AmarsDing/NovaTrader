@@ -210,30 +210,28 @@ function buildBook(input: MonitorInput): SceneNode {
 function buildSources(input: MonitorInput): { nodes: SceneNode[]; truncated: boolean } {
   const listed =
     input.sources?.ok && input.sources.items.length > 0
-      ? capNodes(input.sources.items.map(sourceFromItem), 12)
+      ? dedupeNodes(input.sources.items.map(sourceFromItem))
       : input.ops?.ok && input.ops.sources.length > 0
-        ? capNodes(
-            input.ops.sources.map((item) => namedNode(`source:${slug(item.name)}`, 'source', item.name, item.status, item.detail)),
-            12,
+        ? dedupeNodes(
+            input.ops.sources.map((item) =>
+              namedNode(`source:${slug(item.name)}`, 'source', item.name, item.status, item.detail),
+            ),
           )
-        : {
-            nodes: [
-              {
-                id: 'source:none',
-                ring: 'source' as const,
-                title: '数据源',
-                status: 'gap' as const,
-                detail: '数据源未返回',
-                inputs: [],
-                outputs: [],
-                ...PLAIN,
-              },
-            ],
-            truncated: false,
-          }
+        : [
+            {
+              id: 'source:none',
+              ring: 'source' as const,
+              title: '数据源',
+              status: 'gap' as const,
+              detail: '数据源未返回',
+              inputs: [],
+              outputs: [],
+              ...PLAIN,
+            },
+          ]
   const quality = qualityNode(input)
-  if (!quality) return listed
-  return { nodes: [...listed.nodes, quality].slice(0, 12), truncated: listed.truncated || listed.nodes.length + 1 > 12 }
+  const nodes = quality ? [...listed, quality] : listed
+  return { nodes, truncated: false }
 }
 
 function sourceFromItem(item: { id: string; name: string; status: string; detail: string }): SceneNode {
@@ -895,7 +893,7 @@ function buildServices(input: MonitorInput): { nodes: SceneNode[]; truncated: bo
     namedNode(`resource:${slug(item.name)}`, 'service', item.name, item.status, item.detail),
   )
   if (services.length === 0 && resources.length === 0) return { nodes: [], truncated: false }
-  return capNodes([...services, ...resources], 16)
+  return { nodes: dedupeNodes([...services, ...resources]), truncated: false }
 }
 
 /** 质量牌：后端给的是逐条问题，这里按域合并成一行摘要（详情窗才展开逐条） */
@@ -927,7 +925,7 @@ function mapStatus(raw: string, detail: string): { status: NodeStatus; detail: s
   return { status: 'idle', detail: detail || '状态为空' }
 }
 
-function capNodes(nodes: SceneNode[], limit: number): { nodes: SceneNode[]; truncated: boolean } {
+function dedupeNodes(nodes: SceneNode[]): SceneNode[] {
   const unique: SceneNode[] = []
   const seen = new Set<string>()
   for (const node of nodes) {
@@ -935,7 +933,7 @@ function capNodes(nodes: SceneNode[], limit: number): { nodes: SceneNode[]; trun
     seen.add(node.id)
     unique.push(node)
   }
-  return { nodes: unique.slice(0, limit), truncated: unique.length > limit }
+  return unique
 }
 
 function buildEdges(sources: SceneNode[], known: Set<string>): SceneEdge[] {

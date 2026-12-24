@@ -1,9 +1,30 @@
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 import { useSecurityStore } from '@/stores/security'
 import type { Candidate, ScanReply } from './types/strategy'
 
 export type { Candidate, ScanReply } from './types/strategy'
+
+export interface StrategyRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: StrategyRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: StrategyRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
 
 export interface ScanBody {
   symbols?: string[]
@@ -18,12 +39,12 @@ export interface BlacklistBody {
   [key: string]: unknown
 }
 
-export async function getSignal(id: string): Promise<RawRecord> {
-  return (await request(`/api/strategy/signals/${encodeURIComponent(id)}`)) as RawRecord
+export async function getSignal(id: string, opts?: StrategyRequestOptions): Promise<RawRecord> {
+  return (await callReq(`/api/strategy/signals/${encodeURIComponent(id)}`, undefined, opts)) as RawRecord
 }
 
-export async function scan(body: ScanBody): Promise<ScanReply> {
-  const raw = (await request('/api/strategy/scan', { method: 'POST', json: body })) as RawRecord
+export async function scan(body: ScanBody, opts?: StrategyRequestOptions): Promise<ScanReply> {
+  const raw = (await callReq('/api/strategy/scan', { method: 'POST', json: body }, opts)) as RawRecord
   return {
     traceId: pick<string>(raw, 'traceId', 'trace_id') || '',
     universe: num(pick(raw, 'universe')),
@@ -40,17 +61,20 @@ export async function scan(body: ScanBody): Promise<ScanReply> {
   }
 }
 
-export async function listCandidates(query: Record<string, unknown> = {}): Promise<Candidate[]> {
-  const data = await request('/api/strategy/candidates', { query })
+export async function listCandidates(
+  query: Record<string, unknown> = {},
+  opts?: StrategyRequestOptions,
+): Promise<Candidate[]> {
+  const data = await callReq('/api/strategy/candidates', { query }, opts)
   return asList(data, 'items', 'candidates').map(normalizeCandidate)
 }
 
-export function addBlacklist(body: BlacklistBody): Promise<unknown> {
-  return request('/api/strategy/blacklist', { method: 'POST', json: body })
+export function addBlacklist(body: BlacklistBody, opts?: StrategyRequestOptions): Promise<unknown> {
+  return callReq('/api/strategy/blacklist', { method: 'POST', json: body }, opts)
 }
 
-export function removeBlacklist(symbol: string): Promise<unknown> {
-  return request(`/api/strategy/blacklist/${encodeURIComponent(symbol)}`, { method: 'DELETE' })
+export function removeBlacklist(symbol: string, opts?: StrategyRequestOptions): Promise<unknown> {
+  return callReq(`/api/strategy/blacklist/${encodeURIComponent(symbol)}`, { method: 'DELETE' }, opts)
 }
 
 function normalizeCandidate(raw: RawRecord): Candidate {
@@ -78,6 +102,100 @@ function normalizeCandidate(raw: RawRecord): Candidate {
     hasT1: !!(raw.hasT1 || raw.has_t1),
     hasT3: !!(raw.hasT3 || raw.has_t3),
     hasT5: !!(raw.hasT5 || raw.has_t5),
+  }
+}
+
+/* ---------- 单票 TreeSHAP 驱动归因（镜像 backend/app/strategy/internal/biz/attribution.go） ---------- */
+
+/** 单个因子的 TreeSHAP 正负推力贡献；value 为 null 显式表达该因子缺失（「没取到 ≠ 0」）。 */
+export interface ShapDriver {
+  feature: string
+  label: string
+  value: number | null
+  contribution: number
+  direction: 'positive' | 'negative' | 'neutral' | string
+}
+
+/** 单票信号驱动归因快照（对应后端 stock_driver_attributions / DriverAttribution）。 */
+export interface DriverAttribution {
+  id: number | null
+  symbol: string
+  ts: string
+  strategy: string
+  regimeStage: string
+  vetoPassed: boolean
+  vetoReasons: string[]
+  baseProb: number | null
+  finalProb: number | null
+  shapDrivers: ShapDriver[]
+  roleTag: string
+  invalidationCond: string
+  createdAt: string
+}
+
+export interface DriverAttributionsReply {
+  symbol: string
+  latest: DriverAttribution | null
+  items: DriverAttribution[]
+}
+
+function normalizeShapDriver(raw: RawRecord): ShapDriver {
+  const contribution = num(pick(raw, 'contribution')) ?? 0
+  const rawDir = pick<string>(raw, 'direction') || ''
+  const direction =
+    rawDir || (contribution > 1e-9 ? 'positive' : contribution < -1e-9 ? 'negative' : 'neutral')
+  return {
+    feature: pick<string>(raw, 'feature') || '',
+    label: pick<string>(raw, 'label') || pick<string>(raw, 'feature') || '',
+    value: num(pick(raw, 'value')),
+    contribution,
+    direction,
+  }
+}
+
+export function normalizeDriverAttribution(raw: unknown): DriverAttribution | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as RawRecord
+  const vetoRaw = r.vetoReasons ?? r.veto_reasons
+  const vetoReasons = Array.isArray(vetoRaw) ? vetoRaw.map((x) => String(x ?? '')).filter(Boolean) : []
+  return {
+    id: num(pick(r, 'id')),
+    symbol: pick<string>(r, 'symbol') || '',
+    ts: pick<string>(r, 'ts') || '',
+    strategy: pick<string>(r, 'strategy') || '',
+    regimeStage: pick<string>(r, 'regimeStage', 'regime_stage') || '',
+    vetoPassed: Boolean(r.vetoPassed ?? r.veto_passed),
+    vetoReasons,
+    baseProb: num(pick(r, 'baseProb', 'base_prob')),
+    finalProb: num(pick(r, 'finalProb', 'final_prob')),
+    shapDrivers: asList<RawRecord>(r, 'shapDrivers', 'shap_drivers').map(normalizeShapDriver),
+    roleTag: pick<string>(r, 'roleTag', 'role_tag') || '',
+    invalidationCond: pick<string>(r, 'invalidationCond', 'invalidation_cond') || '',
+    createdAt: pick<string>(r, 'createdAt', 'created_at') || '',
+  }
+}
+
+/** 读取指定标的真实 TreeSHAP 驱动归因（GET /api/strategy/attributions/:symbol?limit=...）。 */
+export async function getDriverAttributions(
+  symbol: string,
+  limit = 5,
+  opts?: StrategyRequestOptions,
+): Promise<DriverAttributionsReply> {
+  const cleanSymbol = symbol.trim().toUpperCase()
+  const data = await callReq(
+    `/api/strategy/attributions/${encodeURIComponent(cleanSymbol)}`,
+    { query: { limit } },
+    opts,
+  )
+  const raw = (data && typeof data === 'object' ? data : {}) as RawRecord
+  const items = asList<RawRecord>(raw, 'items')
+    .map((item) => normalizeDriverAttribution(item))
+    .filter((item): item is DriverAttribution => item !== null)
+  const latest = normalizeDriverAttribution(raw.latest) ?? items[0] ?? null
+  return {
+    symbol: pick<string>(raw, 'symbol') || cleanSymbol,
+    latest,
+    items,
   }
 }
 
@@ -113,10 +231,18 @@ export interface ScoreVsPnl {
 }
 
 /** strategy 非空时只统计这套模板（后端按 strategy_feedback.strategy 精确过滤）。 */
-export async function getStrategyPerformance(last = 20, strategy = ''): Promise<StrategyPerformance> {
+export async function getStrategyPerformance(
+  last = 20,
+  strategy = '',
+  opts?: StrategyRequestOptions,
+): Promise<StrategyPerformance> {
   // 哨兵钉死（P3-10c）：sample 真计数，sample=0 的「无样本」由界面写「样本不足」（monitor detail 消费面口径）；
   // winRate/plRatio/maxDrawdown/avgReturn 在 sample=0 时无意义但不外显；attributions.count 真计数恒有值。
-  const data = await request('/api/strategy/performance', { query: { last, strategy: strategy || undefined } })
+  const data = await callReq(
+    '/api/strategy/performance',
+    { query: { last, strategy: strategy || undefined } },
+    opts,
+  )
   const raw = (data ?? {}) as RawRecord
   return {
     sample: num(pick(raw, 'sample')) ?? 0,
@@ -144,8 +270,8 @@ export interface SignalEventItem {
   at: string // RFC3339
 }
 
-export async function getSignalEvents(id: string): Promise<SignalEventItem[]> {
-  const data = await request(`/api/strategy/signals/${encodeURIComponent(id)}/events`)
+export async function getSignalEvents(id: string, opts?: StrategyRequestOptions): Promise<SignalEventItem[]> {
+  const data = await callReq(`/api/strategy/signals/${encodeURIComponent(id)}/events`, undefined, opts)
   return asList<RawRecord>(data, 'items').map((item) => ({
     id: num(pick(item, 'id')) ?? 0,
     signalId: num(pick(item, 'signalId', 'signal_id')) ?? 0,
@@ -170,11 +296,15 @@ export interface MissFunnelDayItem {
   reasons: MissReasonCountItem[]
 }
 
-export async function getMissFunnel(days = 7, pool = ''): Promise<MissFunnelDayItem[]> {
+export async function getMissFunnel(
+  days = 7,
+  pool = '',
+  opts?: StrategyRequestOptions,
+): Promise<MissFunnelDayItem[]> {
   const query: Record<string, string> = {}
   if (days > 0) query.days = String(days)
   if (pool) query.pool = pool
-  const data = await request('/api/strategy/miss-funnel', { query })
+  const data = await callReq('/api/strategy/miss-funnel', { query }, opts)
   return asList<RawRecord>(data, 'days').map((day) => ({
     tradeDate: pick<string>(day, 'tradeDate', 'trade_date') || '',
     total: num(pick(day, 'total')) ?? 0,
@@ -186,10 +316,18 @@ export async function getMissFunnel(days = 7, pool = ''): Promise<MissFunnelDayI
   }))
 }
 
-export async function getScoreVsPnl(last = 50, strategy = ''): Promise<ScoreVsPnl> {
+export async function getScoreVsPnl(
+  last = 50,
+  strategy = '',
+  opts?: StrategyRequestOptions,
+): Promise<ScoreVsPnl> {
   // 哨兵钉死（P3-10c）：入点信号恒有分（阈值 75 才成信号）；actualReturn=0 是「持有到期平收」真值；
   // pearson 在 sample<2 时无统计意义，sample=0 同样由界面「样本不足」口径表达。
-  const data = await request('/api/strategy/score-vs-pnl', { query: { last, strategy: strategy || undefined } })
+  const data = await callReq(
+    '/api/strategy/score-vs-pnl',
+    { query: { last, strategy: strategy || undefined } },
+    opts,
+  )
   const raw = (data ?? {}) as RawRecord
   return {
     points: asList<RawRecord>(raw, 'points').map((item) => ({
@@ -222,8 +360,17 @@ export interface TryRuleResult {
   hits: TryRuleHit[]
 }
 
-export async function tryRule(code: string, symbols: string[] = [], full = false): Promise<TryRuleResult> {
-  const data = await request('/api/strategy/rules/try', { method: 'POST', json: { code, symbols, full } })
+export async function tryRule(
+  code: string,
+  symbols: string[] = [],
+  full = false,
+  opts?: StrategyRequestOptions,
+): Promise<TryRuleResult> {
+  const data = await callReq(
+    '/api/strategy/rules/try',
+    { method: 'POST', json: { code, symbols, full } },
+    opts,
+  )
   const raw = (data ?? {}) as RawRecord
   return {
     name: pick<string>(raw, 'name') || '',

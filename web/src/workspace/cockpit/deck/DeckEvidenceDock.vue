@@ -20,16 +20,26 @@ export const HITL_REASON_TAGS: readonly HitlReasonTag[] = [
   { code: 'thesis_confirmed', label: '主线龙头共振' },
   { code: 'size_control', label: '风控降仓控制' },
 ] as const
+
+/** 根据命中的 L2 异常闸门推导最贴切的默认归因标签，减少交易员二次点选摩擦。 */
+export function defaultHitlReasonFor(triggers: readonly { code?: string; name?: string; detail?: string }[]): string {
+  const joined = triggers.map((g) => `${g.code ?? ''} ${g.name ?? ''} ${g.detail ?? ''}`).join(' ').toLowerCase()
+  if (/封单|流动性|滑点|liquidity|seal|volume/.test(joined)) return 'liquidity_thin'
+  if (/消息|公告|舆情|news|rumor|intel/.test(joined)) return 'news_unverified'
+  if (/外围|宏观|情绪|熔断|macro|grai|regime|breaker/.test(joined)) return 'macro_risk'
+  if (/仓位|集中|偏离|异动|分歧|size|hhi|cvar|r\d\d/.test(joined)) return 'size_control'
+  return 'size_control'
+}
 </script>
 
 <script setup lang="ts">
 /**
  * 右侧证据与裁决舱（DeckEvidenceDock · 曜石 Obsidian）：
- * 紧凑 36px 单行三页签，零视觉堆砌：
- * - Tab 1：归因与排雷（NtAttributionWaterfall 双向 TreeSHAP 瀑布 + NtRedFlagChecklist 六大排雷清单）
- * - Tab 2：红蓝对抗（NtDebatePanel 多方逻辑 / 空方事前验尸 / 裁决与证伪红线）
- * - Tab 3：HITL 裁决票（L2 异常闸门挂起工单，180s 倒计时进度条 + 5 个结构化归因标签 + 批准 / 减半仓 / 否决，直连 api/hitl.ts）
- * 严格遵循「没取到 ≠ 0」：缺失因子/排雷项显式标 missing，绝不填 0 伪造通过。
+ * 紧凑 34px 单行三页签，零视觉堆砌：
+ * - Tab 1：归因与排雷（真实 getDriverAttributions TreeSHAP 瀑布 base_prob -> final_prob + role_tag + invalidation_cond + 真实 listCalendar/listLimits/getRegRisk/listLhbSeatProfiles 驱动六大排雷 + 顶部 --nt-danger Veto 横幅压暗 Alpha 分）；
+ * - Tab 2：红蓝对抗（NtDebatePanel 多方逻辑 / 空方事前验尸 / 裁决与证伪红线，真实推导 validatorPassed + @select-citation 完整跳转）；
+ * - Tab 3：HITL 裁决票（L2 异常闸门 180s 倒计时 + 上下文默认归因标签 + 0s 到期自动刷新 + 减半仓预测股数预览）。
+ * 严格遵循「没取到 ≠ 0」：彻底清除任何伪造 SHAP 公式或硬编码 validatorPassed=true。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -38,7 +48,10 @@ import {
   type HitlDecisionAction,
   type HitlTicket,
 } from '@/api/hitl'
-import type { QuoteView } from '@/api/market'
+import { listCalendar, type CalendarEvent } from '@/api/intel'
+import { getRegRisk, listLimits, type LimitBoard, type QuoteView, type RegRisk } from '@/api/market'
+import { listLhbSeatProfiles, type LhbSeatProfile } from '@/api/regime'
+import { getDriverAttributions, type DriverAttribution } from '@/api/strategy'
 import NtDebatePanel, {
   type DebateCitation,
   type DebateJudgeReport,
@@ -53,11 +66,13 @@ import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtEmpty from '@/ui/NtEmpty.vue'
 import NtHint from '@/ui/NtHint.vue'
+import { getShellBridge } from '@/ui/shell-bridge'
 import { useToast } from '@/ui/useToast'
+import { minBuyLot, roundBuyShares } from '@/utils/ashare-lot'
 import { messageOf, price, ratioPct, sideLabel, strategyLabel } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
-import { parseTime } from '@/utils/time'
+import { formatDate, parseTime } from '@/utils/time'
 import type { DeskTicket } from '@/view/decision-desk'
 import NtAttributionWaterfall, { type ShapDriverItem } from '@/viz/NtAttributionWaterfall.vue'
 
@@ -114,91 +129,179 @@ const activeTab = computed<EvidenceDockTab>({
     emit('update:activeTab', tab)
   },
 })
+
 const localNow = ref(serverNow())
 let tickTimer: ReturnType<typeof setInterval> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let disposed = false
 
 const effectiveNow = computed(() => (props.nowMs && props.nowMs > 0 ? props.nowMs : localNow.value))
+const activeSymbol = computed(() => (props.ticket?.symbol || props.symbol || '').trim().toUpperCase())
 
-/* ── Tab 1: 归因与排雷（严格基于真实票据/行情/市场快照，缺失保持 missing） ── */
+/* ── Tab 1: 真实 TreeSHAP 驱动归因（getDriverAttributions）+ 真实六大排雷源 ── */
 
+const attribution = ref<DriverAttribution | null>(null)
+const attributionLoading = ref(false)
+const calendarEvents = ref<CalendarEvent[] | null>(null)
+const limitBoards = ref<LimitBoard[] | null>(null)
+const regRisk = ref<RegRisk | null>(null)
+const lhbSeats = ref<LhbSeatProfile[] | null>(null)
+
+let evidenceSeq = 0
+let evidenceCtrl: AbortController | null = null
+
+async function loadEvidenceForSymbol(sym: string, forceRetry = false) {
+  evidenceCtrl?.abort()
+  const ctrl = new AbortController()
+  evidenceCtrl = ctrl
+  const seq = ++evidenceSeq
+
+  if (!sym) {
+    attribution.value = null
+    calendarEvents.value = null
+    limitBoards.value = null
+    regRisk.value = null
+    lhbSeats.value = null
+    attributionLoading.value = false
+    return
+  }
+
+  attributionLoading.value = true
+  const opts = { timeoutMs: 3000, fastFailIfOffline: !forceRetry, signal: ctrl.signal }
+  const today = formatDate(serverNow())
+  const endDate = formatDate(serverNow() + 30 * 86_400_000)
+
+  const [attrRes, calRes, limRes, regRes, lhbRes] = await Promise.all([
+    typeof getDriverAttributions === 'function'
+      ? withOfflineSettlement((sig) => getDriverAttributions(sym, 5, { signal: sig }), opts)
+      : Promise.resolve({ ok: false as const, data: null }),
+    typeof listCalendar === 'function'
+      ? withOfflineSettlement((sig) => listCalendar({ start: today, end: endDate, symbol: sym, signal: sig }), opts)
+      : Promise.resolve({ ok: false as const, data: null }),
+    typeof listLimits === 'function'
+      ? withOfflineSettlement((sig) => listLimits('UP', '', { signal: sig }), opts)
+      : Promise.resolve({ ok: false as const, data: null }),
+    typeof getRegRisk === 'function'
+      ? withOfflineSettlement((sig) => getRegRisk(sym, { signal: sig }), opts)
+      : Promise.resolve({ ok: false as const, data: null }),
+    typeof listLhbSeatProfiles === 'function'
+      ? withOfflineSettlement(() => listLhbSeatProfiles({ limit: 50 }), opts)
+      : Promise.resolve({ ok: false as const, data: null }),
+  ])
+
+  if (disposed || seq !== evidenceSeq || ctrl.signal.aborted) return
+  attributionLoading.value = false
+  attribution.value = attrRes.ok ? attrRes.data.latest : null
+  calendarEvents.value = calRes.ok ? calRes.data : null
+  limitBoards.value = limRes.ok ? limRes.data : null
+  regRisk.value = regRes.ok ? regRes.data : null
+  lhbSeats.value = lhbRes.ok ? lhbRes.data.items : null
+}
+
+watch(
+  activeSymbol,
+  (sym) => {
+    void loadEvidenceForSymbol(sym, false)
+  },
+  { immediate: true },
+)
+
+/**
+ * 严格使用后端真实 TreeSHAP 归因（6 MultiFactorComposite 因子），绝不使用任何前端代理公式伪造贡献！
+ * 若后端尚未产出归因，仅将票据中显式缺失的维度呈现为 missing 灰槽（contribution: null）。
+ */
 const shapDrivers = computed<ShapDriverItem[]>(() => {
-  const t = props.ticket
-  if (!t) return []
-  const items: ShapDriverItem[] = []
-  if (t.ruleScore != null) {
-    items.push({
-      key: 'rule_base',
-      label: '规则基础分',
-      contribution: Number(((t.ruleScore - 50) * 0.6).toFixed(1)),
-      rawValue: `${t.ruleScore} 分`,
-      status: 'ok',
-      category: '规则',
+  const attr = attribution.value
+  if (attr && attr.shapDrivers.length > 0) {
+    return attr.shapDrivers.map((d) => {
+      const missingVal = d.value === null && Math.abs(d.contribution) < 1e-12
+      return {
+        key: d.feature || d.label,
+        label: d.label || d.feature,
+        contribution: missingVal ? null : d.contribution,
+        rawValue: d.value != null && Number.isFinite(d.value) ? d.value.toFixed(2) : null,
+        status: missingVal ? 'missing' : 'ok',
+        note: missingVal ? '该因子本截面未取到原始值（没取到 ≠ 0）' : undefined,
+      }
     })
   }
-  for (const v of t.votes) {
-    if (v.score == null) {
-      items.push({
-        key: `dim_${v.key}`,
-        label: v.label,
-        contribution: null,
-        status: 'missing',
-        note: t.degraded ? '智脑降级，本维未参与复核' : '本维度未返回评分',
-        category: v.key === 'technical' || v.key === 'capital' ? '规则' : 'AI',
-      })
-    } else {
-      items.push({
-        key: `dim_${v.key}`,
-        label: v.label,
-        contribution: Number(((v.score - 50) * 0.45).toFixed(1)),
-        rawValue: `${v.score} 分`,
-        status: t.degraded && (v.key === 'news' || v.key === 'external') ? 'degraded' : 'ok',
-        note: v.comment || undefined,
-        category: v.key === 'technical' || v.key === 'capital' ? '规则' : 'AI',
-      })
-    }
-  }
-  if (t.risk.requestedPct != null && t.risk.allowedPct != null && t.risk.requestedPct > t.risk.allowedPct) {
-    items.push({
-      key: 'risk_clip',
-      label: '风控仓位夹紧',
-      contribution: -Number(((t.risk.requestedPct - t.risk.allowedPct) * 100).toFixed(1)),
-      rawValue: `${Math.round(t.risk.allowedPct * 100)}%`,
-      status: 'ok',
-      note: t.risk.note,
-      category: '风控',
-    })
-  }
-  return items
-})
-
-const shapVetoReasons = computed<string[]>(() => {
+  // 后端尚未产出真实 TreeSHAP 时，不编造任何数值贡献，仅如实列出缺失维度槽位
   const t = props.ticket
   if (!t) return []
-  const reasons: string[] = []
-  if (t.status.toLowerCase() === 'rejected') {
-    reasons.push(t.reason || '风控或规则硬否决')
-  }
-  if (t.risk.rule) {
-    reasons.push(`触及规则 ${t.risk.rule}`)
-  }
-  return reasons
-})
-
-const shapVetoPassed = computed(() => {
-  const t = props.ticket
-  if (!t) return true
-  return t.status.toLowerCase() !== 'rejected'
+  return t.votes
+    .filter((v) => v.score == null)
+    .map((v) => ({
+      key: `missing_${v.key}`,
+      label: v.label,
+      contribution: null,
+      status: 'missing' as const,
+      note: t.degraded ? '智脑降级，本维未参与复核' : '本维度未返回真实归因',
+    }))
 })
 
 const redFlagItems = computed<RedFlagItem[]>(() => {
   const items: RedFlagItem[] = []
-  const sym = (props.ticket?.symbol || props.symbol || '').trim().toUpperCase()
+  const sym = activeSymbol.value
   const sec = sym ? security.get(sym) : null
   const q = props.quote
 
-  // 1. 炸板率（来自实时 market.brokenRate）
+  // 1. 日内乖离率（仅在真实行情返回时计算，无数据时保持 missing）
+  if (q?.found && q.last > 0 && q.prevClose > 0) {
+    const pct = q.pctChg
+    items.push({
+      key: 'bias_rate',
+      label: '日内乖离',
+      value: `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`,
+      threshold: '≤15%',
+      status: Math.abs(pct) > 15 ? 'fail' : Math.abs(pct) > 9 ? 'warn' : 'pass',
+      veto: Math.abs(pct) > 15,
+    })
+  }
+
+  // 2. 解禁 / 减持（来自真实 listCalendar 未来 30 日事件日历）
+  if (calendarEvents.value !== null) {
+    const riskEvents = calendarEvents.value.filter(
+      (ev) =>
+        (!ev.symbol || ev.symbol.toUpperCase() === sym) &&
+        (ev.kind === 'unlock' || ev.kind === 'holding_decrease'),
+    )
+    items.push({
+      key: 'unlock_reduce',
+      label: '解禁/减持',
+      value: riskEvents.length > 0 ? `${riskEvents.length} 条预告` : '近30日无',
+      threshold: '无大额(>5%)',
+      status: riskEvents.length > 0 ? 'fail' : 'pass',
+      veto: riskEvents.length > 0,
+      detail: riskEvents.length > 0 ? riskEvents.map((e) => `${e.date} ${e.title}`).join('；') : undefined,
+    })
+  }
+
+  // 3. ST / 停牌 / 严重异动停牌余量（来自 security 字典 + 真实 getRegRisk）
+  const rr = regRisk.value
+  if (sec || rr) {
+    const stOrSusp = Boolean(sec?.st || sec?.suspended || rr?.st)
+    const severeHeadroomFail = rr?.status === 'severe' || (rr?.nextUp != null && rr.nextUp < 4)
+    const abnormalWarn = rr?.status === 'abnormal' || rr?.status === 'near' || (rr?.nextUp != null && rr.nextUp < 8)
+    const labelVal = sec?.suspended
+      ? '停牌中'
+      : sec?.st || rr?.st
+        ? 'ST 警示'
+        : rr?.nextUp != null
+          ? `余量 ${rr.nextUp.toFixed(1)}%`
+          : rr?.status === 'severe'
+            ? '严重异动'
+            : '正常'
+    items.push({
+      key: 'st_regulatory',
+      label: 'ST/监管异动',
+      value: labelVal,
+      threshold: '距停牌≥4%',
+      status: stOrSusp || severeHeadroomFail ? 'fail' : abnormalWarn ? 'warn' : 'pass',
+      veto: stOrSusp || severeHeadroomFail,
+    })
+  }
+
+  // 4. 炸板率（来自实时 market.brokenRate）
   if (market.ready && market.brokenRate != null) {
     const br = market.brokenRate
     items.push({
@@ -211,36 +314,86 @@ const redFlagItems = computed<RedFlagItem[]>(() => {
     })
   }
 
-  // 2. ST / 停牌 / 监管异动（来自名称字典或信号异议）
-  if (sec) {
-    const stOrSusp = Boolean(sec.st || sec.suspended)
+  // 5. 封成比（来自真实 listLimits('UP') 封单额 ÷ 成交额或流通市值）
+  if (limitBoards.value !== null && sym) {
+    const hit = limitBoards.value.find((b) => b.symbol.toUpperCase() === sym)
+    if (hit && hit.sealAmount != null && hit.sealAmount > 0) {
+      const denom = q?.found && q.amount > 0 ? q.amount : q?.found && q.circMv > 0 ? q.circMv : null
+      if (denom != null && denom > 0) {
+        const ratio = hit.sealAmount / denom
+        items.push({
+          key: 'seal_to_amount',
+          label: '封成比',
+          value: ratioPct(ratio, 2),
+          threshold: '≥1.5%',
+          status: ratio < 0.01 ? 'fail' : ratio < 0.015 ? 'warn' : 'pass',
+          veto: ratio < 0.01,
+        })
+      }
+    }
+  }
+
+  // 6. 量化 / 拉萨席位占比（来自真实 listLhbSeatProfiles）
+  if (lhbSeats.value !== null && lhbSeats.value.length > 0) {
+    const total = lhbSeats.value.length
+    const quantLasa = lhbSeats.value.filter((s) => s.seatTag === 'quant' || s.seatTag === 'lasa').length
+    const ratio = quantLasa / total
     items.push({
-      key: 'st_regulatory',
-      label: 'ST/监管异动',
-      value: sec.st ? 'ST 警示' : sec.suspended ? '停牌中' : '正常',
-      threshold: '非 ST/停牌',
-      status: stOrSusp ? 'fail' : 'pass',
-      veto: stOrSusp,
+      key: 'quant_lasa_ratio',
+      label: '量化/拉萨席位占比',
+      value: ratioPct(ratio, 1),
+      threshold: '≤35%',
+      status: ratio > 0.5 ? 'fail' : ratio > 0.35 ? 'warn' : 'pass',
+      veto: ratio > 0.5,
     })
   }
 
-  // 3. 乖离率近似（仅在有真实现价与昨收时展示当日涨幅偏离；无均线数据时不伪造 5/10 日乖离）
-  if (q?.found && q.last > 0 && q.prevClose > 0) {
-    const pct = q.pctChg
-    items.push({
-      key: 'bias_rate',
-      label: '日内乖离',
-      value: `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`,
-      threshold: '≤15%',
-      status: Math.abs(pct) > 15 ? 'fail' : Math.abs(pct) > 9 ? 'warn' : 'pass',
-    })
-  }
-
-  // 其余未返回的维度（解禁减持、封成比、量化/拉萨席位占比）由 NtRedFlagChecklist includeDefaults 显式标 missing
   return items
 })
 
-/* ── Tab 2: 红蓝对抗（Bull / Pre-Mortem / Judge 证伪红线） ── */
+const redFlagVetoReasons = computed<string[]>(() =>
+  redFlagItems.value
+    .filter((it) => it.status === 'fail' && it.veto)
+    .map((it) => `${it.label} 红线否决（${it.value ?? '未通过'}）`),
+)
+
+const combinedVetoReasons = computed<string[]>(() => {
+  const out: string[] = []
+  const t = props.ticket
+  if (t?.status.toLowerCase() === 'rejected') {
+    out.push(t.reason || '风控或规则硬否决')
+  }
+  if (t?.risk.rule) {
+    out.push(`触及风控规则 ${t.risk.rule}`)
+  }
+  if (attribution.value && !attribution.value.vetoPassed) {
+    if (attribution.value.vetoReasons.length) {
+      out.push(...attribution.value.vetoReasons)
+    } else {
+      out.push('TreeSHAP 策略硬否决未通过')
+    }
+  }
+  out.push(...redFlagVetoReasons.value)
+  return [...new Set(out)]
+})
+
+const anyVetoFailed = computed<boolean>(() => {
+  const t = props.ticket
+  const riskFailed = Boolean(t && (t.status.toLowerCase() === 'rejected' || Boolean(t.risk.rule)))
+  const attrFailed = Boolean(attribution.value && attribution.value.vetoPassed === false)
+  const rfFailed = redFlagVetoReasons.value.length > 0
+  return riskFailed || attrFailed || rfFailed
+})
+
+const alphaHeadlineText = computed<string>(() => {
+  if (attribution.value?.finalProb != null && Number.isFinite(attribution.value.finalProb)) {
+    return `${(attribution.value.finalProb * 100).toFixed(1)}%`
+  }
+  if (props.ticket?.score != null) return `${props.ticket.score} 分`
+  return '—'
+})
+
+/* ── Tab 2: 红蓝对抗（真实 validatorPassed 校验 + @select-citation 完整跳转） ── */
 
 const bullReport = computed<DebateSideReport | null>(() => {
   const t = props.ticket
@@ -261,7 +414,7 @@ const bullReport = computed<DebateSideReport | null>(() => {
     id: `E${idx + 1}`,
     label: ev,
     source: '信号证据',
-    verified: true,
+    verified: !t.degraded,
   }))
   return {
     thesis,
@@ -298,14 +451,13 @@ const bearReport = computed<DebateSideReport | null>(() => {
 const judgeReport = computed<DebateJudgeReport | null>(() => {
   const t = props.ticket
   if (!t) return null
-  const actionBias =
-    t.status.toLowerCase() === 'rejected'
-      ? 'veto'
-      : t.objections.length > 0 || t.degraded
-        ? 'cautious'
-        : t.side === 'buy'
-          ? 'bullish'
-          : 'neutral'
+  const actionBias = anyVetoFailed.value
+    ? 'veto'
+    : t.objections.length > 0 || t.degraded
+      ? 'cautious'
+      : t.side === 'buy'
+        ? 'bullish'
+        : 'neutral'
   const verdict =
     actionBias === 'veto'
       ? '硬否决 · 禁入'
@@ -314,6 +466,26 @@ const judgeReport = computed<DebateJudgeReport | null>(() => {
         : actionBias === 'bullish'
           ? '多方占优 · 按规则价执行'
           : '中性执行'
+
+  // 诚实推导 validatorPassed：绝不硬编码 true
+  const hasConsistentPrices =
+    t.entry != null &&
+    t.stop != null &&
+    t.take != null &&
+    (t.side === 'buy' ? t.stop < t.entry && t.take > t.entry : t.stop > t.entry && t.take < t.entry)
+  let validatorPassed: boolean | null = null
+  let validatorNote = '尚未获取后端 TreeSHAP 归因核验，等待实证回执'
+  if (anyVetoFailed.value) {
+    validatorPassed = false
+    validatorNote = combinedVetoReasons.value[0] || '触发风控或排雷硬否决'
+  } else if (t.degraded) {
+    validatorPassed = null
+    validatorNote = '降级态未跑 LLM 数字自验证，价格仅采信规则引擎'
+  } else if (attribution.value?.vetoPassed === true && hasConsistentPrices) {
+    validatorPassed = true
+    validatorNote = '后端 TreeSHAP 否决闸门与规则价位一致性校验通过'
+  }
+
   return {
     verdict,
     summary: t.degraded
@@ -323,25 +495,43 @@ const judgeReport = computed<DebateJudgeReport | null>(() => {
     actionBias,
     invalidationPrice: t.stop,
     invalidationCondition:
-      t.stop != null
+      attribution.value?.invalidationCond ||
+      (t.stop != null
         ? `有效跌破止损红线 ${price(t.stop, t.symbol)} 或触发 L2 异常闸门证伪条件时立即放弃/清仓。`
-        : '未返回规则止损价，请先在执行舱设定止损红线后再开仓。',
+        : '未返回规则止损价，请先在执行舱设定止损红线后再开仓。'),
     symbol: t.symbol,
-    validatorPassed: t.degraded ? null : true,
-    validatorNote: t.degraded ? '降级态未跑 LLM 数字自验证，价格仅采信规则引擎' : '入场/止损/目标价均由确定性 Go 规则校验通过',
+    validatorPassed,
+    validatorNote,
   }
 })
 
-/* ── Tab 3: HITL L2 异常闸门裁决票（180s 倒计时 + 5 归因标签 + api/hitl.ts） ── */
+function handleSelectCitation(citation: DebateCitation) {
+  emit('select-citation', citation)
+  const bridge = getShellBridge()
+  if (citation.url && /^https?:\/\//i.test(citation.url)) {
+    window.open(citation.url, '_blank', 'noopener,noreferrer')
+    return
+  }
+  const sym = activeSymbol.value
+  if (sym && bridge.openSymbol) {
+    bridge.openSymbol(sym, { source: 'evidence-citation', f10: true })
+  } else if (bridge.openPanel) {
+    bridge.openPanel('intel', { symbol: sym, citationId: citation.id })
+  }
+  window.dispatchEvent(new CustomEvent('nt:open-citation', { detail: { ...citation, symbol: sym } }))
+}
+
+/* ── Tab 3: HITL L2 异常闸门裁决票（上下文默认标签 + 0s 到期自动刷新 + 减半仓预测手数） ── */
 
 const internalPending = ref<HitlTicket[]>([])
 const hitlLoading = ref(false)
 const hitlOffline = ref(false)
 const hitlError = ref('')
 const selectedTicketId = ref('')
-const selectedReason = ref<string>(HITL_REASON_TAGS[0].code)
+const selectedReason = ref<string>(HITL_REASON_TAGS[4].code)
 const decisionNote = ref('')
 const decidingAction = ref<HitlDecisionAction | ''>('')
+const expiredRefreshedIds = new Set<string>()
 
 const pendingTickets = computed<HitlTicket[]>(() =>
   props.externalPending !== null ? props.externalPending : internalPending.value,
@@ -355,6 +545,16 @@ const activeHitl = computed<HitlTicket | null>(() => {
 })
 
 const hitlPendingCount = computed(() => pendingTickets.value.length)
+
+/** 切换工单时按命中闸门自动匹配最贴切的上下文默认归因标签。 */
+watch(
+  () => activeHitl.value?.id,
+  () => {
+    if (!activeHitl.value) return
+    selectedReason.value = defaultHitlReasonFor(activeHitl.value.triggers)
+  },
+  { immediate: true },
+)
 
 async function loadHitlPending(forceRetry = false) {
   if (props.externalPending !== null) return
@@ -414,6 +614,28 @@ const activeHitlProgressPct = computed<number>(() => {
 
 const activeHitlExpired = computed(() => activeHitlRemaining.value !== null && activeHitlRemaining.value <= 0)
 
+/** 倒计时归 0s 时自动静默拉取最新挂起队列，立即同步后端 Fail-Safe 自动放弃状态。 */
+watch(
+  () => [activeHitl.value?.id ?? '', activeHitlExpired.value] as const,
+  ([id, expired]) => {
+    if (id && expired && !expiredRefreshedIds.has(id)) {
+      expiredRefreshedIds.add(id)
+      void loadHitlPending(true)
+    }
+  },
+)
+
+/** 减半仓合法手数预测（对齐板块起买步长，不足起买则返回 0）。 */
+const projectedHalvedShares = computed<number | null>(() => {
+  const t = activeHitl.value
+  if (!t || t.originalVolume == null || t.originalVolume <= 0) return null
+  return roundBuyShares(t.symbol, Math.floor(t.originalVolume / 2))
+})
+
+const halveBlockedByMinLot = computed(
+  () => projectedHalvedShares.value !== null && projectedHalvedShares.value < minBuyLot(activeHitl.value?.symbol || '600519.SH'),
+)
+
 const countdownTone = computed<'accent' | 'warn' | 'danger'>(() => {
   const rem = activeHitlRemaining.value
   if (rem == null || rem > 60) return 'accent'
@@ -431,6 +653,7 @@ function formatCountdown(sec: number | null): string {
 async function submitHitlDecision(action: HitlDecisionAction) {
   const ticket = activeHitl.value
   if (!ticket || auth.isViewer() || decidingAction.value || activeHitlExpired.value) return
+  if (action === 'halve' && halveBlockedByMinLot.value) return
   decidingAction.value = action
   hitlError.value = ''
   try {
@@ -455,7 +678,6 @@ async function submitHitlDecision(action: HitlDecisionAction) {
   }
 }
 
-// 有新挂起 HITL 裁决票时保留在红点徽标提醒（不强行打断用户当前阅读，保证可自主切换）
 watch(
   () => pendingTickets.value.length,
   (n) => {
@@ -465,7 +687,6 @@ watch(
   },
 )
 
-// 将实时挂起数量与 180s 倒计时同步给宿主右栏顶栏，确保首屏无需滚动即可感知 HITL 倒计时
 watch(
   () =>
     [
@@ -481,7 +702,7 @@ watch(
 )
 
 onMounted(() => {
-  void loadHitlPending()
+  void loadHitlPending(true)
   tickTimer = setInterval(() => {
     if (!document.hidden) localNow.value = serverNow()
   }, 1000)
@@ -492,6 +713,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  evidenceCtrl?.abort()
   if (tickTimer) clearInterval(tickTimer)
   if (pollTimer) clearInterval(pollTimer)
 })
@@ -535,20 +757,41 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="edock__tools">
-        <NtHint text="归因与排雷：TreeSHAP 驱动拆解与六大硬排雷；红蓝对抗：多空辩论与证伪红线；HITL 裁决票：L2 异常闸门 180 秒人工裁决。" />
+        <NtHint text="归因与排雷：真实后端 TreeSHAP 驱动拆解与六大实源排雷；红蓝对抗：多空辩论与证伪红线；HITL 裁决票：L2 异常闸门 180 秒人工裁决。" />
       </div>
     </header>
 
     <div class="edock__body">
-      <!-- Tab 1: 归因与排雷 -->
+      <!-- Tab 1: 真实 TreeSHAP 归因与实源排雷 -->
       <div v-if="activeTab === 'attribution'" class="edock__pane" role="tabpanel" aria-label="归因与排雷">
+        <!-- 顶部 --nt-danger Veto 横幅：R01–R19 或排雷红线否决时压暗 Alpha 评分 -->
+        <div
+          v-if="anyVetoFailed"
+          class="edock__veto-banner"
+          data-testid="evidence-veto-banner"
+          role="alert"
+        >
+          <div class="edock__veto-top">
+            <span class="edock__veto-pill">VETO 硬否决</span>
+            <span class="edock__veto-alpha mono is-dimmed" data-testid="vetoed-alpha-score">
+              Alpha {{ alphaHeadlineText }}
+            </span>
+          </div>
+          <p class="edock__veto-msg">{{ combinedVetoReasons.join('；') }}</p>
+        </div>
+
         <NtAttributionWaterfall
           :drivers="shapDrivers"
-          :veto-passed="shapVetoPassed"
-          :veto-reasons="shapVetoReasons"
-          :base-score="ticket?.ruleScore ?? null"
-          :final-score="ticket?.score ?? null"
-          score-unit="score"
+          :veto-passed="!anyVetoFailed"
+          :veto-reasons="combinedVetoReasons"
+          :base-prob="attribution?.baseProb ?? null"
+          :final-prob="attribution?.finalProb ?? null"
+          :base-score="attribution ? null : (ticket?.ruleScore ?? null)"
+          :final-score="attribution ? null : (ticket?.score ?? null)"
+          :score-unit="attribution ? 'prob' : 'score'"
+          :role-tag="attribution?.roleTag || ''"
+          :invalidation-cond="attribution?.invalidationCond || ''"
+          :loading="attributionLoading && !shapDrivers.length"
           embedded
           title="因子归因瀑布"
         />
@@ -569,7 +812,7 @@ onBeforeUnmount(() => {
           :judge="judgeReport"
           :degraded="Boolean(ticket?.degraded)"
           embedded
-          @select-citation="(c) => emit('select-citation', c)"
+          @select-citation="handleSelectCitation"
         />
         <div class="edock__ai-bar">
           <NtButton size="sm" variant="ghost" @click="emit('open-ai')">✦ 唤起智脑深度红蓝辩论</NtButton>
@@ -648,7 +891,7 @@ onBeforeUnmount(() => {
               </NtBadge>
             </div>
 
-            <!-- 5 个结构化一键归因标签 -->
+            <!-- 5 个结构化一键归因标签（按命中闸门自动预选默认标签） -->
             <div class="hitl-reasons">
               <span class="hitl-reasons__lbl">结构化归因标签（写入 Override Alpha）</span>
               <div class="hitl-tags" role="radiogroup" aria-label="人工裁决归因标签">
@@ -674,7 +917,7 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <!-- Approve / Half-Size / Reject 三操作 -->
+            <!-- Approve / Half-Size (with projected halved lot preview) / Reject 三操作 -->
             <div class="hitl-actions">
               <NtButton
                 variant="primary"
@@ -690,11 +933,17 @@ onBeforeUnmount(() => {
                 variant="ghost"
                 size="md"
                 class="hitl-act"
+                data-testid="hitl-halve-btn"
                 :loading="decidingAction === 'halve'"
-                :disabled="auth.isViewer() || Boolean(decidingAction) || activeHitlExpired"
+                :disabled="auth.isViewer() || Boolean(decidingAction) || activeHitlExpired || halveBlockedByMinLot"
+                :title="halveBlockedByMinLot ? `减半后不足板块起买手数 ${minBuyLot(activeHitl.symbol)} 股` : '按板块手数规整减半仓放行'"
                 @click="submitHitlDecision('halve')"
               >
-                减半仓
+                <template v-if="projectedHalvedShares != null && !halveBlockedByMinLot">
+                  减半仓 ({{ projectedHalvedShares }}股)
+                </template>
+                <template v-else-if="halveBlockedByMinLot">减半不足一手</template>
+                <template v-else>减半仓</template>
               </NtButton>
               <NtButton
                 variant="danger"
@@ -768,7 +1017,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: color var(--nt-transition);
 }
 
 .edock__tab:hover {
@@ -801,7 +1049,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
+  min-width: 18px;
   height: 16px;
   padding: 0 4px;
   border-radius: var(--nt-radius-pill);
@@ -809,7 +1057,6 @@ onBeforeUnmount(() => {
   color: var(--nt-on-danger);
   font-size: var(--nt-fs-micro);
   font-weight: 700;
-  line-height: 1;
 }
 
 .edock__tools {
@@ -819,85 +1066,118 @@ onBeforeUnmount(() => {
 }
 
 .edock__body {
-  padding: 10px 12px 12px;
+  padding: 8px 10px;
 }
 
 .edock__pane {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+
+.edock__veto-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-danger);
+  background: var(--nt-danger-soft);
+}
+
+.edock__veto-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.edock__veto-pill {
+  padding: 2px 6px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-danger);
+  color: var(--nt-on-danger);
+  font-size: var(--nt-fs-micro);
+  font-weight: 700;
+}
+
+.edock__veto-alpha.is-dimmed {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.edock__veto-msg {
+  margin: 0;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-danger);
+  line-height: 1.4;
 }
 
 .edock__ai-bar {
   display: flex;
   justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--nt-border-0);
 }
 
-/* ── HITL 裁决票样式 ─────────────────────────────────────────────────────── */
+.edock__offline {
+  margin-top: 4px;
+}
+
 .hitl-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 28px;
 }
 
 .hitl-top__label {
   font-size: var(--nt-fs-caption);
-  font-weight: 600;
   color: var(--nt-text-2);
+  font-weight: 600;
 }
 
 .hitl-queue {
-  display: flex;
+  display: inline-flex;
   gap: 4px;
-  overflow-x: auto;
+  flex-wrap: wrap;
 }
 
 .hitl-qbtn {
-  height: 24px;
+  height: 22px;
   padding: 0 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-0);
   color: var(--nt-text-2);
   font-size: var(--nt-fs-micro);
-  white-space: nowrap;
   cursor: pointer;
 }
 
 .hitl-qbtn.is-active {
   border-color: var(--nt-accent);
-  color: var(--nt-text-0);
   background: var(--nt-accent-soft);
+  color: var(--nt-accent);
 }
 
 .hitl-err {
   margin: 0;
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-danger-soft);
   color: var(--nt-danger);
-  font-size: var(--nt-fs-caption);
-}
-
-.edock__offline {
-  border: 0;
-  border-top: 1px solid var(--nt-border-0);
-  border-bottom: 1px solid var(--nt-border-0);
-  border-left: 2px solid var(--nt-warn);
-  border-radius: 0;
-  padding: 12px 10px;
+  font-size: var(--nt-fs-micro);
 }
 
 .hitl-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   padding: 10px;
-  border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-0);
-  border-left: 2px solid var(--nt-warn);
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset);
 }
 
@@ -919,7 +1199,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
@@ -931,14 +1211,9 @@ onBeforeUnmount(() => {
 
 .hitl-timer__row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
   font-size: var(--nt-fs-micro);
-}
-
-.hitl-timer__lbl {
-  font-family: var(--nt-font-sans);
   color: var(--nt-text-3);
 }
 
@@ -960,18 +1235,16 @@ onBeforeUnmount(() => {
 }
 
 .hitl-timer__track {
-  width: 100%;
-  height: 5px;
-  overflow: hidden;
+  height: 4px;
   border-radius: var(--nt-radius-pill);
   background: var(--nt-bg-3);
+  overflow: hidden;
 }
 
 .hitl-timer__fill {
   display: block;
   height: 100%;
-  border-radius: inherit;
-  transition: width 300ms linear;
+  border-radius: var(--nt-radius-pill);
 }
 
 .hitl-timer__fill.is-accent {
@@ -1006,7 +1279,7 @@ onBeforeUnmount(() => {
 .hitl-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 
 .hitl-tag {
@@ -1014,33 +1287,18 @@ onBeforeUnmount(() => {
   padding: 0 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
-  background: var(--nt-bg-2);
+  background: var(--nt-bg-1);
   color: var(--nt-text-2);
   font: inherit;
   font-size: var(--nt-fs-micro);
-  white-space: nowrap;
   cursor: pointer;
-  transition:
-    background var(--nt-transition),
-    border-color var(--nt-transition),
-    color var(--nt-transition);
-}
-
-.hitl-tag:hover {
-  color: var(--nt-text-1);
-  border-color: var(--nt-border-2);
 }
 
 .hitl-tag.is-selected {
-  color: var(--nt-accent);
-  border-color: var(--nt-accent-border);
+  border-color: var(--nt-accent);
   background: var(--nt-accent-soft);
+  color: var(--nt-accent);
   font-weight: 600;
-}
-
-.hitl-tag:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
 }
 
 .hitl-note {
@@ -1051,12 +1309,11 @@ onBeforeUnmount(() => {
   background: var(--nt-bg-0);
   color: var(--nt-text-1);
   font: inherit;
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   outline: none;
 }
 
-.hitl-note:focus,
-.hitl-note:focus-visible {
+.hitl-note:focus {
   border-color: var(--nt-accent);
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
@@ -1064,15 +1321,10 @@ onBeforeUnmount(() => {
 .hitl-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 .hitl-act {
-  width: 100%;
-}
-
-:global(:root[data-motion='reduced']) .hitl-timer__fill,
-:global(:root[data-visual-quality='eco']) .hitl-timer__fill {
-  transition: none;
+  min-width: 0;
 }
 </style>

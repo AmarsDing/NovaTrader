@@ -5,7 +5,7 @@
  * - 优先调用 POST /api/backtest/what-if，后端离线时自动降级本地确定性预演（显式标注「本地预演」）；
  * - 展示预估组合回撤、预估盈亏、跌停锁死数、R17 建议降仓档位与 Top 风险暴露持仓表。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   runWhatIf,
   type WhatIfPositionImpact,
@@ -48,6 +48,7 @@ const result = ref<WhatIfResult | null>(null)
 const livePositions = ref<WhatIfPositionInput[]>([])
 const liveEquity = ref<number | null>(null)
 let runSeq = 0
+let disposed = false
 
 function sliderPct(val: number, min: number, max: number): string {
   if (!Number.isFinite(val) || max <= min) return '0%'
@@ -178,7 +179,7 @@ async function runScenario(force = false) {
     () => runWhatIf(req),
     { timeoutMs: 1200, fastFailIfOffline: !force },
   )
-  if (seq !== runSeq) return
+  if (disposed || seq !== runSeq) return
   if (settled.ok) {
     const res = settled.data
     offlineReason.value = ''
@@ -208,7 +209,7 @@ async function loadPortfolioAndRun() {
     withOfflineSettlement(() => listPositions(b), { timeoutMs: 1200 }),
     withOfflineSettlement(() => getAccount(b), { timeoutMs: 1200 }),
   ])
-  if (b !== activeBook.value) return
+  if (disposed || b !== activeBook.value) return
   livePositions.value = posRes.ok
     ? posRes.data
         .filter((p) => (p.quantity ?? 0) > 0 && ((p.lastPrice ?? p.avgCost) ?? 0) > 0)
@@ -234,13 +235,18 @@ function signedPct(v: number | null | undefined, digits = 2): string {
 onMounted(() => {
   void loadPortfolioAndRun()
 })
+
+onBeforeUnmount(() => {
+  disposed = true
+  runSeq += 1
+})
 </script>
 
 <template>
   <section class="wi" aria-label="What-If 交互式压力沙盘">
-    <header class="wi__head">
-      <div class="wi__title-group">
-        <h2 class="wi__title">What-If 压力沙盘</h2>
+    <header class="nt-card-head wi__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">What-If 压力沙盘</h2>
         <NtHint
           text="勾选外围/地缘/行业冲击或拖动滑块，通过 POST /api/backtest/what-if 演算组合压力回撤、跌停流动性锁死数与 R17 降仓档位；后端离线时自动切至同源本地确定性预演并标注降级。"
         />
@@ -248,24 +254,25 @@ onMounted(() => {
         <NtBadge v-else-if="result?.degraded" tone="warn">样本缺省/降级</NtBadge>
         <NtBadge v-else-if="result" :tone="r17Meta.tone">{{ r17Meta.label }}</NtBadge>
       </div>
-
-      <div class="wi__tools">
+      <div class="nt-card-head__actions">
         <NtButton size="sm" variant="quiet" @click="resetShocks">清零</NtButton>
         <NtButton size="sm" variant="primary" :loading="loading" @click="runScenario(true)">演算压力</NtButton>
       </div>
     </header>
 
-    <div class="wi__body">
-      <!-- 一键情景开关条 -->
+    <div class="nt-card-subbar wi__subbar">
       <div class="presets" role="group" aria-label="快捷压力情景">
         <button type="button" class="preset-btn" :aria-pressed="crudeOilPct >= 8" @click="togglePreset('oil')">原油 +8%</button>
         <button type="button" class="preset-btn" :aria-pressed="usdcnhPct >= 1.5" @click="togglePreset('fx')">USDCNH +1.5%</button>
         <button type="button" class="preset-btn" :aria-pressed="vixJumpPct >= 25" @click="togglePreset('vix')">VIX +25%</button>
         <button type="button" class="preset-btn" :aria-pressed="techExportControl" @click="togglePreset('tech')">科技出口管制</button>
-        <div class="preset-demo">
-          <NtSwitch v-model="useDemoPortfolio" label="演练组合" @update:model-value="runScenario(false)" />
-        </div>
       </div>
+      <div class="preset-demo">
+        <NtSwitch v-model="useDemoPortfolio" label="演练组合" @update:model-value="runScenario(false)" />
+      </div>
+    </div>
+
+    <div class="wi__body">
 
       <!-- 曜石定制滑块组（零原生 range 外观，右对齐等宽数值徽标） -->
       <div class="sliders">
@@ -423,67 +430,54 @@ onMounted(() => {
 }
 
 .wi__head {
+  flex-wrap: nowrap;
+}
+
+.wi__subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: nowrap;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.wi__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.wi__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.35;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.wi__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.wi__subbar::-webkit-scrollbar {
+  display: none;
 }
 
 .wi__body {
   display: grid;
-  gap: 12px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  gap: 10px;
+  padding: 12px;
 }
 
 .presets {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .preset-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 22px;
+  padding: 0 8px;
   border-radius: var(--nt-radius-s);
-  border: 1px solid var(--nt-border-2);
+  border: 1px solid var(--nt-border-1);
   background: var(--nt-bg-2);
   color: var(--nt-text-2);
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background var(--nt-dur-1, 120ms) var(--nt-ease, ease),
-    border-color var(--nt-dur-1, 120ms) var(--nt-ease, ease),
-    color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
+    background var(--nt-transition),
+    border-color var(--nt-transition),
+    color var(--nt-transition);
 }
 
 .preset-btn:hover {

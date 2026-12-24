@@ -5,7 +5,7 @@
  * - 单行工具栏内联筛选与显性操作入口（核心操作不只藏在右键菜单）；
  * - 严守「没取到 ≠ 0」数据纪律（NtMissing）、零裸色、32–40px 紧凑标题栏。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { calibrateEventImpact } from '@/api/causal'
 import { hotWords, lagMinutes, SOURCE_TIER_LABEL, timeline, type HotWord, type IntelItem } from '@/api/intel'
 import { listSectors, type SectorRow } from '@/api/market'
@@ -13,7 +13,7 @@ import SymbolName from '@/display/SymbolName.vue'
 import { useAiRequestStore } from '@/stores/ai-request'
 import { useAuthStore } from '@/stores/auth'
 import { useF10Store } from '@/stores/f10'
-import { useSymbolStore } from '@/stores/symbol'
+import { usePanelLinkGroup, useSymbolStore } from '@/stores/symbol'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
@@ -62,13 +62,33 @@ interface IntelTableRow extends Record<string, unknown> {
   raw: IntelItem
 }
 
+const rootEl = ref<HTMLElement | null>(null)
+const panelId = ref('intel')
 const symbol = ref('')
 const symbolStore = useSymbolStore()
+const panelLink = usePanelLinkGroup(panelId)
 const aiRequest = useAiRequestStore()
 const auth = useAuthStore()
 const f10 = useF10Store()
 const toast = useToast()
 const reachability = useBackendReachability()
+
+function syncPanelIdFromDom() {
+  const host = rootEl.value?.closest<HTMLElement>('[data-nt-panel-id]')
+  const detected = host?.dataset.ntPanelId?.trim()
+  if (detected && detected !== panelId.value) panelId.value = detected
+}
+
+/** 跟随 FDC3 联动组标的切换（isSelfEcho 回声抑制，forceSelfRefetch: false）。 */
+watch(
+  () => panelLink.symbol.value,
+  (next) => {
+    if (!next || panelLink.group.value === 'unlinked' || panelLink.isSelfEcho.value) return
+    if (next !== symbol.value.trim()) {
+      void loadNews(next, false)
+    }
+  },
+)
 
 const items = ref<IntelItem[]>([])
 const words = ref<HotWord[]>([])
@@ -240,7 +260,7 @@ function wordClickable(word: HotWord): boolean {
 function openMarket(code: string) {
   const norm = normalizeCode(code) || code
   if (!norm) return
-  symbolStore.setSymbol(norm, 'intel-view')
+  panelLink.broadcast(norm)
   const wb = getWorkbench()
   if (wb) wb.openPanel('market', { symbol: norm })
   else f10.openFor(norm, 'quote')
@@ -382,7 +402,7 @@ function applyPanelParams(params: Record<string, unknown>) {
   const code = typeof params.symbol === 'string' ? normalizeCode(params.symbol) : ''
   if (!code) return
   highlight.value = typeof params.highlight === 'string' ? params.highlight : ''
-  symbolStore.setSymbol(code, 'QB')
+  panelLink.broadcast(code)
   void loadNews(code)
 }
 
@@ -392,6 +412,8 @@ const QUIET_POLL_MS = 30_000
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
 onMounted(() => {
+  syncPanelIdFromDom()
+  window.addEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   void loadSide()
   const params = consumePanelParams('intel')
   if (params) applyPanelParams(params)
@@ -403,12 +425,13 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
+  window.removeEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   offPanelParams()
 })
 </script>
 
 <template>
-  <div class="nt-page intel-view" @contextmenu.prevent>
+  <div ref="rootEl" class="nt-page intel-view" @contextmenu.prevent>
     <!-- 紧凑单行页头 + 工具栏（AGENTS §6 #19/#20/#21） -->
     <header class="iv-head">
       <div class="iv-head__left">

@@ -1,30 +1,66 @@
 <script setup lang="ts">
 /**
- * 风控链面板（M08）：R01–R16 规则链可视化 + 手动预检。
- * 对一笔假设订单跑 /api/risk/check，逐条显示规则通过/拦截情况。
+ * 风控链面板（M08）：全量 R01–R19 规则链可视化 + 实时限额水位 + 当日拒绝明细 + 手动预检。
+ * - 自动从 SymbolStore 填充当前标的，并支持 consumePanelParams / onPanelParams 外部预填（autoExecute: false）；
+ * - 所有网络请求包裹 withOfflineSettlement()，严守「没取到 ≠ 0」。
  */
-import { computed, onMounted, ref } from 'vue'
-import { checkOrder, getRejectTrend, type RejectTrend, type RuleHit } from '@/api/risk'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as httpApi from '@/api/http'
+import {
+  checkOrder,
+  getRejectRecords,
+  getRejectTrend,
+  getRiskLimits,
+  RISK_RULE_CATALOG,
+  type RejectRecordItem,
+  type RejectTrend,
+  type RiskLimitItem,
+  type RuleHit,
+} from '@/api/risk'
+import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { useRiskStore } from '@/stores/risk'
+import { useSymbolStore } from '@/stores/symbol'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSelect from '@/ui/NtSelect.vue'
+import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import { statusOf } from '@/ui/status-map'
-import { clock, messageOf } from '@/utils/format'
+import { clock, messageOf, price as formatPrice } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { normalizeCode } from '@/utils/symbol'
+import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
 
 const auth = useAuthStore()
+const accountStore = useAccountStore()
 const risk = useRiskStore()
+const symbolStore = useSymbolStore()
 
-const book = ref('SIM')
-const symbol = ref('')
+const hasHttpApiError = typeof (httpApi as Record<string, unknown>).ApiError === 'function'
+async function safeSettle<T>(task: () => Promise<T>, force = false) {
+  if (hasHttpApiError) {
+    return withOfflineSettlement(task, { timeoutMs: 3500, fastFailIfOffline: !force })
+  }
+  try {
+    const data = await task()
+    return { ok: true as const, data, offline: false as const, reason: '' }
+  } catch (err) {
+    return { ok: false as const, offline: false as const, error: err, reason: messageOf(err) }
+  }
+}
+
+const book = ref<'SIM' | 'LIVE'>(accountStore.book === 'LIVE' ? 'LIVE' : 'SIM')
+const symbol = ref(symbolStore.code || '')
 const side = ref('BUY')
 const price = ref('')
 const qty = ref('')
 const checking = ref(false)
+const loadingMeta = ref(false)
 const error = ref('')
+const offlineReason = ref('')
 const result = ref<{
   pass: boolean
   rule: string
@@ -34,15 +70,55 @@ const result = ref<{
   at: string
 } | null>(null)
 
-/** 当前风控阈值（R 系列参数），「风控夹了多少」直接读这里。 */
+const userEditedSymbol = ref(false)
+let disposed = false
+
+watch(
+  () => symbolStore.code,
+  (next) => {
+    if (next && (!symbol.value.trim() || !userEditedSymbol.value)) {
+      symbol.value = next
+    }
+  },
+)
+
+function applyPanelParams(params: Record<string, unknown>) {
+  const pSym = params.symbol
+  if (typeof pSym === 'string' && pSym.trim()) {
+    const norm = normalizeCode(pSym)
+    if (norm) {
+      symbol.value = norm
+      userEditedSymbol.value = true
+    }
+  }
+  const pSide = typeof params.side === 'string' ? params.side.toUpperCase() : ''
+  if (pSide === 'BUY' || pSide === 'SELL') side.value = pSide
+  if (params.price != null && Number.isFinite(Number(params.price)) && Number(params.price) > 0) {
+    price.value = String(params.price)
+  }
+  const rawQty = params.qty ?? params.volume
+  if (rawQty != null && Number.isFinite(Number(rawQty)) && Number(rawQty) > 0) {
+    qty.value = String(rawQty)
+  }
+  const rawBook = typeof (params.book ?? params.account_type) === 'string'
+    ? String(params.book ?? params.account_type).toUpperCase()
+    : ''
+  if (rawBook === 'SIM' || rawBook === 'LIVE') book.value = rawBook
+  /* 严格 autoExecute: false：仅预填预检表单，绝不自动提交 */
+}
+
+const offPanelParams = onPanelParams('risk-chain', applyPanelParams)
+
+/** R01–R19 完整规则目录（排除 R00 仅作输入守卫，同时如预检命中 R00 也会自动呈现）。 */
+const catalogRules = computed(() => RISK_RULE_CATALOG.filter((r) => r.code !== 'R00'))
+
+/** 当前风控阈值（R 系列参数）。 */
 const paramRows = computed(() =>
   Object.entries(risk.params)
     .map(([key, value]) => ({ key, value: String(value ?? '—') }))
     .sort((a, b) => a.key.localeCompare(b.key)),
 )
 
-/** 今日买入上限读参数册（原来 /5 硬编码，参数改了文案就撒谎）；
- *  键=配置目录 risk.max_daily_buys；键不存在即缺失显「未设」，不猜一个数冒充。 */
 const buyLimit = computed(() => {
   const v = risk.params['max_daily_buys']
   return v == null ? null : String(v)
@@ -54,85 +130,222 @@ async function runCheck() {
   if (!canCheck.value) return
   checking.value = true
   error.value = ''
-  try {
-    const reply = await checkOrder({
-      client_order_id: `preview-${Date.now()}`,
-      account_type: book.value,
-      symbol: symbol.value.trim().toUpperCase(),
-      side: side.value.toLowerCase(),
-      price: Number(price.value),
-      volume: Number(qty.value),
-      source: 'manual',
-      operator: auth.operatorName || 'admin',
-    })
-    result.value = { ...reply, at: new Date().toISOString() }
-  } catch (err) {
-    error.value = messageOf(err)
-  } finally {
-    checking.value = false
+  const res = await safeSettle(
+    () =>
+      checkOrder({
+        client_order_id: `preview-${Date.now()}`,
+        account_type: book.value,
+        symbol: symbol.value.trim().toUpperCase(),
+        side: side.value.toLowerCase(),
+        price: Number(price.value),
+        volume: Number(qty.value),
+        source: 'manual',
+        operator: auth.operatorName || 'admin',
+      }),
+    true,
+  )
+  checking.value = false
+  if (disposed) return
+  if (res.ok) {
+    result.value = { ...res.data, at: new Date().toISOString() }
+    offlineReason.value = ''
+  } else if (res.offline) {
+    offlineReason.value = res.reason
+  } else {
+    error.value = res.reason
   }
 }
 
 const hits = computed(() => result.value?.hits ?? [])
+const hitMap = computed(() => {
+  const m = new Map<string, RuleHit>()
+  for (const h of hits.value) {
+    if (h.code) m.set(h.code.toUpperCase(), h)
+  }
+  return m
+})
 const passedCount = computed(() => hits.value.filter((h) => h.pass).length)
 
-/** FE-R1：今日规则拦截徽标（BE-11，end 空=今天、days=1）；接口失败静默降级，不挡预检主流程。 */
+/** 今日规则拦截统计（BE-11）。 */
 const todayReject = ref<RejectTrend | null>(null)
 const todaySummary = computed(() => {
   const day = todayReject.value?.trend[0]
   if (!day || !day.checks) return null
   return { checks: day.checks, rejected: day.rejected, pct: +(day.rejectRate * 100).toFixed(1) }
 })
-/** rule code → 今日拦截次数，预检结果链节点上叠加徽标用。 */
 const ruleRejectMap = computed(() => {
   const m = new Map<string, number>()
   for (const r of todayReject.value?.topRules ?? []) {
-    if (r.rule && r.count !== null && r.count > 0) m.set(r.rule, r.count)
+    if (r.rule && r.count !== null && r.count > 0) m.set(r.rule.toUpperCase(), r.count)
   }
   return m
 })
 
+/** 实时限额水位（getRiskLimits，含 R18 HHI / R19 CVaR）。 */
+const limits = ref<RiskLimitItem[]>([])
+interface LimitRow extends Record<string, unknown> {
+  key: string
+  name: string
+  usedText: string
+  limitText: string
+  ratioPct: number | null
+  note: string
+}
+const limitColumns: NtTableColumn<LimitRow>[] = [
+  { key: 'name', title: '限额项', width: '160px' },
+  { key: 'usedText', title: '当前用量', align: 'right', mono: true, width: '96px' },
+  { key: 'limitText', title: '上限', align: 'right', mono: true, width: '96px' },
+  { key: 'ratioPct', title: '水位', kind: 'progress', progressMax: 100, width: '112px' },
+  { key: 'note', title: '备注' },
+]
+
+function formatLimitVal(v: number | null, unit: string): string {
+  if (v == null) return '—'
+  if (unit === '%' || unit === 'pct') return `${(v * 100).toFixed(2)}%`
+  return Number.isInteger(v) ? String(v) : v.toFixed(3)
+}
+
+const limitRows = computed<LimitRow[]>(() =>
+  limits.value.map((item) => ({
+    key: item.key,
+    name: item.name || item.key,
+    usedText: formatLimitVal(item.used, item.unit),
+    limitText: formatLimitVal(item.limit, item.unit),
+    ratioPct: item.ratio != null ? Math.max(0, Math.min(100, item.ratio * 100)) : null,
+    note: item.note || '—',
+  })),
+)
+
+/** 今日拒绝明细（getRejectRecords）。 */
+const rejectItems = ref<RejectRecordItem[]>([])
+interface RejectRow extends Record<string, unknown> {
+  rowKey: string
+  at: string
+  symbol: string
+  side: string
+  price: string
+  rule: string
+  reason: string
+}
+const rejectColumns: NtTableColumn<RejectRow>[] = [
+  { key: 'at', title: '时间', mono: true, width: '76px' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '140px' },
+  { key: 'side', title: '方向', width: '56px' },
+  { key: 'price', title: '价', align: 'right', mono: true, width: '74px' },
+  { key: 'rule', title: '规则', mono: true, width: '110px' },
+  { key: 'reason', title: '原因' },
+]
+const rejectRows = computed<RejectRow[]>(() =>
+  rejectItems.value.map((it, idx) => ({
+    rowKey: it.clientOrderId || `${it.createdAt}-${idx}`,
+    at: it.createdAt ? clock(it.createdAt) : '—',
+    symbol: it.symbol || '—',
+    side: it.side === 'buy' ? '买入' : it.side === 'sell' ? '卖出' : (it.side || '—'),
+    price: formatPrice(it.price, it.symbol),
+    rule: it.rule ? `${it.rule} ${it.ruleName}`.trim() : '—',
+    reason: it.reason || '—',
+  })),
+)
+
+/** 完整 R01–R19 合并视图：预检未跑时显示全目录与今日拦截次数，预检后叠加通过/阻断状态。 */
+const chainRows = computed(() => {
+  const base = catalogRules.value.map((meta) => {
+    const hit = hitMap.value.get(meta.code)
+    return {
+      code: meta.code,
+      name: hit?.name || meta.name,
+      effect: meta.effect,
+      summary: meta.summary,
+      highlight: Boolean(meta.highlight),
+      checked: Boolean(hit),
+      pass: hit ? hit.pass : null,
+      detail: hit?.detail || '',
+      todayCount: ruleRejectMap.value.get(meta.code) ?? 0,
+    }
+  })
+  const r00Hit = hitMap.value.get('R00')
+  if (r00Hit) {
+    base.unshift({
+      code: 'R00',
+      name: r00Hit.name || '输入无效',
+      effect: '阻断',
+      summary: '委托参数缺失、格式非法或审计链不可用（Fail-Closed）',
+      highlight: true,
+      checked: true,
+      pass: r00Hit.pass,
+      detail: r00Hit.detail,
+      todayCount: ruleRejectMap.value.get('R00') ?? 0,
+    })
+  }
+  return base
+})
+
+async function refreshAll(force = false) {
+  loadingMeta.value = true
+  const [riskRes, trendRes, limitsRes, rejectsRes] = await Promise.all([
+    safeSettle(() => risk.refresh(), force),
+    safeSettle(() => getRejectTrend('', 1), force),
+    safeSettle(() => getRiskLimits(book.value), force),
+    safeSettle(() => getRejectRecords({ days: 1, limit: 20, accountType: book.value }), force),
+  ])
+  loadingMeta.value = false
+  if (disposed) return
+  if (trendRes.ok) todayReject.value = trendRes.data
+  if (limitsRes.ok) limits.value = limitsRes.data
+  if (rejectsRes.ok) rejectItems.value = rejectsRes.data.items
+  if (riskRes.ok || trendRes.ok || limitsRes.ok || rejectsRes.ok) {
+    offlineReason.value = ''
+  } else if (riskRes.offline || trendRes.offline || limitsRes.offline || rejectsRes.offline) {
+    offlineReason.value = riskRes.reason || trendRes.reason || limitsRes.reason || rejectsRes.reason
+  }
+}
+
+watch(book, () => {
+  void refreshAll()
+})
+
 onMounted(() => {
-  void risk.refresh()
-  getRejectTrend('', 1)
-    .then((res) => { todayReject.value = res })
-    .catch(() => { todayReject.value = null })
+  const staged = consumePanelParams('risk-chain')
+  if (staged) applyPanelParams(staged)
+  if (!symbol.value.trim() && symbolStore.code) symbol.value = symbolStore.code
+  void refreshAll()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  offPanelParams()
 })
 </script>
 
 <template>
-  <div class="nt-page">
-    <header class="nt-head">
-      <div>
-        <h1 class="nt-title">风控链 R01–R16</h1>
-        <p class="nt-note">
-          当前模式 <b>{{ risk.mode || '—' }}</b>
-          <!-- Kill Switch/熔断章词与 tone 取自 risk 册（§7.1，一字锁定）：killswitch 已触发 danger（L4 等级不降）、
-               breaker 行情熔断 warn；「Kill Switch」固定标识与熔断器名动态后缀按原样拼接，原信息不丢。 -->
-          <NtBadge v-if="risk.killActive" :tone="statusOf('risk.killswitch').tone" dot>Kill Switch {{ statusOf('risk.killswitch').text }}</NtBadge>
-          <NtBadge v-if="risk.marketBreaker" :tone="statusOf('risk.breaker').tone">{{ statusOf('risk.breaker').text }} {{ risk.marketBreaker }}</NtBadge>
-          <span v-if="risk.buysToday != null" class="meta">今日已买入 {{ risk.buysToday }}/{{ buyLimit ?? '上限未设' }}</span>
-          <!-- FE-R1 今日校验/拦截汇总（BE-11 单日窗口） -->
-          <span v-if="todaySummary" class="meta">
-            今日校验 {{ todaySummary.checks }} · 拦截 {{ todaySummary.rejected }}（{{ todaySummary.pct }}%）
-          </span>
-        </p>
+  <div class="nt-page rc">
+    <header class="nt-card-head rc-head">
+      <div class="rc-head__left">
+        <h1 class="nt-title">风控链 R01–R19</h1>
+        <NtHint text="覆盖 R01–R19 完整风控规则链（含 R14 合规三红线、R17 危机流动性降仓、R18 HHI 集中度、R19 组合 CVaR）、实时限额水位与当日拒绝明细。" />
+        <NtBadge tone="neutral" class="mono">{{ risk.mode || '—' }}</NtBadge>
+        <NtBadge v-if="risk.killActive" :tone="statusOf('risk.killswitch').tone" dot>Kill Switch {{ statusOf('risk.killswitch').text }}</NtBadge>
+        <NtBadge v-if="risk.marketBreaker" :tone="statusOf('risk.breaker').tone">{{ statusOf('risk.breaker').text }} {{ risk.marketBreaker }}</NtBadge>
+        <span v-if="risk.buysToday != null" class="meta">买入 {{ risk.buysToday }}/{{ buyLimit ?? '未设' }}</span>
+        <span v-if="todaySummary" class="meta">
+          校验 {{ todaySummary.checks }} · 拦截 {{ todaySummary.rejected }}（{{ todaySummary.pct }}%）
+        </span>
+      </div>
+      <div class="rc-head__right">
+        <NtButton size="sm" variant="ghost" :loading="loadingMeta" @click="refreshAll(true)">刷新</NtButton>
       </div>
     </header>
 
-    <section class="nt-panel">
-      <h2 class="nt-panel__title">当前阈值</h2>
-      <p v-if="!paramRows.length" class="nt-empty">阈值未返回——风控参数服务无应答，点命令面板「刷新账户 / 行情 / 风控 / 模型」重试</p>
-      <ul v-else class="params">
-        <li v-for="row in paramRows" :key="row.key">
-          <span class="params__k">{{ row.key }}</span>
-          <b>{{ row.value }}</b>
-        </li>
-      </ul>
-    </section>
+    <div v-if="offlineReason" class="rc-offline" role="status">
+      <span>风控服务离线收敛：{{ offlineReason }}</span>
+      <NtButton size="sm" variant="ghost" @click="refreshAll(true)">重试</NtButton>
+    </div>
 
-    <section class="nt-panel">
-      <h2 class="nt-panel__title">订单预检</h2>
+    <section class="nt-terminal-card rc-card">
+      <div class="nt-card-head">
+        <h2 class="nt-panel__title">订单预检</h2>
+        <span class="nt-note">仅预检试算，不提交真实委托</span>
+      </div>
       <div class="form">
         <NtSelect
           v-model="book"
@@ -141,7 +354,13 @@ onMounted(() => {
             { value: 'LIVE', label: 'LIVE 实盘' },
           ]"
         />
-        <NtInput v-model="symbol" placeholder="000001.SZ" class="form__symbol" />
+        <NtInput
+          v-model="symbol"
+          placeholder="000001.SZ"
+          mono
+          class="form__symbol"
+          @update:model-value="userEditedSymbol = true"
+        />
         <NtSelect
           v-model="side"
           :options="[
@@ -156,38 +375,164 @@ onMounted(() => {
       <NtErrorGuide :error="error" />
     </section>
 
-    <section v-if="result" class="nt-panel">
-      <h2 class="nt-panel__title">
-        结果
-        <!-- 预检结果章词/tone 取自 risk.precheck 册二态（§7.1，一字锁定）：通过 success / 拦截 danger。 -->
-        <NtBadge :tone="result.pass ? statusOf('risk.precheck.pass').tone : statusOf('risk.precheck.blocked').tone">
-          {{ result.pass ? statusOf('risk.precheck.pass').text : statusOf('risk.precheck.blocked').text }}
-        </NtBadge>
-      </h2>
-      <p class="nt-note">
-        {{ passedCount }}/{{ hits.length }} 条规则通过 · {{ clock(result.at) || '时点未返回' }}
-        <span v-if="result.rule"> · 拦截规则 {{ result.rule }}</span>
-      </p>
-      <p v-if="result.detail" class="detail">{{ result.detail }}</p>
+    <section class="nt-terminal-card rc-card">
+      <div class="nt-card-head">
+        <div class="rc-head__left">
+          <h2 class="nt-panel__title">R01–R19 规则链</h2>
+          <template v-if="result">
+            <NtBadge :tone="result.pass ? statusOf('risk.precheck.pass').tone : statusOf('risk.precheck.blocked').tone">
+              {{ result.pass ? statusOf('risk.precheck.pass').text : statusOf('risk.precheck.blocked').text }}
+            </NtBadge>
+            <span class="meta">
+              {{ passedCount }}/{{ hits.length }} 通过 · {{ clock(result.at) || '时点未返回' }}
+              <template v-if="result.rule"> · 拦截 {{ result.rule }}</template>
+            </span>
+          </template>
+        </div>
+      </div>
+      <p v-if="result?.detail" class="detail">{{ result.detail }}</p>
       <ol class="chain">
-        <li v-for="hit in hits" :key="hit.code" class="chain__step" :class="{ blocked: !hit.pass }">
-          <span class="chain__code">{{ hit.code }}</span>
-          <span class="chain__name">{{ hit.name }}</span>
-          <span v-if="ruleRejectMap.get(hit.code)" class="chain__today">今日拦截 {{ ruleRejectMap.get(hit.code) }}</span>
-          <span class="chain__verdict">{{ hit.pass ? '✓' : '✗' }}</span>
-          <span v-if="hit.detail" class="chain__detail">{{ hit.detail }}</span>
+        <li
+          v-for="row in chainRows"
+          :key="row.code"
+          class="chain__step"
+          :class="{
+            blocked: row.checked && row.pass === false,
+            passed: row.checked && row.pass === true,
+            highlight: row.highlight,
+          }"
+        >
+          <span class="chain__code">{{ row.code }}</span>
+          <span class="chain__name">{{ row.name }}</span>
+          <span class="chain__effect">{{ row.effect }}</span>
+          <span class="chain__summary">{{ row.detail || row.summary }}</span>
+          <span v-if="row.todayCount > 0" class="chain__today">今日拦截 {{ row.todayCount }}</span>
+          <span class="chain__verdict">
+            {{ row.pass === true ? '✓' : row.pass === false ? '✗' : '·' }}
+          </span>
         </li>
       </ol>
-      <p v-if="!hits.length" class="nt-note">后端未返回逐条明细（pass={{ result.pass }}）。</p>
+    </section>
+
+    <div class="rc-grid">
+      <section class="nt-terminal-card rc-card">
+        <div class="nt-card-head">
+          <h2 class="nt-panel__title">实时限额水位（{{ book }}）</h2>
+          <span class="meta">{{ limitRows.length }} 项</span>
+        </div>
+        <NtTable
+          :columns="limitColumns"
+          :rows="limitRows"
+          row-key="key"
+          dense
+          :empty="loadingMeta ? '读取中…' : '限额水位未返回'"
+        />
+      </section>
+
+      <section class="nt-terminal-card rc-card">
+        <div class="nt-card-head">
+          <h2 class="nt-panel__title">当前阈值参数</h2>
+          <span class="meta">{{ paramRows.length }} 项</span>
+        </div>
+        <p v-if="!paramRows.length" class="nt-empty">阈值未返回——点右上角刷新重试</p>
+        <ul v-else class="params">
+          <li v-for="row in paramRows" :key="row.key">
+            <span class="params__k">{{ row.key }}</span>
+            <b>{{ row.value }}</b>
+          </li>
+        </ul>
+      </section>
+    </div>
+
+    <section class="nt-terminal-card rc-card">
+      <div class="nt-card-head">
+        <h2 class="nt-panel__title">当日拒绝明细（{{ book }}）</h2>
+        <span class="meta">{{ rejectRows.length }} 条</span>
+      </div>
+      <NtTable
+        :columns="rejectColumns"
+        :rows="rejectRows"
+        row-key="rowKey"
+        dense
+        :empty="loadingMeta ? '读取中…' : '当日没有风控拒绝记录'"
+      />
     </section>
   </div>
 </template>
 
 <style scoped>
-.meta {
-  margin-left: 8px;
+.rc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  flex-wrap: nowrap;
+}
+
+.rc-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.rc-head__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rc-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 45%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-warn);
+}
+
+.rc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.rc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 960px) {
+  .rc-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mono {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.meta {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
   color: var(--nt-text-2);
 }
 
@@ -196,8 +541,8 @@ onMounted(() => {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 6px;
 }
 
 .params li {
@@ -231,15 +576,15 @@ onMounted(() => {
 }
 
 .form__symbol {
-  width: 150px;
+  width: 140px;
 }
 
 .form__num {
-  width: 110px;
+  width: 108px;
 }
 
 .detail {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
 }
@@ -249,57 +594,92 @@ onMounted(() => {
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 4px;
 }
 
 .chain__step {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 8px 12px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
-  font-size: var(--nt-fs-body);
+  font-size: var(--nt-fs-caption);
+  min-width: 0;
+}
+
+.chain__step.highlight {
+  border-color: color-mix(in srgb, var(--nt-accent) 35%, var(--nt-border-1));
+}
+
+.chain__step.passed {
+  border-color: color-mix(in srgb, var(--nt-success) 40%, var(--nt-border-1));
 }
 
 .chain__step.blocked {
-  border-color: color-mix(in srgb, var(--nt-danger) 50%, transparent);
-  background: color-mix(in srgb, var(--nt-danger) 6%, transparent);
+  border-color: color-mix(in srgb, var(--nt-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--nt-danger) 8%, transparent);
 }
 
 .chain__code {
   font-family: var(--nt-font-mono);
-  color: var(--nt-text-3);
-  min-width: 3em;
+  font-weight: 600;
+  color: var(--nt-text-2);
+  min-width: 2.6em;
+  flex-shrink: 0;
 }
 
 .chain__name {
   color: var(--nt-text-1);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chain__effect {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  padding: 0 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chain__summary {
+  color: var(--nt-text-3);
+  font-size: var(--nt-fs-micro);
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chain__verdict {
   font-family: var(--nt-font-mono);
-  color: var(--nt-success);
+  color: var(--nt-text-3);
+  flex-shrink: 0;
 }
 
-.chain__today {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-warn);
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s);
-  padding: 0 4px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.chain__step.passed .chain__verdict {
+  color: var(--nt-success);
 }
 
 .chain__step.blocked .chain__verdict {
   color: var(--nt-danger);
 }
 
-.chain__detail {
-  color: var(--nt-text-3);
-  font-size: var(--nt-fs-caption);
+.chain__today {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-warn);
+  border: 1px solid color-mix(in srgb, var(--nt-warn) 45%, var(--nt-border-1));
+  border-radius: var(--nt-radius-s);
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 </style>

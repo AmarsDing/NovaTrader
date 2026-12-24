@@ -4,11 +4,12 @@
  * 每只持仓查监管风险（偏离值、风险警示）和近 30 天减持、解禁、处罚类公告；有要提醒的才显示按钮和计数，
  * 点开弹框看逐只原因，点标的打开个股全景「盘面」页。最多查 10 只。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getRegRisk } from '@/api/market'
 import { timeline } from '@/api/intel'
 import SymbolName from '@/display/SymbolName.vue'
 import NtModal from '@/ui/NtModal.vue'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { formatDate } from '@/utils/time'
 import { serverNow } from '@/utils/server-clock'
 import { holdingRiskFlags, type HoldingRiskFlag } from '@/view/holding-risk'
@@ -21,8 +22,13 @@ const MAX = 10
 const flags = ref<HoldingRiskFlag[]>([])
 const open = ref(false)
 let seq = 0
+let ctrl: AbortController | null = null
+let disposed = false
 
 async function load(list: string[]): Promise<void> {
+  ctrl?.abort()
+  const nextCtrl = new AbortController()
+  ctrl = nextCtrl
   const my = ++seq
   const syms = [...new Set(list)].slice(0, MAX)
   if (!syms.length) {
@@ -30,13 +36,17 @@ async function load(list: string[]): Promise<void> {
     return
   }
   const since = `${rangeStart(formatDate(serverNow()), 30)}T00:00:00+08:00`
+  const opts = { timeoutMs: 2800, signal: nextCtrl.signal }
   const rows = await Promise.all(
     syms.map(async (s) => {
-      const [r, t] = await Promise.allSettled([getRegRisk(s), timeline(s, { since, limit: 200 })])
-      return holdingRiskFlags(s, r.status === 'fulfilled' ? r.value : null, t.status === 'fulfilled' ? t.value.items : [])
+      const [r, t] = await Promise.all([
+        withOfflineSettlement((sig) => getRegRisk(s, { signal: sig }), opts),
+        withOfflineSettlement((sig) => timeline(s, { since, limit: 200, signal: sig }), opts),
+      ])
+      return holdingRiskFlags(s, r.ok ? r.data : null, t.ok ? t.data.items : [])
     }),
   )
-  if (my !== seq) return
+  if (disposed || my !== seq || nextCtrl.signal.aborted) return
   flags.value = rows.filter((x): x is HoldingRiskFlag => x != null).sort((a, b) => (a.level === b.level ? 0 : a.level === 'danger' ? -1 : 1))
 }
 
@@ -45,6 +55,11 @@ watch(
   () => void load(props.symbols),
   { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  disposed = true
+  ctrl?.abort()
+})
 
 const danger = computed(() => flags.value.some((f) => f.level === 'danger'))
 

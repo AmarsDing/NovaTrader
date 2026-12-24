@@ -16,11 +16,15 @@ import {
 import { getEmotionPath, type EmotionPath } from '@/api/market'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
+import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
+import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import { useAuthStore } from '@/stores/auth'
 import { statusOf } from '@/ui/status-map'
 import { amount, compactAmount, messageOf, ppText } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
 
 const auth = useAuthStore()
@@ -56,6 +60,44 @@ const loading = ref(false)
 const running = ref(false)
 const generating = ref(false)
 const error = ref('')
+const offlineReason = ref('')
+
+type FirstBoardRow = { symbol: string; firstSealAt: string; sealAmount: number | null; reason: string } & Record<string, unknown>
+const firstBoardColumns: NtTableColumn<FirstBoardRow>[] = [
+  { key: 'symbol', title: '名称', width: '150px' },
+  { key: 'firstSealAt', title: '首封', align: 'right', mono: true },
+  { key: 'sealAmount', title: '封单金额', align: 'right', mono: true },
+  { key: 'reason', title: '涨停原因' },
+]
+
+type ThemeRow = { reason: string; count: number; maxHeight: number } & Record<string, unknown>
+const themeColumns: NtTableColumn<ThemeRow>[] = [
+  { key: 'reason', title: '题材' },
+  { key: 'count', title: '只数', align: 'right', mono: true },
+  { key: 'maxHeight', title: '最高板', align: 'right', mono: true },
+]
+
+type PrevTierRow = { symbol: string; name: string; pct: number; relimit: boolean } & Record<string, unknown>
+const prevTierColumns: NtTableColumn<PrevTierRow>[] = [
+  { key: 'name', title: '名称' },
+  { key: 'pct', title: '涨幅', align: 'right', mono: true },
+  { key: 'relimit', title: '再涨停', align: 'right' },
+]
+
+type CheckRow = PredictionCheck & { rowKey: string } & Record<string, unknown>
+const checkColumns: NtTableColumn<CheckRow>[] = [
+  { key: 'checkDate', title: '对账日', mono: true },
+  { key: 'signalDate', title: '信号日', mono: true },
+  { key: 'candidateCount', title: '候选', align: 'right', mono: true },
+  { key: 'hitCount', title: '命中(收涨)', align: 'right', mono: true },
+  { key: 'hitRate', title: '命中率', align: 'right', mono: true },
+  { key: 'avgPct', title: '均幅', align: 'right', mono: true },
+  { key: 'maxPct', title: '最高', align: 'right', mono: true },
+  { key: 'relimitCount', title: '再涨停', align: 'right', mono: true },
+]
+const checkTableRows = computed<CheckRow[]>(() =>
+  checks.value.map((c) => ({ ...c, rowKey: `${c.checkDate}-${c.source}` })),
+)
 
 interface AISegment {
   text?: string
@@ -145,9 +187,21 @@ function na(v: number | null | undefined, suffix = ''): string {
   return v == null ? '没取到' : `${v}${suffix}`
 }
 
-async function load() {
+const firstBoardRows = computed<FirstBoardRow[]>(() =>
+  firstBoard.value.slice(0, 20).map((b) => ({
+    symbol: b.symbol,
+    firstSealAt: b.first_seal_at || '没取到',
+    sealAmount: b.seal_amount ?? null,
+    reason: b.reason || '—',
+  })),
+)
+const themeTableRows = computed<ThemeRow[]>(() => themes.value.slice(0, 10).map((t) => ({ ...t })))
+const prevTierTableRows = computed<PrevTierRow[]>(() => prevTier.value.slice(0, 20).map((r) => ({ ...r })))
+
+async function load(forceRetry = false) {
   loading.value = true
   error.value = ''
+  if (forceRetry) offlineReason.value = ''
   frozen.value = null
   path.value = null
   reviewContent.value = ''
@@ -160,37 +214,47 @@ async function load() {
   wkStatsRaw.value = ''
   wkLessons.value = []
   wkModel.value = ''
+  const opts = { timeoutMs: 3500, fastFailIfOffline: !forceRetry }
   try {
-    const [f, p, c, r, a, w] = await Promise.allSettled([
-      getFrozenEmotion(date.value),
-      getEmotionPath(date.value),
-      listPredictionChecks(20),
-      getProgramReview(date.value),
-      getProgramReview(date.value, 'ai'),
-      getProgramReview(date.value, 'ai_week'),
+    const [f, p, c, r, a, w] = await Promise.all([
+      withOfflineSettlement(() => getFrozenEmotion(date.value), opts),
+      withOfflineSettlement(() => getEmotionPath(date.value), opts),
+      withOfflineSettlement(() => listPredictionChecks(20), opts),
+      withOfflineSettlement(() => getProgramReview(date.value), opts),
+      withOfflineSettlement(() => getProgramReview(date.value, 'ai'), opts),
+      withOfflineSettlement(() => getProgramReview(date.value, 'ai_week'), opts),
     ])
-    if (f.status === 'fulfilled') frozen.value = f.value
-    if (p.status === 'fulfilled') path.value = p.value
-    if (c.status === 'fulfilled') checks.value = c.value
-    if (r.status === 'fulfilled') {
-      reviewContent.value = r.value.content
-      reviewStats.value = r.value.statsJson
+    if (f.ok) frozen.value = f.data
+    if (p.ok) path.value = p.data
+    if (c.ok) checks.value = c.data
+    if (r.ok) {
+      reviewContent.value = r.data.content
+      reviewStats.value = r.data.statsJson
     }
-    if (a.status === 'fulfilled') {
-      aiContent.value = a.value.content
-      aiStatsRaw.value = a.value.statsJson
-      aiLessons.value = a.value.lessons
-      aiModel.value = a.value.model
+    if (a.ok) {
+      aiContent.value = a.data.content
+      aiStatsRaw.value = a.data.statsJson
+      aiLessons.value = a.data.lessons
+      aiModel.value = a.data.model
     }
-    if (w.status === 'fulfilled') {
-      wkContent.value = w.value.content
-      wkStatsRaw.value = w.value.statsJson
-      wkLessons.value = w.value.lessons
-      wkModel.value = w.value.model
+    if (w.ok) {
+      wkContent.value = w.data.content
+      wkStatsRaw.value = w.data.statsJson
+      wkLessons.value = w.data.lessons
+      wkModel.value = w.data.model
     }
-    const allBad = [f, p, c, r, a, w].every((s) => s.status === 'rejected')
+    const all = [f, p, c, r, a, w]
+    const allBad = all.every((s) => !s.ok)
     if (allBad) {
-      error.value = `${date.value} 还没有复盘数据（15:35 后自动生成）`
+      const firstOff = all.find((s) => !s.ok && s.offline)
+      if (firstOff && !firstOff.ok) {
+        offlineReason.value = firstOff.reason
+      } else {
+        offlineReason.value = ''
+        error.value = `${date.value} 还没有复盘数据（15:35 后自动生成）`
+      }
+    } else {
+      offlineReason.value = ''
     }
   } finally {
     loading.value = false
@@ -202,12 +266,19 @@ async function runCheck() {
   running.value = true
   error.value = ''
   try {
-    const c = await runPredictionCheck(date.value)
+    const res = await withOfflineSettlement(() => runPredictionCheck(date.value), {
+      timeoutMs: 120_000,
+      fastFailIfOffline: false,
+    })
+    if (!res.ok) {
+      if (res.offline) offlineReason.value = res.reason
+      else error.value = messageOf(res.error)
+      return
+    }
+    const c = res.data
     const idx = checks.value.findIndex((x) => x.checkDate === c.checkDate && x.source === c.source)
     if (idx >= 0) checks.value[idx] = c
     else checks.value.unshift(c)
-  } catch (err) {
-    error.value = messageOf(err)
   } finally {
     running.value = false
   }
@@ -220,7 +291,16 @@ async function genAIReview() {
   error.value = ''
   try {
     const kind = reviewKind.value === 'ai_week' ? 'ai_week' : 'ai'
-    const a = await generateAIReview(date.value, kind)
+    const res = await withOfflineSettlement(() => generateAIReview(date.value, kind), {
+      timeoutMs: 120_000,
+      fastFailIfOffline: false,
+    })
+    if (!res.ok) {
+      if (res.offline) offlineReason.value = res.reason
+      else error.value = messageOf(res.error)
+      return
+    }
+    const a = res.data
     if (kind === 'ai_week') {
       wkContent.value = a.content
       wkStatsRaw.value = a.statsJson
@@ -232,39 +312,45 @@ async function genAIReview() {
       aiLessons.value = a.lessons
       aiModel.value = a.model
     }
-  } catch (err) {
-    error.value = messageOf(err)
   } finally {
     generating.value = false
   }
 }
 
-onMounted(load)
+onMounted(() => void load())
 </script>
 
 <template>
-  <div class="nt-page">
-    <header class="nt-head">
-      <div>
-        <h1 class="nt-title">
-          情绪复盘
-          <NtBadge v-if="frozen?.partial" tone="warn" dot>有缺失</NtBadge>
-        </h1>
-        <p class="nt-sub">收盘定稿 · 明日验证 · 复盘与 AI 周报（15:35 起自动生成）</p>
+  <div class="nt-terminal-card er">
+    <header class="nt-card-head">
+      <div class="nt-card-head__left">
+        <h1 class="nt-card-head__title">情绪复盘</h1>
+        <NtHint text="收盘定稿 · 明日验证 · 程序版八格 / 分段式 AI 复盘与周报（15:35 起自动生成）。" placement="bottom" />
+        <NtBadge v-if="frozen?.partial" tone="warn" dot>有缺失</NtBadge>
       </div>
-      <div class="nt-actions">
-        <NtInput v-model="date" placeholder="YYYY-MM-DD" style="width: 9em" @keyup.enter="load" />
-        <NtButton :loading="loading" @click="load">查询</NtButton>
-        <NtButton v-if="!auth.isViewer()" :loading="running" @click="runCheck">补跑对账</NtButton>
-        <div class="nt-tabs">
-          <button type="button" :class="{ on: tab === 'frozen' }" @click="tab = 'frozen'">定稿</button>
-          <button type="button" :class="{ on: tab === 'check' }" @click="tab = 'check'">明日验证</button>
-          <button type="button" :class="{ on: tab === 'review' }" @click="tab = 'review'">复盘</button>
-        </div>
+      <div class="nt-card-head__actions">
+        <NtInput v-model="date" placeholder="YYYY-MM-DD" class="er-date" @keyup.enter="load(true)" />
+        <NtButton size="sm" :loading="loading" @click="load(true)">查询</NtButton>
+        <NtButton v-if="!auth.isViewer()" size="sm" variant="quiet" :loading="running" @click="runCheck">补跑对账</NtButton>
       </div>
     </header>
 
-    <p v-if="error" class="nt-error">{{ error }}</p>
+    <div class="nt-card-subbar er-subbar">
+      <div class="nt-tabs">
+        <button type="button" :class="{ on: tab === 'frozen' }" @click="tab = 'frozen'">定稿</button>
+        <button type="button" :class="{ on: tab === 'check' }" @click="tab = 'check'">明日验证</button>
+        <button type="button" :class="{ on: tab === 'review' }" @click="tab = 'review'">复盘</button>
+      </div>
+    </div>
+
+    <div class="er-body">
+    <div v-if="offlineReason" class="nt-offline-state" role="status">
+      <span class="nt-offline-state__badge">后端离线</span>
+      <div class="nt-offline-state__title">复盘服务暂不可达</div>
+      <div class="nt-offline-state__meta">{{ offlineReason }}</div>
+      <NtButton size="sm" variant="primary" :loading="loading" @click="load(true)">重新连接</NtButton>
+    </div>
+    <NtErrorGuide v-else :error="error" />
 
     <!-- 定稿 -->
     <section v-if="tab === 'frozen'" class="nt-body">
@@ -357,44 +443,31 @@ onMounted(load)
 
         <!-- 批次 A10：首板结构——天梯看高度，首板看宽度；首封时刻/封单金额是次日接力判断的主读数。 -->
         <h2 class="sec">首板结构<span v-if="firstBoard.length" class="nt-meta">（{{ firstBoard.length }} 只 · 按首封时刻）</span></h2>
-        <div v-if="firstBoard.length" class="nt-table-wrap"><table>
-          <thead><tr><th>名称</th><th class="r">首封</th><th class="r">封单金额</th><th>涨停原因</th></tr></thead>
-          <tbody>
-            <tr v-for="b in firstBoard.slice(0, 20)" :key="b.symbol">
-              <td><SymbolName :code="b.symbol" mode="inline" /></td>
-              <td class="r mono">{{ b.first_seal_at || '没取到' }}</td>
-              <td class="r">{{ compactAmount(b.seal_amount ?? null) }}</td>
-              <td class="muted">{{ b.reason || '—' }}</td>
-            </tr>
-          </tbody>
-        </table></div>
+        <NtTable v-if="firstBoardRows.length" :columns="firstBoardColumns" :rows="firstBoardRows" row-key="symbol" dense>
+          <template #cell-symbol="{ row }"><SymbolName :code="row.symbol" mode="inline" /></template>
+          <template #cell-sealAmount="{ row }">{{ compactAmount(row.sealAmount) }}</template>
+          <template #cell-reason="{ row }"><span class="muted">{{ row.reason }}</span></template>
+        </NtTable>
         <p v-else class="nt-empty">{{ poolMissing ? '涨停池没取到，首板名单同步缺失' : '今日无首板（涨停均为连板）' }}</p>
         <p v-if="firstBoard.length > 20" class="nt-meta">仅列前 20 只，共 {{ firstBoard.length }} 只</p>
 
         <h2 class="sec">题材归并 Top</h2>
-        <div v-if="themes.length" class="nt-table-wrap"><table>
-          <thead><tr><th>题材</th><th class="r">只数</th><th class="r">最高板</th></tr></thead>
-          <tbody>
-            <tr v-for="t in themes.slice(0, 10)" :key="t.reason">
-              <td>{{ t.reason }}</td>
-              <td class="r">{{ t.count }}</td>
-              <td class="r">{{ t.maxHeight }}板</td>
-            </tr>
-          </tbody>
-        </table></div>
+        <NtTable v-if="themeTableRows.length" :columns="themeColumns" :rows="themeTableRows" row-key="reason" dense>
+          <template #cell-maxHeight="{ row }">{{ row.maxHeight }}板</template>
+        </NtTable>
         <p v-else class="nt-empty">没取到题材数据</p>
 
         <h2 class="sec">昨日梯队今日表现</h2>
-        <div v-if="prevTier.length" class="nt-table-wrap"><table>
-          <thead><tr><th>名称</th><th class="r">涨幅</th><th class="r">再涨停</th></tr></thead>
-          <tbody>
-            <tr v-for="r in prevTier.slice(0, 20)" :key="r.symbol">
-              <td>{{ r.name || r.symbol }}</td>
-              <td class="r" :class="r.pct > 0 ? 'up' : r.pct < 0 ? 'down' : ''">{{ ppText(r.pct) }}</td>
-              <td class="r"><NtBadge v-if="r.relimit" tone="danger" dot>涨停</NtBadge><span v-else>—</span></td>
-            </tr>
-          </tbody>
-        </table></div>
+        <NtTable v-if="prevTierTableRows.length" :columns="prevTierColumns" :rows="prevTierTableRows" row-key="symbol" dense>
+          <template #cell-name="{ row }">{{ row.name || row.symbol }}</template>
+          <template #cell-pct="{ row }">
+            <span :class="row.pct > 0 ? 'up' : row.pct < 0 ? 'down' : ''">{{ ppText(row.pct) }}</span>
+          </template>
+          <template #cell-relimit="{ row }">
+            <NtBadge v-if="row.relimit" tone="danger" dot>涨停</NtBadge>
+            <span v-else>—</span>
+          </template>
+        </NtTable>
         <p v-else class="nt-empty">没取到昨日梯队表现</p>
 
         <p v-if="frozen.missing.length" class="nt-missing">没取到的块：{{ frozen.missing.join('、') }}</p>
@@ -405,26 +478,18 @@ onMounted(load)
 
     <!-- 明日验证 -->
     <section v-else-if="tab === 'check'" class="nt-body">
-      <div v-if="checks.length" class="nt-table-wrap"><table>
-        <thead>
-          <tr>
-            <th>对账日</th><th>信号日</th><th class="r">候选</th><th class="r">命中(收涨)</th>
-            <th class="r">命中率</th><th class="r">均幅</th><th class="r">最高</th><th class="r">再涨停</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in checks" :key="`${c.checkDate}-${c.source}`" :class="{ partial: c.partial }">
-            <td>{{ c.checkDate }}</td>
-            <td>{{ c.signalDate }}</td>
-            <td class="r">{{ na(c.candidateCount) }}</td>
-            <td class="r">{{ na(c.hitCount) }}</td>
-            <td class="r" :class="c.hitRate != null && c.hitRate >= 50 ? 'up' : ''">{{ na(c.hitRate, '%') }}</td>
-            <td class="r" :class="c.avgPct != null && c.avgPct > 0 ? 'up' : c.avgPct != null && c.avgPct < 0 ? 'down' : ''">{{ na(c.avgPct, '%') }}</td>
-            <td class="r">{{ na(c.maxPct, '%') }}</td>
-            <td class="r">{{ na(c.relimitCount) }}</td>
-          </tr>
-        </tbody>
-      </table></div>
+      <NtTable v-if="checkTableRows.length" :columns="checkColumns" :rows="checkTableRows" row-key="rowKey" dense>
+        <template #cell-candidateCount="{ row }">{{ na(row.candidateCount) }}</template>
+        <template #cell-hitCount="{ row }">{{ na(row.hitCount) }}</template>
+        <template #cell-hitRate="{ row }">
+          <span :class="row.hitRate != null && row.hitRate >= 50 ? 'up' : ''">{{ na(row.hitRate, '%') }}</span>
+        </template>
+        <template #cell-avgPct="{ row }">
+          <span :class="row.avgPct != null && row.avgPct > 0 ? 'up' : row.avgPct != null && row.avgPct < 0 ? 'down' : ''">{{ na(row.avgPct, '%') }}</span>
+        </template>
+        <template #cell-maxPct="{ row }">{{ na(row.maxPct, '%') }}</template>
+        <template #cell-relimitCount="{ row }">{{ na(row.relimitCount) }}</template>
+      </NtTable>
       <p v-else class="nt-empty">暂无对账记录（15:45 起按日生成）</p>
       <details v-for="c in checks.filter((x) => x.results.length)" :key="`d-${c.checkDate}`" class="nt-detail">
         <summary>{{ c.checkDate }} 明细（{{ c.results.length }} 只）</summary>
@@ -590,10 +655,41 @@ onMounted(load)
         </template>
       </template>
     </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.er {
+  height: 100%;
+  min-height: 0;
+}
+
+.er-date {
+  width: 112px;
+}
+
+.er-subbar {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--nt-sp-3);
+  background: var(--nt-data-bg);
+  border-bottom: 1px solid var(--nt-border-1);
+  flex-shrink: 0;
+}
+
+.er-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--nt-sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nt-sp-3);
+}
+
 .sec { margin: 0; font-size: var(--nt-fs-panel); font-weight: 600; color: var(--nt-text-2); border-left: 3px solid var(--nt-accent); padding-left: 8px; }
 .sec .nt-meta { margin-left: 8px; font-weight: 400; }
 .nt-detail { border: 1px solid var(--nt-border-1); border-radius: var(--nt-radius-m); background: var(--nt-data-raised); padding: 8px 12px; }

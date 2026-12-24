@@ -29,12 +29,14 @@ export default defineConfig({
       },
       output: {
         // 重依赖各自独立块，便于缓存与体积审计（D-11）。
-        // 用 rolldown 的 advancedChunks（该构建器下 manualChunks 会被整体覆盖），
-        // zrender 单独成块，避免与 echarts 合并后单块 579 kB 超过 500 kB 告警线。
-        advancedChunks: {
+        // 使用 Rolldown 的 codeSplitting（替代已弃用的 advancedChunks），
+        // zrender 与 echarts 按子包拆块，避免单块突破 500 kB 告警线。
+        codeSplitting: {
           groups: [
             { name: 'zrender', test: /[\\/]node_modules[\\/]zrender[\\/]/ },
-            { name: 'echarts', test: /[\\/]node_modules[\\/]echarts[\\/]/ },
+            { name: 'echarts-charts', test: /[\\/]node_modules[\\/]echarts[\\/]lib[\\/]chart[\\/]/ },
+            { name: 'echarts-components', test: /[\\/]node_modules[\\/]echarts[\\/]lib[\\/]component[\\/]/ },
+            { name: 'echarts-core', test: /[\\/]node_modules[\\/]echarts[\\/]/ },
             { name: 'dockview', test: /[\\/]node_modules[\\/]dockview/ },
             { name: 'lwc', test: /[\\/]node_modules[\\/]lightweight-charts[\\/]/ },
             { name: 'vue-vendor', test: /[\\/]node_modules[\\/](@vue|vue|vue-router|pinia)[\\/]/ },

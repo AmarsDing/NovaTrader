@@ -7,13 +7,24 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getConfigSnapshot, saveConfig, previewConfig, type ConfigSnapshot, type ConfigPreview } from '@/api/config'
+import {
+  getConfigSchema,
+  getConfigSnapshot,
+  previewConfig,
+  saveConfig,
+  type ConfigPreview,
+  type ConfigSchema,
+  type ConfigSchemaField,
+  type ConfigSnapshot,
+} from '@/api/config'
+import NtSchemaForm, { type SchemaFormRow } from '@/display/NtSchemaForm.vue'
 import ConfigRevisionPanel from '@/view/ConfigRevisionPanel.vue'
+import { effectiveScopeOf } from '@/view/config-field-meta'
 import { ApiError } from '@/api/http'
+import NtButton from '@/ui/NtButton.vue'
 import { useOverlay } from '@/ui/useOverlay'
 import { useToast } from '@/ui/useToast'
 import { linkStatus, statusOf } from '@/ui/status-map'
-import { configCategories, type ConfigField } from '@/view/config-catalog'
 import { isLive, onResync } from '@/ws/hub'
 import { useAccountStore } from '@/stores/account'
 import { createRefreshQueue } from '@/utils/refresh-queue'
@@ -33,7 +44,7 @@ import { cardFreshness, cardSilence, channelSilence, decorate, observeGraph, sou
 import { computeHealth } from './health'
 import { resolveHud } from './hud'
 import { emptyMonitorInput, loadMonitorInput } from './load-input'
-import { bindPulses } from './pulses'
+import { bindPulses, subscribeScopedMarket } from './pulses'
 import { assertMonitorRecovery } from './recovery'
 import { observationSections, topicsForNode } from './observability'
 import { RingSeries } from './sampler'
@@ -305,7 +316,10 @@ function statusWordOf(status: string): string {
 
 /* ---- 详情弹层 ---- */
 
+const configSchema = ref<ConfigSchema | null>(null)
+const configSchemaError = ref('')
 const draft = ref<Record<string, string>>({})
+const clearSecrets = ref<string[]>([])
 const configMsg = ref('')
 const configSnapshot = ref<ConfigSnapshot | null>(null)
 const configImpact = ref<ConfigPreview | null>(null)
@@ -313,7 +327,36 @@ const configBaseline = ref<Record<string, string>>({})
 let configGeneration = 0
 watch(draft, () => { configGeneration++; configImpact.value = null }, { deep: true, flush: 'sync' })
 const saving = ref(false)
-const configFields = computed(() => fieldsFor(selectedId.value, picked.value?.title || ''))
+const configKeys = computed(() => keysFor(selectedId.value, picked.value?.title || ''))
+const configFields = computed<ConfigSchemaField[]>(() => fieldsFor(selectedId.value, picked.value?.title || ''))
+const configSchemaRows = computed<SchemaFormRow[]>(() =>
+  configFields.value.map((field) => ({
+    id: field.key,
+    field: {
+      key: field.key,
+      label: field.label,
+      hint: field.hint || undefined,
+      kind: field.kind,
+      fallback: field.fallback,
+      section: field.section || undefined,
+      options: field.options.length ? field.options : undefined,
+      wide: field.wide || undefined,
+      clearable: field.clearable || undefined,
+    },
+    value: draft.value[field.key] ?? '',
+    secretState:
+      field.kind === 'secret'
+        ? clearSecrets.value.includes(field.key)
+          ? 'clearing'
+          : configSnapshot.value?.secretSet[field.key]
+            ? 'set'
+            : 'unset'
+        : undefined,
+    secretTail: configSnapshot.value?.secretTail?.[field.key] || undefined,
+    secretSource: configSnapshot.value?.secretSource?.[field.key] || undefined,
+    effective: effectiveScopeOf(field.blobKey || field.key),
+  })),
+)
 const serviceLogs = computed(() => {
   if (detailWhere.value !== 'runtime' || !picked.value) return []
   const key = picked.value.title.trim().toLowerCase()
@@ -409,9 +452,30 @@ async function loadReasoning(signalId: string, token: number) {
   }
 }
 
-watch(selectedId, (id) => {
+async function ensureConfigSchema(): Promise<ConfigSchema | null> {
+  if (configSchema.value) return configSchema.value
+  try {
+    const schema = await getConfigSchema()
+    configSchema.value = schema
+    configSchemaError.value = ''
+    return schema
+  } catch (err) {
+    configSchemaError.value = err instanceof ApiError ? err.message : err instanceof Error ? err.message : '配置 schema 不可达'
+    return null
+  }
+}
+
+watch(selectedId, async (id) => {
   configMsg.value = ''
-  const fields = fieldsFor(id, graph.value.nodes.find((node) => node.id === id)?.title || '')
+  clearSecrets.value = []
+  const title = graph.value.nodes.find((node) => node.id === id)?.title || ''
+  const keys = keysFor(id, title)
+  if (keys.length === 0) {
+    draft.value = {}
+    return
+  }
+  await ensureConfigSchema()
+  const fields = fieldsFor(id, title)
   if (fields.length === 0) {
     draft.value = {}
     return
@@ -419,11 +483,11 @@ watch(selectedId, (id) => {
   void loadDraft(fields)
 })
 
-function fieldsFor(id: string, title: string): ConfigField[] {
-  const all = configCategories.flatMap((category) => category.fields)
+function fieldsFor(id: string, title: string): ConfigSchemaField[] {
+  const all = configSchema.value?.categories.flatMap((category) => category.fields) ?? []
   return keysFor(id, title)
     .map((key) => all.find((field) => field.key === key))
-    .filter((field): field is ConfigField => field != null)
+    .filter((field): field is ConfigSchemaField => field != null)
 }
 
 function keysFor(id: string, title: string): string[] {
@@ -445,41 +509,110 @@ function keysFor(id: string, title: string): string[] {
   return []
 }
 
-async function loadDraft(fields: ConfigField[]) {
+function onConfigSchemaValue(id: string, value: unknown, field: { kind: ConfigSchemaField['kind'] }) {
+  clearSecrets.value = clearSecrets.value.filter((key) => key !== id)
+  const nextVal = field.kind === 'bool' ? (value === true ? 'true' : 'false') : value == null ? '' : String(value)
+  draft.value = { ...draft.value, [id]: nextVal }
+}
+
+function clearConfigSecret(key: string) {
+  configGeneration++
+  configImpact.value = null
+  clearSecrets.value = [...new Set([...clearSecrets.value, key])]
+  draft.value = { ...draft.value, [key]: '' }
+}
+
+function cancelConfigPreview() {
+  configGeneration++
+  configImpact.value = null
+  configMsg.value = '已取消变更预览'
+}
+
+async function loadDraft(fields: ConfigSchemaField[]) {
   const generation = ++configGeneration
-  configSnapshot.value = null; configImpact.value = null
+  configSnapshot.value = null
+  configImpact.value = null
+  clearSecrets.value = []
   try {
     const snapshot = await getConfigSnapshot()
     if (generation !== configGeneration) return
     const next: Record<string, string> = {}
     for (const field of fields) next[field.key] = field.kind === 'secret' ? '' : snapshot.values[field.key] ?? field.fallback
-    draft.value = next; configBaseline.value = { ...next }; configSnapshot.value = snapshot
-  } catch (error) { if (generation === configGeneration) configMsg.value = error instanceof ApiError ? error.message : '配置没有读到' }
+    draft.value = next
+    configBaseline.value = { ...next }
+    configSnapshot.value = snapshot
+  } catch (error) {
+    if (generation === configGeneration) configMsg.value = error instanceof ApiError ? error.message : '配置没有读到'
+  }
 }
+
 async function refreshConfigReceipts() {
-  try { const next = await getConfigSnapshot(); if (next.revision !== configSnapshot.value?.revision) { configMsg.value = '保存版本已变化，请重新读取配置后修改'; return }; configSnapshot.value = next } catch { configMsg.value = '回执读取失败' }
+  try {
+    const next = await getConfigSnapshot()
+    if (next.revision !== configSnapshot.value?.revision) {
+      configMsg.value = '保存版本已变化，请重新读取配置后修改'
+      return
+    }
+    configSnapshot.value = next
+  } catch {
+    configMsg.value = '回执读取失败'
+  }
 }
+
 async function saveDraft() {
   if (saving.value || !configSnapshot.value) return
+  if (configSchemaError.value) {
+    configMsg.value = '配置 schema 不可达，不能保存（R-UI-38）'
+    return
+  }
   const values: Record<string, string> = {}
-  for (const [key, value] of Object.entries(draft.value)) { if (value !== configBaseline.value[key] && value.trim()) values[key] = value.trim() }
-  if (!Object.keys(values).length) { configMsg.value = '没有要保存的改动'; return }
+  for (const field of configFields.value) {
+    if (clearSecrets.value.includes(field.key)) {
+      values[field.key] = ''
+      continue
+    }
+    const raw = draft.value[field.key] ?? ''
+    if (raw === configBaseline.value[field.key]) continue
+    if (field.clearable && !raw.trim()) values[field.key] = ''
+    else if (raw.trim()) values[field.key] = raw.trim()
+  }
+  if (!Object.keys(values).length) {
+    configMsg.value = '没有要保存的改动'
+    return
+  }
   saving.value = true
   const generation = configGeneration
   try {
     if (!configImpact.value) {
       const preview = await previewConfig(values, configSnapshot.value.revision)
+      if (preview.invalidatesPlans) {
+        configMsg.value = '该改动会使在途计划失效，已拦下（先处理计划再改）'
+        return
+      }
       if (generation === configGeneration) configImpact.value = preview
       return
     }
     const saved = await saveConfig(values, configImpact.value.baseRevision)
     if (generation !== configGeneration) return
-    configSnapshot.value = saved; configBaseline.value = { ...draft.value }; configImpact.value = null
-    for (const field of configFields.value) if (field.kind === 'secret') { draft.value[field.key] = ''; configBaseline.value[field.key] = '' }
+    configSnapshot.value = saved
+    configBaseline.value = { ...draft.value }
+    configImpact.value = null
+    clearSecrets.value = []
+    for (const field of configFields.value) {
+      if (field.kind === 'secret') {
+        draft.value[field.key] = ''
+        configBaseline.value[field.key] = ''
+      }
+    }
     configMsg.value = `已保存版本 #${saved.revision}，等待目标服务加载回执`
     void pull()
-  } catch (error) { if (generation === configGeneration) configMsg.value = error instanceof ApiError ? error.message : error instanceof Error ? error.message : '保存失败' }
-  finally { saving.value = false }
+  } catch (error) {
+    if (generation === configGeneration) {
+      configMsg.value = error instanceof ApiError ? error.message : error instanceof Error ? error.message : '保存失败'
+    }
+  } finally {
+    saving.value = false
+  }
 }
 
 function resetView() {
@@ -518,8 +651,18 @@ let poll = 0
 let flush = 0
 let pending: Pulse[] = []
 let unbind = () => {}
+let offScopedMarket = () => {}
 let offRecovery = () => {}
 let mounted = true
+
+/** 仅按焦点标的发生定向 market 订阅（永不发送无过滤 subscribe('market') 劫持全局收窄）。 */
+watch(
+  () => input.value.focusSymbol,
+  (sym) => {
+    offScopedMarket()
+    offScopedMarket = sym ? subscribeScopedMarket([sym]) : () => {}
+  },
+)
 
 onMounted(() => {
   overlay.open()
@@ -550,6 +693,7 @@ onBeforeUnmount(() => {
   stopPoll()
   if (ticker) window.clearInterval(ticker)
   if (flush) window.clearTimeout(flush)
+  offScopedMarket()
   unbind()
   offRecovery()
 })
@@ -711,11 +855,11 @@ watch(healthOpen, async (open) => {
 <template>
   <div class="nt-monitor">
     <header class="nt-monitor__bar">
-      <button type="button" class="nt-link" @click="router.push('/')">交易台</button>
+      <NtButton size="sm" variant="ghost" @click="router.push('/')">交易台</NtButton>
       <h1>监控驾驶舱</h1>
       <TraceExplorer />
       <EnvironmentExplorer />
-      <button type="button" class="nt-link" @click="resetView">重置视图</button>
+      <NtButton size="sm" variant="ghost" @click="resetView">重置视图</NtButton>
       <div class="nt-health">
         <button type="button" class="nt-health__badge" :data-tone="health.tone" @click="healthOpen = !healthOpen">
           {{ health.score == null ? '健康待判定' : `健康 ${health.score}` }} · 观测 {{ health.measuredCount }}/{{ health.totalCount }}<i class="dot" :class="`is-${health.tone}`"></i>
@@ -853,23 +997,32 @@ watch(healthOpen, async (open) => {
               </button>
             </article>
           </div>
-          <form v-if="configFields.length" class="nt-pop__form" @submit.prevent="saveDraft">
+          <form v-if="configKeys.length" class="nt-pop__form" @submit.prevent="saveDraft">
             <h3>配置</h3>
-            <label v-for="field in configFields" :key="field.key">
-              <span>{{ field.label }}</span>
-              <select v-if="field.kind === 'select'" v-model="draft[field.key]">
-                <option v-for="option in field.options" :key="option.value" :value="option.value">{{ option.label }}</option>
-              </select>
-              <select v-else-if="field.kind === 'bool'" v-model="draft[field.key]">
-                <option value="true">打开</option>
-                <option value="false">关闭</option>
-              </select>
-              <input v-else v-model="draft[field.key]" :type="field.kind === 'secret' ? 'password' : 'text'" :placeholder="field.hint" />
-            </label>
-            <ConfigRevisionPanel compact :snapshot="configSnapshot" :preview="configImpact" @refresh="refreshConfigReceipts" />
-            <button type="submit" :disabled="saving || !configSnapshot">{{ saving ? '处理中' : configImpact ? '确认保存新版本' : '预览配置变更' }}</button>
-            <button type="button" :disabled="saving" @click="loadDraft(configFields)">重新读取配置</button>
-            <small>{{ configMsg || '留空的项不会覆盖原来的配置' }}</small>
+            <NtSchemaForm
+              :rows="configSchemaRows"
+              layout="grid"
+              :disabled="saving || !!configSchemaError"
+              :schema-error="configSchemaError"
+              @update:value="onConfigSchemaValue"
+              @clear="clearConfigSecret"
+            />
+            <template v-if="!configSchemaError">
+              <ConfigRevisionPanel
+                compact
+                :snapshot="configSnapshot"
+                :preview="configImpact"
+                @refresh="refreshConfigReceipts"
+                @cancel-preview="cancelConfigPreview"
+              />
+              <div class="nt-pop__form-actions">
+                <NtButton type="submit" size="sm" variant="primary" :loading="saving" :disabled="!configSnapshot">
+                  {{ configImpact ? '确认保存新版本' : '预览配置变更' }}
+                </NtButton>
+                <NtButton size="sm" variant="ghost" :disabled="saving" @click="loadDraft(configFields)">重新读取配置</NtButton>
+              </div>
+              <small>{{ configMsg || '留空的项不会覆盖原来的配置' }}</small>
+            </template>
           </form>
           <section v-if="detailWhere === 'runtime'" class="nt-pop__log">
             <h3>运行记录</h3>

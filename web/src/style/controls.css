@@ -37,14 +37,12 @@ textarea {
   font-family: inherit;
 }
 
-button,
+:where(button),
 .nt-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 8px 16px;
   font-size: var(--nt-fs-panel);
   font-weight: var(--nt-btn-weight, 600);
   letter-spacing: 0.01em;
@@ -61,25 +59,39 @@ button,
     transform var(--nt-transition);
 }
 
-button:hover,
+/* 仅对无私有类名的原生 button 与标准 .nt-btn 施加密度高度与内边距，避免撑大紧凑页签/表头/胶囊/链接控件 */
+:where(button:not([class]):not([role='tab']):not([role='menuitem']):not([role='option'])),
+.nt-btn:not(.nt-btn--sm):not(.nt-btn--xs):not(.nt-btn--icon),
+button.nt-btn-primary,
+button.nt-btn-ghost,
+button.nt-btn-danger,
+button.nt-btn-success {
+  min-height: var(--nt-ctl-h, 32px);
+  padding: 4px 12px;
+}
+
+:where(button):hover,
 .nt-btn:hover {
   background: var(--nt-btn-bg-hover);
   border-color: var(--nt-btn-border-hover);
 }
 
-button:active,
+:where(button):active,
 .nt-btn:active {
   transform: scale(0.98);
 }
 
+/* 统一单一清晰焦点环：2px --nt-accent + 1px 间距，消除 outline + box-shadow 双重晕圈 */
 button:focus-visible,
 .nt-btn:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px var(--nt-focus-ring);
+  outline-offset: 1px;
+  box-shadow: none;
 }
 
 button:disabled,
@@ -155,14 +167,13 @@ input.nt-input,
 select,
 textarea {
   width: 100%;
-  min-height: 32px;
+  min-height: var(--nt-ctl-h, 32px);
   padding: 0 12px;
   font-size: var(--nt-fs-panel);
   color: var(--nt-text-1);
   background: var(--nt-field-bg, var(--nt-bg-0));
   border: 1px solid var(--nt-field-border, var(--nt-border-2));
   border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
-  outline: none;
   transition: border-color var(--nt-transition);
 }
 
@@ -190,16 +201,20 @@ input.nt-input:focus {
   border-color: var(--nt-accent);
 }
 
-/* 复合控件的边框在外壳上。内层若再吃上面的描边和焦点环，就会变成双层框。 */
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* 复合控件的边框与 :focus-within 焦点环在外壳上；内层输入不重复描双层框。
+   .preset-menu__input 无外壳 :focus-within，只剥离默认边底，保留 :focus-visible 焦点环。 */
 .nt-input__box input,
 .nt-input__box input:focus,
 .nt-input__box input:focus-visible,
 .nt-select select,
 .nt-select select:focus,
-.nt-select select:focus-visible,
-.preset-menu__input,
-.preset-menu__input:focus,
-.preset-menu__input:focus-visible {
+.nt-select select:focus-visible {
   width: 100%;
   min-height: 0;
   margin: 0;
@@ -211,6 +226,19 @@ input.nt-input:focus {
   outline: none;
 }
 
+.preset-menu__input {
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+}
+
+.preset-menu__input:focus-visible {
+  border-color: var(--nt-accent);
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
 input::placeholder,
 textarea::placeholder,
 .nt-input::placeholder {
@@ -219,7 +247,7 @@ textarea::placeholder,
 
 select {
   appearance: none;
-  padding-right: 2rem;
+  padding-right: 28px;
   background-image:
     linear-gradient(45deg, transparent 50%, var(--nt-field-chevron, var(--nt-accent)) 50%),
     linear-gradient(135deg, var(--nt-field-chevron, var(--nt-accent)) 50%, transparent 50%);
@@ -312,8 +340,12 @@ kbd {
 }
 
 @media (pointer: coarse) {
-  button,
-  .nt-btn {
+  :where(button:not([class]):not([role='tab']):not([role='menuitem']):not([role='option'])),
+  .nt-btn,
+  button.nt-btn-primary,
+  button.nt-btn-ghost,
+  button.nt-btn-danger,
+  button.nt-btn-success {
     min-height: 44px;
   }
 }

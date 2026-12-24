@@ -22,19 +22,17 @@ exports[`桌定义完整性 > DESKS 全表快照 1`] = `
         "ref": "datasource-health",
       },
     ],
+    "shortTitle": "盘前",
     "title": "盘前准备",
   },
   {
-    "description": "行情（预绑 000001）· 涨停梯队 · 自选扫描",
+    "description": "行情 · 涨停梯队 · 异动流 · 自选扫描",
     "focus": "market",
     "hotkey": 2,
     "id": "auction",
     "panels": [
       {
         "id": "market",
-        "params": {
-          "symbol": "000001",
-        },
       },
       {
         "direction": "right",
@@ -42,11 +40,17 @@ exports[`桌定义完整性 > DESKS 全表快照 1`] = `
         "ref": "market",
       },
       {
+        "direction": "below",
+        "id": "intraday-alerts",
+        "ref": "limit-ladder",
+      },
+      {
         "direction": "within",
         "id": "watchlist",
         "ref": "limit-ladder",
       },
     ],
+    "shortTitle": "竞价",
     "title": "竞价监控",
   },
   {
@@ -79,16 +83,22 @@ exports[`桌定义完整性 > DESKS 全表快照 1`] = `
         "ref": "market",
       },
     ],
+    "shortTitle": "盘中",
     "title": "打板作战",
   },
   {
-    "description": "回测 · 影子进化 · 风控日报",
+    "description": "回测 · 情绪复盘 · 影子进化 · 风控日报",
     "focus": "backtest",
     "hotkey": 4,
     "id": "review",
     "panels": [
       {
         "id": "backtest",
+      },
+      {
+        "direction": "within",
+        "id": "emotion-review",
+        "ref": "backtest",
       },
       {
         "direction": "right",
@@ -101,6 +111,7 @@ exports[`桌定义完整性 > DESKS 全表快照 1`] = `
         "ref": "evolution",
       },
     ],
+    "shortTitle": "盘后",
     "title": "盘后复盘",
   },
 ]

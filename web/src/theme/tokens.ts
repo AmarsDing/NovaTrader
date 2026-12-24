@@ -1,7 +1,7 @@
 /** Script-side colors come from tokens.css; charts share one live theme observer. */
 import { onScopeDispose, shallowRef, type ShallowRef } from 'vue'
 
-const TOKEN_NAMES = {
+const BASE_TOKEN_NAMES = {
   bg0: '--nt-bg-0',
   bg1: '--nt-bg-1',
   bg2: '--nt-bg-2',
@@ -23,37 +23,84 @@ const TOKEN_NAMES = {
   down: '--nt-down',
 } as const
 
-export type Palette = { readonly [K in keyof typeof TOKEN_NAMES]: string }
+const EXTENDED_TOKEN_NAMES = {
+  border0: '--nt-border-0',
+  chartGrid: '--nt-chart-grid',
+  onUp: '--nt-on-up',
+  onDown: '--nt-on-down',
+  onWarn: '--nt-on-warn',
+  link1: '--nt-link-1',
+  link2: '--nt-link-2',
+  link3: '--nt-link-3',
+  link4: '--nt-link-4',
+} as const
 
-function readPalette(): Palette {
-  const style = typeof document === 'undefined' ? null : getComputedStyle(document.documentElement)
-  return Object.fromEntries(
-    Object.entries(TOKEN_NAMES).map(([key, token]) => [
-      key,
-      // Only neutral fallbacks for SSR/unloaded styles; no second theme color table.
-      style?.getPropertyValue(token).trim() || (key.startsWith('bg') || key.startsWith('border') ? 'transparent' : '#808080'),
-    ]),
-  ) as Palette
+const TOKEN_NAMES = {
+  ...BASE_TOKEN_NAMES,
+  ...EXTENDED_TOKEN_NAMES,
+} as const
+
+export type LivePalette = { readonly [K in keyof typeof TOKEN_NAMES]: string }
+/** Backwards-compatible Palette type: base tokens required, incremental Obsidian tokens optional for legacy mocks. */
+export type Palette = { readonly [K in keyof typeof BASE_TOKEN_NAMES]: string } & {
+  readonly [K in keyof typeof EXTENDED_TOKEN_NAMES]?: string
 }
 
-const currentPalette = shallowRef<Palette>(readPalette())
+const FALLBACK_TOKENS: Partial<Record<keyof typeof TOKEN_NAMES, readonly string[]>> = {
+  border0: ['--nt-border-1'],
+  chartGrid: ['--nt-border-0', '--nt-border-1'],
+  onUp: ['--nt-on-danger', '--nt-text-0'],
+  onDown: ['--nt-on-success', '--nt-text-0'],
+  onWarn: ['--nt-on-accent', '--nt-text-0'],
+  link1: ['--nt-up'],
+  link2: ['--nt-accent'],
+  link3: ['--nt-down'],
+  link4: ['--nt-ai'],
+}
+
+function resolveToken(style: CSSStyleDeclaration | null, key: keyof typeof TOKEN_NAMES): string {
+  if (style) {
+    const direct = style.getPropertyValue(TOKEN_NAMES[key]).trim()
+    if (direct) return direct
+    for (const fallbackToken of FALLBACK_TOKENS[key] ?? []) {
+      const value = style.getPropertyValue(fallbackToken).trim()
+      if (value) return value
+    }
+  }
+  // Only neutral fallbacks for SSR/unloaded styles; no second theme color table.
+  if (key.startsWith('bg') || key.startsWith('border') || key === 'chartGrid') return 'transparent'
+  if (key.startsWith('on')) return 'currentColor'
+  return '#808080'
+}
+
+function readPalette(): LivePalette {
+  const style = typeof document === 'undefined' ? null : getComputedStyle(document.documentElement)
+  return Object.fromEntries(
+    (Object.keys(TOKEN_NAMES) as Array<keyof typeof TOKEN_NAMES>).map((key) => [key, resolveToken(style, key)]),
+  ) as LivePalette
+}
+
+const currentPalette = shallowRef<LivePalette>(readPalette())
 let subscribers = 0
 let observer: MutationObserver | null = null
 
 function refreshPalette() {
   const next = readPalette()
-  if (Object.keys(TOKEN_NAMES).some((key) => next[key as keyof Palette] !== currentPalette.value[key as keyof Palette])) {
+  if (Object.keys(TOKEN_NAMES).some((key) => next[key as keyof LivePalette] !== currentPalette.value[key as keyof LivePalette])) {
     currentPalette.value = next
   }
 }
 
 /** Call in setup. The last unmounted chart releases the shared DOM observer. */
-export function useChartPalette(): Readonly<ShallowRef<Palette>> {
+export function useChartPalette(): Readonly<ShallowRef<LivePalette>> {
   refreshPalette()
   subscribers += 1
   if (!observer && typeof document !== 'undefined') {
     observer = new MutationObserver(refreshPalette)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-colorvision', 'data-skin', 'style', 'class'] })
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-colorvision', 'data-skin', 'data-visual-quality', 'style', 'class'],
+    })
   }
   onScopeDispose(() => {
     subscribers -= 1
@@ -69,17 +116,17 @@ export function useChartPalette(): Readonly<ShallowRef<Palette>> {
 export const PALETTE = Object.defineProperties(
   {},
   Object.fromEntries(
-    Object.keys(TOKEN_NAMES).map((key) => [key, {
+    (Object.keys(TOKEN_NAMES) as Array<keyof typeof TOKEN_NAMES>).map((key) => [key, {
       enumerable: true,
       get: () => {
         // Track chart theme changes inside Vue computed consumers as well.
-        const value = currentPalette.value[key as keyof Palette]
+        const value = currentPalette.value[key]
         if (typeof document === 'undefined') return value
-        return getComputedStyle(document.documentElement).getPropertyValue(TOKEN_NAMES[key as keyof Palette]).trim() || value
+        return resolveToken(getComputedStyle(document.documentElement), key) || value
       },
     }]),
   ),
-) as Palette
+) as LivePalette
 
 /** Canvas libraries require actual colors, so never append hex alpha to an rgb token. */
 export function colorWithAlpha(color: string, alpha: number): string {

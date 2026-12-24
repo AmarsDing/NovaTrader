@@ -20,15 +20,17 @@ import {
   type SeriesMarker,
   type Time,
 } from 'lightweight-charts'
+import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
-import { colorWithAlpha, useChartPalette } from '@/theme/tokens'
+import { CHART_TEXT_STYLE, colorWithAlpha, useChartPalette, type Palette } from '@/theme/tokens'
 import { chartTime, compactAmount, price } from '@/utils/format'
 import { withCostLine } from '@/utils/kline-transform'
-import { isBrokenLimitUp, limitState } from '@/utils/limit'
+import { isBrokenLimitUp, limitPrices, limitState } from '@/utils/limit'
 import { createMeasurePrimitive, measureStats, type MeasurePrimitive, type MeasureStats } from './measure-box'
 import { createSessionBandPaneView, sessionBandData, type BandSeriesApi } from './session-bands'
 import {
+  computeVWAP,
   evaluateMainPlot,
   evaluateMainPlotLast,
   evaluateSubplot,
@@ -116,6 +118,27 @@ export interface KlineLevel {
   lineStyle?: 'solid' | 'dashed' | 'dotted'
 }
 
+export type KlineScaleMode = 'normal' | 'log' | 'pct'
+
+export interface KlineChipBands {
+  peakPrice?: number | null
+  cost70Lo?: number | null
+  cost70Hi?: number | null
+  cost90Lo?: number | null
+  cost90Hi?: number | null
+}
+
+export interface KlineQuickOrderPayload {
+  side: 'buy' | 'sell'
+  price: number
+  symbol: string
+}
+
+export interface KlineAddAlertPayload {
+  price: number
+  symbol: string
+}
+
 const props = defineProps({
   bars: { type: Array as PropType<Bar[]>, default: () => [] },
   indicators: { type: Array as PropType<MarketIndicator[]>, default: () => [] },
@@ -151,6 +174,11 @@ const props = defineProps({
   symbol: { type: String, default: '' },
   /** 昨收价：分时模式绘 0% 虚线基准线，且供分钟图（1m/5m）精确判涨跌停/炸板与涨跌幅。 */
   preClose: { type: Number as PropType<number | null>, default: null },
+  /** 可选显式涨停/跌停参考价（ST/新股等特例优先于 preClose 推断）。 */
+  limitUp: { type: Number as PropType<number | null>, default: null },
+  limitDown: { type: Number as PropType<number | null>, default: null },
+  /** 诚实标量筹码分布带（峰价 / 70% / 90% 成本区间；缺失字段显 '—'，绝不合成假筹码柱）。 */
+  chipBands: { type: Object as PropType<KlineChipBands | null>, default: null },
   freq: { type: String, default: '1d' },
   /** 图表模式：kline（默认 K 线）或 timeshare（A 股分时走势 + VWAP 均价线）。 */
   mode: { type: String as PropType<'kline' | 'timeshare'>, default: 'kline' },
@@ -167,6 +195,9 @@ const emit = defineEmits<{
   (e: 'adjust-price-line', payload: AdjustPriceLinePayload): void
   (e: 'update:drawings', drawings: KlineDrawing[]): void
   (e: 'toggle-kronos', visible: boolean): void
+  (e: 'quick-order', payload: KlineQuickOrderPayload): void
+  (e: 'add-alert', payload: KlineAddAlertPayload): void
+  (e: 'scale-mode-change', mode: KlineScaleMode): void
 }>()
 
 const el = ref<HTMLDivElement | null>(null)
@@ -209,15 +240,31 @@ const showDivergence = ref<boolean>(true)
 
 const kronosHud = computed(() => formatKronosHud(props.kronos))
 
+/* ---------- 坐标尺度 / 磁吸 / 副图图例 / 量分布 / 右键菜单状态 ---------- */
+const SCALE_MODE_VALUE: Record<KlineScaleMode, number> = { normal: 0, log: 1, pct: 2 }
+const SCALE_MODE_LABEL: Record<KlineScaleMode, string> = { normal: '常规', log: '对数', pct: '百分' }
+const scaleMode = ref<KlineScaleMode>('normal')
+const magnetEnabled = ref<boolean>(true)
+const subLegendCollapsed = ref<boolean>(false)
+const showVolumeProfile = ref<boolean>(false)
+
+const ctxMenuOpen = ref<boolean>(false)
+const ctxMenuX = ref<number>(0)
+const ctxMenuY = ref<number>(0)
+const ctxMenuPrice = ref<number | null>(null)
+
 /* ---------- 视觉画线 & 交互拖拽状态 ---------- */
 const activeTool = ref<DrawingTool>('none')
 const localDrawings = ref<KlineDrawing[]>([...props.drawings])
 const selectedDrawingId = ref<string | null>(null)
 const hoverDraggable = ref<boolean>(false)
-let draftTrendAnchor: { logical: number; price: number } | null = null
+let draftTrendAnchor: { logical: number; price: number; time?: string | number } | null = null
 let draftTrendline: TrendlineDrawing | null = null
 let draggingLine: InteractivePriceLine | null = null
 let dragPreview: DragPreviewState | null = null
+let activePointerId: number | null = null
+let stageResizeObserver: ResizeObserver | null = null
+let wasStageHidden = false
 
 /* ---------- lightweight-charts 实例与序列句柄 ---------- */
 type PrimarySeries = ISeriesApi<'Candlestick'> | ISeriesApi<'Line'>
@@ -227,6 +274,7 @@ let volume: ISeriesApi<'Histogram'> | null = null
 let tsLine: ISeriesApi<'Line'> | null = null
 let vwapLine: ISeriesApi<'Line'> | null = null
 let markersApi: ISeriesMarkersPluginApi<Time> | null = null
+let markersHost: PrimarySeries | null = null
 let watermarkApi: ITextWatermarkPluginApi<Time> | null = null
 let priceLines: IPriceLine[] = []
 let priceLineHost: PrimarySeries | null = null
@@ -283,10 +331,241 @@ const vwapByTime = new Map<string | number, number>()
 const mainEvalCache = new Map<string, Record<string, Map<string | number, number>>>()
 const subEvalCache = new Map<string, Record<string, Map<string | number, number>>>()
 let lastTimeNum: number | null = null
-let fittedFreq: string | null = null
+let fittedKey: string | null = null
 let lastIsTs = false
 let lastPricePrecision: 2 | 3 | null = null
 let syncingCrosshair = false
+
+function currentFitKey(): string {
+  return `${props.symbol}|${props.freq}|${props.mode}`
+}
+
+function resolveChartGridColor(p: Palette): string {
+  if (typeof document !== 'undefined') {
+    const cs = getComputedStyle(document.documentElement)
+    const chartGrid = cs.getPropertyValue('--nt-chart-grid').trim()
+    if (chartGrid) return chartGrid
+    const border0 = cs.getPropertyValue('--nt-border-0').trim()
+    if (border0) return border0
+  }
+  return p.border1
+}
+
+function resolveLastDirectionColor(p: Palette): string {
+  if (!lastRows.length) return p.accent
+  const idx = lastRows.length - 1
+  const row = lastRows[idx]
+  const prev = lastPrevCloses[idx]
+  if (row.close != null && prev != null && Number.isFinite(prev) && prev > 0) {
+    return row.close >= prev ? p.up : p.down
+  }
+  if (row.close != null && row.open != null) {
+    return row.close >= row.open ? p.up : p.down
+  }
+  return p.up
+}
+
+function applyCandleDirectionColor() {
+  const p = palette.value
+  const dirColor = resolveLastDirectionColor(p)
+  candle?.applyOptions({
+    upColor: p.up,
+    downColor: p.down,
+    borderUpColor: p.up,
+    borderDownColor: p.down,
+    wickUpColor: p.up,
+    wickDownColor: p.down,
+    priceLineColor: dirColor,
+  })
+  tsLine?.applyOptions({
+    color: p.accent,
+    priceLineColor: dirColor,
+  })
+}
+
+function currentActionPrice(): number | null {
+  if (ctxMenuPrice.value != null && Number.isFinite(ctxMenuPrice.value) && ctxMenuPrice.value > 0) {
+    return ctxMenuPrice.value
+  }
+  if (!lastRows.length) return null
+  const t = hoveredTime.value
+  const idx = t != null && barIndexByTime.has(t) ? barIndexByTime.get(t)! : lastRows.length - 1
+  const c = lastRows[idx]?.close
+  return c != null && Number.isFinite(c) && c > 0 ? roundToTick(c, props.symbol) : null
+}
+
+function setScaleMode(next: KlineScaleMode) {
+  scaleMode.value = next
+  chart?.priceScale('right')?.applyOptions({ mode: SCALE_MODE_VALUE[next] })
+  emit('scale-mode-change', next)
+}
+
+function cycleScaleMode() {
+  const order: KlineScaleMode[] = ['normal', 'log', 'pct']
+  const idx = order.indexOf(scaleMode.value)
+  setScaleMode(order[(idx + 1) % order.length])
+}
+
+function toggleMagnet() {
+  magnetEnabled.value = !magnetEnabled.value
+  chart?.applyOptions({
+    crosshair: {
+      mode: magnetEnabled.value ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+    },
+  })
+}
+
+function addAlertAtPrice(targetPrice: number) {
+  if (!Number.isFinite(targetPrice) || targetPrice <= 0) return
+  const snapped = roundToTick(targetPrice, props.symbol)
+  const next: KlineDrawing = {
+    id: nextDrawingId('al'),
+    type: 'alert',
+    price: snapped,
+    label: '预警价',
+    tone: 'warn',
+  }
+  localDrawings.value = [...localDrawings.value, next]
+  emit('update:drawings', localDrawings.value)
+  emit('add-alert', { price: snapped, symbol: props.symbol })
+  syncDrawingsPrimitive()
+}
+
+function triggerQuickOrder(side: 'buy' | 'sell', targetPrice: number | null) {
+  if (targetPrice == null || !Number.isFinite(targetPrice) || targetPrice <= 0) return
+  emit('quick-order', { side, price: roundToTick(targetPrice, props.symbol), symbol: props.symbol })
+}
+
+function resolveLogicalTime(logical: number): string | number | undefined {
+  const idx = Math.round(logical)
+  if (idx >= 0 && idx < lastRows.length) return lastRows[idx]?.time
+  return undefined
+}
+
+interface VolumeProfileBin {
+  price: number
+  ratio: number
+  isPeak: boolean
+}
+
+const visibleVolumeProfile = computed<{ bins: VolumeProfileBin[]; peakPrice: number | null }>(() => {
+  void hudVersion.value
+  if (!showVolumeProfile.value || !lastRows.length) return { bins: [], peakPrice: null }
+  const rows = lastRows
+  let minP = Infinity
+  let maxP = -Infinity
+  for (const r of rows) {
+    if (r.low != null && r.low < minP) minP = r.low
+    if (r.high != null && r.high > maxP) maxP = r.high
+  }
+  if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+    return { bins: [], peakPrice: null }
+  }
+  const BIN_COUNT = 14
+  const step = (maxP - minP) / BIN_COUNT
+  const buckets = new Array<number>(BIN_COUNT).fill(0)
+  for (const r of rows) {
+    const vol = r.volume != null && Number.isFinite(r.volume) && r.volume > 0 ? r.volume : 0
+    if (vol <= 0 || r.close == null) continue
+    const typical = r.high != null && r.low != null ? (r.high + r.low + r.close) / 3 : r.close
+    const bIdx = Math.max(0, Math.min(BIN_COUNT - 1, Math.floor((typical - minP) / step)))
+    buckets[bIdx] += vol
+  }
+  const maxVol = Math.max(...buckets, 0)
+  if (maxVol <= 0) return { bins: [], peakPrice: null }
+  let peakIdx = 0
+  for (let i = 1; i < BIN_COUNT; i += 1) {
+    if (buckets[i] > buckets[peakIdx]) peakIdx = i
+  }
+  const bins: VolumeProfileBin[] = []
+  for (let i = BIN_COUNT - 1; i >= 0; i -= 1) {
+    bins.push({
+      price: roundToTick(minP + (i + 0.5) * step, props.symbol),
+      ratio: buckets[i] / maxVol,
+      isPeak: i === peakIdx,
+    })
+  }
+  return {
+    bins,
+    peakPrice: roundToTick(minP + (peakIdx + 0.5) * step, props.symbol),
+  }
+})
+
+const hasScalarChipBands = computed(() => {
+  const c = props.chipBands
+  if (!c) return false
+  return (
+    (c.peakPrice != null && Number.isFinite(c.peakPrice) && c.peakPrice > 0) ||
+    (c.cost70Lo != null && Number.isFinite(c.cost70Lo) && c.cost70Hi != null && Number.isFinite(c.cost70Hi)) ||
+    (c.cost90Lo != null && Number.isFinite(c.cost90Lo) && c.cost90Hi != null && Number.isFinite(c.cost90Hi))
+  )
+})
+
+const contextMenuItems = computed<NtContextMenuItem[]>(() => {
+  const pVal = ctxMenuPrice.value
+  const hasP = pVal != null && Number.isFinite(pVal) && pVal > 0
+  const pLabel = hasP ? price(pVal, props.symbol) : '—'
+  return [
+    {
+      id: 'kline-price-head',
+      label: `价位 @ ${pLabel}`,
+      shortcut: props.symbol || undefined,
+      disabled: true,
+    },
+    { id: 'div-order', divider: true },
+    {
+      id: 'kline-buy',
+      label: `限价买入 @ ${pLabel}`,
+      disabled: !hasP,
+      action: () => triggerQuickOrder('buy', pVal),
+    },
+    {
+      id: 'kline-sell',
+      label: `限价卖出 @ ${pLabel}`,
+      disabled: !hasP,
+      action: () => triggerQuickOrder('sell', pVal),
+    },
+    {
+      id: 'kline-alert',
+      label: `添加价格预警 @ ${pLabel}`,
+      disabled: !hasP,
+      action: () => {
+        if (hasP) addAlertAtPrice(pVal!)
+      },
+    },
+    { id: 'div-scale', divider: true },
+    {
+      id: 'scale-normal',
+      label: '常规坐标 (Normal)',
+      checked: scaleMode.value === 'normal',
+      action: () => setScaleMode('normal'),
+    },
+    {
+      id: 'scale-log',
+      label: '对数坐标 (Log)',
+      checked: scaleMode.value === 'log',
+      action: () => setScaleMode('log'),
+    },
+    {
+      id: 'scale-pct',
+      label: '百分比坐标 (%)',
+      checked: scaleMode.value === 'pct',
+      action: () => setScaleMode('pct'),
+    },
+    { id: 'div-view', divider: true },
+    {
+      id: 'toggle-magnet',
+      label: '磁吸 OHLC',
+      checked: magnetEnabled.value,
+      action: () => toggleMagnet(),
+    },
+    {
+      id: 'reset-view',
+      label: '重置视图',
+      action: () => refit(),
+    },
+  ]
+})
 
 const LINE_STYLE_MAP: Record<PlotLineStyle, LineStyle> = {
   solid: LineStyle.Solid,
@@ -561,7 +840,6 @@ function seriesRows(): NormalizedBarRow[] {
   return unique
 }
 
-const CHART_FONT = 'Segoe UI, PingFang SC, Microsoft YaHei, sans-serif'
 function watermarkOptions(text: string) {
   const label = text.trim()
   return {
@@ -569,7 +847,7 @@ function watermarkOptions(text: string) {
     horzAlign: 'center' as const,
     vertAlign: 'center' as const,
     lines: label
-      ? [{ text: label, color: colorWithAlpha(palette.value.text3, 0.28), fontSize: 44, fontFamily: CHART_FONT, fontStyle: 'bold' }]
+      ? [{ text: label, color: colorWithAlpha(palette.value.text3, 0.28), fontSize: 44, fontFamily: CHART_TEXT_STYLE.fontFamily, fontStyle: 'bold' }]
       : [],
   }
 }
@@ -705,14 +983,55 @@ function setDrawingTool(tool: DrawingTool) {
   syncDrawingsPrimitive()
 }
 
+function releaseActiveCapture() {
+  if (activePointerId != null && el.value) {
+    try {
+      el.value.releasePointerCapture?.(activePointerId)
+    } catch {
+      // ignore if capture was already released
+    }
+  }
+  activePointerId = null
+}
+
+function buildDragPreviewContext(line: InteractivePriceLine, nextPrice: number): DragPreviewState {
+  const entryLine =
+    props.cost?.price != null && props.cost.price > 0
+      ? props.cost.price
+      : props.interactiveLines.find((l) => l.kind === 'cost' || l.kind === 'order')?.price ??
+        lastRows[lastRows.length - 1]?.close ??
+        null
+  const stopLine = props.interactiveLines.find((l) => l.kind === 'stop_loss')?.price ?? null
+  const takeLine = props.interactiveLines.find((l) => l.kind === 'take_profit')?.price ?? null
+  return {
+    lineId: line.id,
+    kind: line.kind,
+    price: nextPrice,
+    oldPrice: line.price,
+    entryPrice: entryLine,
+    stopPrice: stopLine,
+    takePrice: takeLine,
+    label: priceLineTitle(line),
+  }
+}
+
 /* ---------- 指针事件路由（测量 > 价格线拖拽 > 画线工具） ---------- */
 function onPointerDown(event: PointerEvent) {
+  ctxMenuOpen.value = false
   // 1. 框选测量模式优先
   if (props.measure) {
     const point = pointerToChartPoint(event)
     if (!point) return
     event.stopPropagation()
     event.preventDefault()
+    if (typeof event.pointerId === 'number') {
+      try {
+        el.value?.setPointerCapture?.(event.pointerId)
+        activePointerId = event.pointerId
+      } catch {
+        // ignore synthetic events without active pointer
+      }
+    }
     measureAnchor = { logical: point.logical, price: point.price }
     pushMeasure(measureAnchor)
     return
@@ -740,8 +1059,9 @@ function onPointerDown(event: PointerEvent) {
       return
     }
     if (activeTool.value === 'trendline') {
+      const anchorTime = resolveLogicalTime(point.logical)
       if (!draftTrendAnchor) {
-        draftTrendAnchor = { logical: point.logical, price: snappedPrice }
+        draftTrendAnchor = { logical: point.logical, price: snappedPrice, time: anchorTime }
         draftTrendline = {
           id: nextDrawingId('tl'),
           type: 'trendline',
@@ -749,6 +1069,8 @@ function onPointerDown(event: PointerEvent) {
           fromPrice: snappedPrice,
           toLogical: point.logical,
           toPrice: snappedPrice,
+          fromTime: anchorTime,
+          toTime: anchorTime,
           tone: 'accent',
         }
         syncDrawingsPrimitive()
@@ -760,6 +1082,8 @@ function onPointerDown(event: PointerEvent) {
           fromPrice: draftTrendAnchor.price,
           toLogical: point.logical,
           toPrice: snappedPrice,
+          fromTime: draftTrendAnchor.time,
+          toTime: anchorTime,
           tone: 'accent',
         }
         localDrawings.value = [...localDrawings.value, finalized]
@@ -785,13 +1109,16 @@ function onPointerDown(event: PointerEvent) {
       if (hit) {
         event.stopPropagation()
         event.preventDefault()
-        draggingLine = hit
-        dragPreview = {
-          lineId: hit.id,
-          kind: hit.kind,
-          price: hit.price,
-          label: priceLineTitle(hit),
+        if (typeof event.pointerId === 'number') {
+          try {
+            el.value.setPointerCapture?.(event.pointerId)
+            activePointerId = event.pointerId
+          } catch {
+            // ignore synthetic events without active pointer
+          }
         }
+        draggingLine = hit
+        dragPreview = buildDragPreviewContext(hit, hit.price)
         syncDrawingsPrimitive()
         return
       }
@@ -800,17 +1127,25 @@ function onPointerDown(event: PointerEvent) {
     // 4. 点选单条视觉画线（水平线 / 趋势线 distanceToSegment），支持按 Delete 删除单条
     if (chart && localDrawings.value.length) {
       const ts = chart.timeScale()
+      const timeToCoord =
+        typeof ts.timeToCoordinate === 'function' ? (t: string | number) => ts.timeToCoordinate(t as Time) : undefined
       const hitDraw = hitTestDrawing(
         x,
         y,
         localDrawings.value,
         (l) => ts.logicalToCoordinate(l as Logical),
         (p) => host.priceToCoordinate(p),
+        7,
+        timeToCoord,
       )
       if (hitDraw) {
         if (hitDraw.type === 'trendline') {
-          const x1 = ts.logicalToCoordinate(hitDraw.fromLogical as Logical)
-          const x2 = ts.logicalToCoordinate(hitDraw.toLogical as Logical)
+          const x1 =
+            (hitDraw.fromTime != null && timeToCoord ? timeToCoord(hitDraw.fromTime) : null) ??
+            ts.logicalToCoordinate(hitDraw.fromLogical as Logical)
+          const x2 =
+            (hitDraw.toTime != null && timeToCoord ? timeToCoord(hitDraw.toTime) : null) ??
+            ts.logicalToCoordinate(hitDraw.toLogical as Logical)
           const y1 = host.priceToCoordinate(hitDraw.fromPrice)
           const y2 = host.priceToCoordinate(hitDraw.toPrice)
           if (x1 != null && x2 != null && y1 != null && y2 != null && distanceToSegment(x, y, x1, y1, x2, y2) <= 7) {
@@ -847,12 +1182,7 @@ function onPointerMove(event: PointerEvent) {
     const numeric = rawPrice == null ? NaN : Number(rawPrice)
     if (Number.isFinite(numeric) && numeric > 0) {
       event.stopPropagation()
-      dragPreview = {
-        lineId: draggingLine.id,
-        kind: draggingLine.kind,
-        price: roundToTick(numeric, props.symbol),
-        label: priceLineTitle(draggingLine),
-      }
+      dragPreview = buildDragPreviewContext(draggingLine, roundToTick(numeric, props.symbol))
       syncDrawingsPrimitive()
     }
     return
@@ -866,6 +1196,7 @@ function onPointerMove(event: PointerEvent) {
       ...draftTrendline,
       toLogical: point.logical,
       toPrice: roundToTick(point.price, props.symbol),
+      toTime: resolveLogicalTime(point.logical),
     }
     syncDrawingsPrimitive()
     return
@@ -885,6 +1216,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  releaseActiveCapture()
   if (measureAnchor) {
     event.stopPropagation()
     measureAnchor = null
@@ -937,6 +1269,7 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onPointerCancel() {
+  releaseActiveCapture()
   if (measureAnchor) {
     measureAnchor = null
   }
@@ -952,7 +1285,7 @@ function onPointerLeave() {
 }
 
 function onContextMenu(event: MouseEvent) {
-  // 遵循全局禁原生右键红线：画线/拖拽态下右键优雅取消，其他态静默拦截。
+  // 遵循全局禁原生右键红线：画线/拖拽态下右键优雅取消；常规态弹出按价位锚定的 NtContextMenu。
   event.preventDefault()
   if (draggingLine || draftTrendAnchor || activeTool.value !== 'none' || selectedDrawingId.value != null) {
     draggingLine = null
@@ -962,7 +1295,26 @@ function onContextMenu(event: MouseEvent) {
     selectedDrawingId.value = null
     activeTool.value = 'none'
     syncDrawingsPrimitive()
+    return
   }
+  const host = activePrimarySeries()
+  let anchored: number | null = null
+  if (host && el.value) {
+    const frame = el.value.getBoundingClientRect()
+    const raw = host.coordinateToPrice(event.clientY - frame.top)
+    const num = raw == null ? NaN : Number(raw)
+    if (Number.isFinite(num) && num > 0) {
+      anchored = roundToTick(num, props.symbol)
+    }
+  }
+  if (anchored == null) {
+    const fallback = lastRows[lastRows.length - 1]?.close
+    anchored = fallback != null && Number.isFinite(fallback) && fallback > 0 ? roundToTick(fallback, props.symbol) : null
+  }
+  ctxMenuPrice.value = anchored
+  ctxMenuX.value = event.clientX
+  ctxMenuY.value = event.clientY
+  ctxMenuOpen.value = true
 }
 
 function onKeyDown(event: KeyboardEvent) {
@@ -975,6 +1327,8 @@ function onKeyDown(event: KeyboardEvent) {
     return
   }
   if (event.key !== 'Escape') return
+  // 严守 Esc 栈隔离：浮层/模态框消费的 Esc 绝不向下穿透误清 K 线画线与测量框
+  if (event.defaultPrevented || ctxMenuOpen.value || document.querySelector('[aria-modal="true"]')) return
   if (props.measure) clearMeasure()
   if (draggingLine || draftTrendAnchor || activeTool.value !== 'none' || selectedDrawingId.value != null) {
     draggingLine = null
@@ -1218,6 +1572,81 @@ function applyLevels() {
 
   const seen = new Set<number>()
 
+  // 0. 涨跌停参考线（优先用显式 limitUp/limitDown，否则当 preClose + symbol 可计算时在分时或日内模式绘制）
+  const derivedBounds =
+    props.preClose != null && Number.isFinite(props.preClose) && props.preClose > 0 && props.symbol.trim()
+      ? limitPrices(props.preClose, props.symbol)
+      : null
+  const limUp =
+    props.limitUp != null && Number.isFinite(props.limitUp) && props.limitUp > 0
+      ? props.limitUp
+      : derivedBounds?.up ?? null
+  const limDown =
+    props.limitDown != null && Number.isFinite(props.limitDown) && props.limitDown > 0
+      ? props.limitDown
+      : derivedBounds?.down ?? null
+
+  if (limUp != null) {
+    const snapped = roundToTick(limUp, props.symbol)
+    if (!seen.has(snapped)) {
+      seen.add(snapped)
+      priceLines.push(
+        host.createPriceLine({
+          price: snapped,
+          color: colorWithAlpha(palette.value.up, 0.55),
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: '涨停',
+        }),
+      )
+    }
+  }
+  if (limDown != null) {
+    const snapped = roundToTick(limDown, props.symbol)
+    if (!seen.has(snapped)) {
+      seen.add(snapped)
+      priceLines.push(
+        host.createPriceLine({
+          price: snapped,
+          color: colorWithAlpha(palette.value.down, 0.55),
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: '跌停',
+        }),
+      )
+    }
+  }
+
+  // 0b. 诚实标量筹码成本带（仅当后端提供真实标量且用户开启展示时绘线，绝不伪造筹码柱）
+  if (showVolumeProfile.value && props.chipBands) {
+    const cb = props.chipBands
+    const scalarLines: Array<{ val: number | null | undefined; title: string; color: string; style: LineStyle }> = [
+      { val: cb.peakPrice, title: '筹码峰', color: palette.value.warn, style: LineStyle.Solid },
+      { val: cb.cost70Lo, title: '70%下沿', color: colorWithAlpha(palette.value.accent, 0.65), style: LineStyle.Dashed },
+      { val: cb.cost70Hi, title: '70%上沿', color: colorWithAlpha(palette.value.accent, 0.65), style: LineStyle.Dashed },
+      { val: cb.cost90Lo, title: '90%下沿', color: colorWithAlpha(palette.value.text3, 0.65), style: LineStyle.Dotted },
+      { val: cb.cost90Hi, title: '90%上沿', color: colorWithAlpha(palette.value.text3, 0.65), style: LineStyle.Dotted },
+    ]
+    for (const item of scalarLines) {
+      if (item.val == null || !Number.isFinite(item.val) || item.val <= 0) continue
+      const snapped = roundToTick(item.val, props.symbol)
+      if (seen.has(snapped)) continue
+      seen.add(snapped)
+      priceLines.push(
+        host.createPriceLine({
+          price: snapped,
+          color: item.color,
+          lineWidth: 1,
+          lineStyle: item.style,
+          axisLabelVisible: true,
+          title: item.title,
+        }),
+      )
+    }
+  }
+
   // 1. 活动挂单 / 成本 / 止损 / 止盈 / 预警交互线（优先占位，带语义色与拖拽改价能力）
   for (const line of props.interactiveLines) {
     if (!Number.isFinite(line.price) || line.price <= 0) continue
@@ -1425,6 +1854,17 @@ function apply(fitViewport = true) {
       }
       vwapByTime.set(pt.time as string | number, pt.value)
     }
+    // 后端未独立返回分时 VWAP 时，基于真实分时成交量/成交额客户端回补计算（严守「没取到 ≠ 0」：零量返回 null 跳过）
+    if (!uniqueVwap.length && data.length) {
+      const computedVwap = computeVWAP(data)
+      for (let i = 0; i < data.length; i += 1) {
+        const val = computedVwap[i]
+        if (val != null && Number.isFinite(val)) {
+          uniqueVwap.push({ time: data[i].time as Time, value: val })
+          vwapByTime.set(data[i].time, val)
+        }
+      }
+    }
     vwapLine?.setData(uniqueVwap)
   } else {
     tsLine?.setData([])
@@ -1558,8 +1998,15 @@ function apply(fitViewport = true) {
 
   const eventMarks = showEvents.value ? buildEventSeriesMarkers(props.eventMarkers, props.freq, palette.value) : []
   const mergedMarks = [...baseMarks, ...limitMarks, ...eventMarks].sort((a, b) => (a.time > b.time ? 1 : a.time < b.time ? -1 : 0))
+  const primaryHost = activePrimarySeries()
+  if (primaryHost && markersHost !== primaryHost) {
+    markersApi?.setMarkers([])
+    markersApi = createSeriesMarkers(primaryHost, [])
+    markersHost = primaryHost
+  }
   markersApi?.setMarkers(mergedMarks)
 
+  applyCandleDirectionColor()
   watermarkApi?.applyOptions(watermarkOptions(data.length ? props.watermark : ''))
   applyLevels()
   syncSignalOverlays(data)
@@ -1568,8 +2015,9 @@ function apply(fitViewport = true) {
 
   lastTimeNum = data.length ? timeNum(data[data.length - 1].time) : null
   hudVersion.value += 1
-  if (fitViewport && data.length && fittedFreq !== props.freq) {
-    fittedFreq = props.freq
+  const fitKey = currentFitKey()
+  if (fitViewport && data.length && fittedKey !== fitKey) {
+    fittedKey = fitKey
     chart?.timeScale().fitContent()
   }
 }
@@ -1610,21 +2058,6 @@ function updateLast(bar: Bar, factorPatch?: Record<string, number | null | undef
     ...limitFrame(bar.close, bar.high, bar.low, prevClose),
   })
 
-  if (props.mode === 'timeshare') {
-    tsLine?.update({ time: time as Time, value: bar.close })
-    const vwapVal = factorPatch?.vwap
-    if (vwapVal != null && Number.isFinite(vwapVal)) {
-      vwapLine?.update({ time: time as Time, value: vwapVal })
-      vwapByTime.set(time, vwapVal)
-    }
-  }
-
-  volume.update({
-    time: time as Time,
-    value: bar.volume || 0,
-    color: colorWithAlpha(bar.close >= bar.open ? palette.value.up : palette.value.down, 0.4),
-  })
-
   const nextRow: NormalizedBarRow = { ...bar, time }
   if (isReplace) {
     lastRows[lastRows.length - 1] = nextRow
@@ -1642,6 +2075,26 @@ function updateLast(bar: Bar, factorPatch?: Record<string, number | null | undef
     barIndexByTime.clear()
     for (let i = 0; i < lastRows.length; i += 1) barIndexByTime.set(lastRows[i].time, i)
   }
+
+  if (props.mode === 'timeshare') {
+    tsLine?.update({ time: time as Time, value: bar.close })
+    let vwapVal = factorPatch?.vwap
+    if (vwapVal == null || !Number.isFinite(vwapVal)) {
+      const computedArr = computeVWAP(lastRows)
+      vwapVal = computedArr[computedArr.length - 1]
+    }
+    if (vwapVal != null && Number.isFinite(vwapVal)) {
+      vwapLine?.update({ time: time as Time, value: vwapVal })
+      vwapByTime.set(time, vwapVal)
+    }
+  }
+
+  volume.update({
+    time: time as Time,
+    value: bar.volume || 0,
+    color: colorWithAlpha(bar.close >= bar.open ? palette.value.up : palette.value.down, 0.4),
+  })
+  applyCandleDirectionColor()
 
   // 增量更新全部激活的主图叠加指标
   for (const spec of normalizedConfig.value.mainPlot) {
@@ -1708,7 +2161,7 @@ function updateLast(bar: Bar, factorPatch?: Record<string, number | null | undef
 
 /** 显式复位视口（切 symbol / 手动读取调用）；数据回流不再隐式重置。 */
 function refit() {
-  fittedFreq = props.freq
+  fittedKey = currentFitKey()
   chart?.timeScale().fitContent()
 }
 
@@ -1749,28 +2202,32 @@ function toggleDivergence() {
   syncSignalOverlays(lastRows)
 }
 
-defineExpose({ updateLast, refit, clearDrawings, deleteSelectedDrawing, setDrawingTool })
+function toggleVolumeProfile() {
+  showVolumeProfile.value = !showVolumeProfile.value
+  applyLevels()
+}
+
+defineExpose({ updateLast, refit, clearDrawings, deleteSelectedDrawing, setDrawingTool, setScaleMode, toggleMagnet })
 
 function applyTheme() {
   const p = palette.value
+  const gridColor = resolveChartGridColor(p)
   chart?.applyOptions({
     layout: {
       textColor: p.text2,
+      fontFamily: CHART_TEXT_STYLE.fontFamily,
       panes: { separatorColor: p.border1, separatorHoverColor: colorWithAlpha(p.accent, 0.25) },
     },
-    grid: { vertLines: { color: p.border1 }, horzLines: { color: p.border1 } },
-    crosshair: { vertLine: { color: p.accent2 }, horzLine: { color: p.accent2 } },
-    rightPriceScale: { borderColor: p.border2 },
-    timeScale: { borderColor: p.border2 },
+    grid: { vertLines: { color: gridColor }, horzLines: { color: gridColor } },
+    crosshair: {
+      mode: magnetEnabled.value ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+      vertLine: { color: p.accent2, labelBackgroundColor: p.bg3 },
+      horzLine: { color: p.accent2, labelBackgroundColor: p.bg3 },
+    },
+    rightPriceScale: { borderColor: p.border1 },
+    timeScale: { borderColor: p.border1 },
   })
-  candle?.applyOptions({
-    upColor: p.up,
-    downColor: p.down,
-    borderUpColor: p.up,
-    borderDownColor: p.down,
-    wickUpColor: p.up,
-    wickDownColor: p.down,
-  })
+  applyCandleDirectionColor()
   for (const spec of normalizedConfig.value.mainPlot) {
     const managed = mainSeriesMap.get(spec.id)
     if (!managed) continue
@@ -1780,7 +2237,6 @@ function applyTheme() {
       })
     }
   }
-  tsLine?.applyOptions({ color: p.accent })
   vwapLine?.applyOptions({ color: p.warn })
 }
 
@@ -1788,23 +2244,28 @@ onMounted(() => {
   if (!el.value) return
   const fmt = buildPriceFormat(props.symbol)
   lastPricePrecision = fmt.precision
+  const gridColor = resolveChartGridColor(palette.value)
   chart = createChart(el.value, {
     autoSize: true,
     layout: {
       background: { type: ColorType.Solid, color: 'transparent' },
       textColor: palette.value.text2,
-      fontFamily: CHART_FONT,
+      fontFamily: CHART_TEXT_STYLE.fontFamily,
       fontSize: 10,
       panes: { separatorColor: palette.value.border1, separatorHoverColor: colorWithAlpha(palette.value.accent, 0.25) },
     },
     grid: {
-      vertLines: { color: palette.value.border1 },
-      horzLines: { color: palette.value.border1 },
+      vertLines: { color: gridColor },
+      horzLines: { color: gridColor },
     },
     // 磁吸 OHLC：十字线贴到最近 K 线的开高低收，信号标注精确对价。
-    crosshair: { mode: CrosshairMode.MagnetOHLC },
-    rightPriceScale: { borderColor: palette.value.border2 },
-    timeScale: { borderColor: palette.value.border2 },
+    crosshair: {
+      mode: magnetEnabled.value ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+      vertLine: { color: palette.value.accent2, labelBackgroundColor: palette.value.bg3 },
+      horzLine: { color: palette.value.accent2, labelBackgroundColor: palette.value.bg3 },
+    },
+    rightPriceScale: { borderColor: palette.value.border1 },
+    timeScale: { borderColor: palette.value.border1 },
   })
   watermarkApi = createTextWatermark(chart.panes()[0], watermarkOptions(props.bars.length ? props.watermark : ''))
   // 色带必须第一个建：v5 序列按创建顺序分层（无 zIndex），先建者渲染在最底层。
@@ -1819,6 +2280,7 @@ onMounted(() => {
     priceFormat: fmt,
   })
   markersApi = createSeriesMarkers(candle, [])
+  markersHost = candle
   volume = chart.addSeries(HistogramSeries, {
     priceFormat: { type: 'volume' },
     priceScaleId: 'vol',
@@ -1847,6 +2309,21 @@ onMounted(() => {
   applyTheme()
   apply()
 
+  // 隐藏页签恢复可见时自动 fitContent（仅在 0x0 -> >0x>0 迁移触发，不干扰常规缩放）
+  wasStageHidden = el.value.clientWidth === 0 || el.value.clientHeight === 0
+  if (typeof ResizeObserver !== 'undefined') {
+    stageResizeObserver = new ResizeObserver(() => {
+      if (!el.value || !chart) return
+      const hidden = el.value.clientWidth === 0 || el.value.clientHeight === 0
+      if (wasStageHidden && !hidden && lastRows.length > 0) {
+        fittedKey = currentFitKey()
+        chart.timeScale().fitContent()
+      }
+      wasStageHidden = hidden
+    })
+    stageResizeObserver.observe(el.value)
+  }
+
   // 测量 / 画线 / 拖拽止损手势统一用捕获相绑定（同时挂 el 与 window 的 pointerup，防拖出画布卡死且兼容离屏容器）。
   el.value.addEventListener('pointerdown', onPointerDown, true)
   el.value.addEventListener('pointermove', onPointerMove, true)
@@ -1874,6 +2351,9 @@ watch(
       props.watermark,
       props.symbol,
       props.preClose,
+      props.limitUp,
+      props.limitDown,
+      props.chipBands,
       props.freq,
       props.mode,
       props.vwap,
@@ -1951,6 +2431,9 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  releaseActiveCapture()
+  stageResizeObserver?.disconnect()
+  stageResizeObserver = null
   el.value?.removeEventListener('pointerdown', onPointerDown, true)
   el.value?.removeEventListener('pointermove', onPointerMove, true)
   el.value?.removeEventListener('pointerup', onPointerUp, true)
@@ -1971,6 +2454,7 @@ onBeforeUnmount(() => {
   drawingsHost = null
   priceLineHost = null
   markersApi = null
+  markersHost = null
   watermarkApi = null
   priceLines = []
   mainSeriesMap.clear()
@@ -2061,6 +2545,72 @@ onBeforeUnmount(() => {
           @click="toggleDivergence"
         >
           <span>背离 {{ divergenceBands.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="nt-kline-pill"
+          :class="{ 'is-active': showVolumeProfile }"
+          :aria-pressed="showVolumeProfile"
+          :title="hasScalarChipBands ? '显示真实标量筹码成本带' : '显示客户端可见K线成交量分布'"
+          @click="toggleVolumeProfile"
+        >
+          <span>{{ hasScalarChipBands ? '筹码带' : '量分布' }}</span>
+        </button>
+      </div>
+
+      <span class="nt-kline-bar__sep" aria-hidden="true" />
+
+      <!-- 镜像右键菜单的全部快捷动作（绝不隐藏任何唯一入口在右键内） -->
+      <div class="nt-kline-bar__group nt-kline-bar__group--right" role="group" aria-label="视图与快捷下单控制">
+        <button
+          type="button"
+          class="nt-kline-pill"
+          :class="{ 'is-active': scaleMode !== 'normal' }"
+          :title="`坐标尺度：${SCALE_MODE_LABEL[scaleMode]}（点击切换 常规/对数/百分比）`"
+          data-testid="kline-scale-btn"
+          @click="cycleScaleMode"
+        >
+          <span>{{ SCALE_MODE_LABEL[scaleMode] }}</span>
+        </button>
+        <button
+          type="button"
+          class="nt-kline-pill"
+          :class="{ 'is-active': magnetEnabled }"
+          :aria-pressed="magnetEnabled"
+          title="切换十字线磁吸 OHLC"
+          data-testid="kline-magnet-btn"
+          @click="toggleMagnet"
+        >
+          <span>磁吸</span>
+        </button>
+        <button
+          type="button"
+          class="nt-kline-pill"
+          title="重置视口缩放到全量区间"
+          data-testid="kline-reset-btn"
+          @click="refit"
+        >
+          <span>重置</span>
+        </button>
+        <button
+          v-if="bars.length"
+          type="button"
+          class="nt-kline-pill nt-kline-pill--up"
+          title="按当前价位预填限价买单"
+          data-testid="kline-quick-buy"
+          @click="triggerQuickOrder('buy', currentActionPrice())"
+        >
+          <span>买</span>
+        </button>
+        <button
+          v-if="bars.length"
+          type="button"
+          class="nt-kline-pill nt-kline-pill--down"
+          title="按当前价位预填限价卖单"
+          data-testid="kline-quick-sell"
+          @click="triggerQuickOrder('sell', currentActionPrice())"
+        >
+          <span>卖</span>
         </button>
       </div>
     </div>
@@ -2229,19 +2779,68 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <!-- 激活副图实时数值图例（MACD / RSI / KDJ / 量比 / OFI / VPIN） -->
-          <div v-if="hudSubplots.length" class="nt-kline__sub-hud" data-testid="kline-sub-hud">
-            <span v-for="grp in hudSubplots" :key="grp.id" class="nt-kline__sub-group">
-              <em class="nt-kline__sub-name">{{ grp.label }}</em>
-              <span
-                v-for="it in grp.items"
-                :key="it.id"
-                class="nt-kline__ind-item"
-                :class="`is-token-text-${it.colorToken}`"
-              >
-                <em v-if="grp.items.length > 1">{{ it.label }}</em>
-                <strong>{{ it.valueText }}</strong>
+          <!-- 激活副图实时数值图例（隔离单行，可折叠，避免遮挡主图蜡烛） -->
+          <div
+            v-if="hudSubplots.length"
+            class="nt-kline__sub-hud"
+            :class="{ 'is-collapsed': subLegendCollapsed }"
+            data-testid="kline-sub-hud"
+          >
+            <button
+              type="button"
+              class="nt-kline__sub-toggle"
+              :aria-expanded="!subLegendCollapsed"
+              :title="subLegendCollapsed ? '展开副图指标读数' : '收起副图指标读数'"
+              @click="subLegendCollapsed = !subLegendCollapsed"
+            >
+              {{ subLegendCollapsed ? '▸ 副图' : '▾' }}
+            </button>
+            <template v-if="!subLegendCollapsed">
+              <span v-for="grp in hudSubplots" :key="grp.id" class="nt-kline__sub-group">
+                <em class="nt-kline__sub-name">{{ grp.label }}</em>
+                <span
+                  v-for="it in grp.items"
+                  :key="it.id"
+                  class="nt-kline__ind-item"
+                  :class="`is-token-text-${it.colorToken}`"
+                >
+                  <em v-if="grp.items.length > 1">{{ it.label }}</em>
+                  <strong>{{ it.valueText }}</strong>
+                </span>
               </span>
+            </template>
+          </div>
+
+          <!-- 诚实标量筹码带读数（缺失字段显 '—'，绝不合成假筹码柱） -->
+          <div
+            v-if="showVolumeProfile && hasScalarChipBands"
+            class="nt-kline__chip-summary"
+            data-testid="kline-chip-summary"
+          >
+            <span class="nt-kline__sub-name">筹码带</span>
+            <span class="nt-kline__hud-kv">
+              <em>峰</em>
+              <strong>{{ chipBands?.peakPrice != null ? price(chipBands.peakPrice, symbol) : '—' }}</strong>
+            </span>
+            <span class="nt-kline__hud-kv">
+              <em>70%</em>
+              <strong>
+                {{
+                  chipBands?.cost70Lo != null && chipBands?.cost70Hi != null
+                    ? `${price(chipBands.cost70Lo, symbol)}–${price(chipBands.cost70Hi, symbol)}`
+                    : '—'
+                }}
+              </strong>
+            </span>
+            <span class="nt-kline__hud-kv">
+              <em>90%</em>
+              <strong>
+                {{
+                  chipBands?.cost90Lo != null && chipBands?.cost90Hi != null
+                    ? `${price(chipBands.cost90Lo, symbol)}–${price(chipBands.cost90Hi, symbol)}`
+                    : '—'
+                }}
+              </strong>
             </span>
           </div>
 
@@ -2290,8 +2889,35 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+
+        <!-- 显式标注的客户端可见K线成交量分布（仅当未提供真实标量筹码带且用户开启量分布时展示） -->
+        <div
+          v-if="showVolumeProfile && !hasScalarChipBands && visibleVolumeProfile.bins.length"
+          class="nt-kline__vprofile"
+          data-testid="kline-volume-profile"
+          aria-label="可见K线成交量分布"
+        >
+          <span class="nt-kline__vprofile-lbl">可见K线成交量分布</span>
+          <div class="nt-kline__vprofile-bars">
+            <span
+              v-for="(bin, bIdx) in visibleVolumeProfile.bins"
+              :key="`vp-${bIdx}`"
+              class="nt-kline__vprofile-bar"
+              :class="{ 'is-peak': bin.isPeak }"
+              :style="{ width: `${Math.max(4, Math.round(bin.ratio * 100))}%` }"
+            />
+          </div>
+        </div>
       </div>
     </div>
+
+    <NtContextMenu
+      v-model:open="ctxMenuOpen"
+      :x="ctxMenuX"
+      :y="ctxMenuY"
+      :items="contextMenuItems"
+      aria-label="K 线图右键菜单"
+    />
   </div>
 </template>
 
@@ -2395,6 +3021,30 @@ onBeforeUnmount(() => {
   background: var(--nt-danger-soft);
   border-color: var(--nt-danger);
   color: var(--nt-danger);
+}
+
+.nt-kline-pill--up {
+  color: var(--nt-up);
+}
+
+.nt-kline-pill--up:hover {
+  background: var(--nt-up-soft);
+  border-color: var(--nt-up);
+  color: var(--nt-up);
+}
+
+.nt-kline-pill--down {
+  color: var(--nt-down);
+}
+
+.nt-kline-pill--down:hover {
+  background: var(--nt-down-soft);
+  border-color: var(--nt-down);
+  color: var(--nt-down);
+}
+
+.nt-kline-bar__group--right {
+  margin-left: auto;
 }
 
 .nt-kline-pill__dot {
@@ -2552,12 +3202,15 @@ onBeforeUnmount(() => {
 
 .nt-kline__ohlc-hud,
 .nt-kline__ind-hud,
-.nt-kline__sub-hud {
+.nt-kline__sub-hud,
+.nt-kline__chip-summary {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 2px 8px;
   max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
   padding: 2px 6px;
   border-radius: var(--nt-radius-s);
   background: color-mix(in srgb, var(--nt-bg-1) 82%, transparent);
@@ -2566,6 +3219,75 @@ onBeforeUnmount(() => {
   font-size: var(--nt-fs-micro);
   line-height: 1.35;
   color: var(--nt-text-2);
+}
+
+.nt-kline__sub-hud {
+  pointer-events: auto;
+  border: 1px solid var(--nt-border-0);
+}
+
+.nt-kline__sub-toggle {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--nt-text-3);
+  font: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nt-kline__sub-toggle:hover {
+  color: var(--nt-text-1);
+}
+
+.nt-kline__sub-toggle:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+}
+
+.nt-kline__vprofile {
+  position: absolute;
+  top: 28px;
+  right: 58px;
+  bottom: 24%;
+  width: 96px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.nt-kline__vprofile-lbl {
+  padding: 1px 4px;
+  border-radius: var(--nt-radius-s);
+  background: color-mix(in srgb, var(--nt-bg-1) 86%, transparent);
+  color: var(--nt-text-3);
+  font-size: var(--nt-fs-micro);
+  white-space: nowrap;
+}
+
+.nt-kline__vprofile-bars {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.nt-kline__vprofile-bar {
+  display: block;
+  flex: 1;
+  min-height: 2px;
+  border-radius: 2px 0 0 2px;
+  background: color-mix(in srgb, var(--nt-accent) 20%, transparent);
+}
+
+.nt-kline__vprofile-bar.is-peak {
+  background: color-mix(in srgb, var(--nt-warn) 34%, transparent);
 }
 
 .nt-kline__hud-time {
@@ -2765,7 +3487,8 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
-:global(:root[data-motion='reduced']) .nt-kline-pill {
+:global(:root[data-motion='reduced']) .nt-kline-pill,
+:global(:root[data-visual-quality='eco']) .nt-kline-pill {
   transition: none;
 }
 </style>

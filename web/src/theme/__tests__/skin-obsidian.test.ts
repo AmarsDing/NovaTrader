@@ -18,6 +18,7 @@ import { DICHROMACY_TYPES, hexToSrgb, minDichromacyDistance, OKLAB_DISTINCT, okl
 const HERE = dirname(fileURLToPath(import.meta.url))
 const skinCss = readFileSync(join(HERE, '../skin-obsidian.css'), 'utf8')
 const tokensCss = readFileSync(join(HERE, '../tokens.css'), 'utf8')
+const deckCss = readFileSync(join(HERE, '../../style/deck.css'), 'utf8')
 
 function body(css: string, selector: string): string {
   const head = css.indexOf(`${selector} {`)
@@ -30,8 +31,46 @@ function hexVars(css: string, selector: string): Record<string, string> {
   for (const m of body(css, selector).matchAll(/--([\w-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\b/g)) out[m[1]] = m[2].toLowerCase()
   return out
 }
+function rawVars(css: string, selector: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const m of body(css, selector).matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)) out[m[1]] = m[2].trim()
+  return out
+}
 function names(css: string, selector: string): string[] {
   return [...body(css, selector).matchAll(/(--nt-[\w-]+)\s*:/g)].map((m) => m[1])
+}
+
+type Rgb = [number, number, number]
+function linearChannel(c255: number): number {
+  const c = c255 / 255
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+function luminanceRgb([r, g, b]: Rgb): number {
+  return 0.2126 * linearChannel(r) + 0.7152 * linearChannel(g) + 0.0722 * linearChannel(b)
+}
+function contrastRgb(a: Rgb, b: Rgb): number {
+  const la = luminanceRgb(a)
+  const lb = luminanceRgb(b)
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+}
+function alphaOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
+  return [
+    fg[0] * alpha + bg[0] * (1 - alpha),
+    fg[1] * alpha + bg[1] * (1 - alpha),
+    fg[2] * alpha + bg[2] * (1 - alpha),
+  ]
+}
+function srgbMix(a: Rgb, weightA: number, b: Rgb): Rgb {
+  return [
+    a[0] * weightA + b[0] * (1 - weightA),
+    a[1] * weightA + b[1] * (1 - weightA),
+    a[2] * weightA + b[2] * (1 - weightA),
+  ]
+}
+function parseRgba(value: string): [Rgb, number] {
+  const m = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i.exec(value)
+  if (!m) throw new Error(`不是合法 rgba 颜色: ${value}`)
+  return [[Number(m[1]), Number(m[2]), Number(m[3])], m[4] === undefined ? 1 : Number(m[4])]
 }
 
 const SKIN = ":root[data-skin='obsidian']"
@@ -42,6 +81,8 @@ const SEL = {
   lightSafe: `${SKIN}[data-theme='light'][data-colorvision='safe']`,
   compact: `${SKIN}[data-density='compact']`,
   eco: `${SKIN}[data-visual-quality='eco']`,
+  lightEco: `${SKIN}[data-theme='light'][data-visual-quality='eco']`,
+  reduced: `${SKIN}[data-motion='reduced']`,
 }
 
 /* 按层叠顺序合成四个主题切片的最终 hex 值（皮肤块在 tokens.css 之后引入，同权重后者胜）。 */
@@ -62,7 +103,7 @@ const v = (vars: Record<string, string>, key: string) => {
 }
 
 describe('曜石皮肤：结构', () => {
-  it('六个样式块齐全（暗、亮、两档色觉安全、紧凑、节能）', () => {
+  it('八个样式块齐全（暗、亮、两档色觉安全、紧凑、节能、亮色节能、减少动态）', () => {
     for (const selector of Object.values(SEL)) expect(() => body(skinCss, selector)).not.toThrow()
   })
 
@@ -81,9 +122,10 @@ describe('曜石皮肤：结构', () => {
     for (const name of comp) expect(base.has(name), `${name} 没有在增量段给 Aether 默认值`).toBe(true)
   })
 
-  it('浮层默认配方沿用 Aether 分层玻璃，节能档关掉浮层模糊', () => {
+  it('浮层默认配方沿用 Aether 分层玻璃，节能档关掉浮层模糊且亮色节能浮层不沉降', () => {
     expect(body(skinCss, ':root')).toMatch(/--nt-overlay-filter:\s*var\(--nt-glass-filter\)/)
     expect(body(skinCss, SEL.eco)).toMatch(/--nt-overlay-filter:\s*none/)
+    expect(body(skinCss, SEL.lightEco)).toMatch(/--nt-overlay-bg:\s*(?:var\(--nt-bg-1\)|#ffffff)/i)
   })
 
   it('亮色块重述暗色块的每个颜色令牌（否则亮主题会漏出暗色值）', () => {
@@ -98,20 +140,28 @@ describe('曜石皮肤：结构', () => {
     expect(missing).toEqual([])
   })
 
-  it('两档色觉安全块都显式覆盖 up/down/danger/success，且风险并入涨、正常并入跌', () => {
+  it('两档色觉安全块都显式覆盖 up/down/danger/success/link-1..4，且涨红与风险玫、跌蓝与正常态各自解耦', () => {
     for (const vars of [hexVars(skinCss, SEL.darkSafe), hexVars(skinCss, SEL.lightSafe)]) {
-      for (const key of ['up', 'down', 'danger', 'success']) expect(vars[`nt-${key}`]).toBeTruthy()
-      expect(vars['nt-danger']).toBe(vars['nt-up'])
-      expect(vars['nt-success']).toBe(vars['nt-down'])
+      for (const key of ['up', 'down', 'danger', 'success', 'link-1', 'link-2', 'link-3', 'link-4']) {
+        expect(vars[`nt-${key}`], `缺少 --nt-${key}`).toBeTruthy()
+      }
+      expect(vars['nt-danger']).not.toBe(vars['nt-up'])
+      expect(vars['nt-success']).not.toBe(vars['nt-down'])
     }
   })
 
-  it('紧凑块重述整套字号、节能块关掉全部光晕（tokens.css 的同名块会被皮肤默认块盖掉）', () => {
+  it('紧凑块重述整套字号、节能与减少动态块同时清零全部过渡时长并关闭光晕', () => {
     const compact = new Set(names(skinCss, SEL.compact))
-    for (const key of ['hero', 'num-lg', 'title', 'panel', 'body', 'caption', 'micro']) expect(compact.has(`--nt-fs-${key}`)).toBe(true)
+    for (const key of ['display', 'hero', 'num-lg', 'title', 'panel', 'body', 'caption', 'micro']) expect(compact.has(`--nt-fs-${key}`)).toBe(true)
     const eco = body(skinCss, SEL.eco)
     for (const key of ['glow-accent', 'glow-ai', 'glow-danger', 'glow-warn']) expect(eco).toMatch(new RegExp(`--nt-${key}:\\s*0 0 0 0`))
     expect(eco).toMatch(/--nt-overlay-filter:\s*none/)
+    for (const selector of [SEL.eco, SEL.reduced]) {
+      const block = body(skinCss, selector)
+      expect(block, `${selector} --nt-dur-1`).toMatch(/--nt-dur-1:\s*0ms/)
+      expect(block, `${selector} --nt-dur-2`).toMatch(/--nt-dur-2:\s*0ms/)
+      expect(block, `${selector} --nt-dur-3`).toMatch(/--nt-dur-3:\s*0ms/)
+    }
   })
 
   it('字号全部是整数像素', () => {
@@ -129,20 +179,44 @@ describe('曜石皮肤：结构', () => {
   })
 })
 
-describe('曜石皮肤：对比度（全部硬卡 AA 4.5，含选中层）', () => {
-  const BGS = ['bg-0', 'bg-1', 'bg-2', 'bg-3']
+describe('曜石皮肤：对比度（全部硬卡 AA 4.5，含数据面、选中层与 12% 柔底合成标签）', () => {
+  const BGS = ['bg-0', 'bg-1', 'bg-2', 'bg-3', 'data-bg', 'data-raised', 'data-inset']
   for (const [name, vars] of THEMES) {
-    it(`${name}：文字四级与语义色在四层底上均 ≥ 4.5`, () => {
-      for (const fg of ['text-0', 'text-1', 'text-2', 'text-3', 'accent', 'up', 'down', 'warn', 'danger', 'success', 'info', 'ai']) {
+    it(`${name}：文字四级、语义色与 FDC3 四通道在七层底面上均 ≥ 4.5`, () => {
+      for (const fg of [
+        'text-0', 'text-1', 'text-2', 'text-3', 'accent', 'accent-2',
+        'up', 'down', 'warn', 'danger', 'success', 'info', 'ai',
+        'link-1', 'link-2', 'link-3', 'link-4',
+      ]) {
         for (const bg of BGS) {
           expect(wcagContrast(v(vars, fg), v(vars, bg)), `${name} ${fg}@${bg}`).toBeGreaterThanOrEqual(WCAG_AA_NORMAL)
         }
       }
     })
 
-    it(`${name}：实色主操作上的文字 ≥ 4.5`, () => {
-      expect(wcagContrast(v(vars, 'on-accent'), v(vars, 'accent'))).toBeGreaterThanOrEqual(WCAG_AA_NORMAL)
-      expect(wcagContrast(v(vars, 'on-danger'), v(vars, 'danger'))).toBeGreaterThanOrEqual(WCAG_AA_NORMAL)
+    it(`${name}：实色语义按钮前景（on-accent/danger/success/up/down/warn）均 ≥ 4.5`, () => {
+      for (const [fg, bg] of [
+        ['on-accent', 'accent'],
+        ['on-danger', 'danger'],
+        ['on-success', 'success'],
+        ['on-up', 'up'],
+        ['on-down', 'down'],
+        ['on-warn', 'warn'],
+      ] as const) {
+        expect(wcagContrast(v(vars, fg), v(vars, bg)), `${name} ${fg}@${bg}`).toBeGreaterThanOrEqual(WCAG_AA_NORMAL)
+      }
+    })
+
+    it(`${name}：12% 柔底标签（78% 语义色 + 22% text-1）在七层底面上均 ≥ 4.5`, () => {
+      const text1 = hexToSrgb(v(vars, 'text-1'))
+      for (const sem of ['accent', 'success', 'warn', 'danger', 'ai', 'up', 'down']) {
+        const semRgb = hexToSrgb(v(vars, sem))
+        const fg = srgbMix(semRgb, 0.78, text1)
+        for (const bgKey of BGS) {
+          const bg = alphaOver(semRgb, 0.12, hexToSrgb(v(vars, bgKey)))
+          expect(contrastRgb(fg, bg), `${name} soft:${sem}@${bgKey}`).toBeGreaterThanOrEqual(WCAG_AA_NORMAL)
+        }
+      }
     })
 
     it(`${name}：涨跌感知亮度比 ≤ 1.15（谁也不比谁更抢眼）`, () => {
@@ -150,6 +224,35 @@ describe('曜石皮肤：对比度（全部硬卡 AA 4.5，含选中层）', () 
       expect(Math.max(a, b) / Math.min(a, b)).toBeLessThanOrEqual(1.15)
     })
   }
+
+  it('deck.css 的 .nd-tag--* 前景全部采用 78%/22% color-mix 配方', () => {
+    for (const [cls, token] of [
+      ['accent', '--nt-accent'],
+      ['ok', '--nt-success'],
+      ['warn', '--nt-warn'],
+      ['danger', '--nt-danger'],
+      ['ai', '--nt-ai'],
+      ['up', '--nt-up'],
+      ['down', '--nt-down'],
+    ]) {
+      expect(deckCss, `.nd-tag--${cls}`).toMatch(
+        new RegExp(`\\.nd-tag--${cls}\\s*\\{[^}]*color:\\s*color-mix\\(in srgb,\\s*var\\(${token}\\)\\s*78%,\\s*var\\(--nt-text-1\\)\\)`),
+      )
+    }
+  })
+
+  it('交互输入框边界 --nt-field-border 独立于 14% 结构发丝线且非文本对比度 ≥ 2.4:1', () => {
+    for (const [name, selector, vars] of [['暗色', SEL.dark, dark], ['亮色', SEL.light, light]] as const) {
+      const raw = rawVars(skinCss, selector)['nt-field-border']
+      expect(raw, `${name} 缺少 --nt-field-border`).toBeTruthy()
+      const [rgb, alpha] = parseRgba(raw)
+      for (const bgKey of ['bg-0', 'bg-1', 'data-bg']) {
+        const bgRgb = hexToSrgb(v(vars, bgKey))
+        const composite = alphaOver(rgb, alpha, bgRgb)
+        expect(contrastRgb(composite, bgRgb), `${name} field-border@${bgKey}`).toBeGreaterThanOrEqual(2.4)
+      }
+    }
+  })
 })
 
 describe('曜石皮肤：色觉可辨度', () => {
@@ -186,10 +289,33 @@ describe('曜石皮肤：色觉可辨度', () => {
     })
   }
 
-  it('默认档风险色与涨红分开（Aether 两者贴色，二色觉最小距离不到 0.01；曜石钉 ≥ 0.05）', () => {
-    for (const vars of [dark, light]) {
-      expect(minDichromacyDistance(v(vars, 'up'), v(vars, 'danger'))).toBeGreaterThanOrEqual(0.05)
-      expect(oklabDistance(v(vars, 'up'), v(vars, 'danger'))).toBeGreaterThanOrEqual(0.1)
+  it('四档切片风险色与涨红全部解耦（正常视觉 ≥ 0.10，二色觉最小距离 ≥ 0.05）', () => {
+    for (const [name, vars] of THEMES) {
+      expect(minDichromacyDistance(v(vars, 'up'), v(vars, 'danger')), `${name} up/danger cvd`).toBeGreaterThanOrEqual(0.05)
+      expect(oklabDistance(v(vars, 'up'), v(vars, 'danger')), `${name} up/danger okd`).toBeGreaterThanOrEqual(0.1)
+    }
+  })
+
+  it('色觉安全档跌蓝与正常态也可区分（正常视觉 ≥ 0.15，二色觉最小距离 ≥ 0.05）', () => {
+    for (const [name, vars] of [['暗色/色觉安全', darkSafe], ['亮色/色觉安全', lightSafe]] as const) {
+      expect(oklabDistance(v(vars, 'down'), v(vars, 'success')), `${name} down/success okd`).toBeGreaterThanOrEqual(0.15)
+      expect(minDichromacyDistance(v(vars, 'down'), v(vars, 'success')), `${name} down/success cvd`).toBeGreaterThanOrEqual(0.05)
+    }
+  })
+
+  it('FDC3 四通道 link-1..4 在四档切片下两两可辨且不与 --nt-warn 撞色', () => {
+    const keys = ['link-1', 'link-2', 'link-3', 'link-4'] as const
+    for (const [name, vars] of THEMES) {
+      for (const key of keys) {
+        expect(minDichromacyDistance(v(vars, key), v(vars, 'warn')), `${name} ${key}/warn`).toBeGreaterThanOrEqual(0.07)
+      }
+      for (let i = 0; i < keys.length; i++) {
+        for (let j = i + 1; j < keys.length; j++) {
+          const [a, b] = [keys[i], keys[j]]
+          expect(oklabDistance(v(vars, a), v(vars, b)), `${name} ${a}/${b} okd`).toBeGreaterThanOrEqual(0.15)
+          expect(minDichromacyDistance(v(vars, a), v(vars, b)), `${name} ${a}/${b} cvd`).toBeGreaterThanOrEqual(0.08)
+        }
+      }
     }
   })
 
@@ -204,15 +330,23 @@ describe('曜石皮肤：V2 机构终端精工与零裸色实用类', () => {
   it('画布与面板/数据面在暗色与亮色下均有清晰层级分离', () => {
     expect(v(dark, 'bg-0')).not.toBe(v(dark, 'bg-1'))
     expect(v(dark, 'bg-1')).not.toBe(v(dark, 'data-bg'))
-    expect(v(light, 'bg-0')).not.toBe(v(light, 'bg-1'))
-    expect(v(light, 'bg-0')).not.toBe(v(light, 'data-bg'))
+    expect(v(light, 'bg-0')).toBe('#e7ecf2')
+    expect(v(light, 'data-bg')).toBe('#f7f9fc')
+    expect(v(light, 'data-raised')).toBe('#ffffff')
+    expect(v(light, 'data-inset')).toBe('#eef2f6')
+    expect(v(light, 'bg-1')).toBe('#ffffff')
+    expect(v(light, 'bg-2')).toBe('#f0f4f8')
+    expect(v(light, 'bg-3')).toBe('#e1e7ef')
+    expect(v(light, 'bg-1')).not.toBe(v(light, 'data-bg'))
     expect(body(skinCss, ':root')).toMatch(/--nt-border:\s*var\(--nt-border-1\)/)
   })
 
-  it('提供曜石定制滑块 .nt-slider（4px 轨道、--nt-accent 填充、12px 滑块头、焦点环）', () => {
+  it('提供曜石定制滑块 .nt-slider（≥20px 无障碍热区、border-box 4px 轨道、12px 滑块头、焦点环）', () => {
     expect(body(skinCss, ':root')).toMatch(/--nt-slider-track-h:\s*4px/)
     expect(body(skinCss, ':root')).toMatch(/--nt-slider-thumb-size:\s*12px/)
     expect(utilitySection).toContain('.nt-slider')
+    expect(utilitySection).toMatch(/\.nt-slider\s*\{[\s\S]*?height:\s*20px/)
+    expect(utilitySection).toMatch(/\.nt-slider\s*\{[\s\S]*?box-sizing:\s*border-box/)
     expect(utilitySection).toContain('::-webkit-slider-runnable-track')
     expect(utilitySection).toContain('::-webkit-slider-thumb')
     expect(utilitySection).toContain('::-moz-range-track')

@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { ChipDistribution, ReportEstimateRow } from '@/api/market'
 import type { SignalItem } from '@/api/types/strategy'
-import { chipScale, rangeStart, sealOf, summarizeEstimates, summarizeSignalHistory } from '@/view/panorama'
+import {
+  boardLimitLabel,
+  chipScale,
+  extractMinefieldPills,
+  rangeStart,
+  sameSymbol,
+  sealOf,
+  signedPp,
+  signedRatioPct,
+  staggerRulerMarks,
+  summarizeEstimates,
+  summarizeSignalHistory,
+} from '@/view/panorama'
 
 function row(o: Partial<ReportEstimateRow>): ReportEstimateRow {
   return { publishDate: '2026-12-01', org: 'A', estYear: 2026, eps: null, pe: null, aimLow: null, aimHigh: null, rating: '', lastRating: '', researcher: '', ...o }
@@ -108,5 +120,71 @@ describe('rangeStart', () => {
     expect(rangeStart('2026-12-07', 60)).toBe('2026-10-08')
     expect(rangeStart('2026-01-10', 20)).toBe('2025-12-21')
     expect(rangeStart('bad', 5)).toBe('')
+  })
+})
+
+describe('W2-TG 2 秒排雷与格式化纯函数', () => {
+  it('boardLimitLabel 覆盖主板/创业/科创/北交/ST/新股', () => {
+    expect(boardLimitLabel('600519.SH')).toBe('主板 10%')
+    expect(boardLimitLabel('300750.SZ')).toBe('创业 20%')
+    expect(boardLimitLabel('688981.SH')).toBe('科创 20%')
+    expect(boardLimitLabel('920001.BJ')).toBe('北交 30%')
+    expect(boardLimitLabel('600001.SH', { st: true, date: '2026-05-01' })).toBe('ST 5%')
+    expect(boardLimitLabel('600001.SH', { st: true, date: '2026-08-01' })).toBe('ST 10%')
+    expect(boardLimitLabel('600519.SH', { listedDays: 3 })).toBe('新股无限制')
+  })
+
+  it('signedRatioPct / signedPp 严格按显式单位格式化，杜绝 <= 1 百倍畸变', () => {
+    expect(signedRatioPct(0.085)).toBe('+8.50%')
+    expect(signedRatioPct(1.05)).toBe('+105.00%')
+    expect(signedRatioPct(-0.1234)).toBe('-12.34%')
+    expect(signedRatioPct(null)).toBe('—')
+    expect(signedPp(0.45)).toBe('+0.45%')
+    expect(signedPp(-3.2)).toBe('-3.20%')
+    expect(signedPp(null)).toBe('—')
+  })
+
+  it('staggerRulerMarks 在 均/峰/现 距离过近时自动分道防重叠', () => {
+    const marks = staggerRulerMarks([
+      { key: 'avg', label: '均', pct: 50 },
+      { key: 'peak', label: '峰', pct: 51 },
+      { key: 'px', label: '现', pct: 52 },
+    ])
+    expect(marks.map((m) => m.lane)).toEqual([0, 1, 2])
+    const spread = staggerRulerMarks([
+      { key: 'avg', label: '均', pct: 20 },
+      { key: 'peak', label: '峰', pct: 50 },
+      { key: 'px', label: '现', pct: 80 },
+    ])
+    expect(spread.map((m) => m.lane)).toEqual([0, 0, 0])
+  })
+
+  it('extractMinefieldPills 从真实异动/解禁/减持/业绩预告提取排雷胶囊', () => {
+    const pills = extractMinefieldPills({
+      st: true,
+      regRisk: {
+        symbol: '300750.SZ',
+        board: 'chinext',
+        st: false,
+        threshold: 30,
+        dev3: 28,
+        dev10: 105,
+        nextUp: 2,
+        nextDown: -32,
+        status: 'severe',
+        benchmark: 'index',
+        benchmarkCode: '399006.SZ',
+        days: [],
+      },
+      calendar: [
+        { id: 'c1', date: '2026-12-30', symbol: '300750.SZ', kind: 'unlock', title: '首发限售股解禁', origin: '', newsId: '', operator: '' },
+        { id: 'c2', date: '2026-12-31', symbol: '300750.SZ', kind: 'holding_decrease', title: '股东减持计划', origin: '', newsId: '', operator: '' },
+      ],
+    })
+    expect(pills.map((p) => p.label)).toContain('ST 风险警示')
+    expect(pills.map((p) => p.label)).toContain('严重异动')
+    expect(pills.map((p) => p.label)).toContain('解禁 1')
+    expect(pills.map((p) => p.label)).toContain('减持 1')
+    expect(sameSymbol('600519', '600519.SH')).toBe(true)
   })
 })

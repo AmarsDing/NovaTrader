@@ -9,7 +9,7 @@
  *  - Q4 放行失误 (Unblocked Loss / badApprove)
  * 以及按归因码排行与明细记录，严格遵循「没取到 ≠ 0」。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getOverrideAlpha, type OverrideAlphaReport, type OverrideLogEntry } from '@/api/hitl'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
@@ -21,10 +21,12 @@ import { clock, pnlClass, ratioPct } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
+    book?: 'SIM' | 'LIVE'
+    windowDays?: number
     compact?: boolean
     suppressOfflineBanner?: boolean
   }>(),
-  { compact: false, suppressOfflineBanner: false },
+  { book: 'SIM', windowDays: 90, compact: false, suppressOfflineBanner: false },
 )
 
 const emit = defineEmits<{
@@ -39,6 +41,7 @@ const error = ref('')
 const report = ref<OverrideAlphaReport | null>(null)
 const showLog = ref(false)
 let loadSeq = 0
+let disposed = false
 
 interface QuadrantSpec {
   key: 'goodVeto' | 'missedWinner' | 'goodApprove' | 'badApprove'
@@ -128,7 +131,7 @@ async function load(force = false) {
     () => getOverrideAlpha({ targetType: targetType.value || undefined, limit: 50 }),
     { timeoutMs: 1200, fastFailIfOffline: !force },
   )
-  if (seq !== loadSeq) return
+  if (disposed || seq !== loadSeq) return
   loading.value = false
   if (settled.ok) {
     offline.value = false
@@ -146,20 +149,25 @@ async function load(force = false) {
   error.value = settled.reason
 }
 
-watch(targetType, () => {
+watch([targetType, () => props.book, () => props.windowDays], () => {
   void load(false)
 })
 
 onMounted(() => {
   void load(false)
 })
+
+onBeforeUnmount(() => {
+  disposed = true
+  loadSeq += 1
+})
 </script>
 
 <template>
   <section class="oa" :class="{ 'oa--compact': props.compact }" aria-label="Override Alpha 人机干预四象限">
-    <header class="oa__head">
-      <div class="oa__title-group">
-        <h2 class="oa__title">Override Alpha 四象限</h2>
+    <header class="nt-card-head oa__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">Override Alpha 四象限</h2>
         <NtHint
           text="基于 human_override_log 与影子原决策对照，量化人工干预的超额贡献：有效否决（成功避坑）、错失牛股（过度保守）、人机双赢（协同共振）、放行失误（护栏漏网）。未满 T+5 评估期计入待评估，不填 0。"
         />
@@ -168,17 +176,20 @@ onMounted(() => {
           已评估 <span class="mono">{{ report.evaluatedSamples }}</span>
         </NtBadge>
       </div>
-
-      <div class="oa__tools">
-        <div class="nd-seg" role="group" aria-label="干预对象筛选">
-          <button type="button" class="nd-seg__btn" :aria-pressed="targetType === ''" @click="targetType = ''">全部</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'signal'" @click="targetType = 'signal'">信号</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'event'" @click="targetType = 'event'">事件</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'knob'" @click="targetType = 'knob'">旋钮</button>
-        </div>
+      <div class="nt-card-head__actions">
         <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
       </div>
     </header>
+
+    <div class="nt-card-subbar oa__subbar">
+      <div class="nd-seg" role="group" aria-label="干预对象筛选">
+        <button type="button" class="nd-seg__btn" :aria-pressed="targetType === ''" @click="targetType = ''">全部</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'signal'" @click="targetType = 'signal'">信号</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'event'" @click="targetType = 'event'">事件</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'knob'" @click="targetType = 'knob'">旋钮</button>
+      </div>
+      <span class="oa__scope-meta mono">{{ props.book }} · {{ props.windowDays }}D</span>
+    </div>
 
     <div class="oa__body">
       <div v-if="error" class="oa__err" role="alert">
@@ -306,48 +317,30 @@ onMounted(() => {
 }
 
 .oa__head {
+  flex-wrap: nowrap;
+}
+
+.oa__subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: nowrap;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-0);
 }
 
-.oa--compact .oa__head {
-  padding: 0;
-}
-
-.oa__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.oa__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.35;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.oa__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.oa__scope-meta {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
 }
 
 .oa__body {
   display: grid;
-  gap: 12px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  gap: 10px;
+  padding: 12px;
 }
 
 .oa--compact .oa__body {
@@ -476,7 +469,7 @@ onMounted(() => {
   font-size: var(--nt-fs-num-lg);
   line-height: 24px;
   font-weight: 600;
-  color: var(--nt-text-0);
+  color: var(--nt-text-1);
 }
 
 .quad__num small {

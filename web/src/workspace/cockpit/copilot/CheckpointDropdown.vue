@@ -3,13 +3,14 @@
  * 顶部紧凑「未完成 (N)」断点检查点下拉菜单：
  * - 列出 paused / running / aborted / failed 状态的检查点（thread_id）；
  * - 支持一键按 thread_id 断点续跑（resume）；
- * - 支持 Esc 优先关闭与点击外部关闭。
+ * - 统一接入 useOverlay() LIFO 栈处理 Esc 关闭与回焦（禁止 capture-phase keydown 抢跑）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { RunCheckpoint } from '@/api/sse-client'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtIcon from '@/ui/NtIcon.vue'
+import { useOverlay } from '@/ui/useOverlay'
 import { clock } from '@/utils/format'
 import { computeModeLabel } from './types'
 
@@ -36,9 +37,11 @@ const emit = defineEmits<{
   (e: 'refresh'): void
 }>()
 
-const open = ref(false)
 const hostRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
+
+const overlay = useOverlay(() => close(true))
+const open = computed(() => overlay.visible.value)
 
 const unfinished = computed(() =>
   props.checkpoints.filter((cp) => cp.status !== 'done'),
@@ -75,12 +78,16 @@ function unrecoveredMissing(cp: RunCheckpoint): number {
 }
 
 function toggle() {
-  open.value = !open.value
-  if (open.value) emit('refresh')
+  if (overlay.visible.value) {
+    close(false)
+    return
+  }
+  overlay.open({ ownerDocument: hostRef.value?.ownerDocument ?? null })
+  emit('refresh')
 }
 
 function close(restoreFocus = false) {
-  open.value = false
+  overlay.close()
   if (restoreFocus) {
     triggerRef.value?.focus()
   }
@@ -99,22 +106,13 @@ function onDocClick(ev: MouseEvent) {
   }
 }
 
-function onKeydown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && open.value) {
-    ev.preventDefault()
-    ev.stopPropagation()
-    close(true)
-  }
-}
-
 onMounted(() => {
   document.addEventListener('mousedown', onDocClick)
-  window.addEventListener('keydown', onKeydown, true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocClick)
-  window.removeEventListener('keydown', onKeydown, true)
+  overlay.close()
 })
 </script>
 
@@ -133,7 +131,13 @@ onBeforeUnmount(() => {
       <span class="mono">未完成 ({{ offline && !unfinished.length ? '—' : unfinished.length }})</span>
     </button>
 
-    <div v-if="open" class="cp-menu" role="menu" aria-label="未完成研判断点检查点">
+    <div
+      v-if="open"
+      class="cp-menu"
+      :style="{ zIndex: overlay.zIndex.value }"
+      role="menu"
+      aria-label="未完成研判断点检查点"
+    >
       <header class="cp-menu__head">
         <div class="cp-menu__head-left">
           <span class="cp-menu__title">断点检查点 · 续跑</span>
@@ -221,10 +225,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .cp-trigger.has-items {
@@ -264,7 +264,6 @@ onBeforeUnmount(() => {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 95;
   width: min(340px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;

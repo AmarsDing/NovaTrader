@@ -83,7 +83,92 @@ describe('属性类板块不算题材', () => {
       [{ code: 'R', name: '融资融券', rank: 1 } as never, { code: 'S1', name: '机器人', rank: 5 } as never],
     )
     expect(groups.find((g) => g.name === '机器人')!.members.map((m) => m.symbol)).toEqual(['A'])
-    expect(groups.find((g) => g.name === '未归属板块')!.members.map((m) => m.symbol)).toEqual(['B'])
+    expect(groups.find((g) => g.name === '未归属板块')!.members[0]!.symbol).toBe('B')
     expect(groups.some((g) => g.name === '融资融券')).toBe(false)
+  })
+})
+
+describe('A股连板梯队、非ST/ST广度、炸板池与跌停池（Wave 2 Track C）', () => {
+  it('正确提取 getLadder 1→2 / 2→3 / 3+ 晋级率，无样本严格返回 null', async () => {
+    const { extractLadderPromotions } = await import('@/view/limit-themes')
+    const promos = extractLadderPromotions({
+      days: [
+        {
+          tradeDate: '2026-12-24',
+          steps: [
+            { fromHeight: 1, sample: 40, succeeded: 10, rate: 0.25 },
+            { fromHeight: 2, sample: 8, succeeded: 4, rate: 0.5 },
+            { fromHeight: 3, sample: 0, succeeded: 0, rate: 0 },
+          ],
+        },
+      ],
+      total: [],
+    })
+    expect(promos.map((p) => ({ label: p.label, rate: p.rate }))).toEqual([
+      { label: '1→2', rate: 0.25 },
+      { label: '2→3', rate: 0.5 },
+      { label: '3+晋级', rate: null },
+    ])
+  })
+
+  it('按高度分组空间板/N连板/首板，计算封流比与非ST/ST广度，并严格区分炸板池与跌停池', async () => {
+    const {
+      buildBrokenPool,
+      buildLimitDownPool,
+      groupLimitLadder,
+      summarizeLimitBreadth,
+    } = await import('@/view/limit-themes')
+
+    const upBoards: LimitBoard[] = [
+      { ...b('600001.SH', 4, 'SEALED', '09:31'), sealAmount: 1e8 },
+      { ...b('000001.SZ', 2, 'SEALED', '09:45'), sealAmount: 5e7 },
+      { ...b('000002.SZ', 1, 'SEALED', '10:02'), sealAmount: null },
+      { ...b('300001.SZ', 2, 'BROKEN', '09:35'), openCount: 3, lastBreakAt: '14:12' },
+    ]
+    const downBoards: LimitBoard[] = [
+      {
+        symbol: '600999.SH',
+        tradeDate: '2026-12-24',
+        direction: 'DOWN',
+        status: 'SEALED',
+        limitPrice: 8.1,
+        firstSealAt: '09:30',
+        lastSealAt: '09:30',
+        openCount: 0,
+        sealAmount: 2e7,
+        consecutive: 2,
+        asOf: '',
+      },
+    ]
+    const meta = (sym: string) => {
+      if (sym === '600001.SH') return { name: '龙一科技', isSt: false, circMv: 2e9 }
+      if (sym === '000002.SZ') return { name: '*ST示例', isSt: true, circMv: 1e9 }
+      return { name: '普通股', isSt: false, circMv: null }
+    }
+
+    const breadth = summarizeLimitBreadth(upBoards, downBoards, meta)
+    expect(breadth).toMatchObject({
+      totalUp: 4,
+      sealedUp: 3,
+      brokenUp: 1,
+      nonStSealed: 2,
+      stSealed: 1,
+      downCount: 1,
+      maxHeight: 4,
+    })
+    expect(breadth.brokenRate).toBeCloseTo(0.25, 4)
+
+    const tiers = groupLimitLadder(upBoards, meta)
+    expect(tiers.map((t) => t.label)).toEqual(['空间板 · 4板', '2连板', '首板'])
+    expect(tiers[0]!.items[0]!.sealFloatRatio).toBeCloseTo(0.05, 4)
+    expect(tiers[1]!.items[0]!.sealFloatRatio).toBeNull()
+
+    const broken = buildBrokenPool(upBoards, meta)
+    expect(broken).toHaveLength(1)
+    expect(broken[0]).toMatchObject({ symbol: '300001.SZ', openCount: 3, lastBreakAt: '14:12' })
+
+    const down = buildLimitDownPool(downBoards, meta)
+    expect(down).toHaveLength(1)
+    expect(down[0]).toMatchObject({ symbol: '600999.SH', status: 'sealed', consecutive: 2 })
   })
 })

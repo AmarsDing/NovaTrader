@@ -7,6 +7,7 @@
  * - 活动委托行右键（NtContextMenu）支持：撤单 / 改价重下 / 查看 F10 基本面 / CSV 导出。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { fetchLiveTca } from '@/api/deep'
 import { getRiskState, type RiskStateView } from '@/api/risk'
 import {
   cancelOrder,
@@ -27,6 +28,7 @@ import { useAdmissionStore } from '@/stores/admission'
 import { useAuthStore } from '@/stores/auth'
 import { useF10Store } from '@/stores/f10'
 import { useRiskStore } from '@/stores/risk'
+import { usePanelLinkGroup } from '@/stores/symbol'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
@@ -49,10 +51,12 @@ import {
   signed,
 } from '@/utils/format'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
 import { formatDate, formatDateTime } from '@/utils/time'
 import OrderTicketCore from '@/widgets/OrderTicketCore.vue'
 import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
+import * as wsHub from '@/ws/hub'
 import { onPush, onResync } from '@/ws/hub'
 import { PAPER_DAYS_REQUIRED } from './decision-desk'
 import { createPageRefresh } from './page-refresh'
@@ -64,6 +68,36 @@ const accountStore = useAccountStore()
 const riskStore = useRiskStore()
 const admission = useAdmissionStore()
 const toast = useToast()
+
+const pageEl = ref<HTMLElement | null>(null)
+const panelId = ref('trade')
+const panelLink = usePanelLinkGroup(panelId)
+const nowTick = ref(serverNow())
+const tcaVwapMap = ref<Record<string, number | null>>({})
+const wsLive = computed(() => (typeof wsHub.isLive === 'function' ? wsHub.isLive() : true))
+
+let ageTimer: ReturnType<typeof setInterval> | null = null
+
+function formatOrderAge(createdAt: string | undefined, nowMs: number): string {
+  if (!createdAt) return '—'
+  const ts = Date.parse(createdAt)
+  if (!Number.isFinite(ts)) return '—'
+  const sec = Math.max(0, Math.floor((nowMs - ts) / 1000))
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  const remSec = sec % 60
+  if (min < 60) return `${min}m${String(remSec).padStart(2, '0')}s`
+  const hr = Math.floor(min / 60)
+  const remMin = min % 60
+  return `${hr}h${String(remMin).padStart(2, '0')}m`
+}
+
+watch(panelLink.symbol, (sym) => {
+  if (panelLink.isSelfEcho.value || !sym) return
+  if (typeof ticketRef.value?.prefill === 'function') {
+    ticketRef.value.prefill({ symbol: sym })
+  }
+})
 
 const ticketRef = ref<InstanceType<typeof OrderTicketCore> | null>(null)
 const account = ref('SIM')
@@ -129,6 +163,7 @@ interface PosRow extends Record<string, unknown> {
   marketValue: number | null
   pnl: number | null
   pnlPct: number | null
+  actions: string
 }
 
 interface OrderRow extends Record<string, unknown> {
@@ -139,8 +174,12 @@ interface OrderRow extends Record<string, unknown> {
   price: number | null
   volume: number | null
   filled: number | null
+  fillPct: number | null
+  age: string
+  vwapSlippageBps: number | null
   reason: string
   createdAt: string
+  actions: string
 }
 
 interface FillRow extends Record<string, unknown> {
@@ -151,6 +190,8 @@ interface FillRow extends Record<string, unknown> {
   price: number | null
   qty: number | null
   amount: number | null
+  vwapSlippageBps: number | null
+  actions: string
 }
 
 const posColumns: NtTableColumn<PosRow>[] = [
@@ -162,26 +203,31 @@ const posColumns: NtTableColumn<PosRow>[] = [
   { key: 'marketValue', title: '市值', align: 'right', sortable: true },
   { key: 'pnl', title: '浮动盈亏', align: 'right', sortable: true, flash: 'diff' },
   { key: 'pnlPct', title: '盈亏%', align: 'right', sortable: true },
+  { key: 'actions', title: '操作', width: '108px', hideable: false },
 ]
 
 const orderColumns: NtTableColumn<OrderRow>[] = [
-  { key: 'id', title: '编号', width: '140px' },
-  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px', hideable: false },
-  { key: 'side', title: '方向', width: '64px' },
-  { key: 'status', title: '状态', width: '96px' },
+  { key: 'id', title: '编号', width: '128px' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '148px', hideable: false },
+  { key: 'side', title: '方向', width: '56px' },
+  { key: 'status', title: '状态', width: '88px' },
   { key: 'price', title: '价格', align: 'right', sortable: true },
   { key: 'volume', title: '数量', align: 'right', sortable: true },
-  { key: 'filled', title: '已成', align: 'right', sortable: true },
-  { key: 'actions', title: '', width: '72px', hideable: false },
+  { key: 'fillPct', title: '进度', kind: 'progress', progressMax: 100, width: '96px' },
+  { key: 'age', title: '时长', align: 'right', mono: true, width: '68px' },
+  { key: 'vwapSlippageBps', title: 'VWAP滑点', kind: 'bps', align: 'right', sortable: true, width: '92px' },
+  { key: 'actions', title: '操作', width: '148px', hideable: false },
 ]
 
 const fillColumns: NtTableColumn<FillRow>[] = [
-  { key: 'time', title: '时间', sortable: true, width: '140px' },
-  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px', hideable: false },
-  { key: 'side', title: '方向', width: '64px' },
+  { key: 'time', title: '时间', sortable: true, width: '132px' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '148px', hideable: false },
+  { key: 'side', title: '方向', width: '56px' },
   { key: 'price', title: '价格', align: 'right', sortable: true },
   { key: 'qty', title: '数量', align: 'right', sortable: true },
   { key: 'amount', title: '金额', align: 'right', sortable: true },
+  { key: 'vwapSlippageBps', title: 'VWAP滑点', kind: 'bps', align: 'right', sortable: true, width: '92px' },
+  { key: 'actions', title: '操作', width: '68px', hideable: false },
 ]
 
 const posRows = computed<PosRow[]>(() =>
@@ -190,20 +236,26 @@ const posRows = computed<PosRow[]>(() =>
     const cost = p.avgCost != null && p.quantity != null ? p.avgCost * p.quantity : null
     const pnl = marketValue != null && cost != null ? marketValue - cost : null
     const pnlPct = pnl != null && cost ? pnl / cost : null
-    return { ...p, marketValue, pnl, pnlPct }
+    return { ...p, marketValue, pnl, pnlPct, actions: p.symbol }
   }),
 )
 
 const orderRows = computed<OrderRow[]>(() => {
-  const rows = orders.value.map(
-    (o) =>
-      ({
-        ...o,
-        reason: o.reason || '',
-        createdAt: o.createdAt || '',
-        actions: '',
-      }) as OrderRow & { actions: string },
-  )
+  const rows = orders.value.map((o): OrderRow => {
+    const vol = o.volume
+    const filled = o.filled
+    const fillPct = vol != null && vol > 0 && filled != null ? Math.min(100, (filled / vol) * 100) : null
+    const orderTime = o.createdAt || (o as { time?: string }).time || ''
+    return {
+      ...o,
+      fillPct,
+      age: formatOrderAge(orderTime, nowTick.value),
+      vwapSlippageBps: Object.prototype.hasOwnProperty.call(tcaVwapMap.value, o.id) ? tcaVwapMap.value[o.id]! : null,
+      reason: o.reason || '',
+      createdAt: orderTime,
+      actions: o.id,
+    }
+  })
   if (orderFilter.value === 'open') return rows.filter((row) => canCancelOrder(row.status))
   return rows
 })
@@ -212,7 +264,13 @@ const hiddenTerminal = computed(
   () => orderFilter.value === 'open' && orders.value.some((row) => !canCancelOrder(row.status)),
 )
 const openOrders = computed(() => orders.value.filter((row) => canCancelOrder(row.status)))
-const fillRows = computed<FillRow[]>(() => fills.value.map((f) => ({ ...f })))
+const fillRows = computed<FillRow[]>(() =>
+  fills.value.map((f) => ({
+    ...f,
+    vwapSlippageBps: Object.prototype.hasOwnProperty.call(tcaVwapMap.value, f.id) ? tcaVwapMap.value[f.id]! : null,
+    actions: f.symbol,
+  })),
+)
 
 const fillSummary = computed(() => {
   if (!fills.value.length) return null
@@ -267,6 +325,7 @@ watch(
     positions.value = []
     orders.value = []
     fills.value = []
+    tcaVwapMap.value = {}
     positionsOk.value = ordersOk.value = fillsOk.value = false
     void accountStore.refresh()
     void load()
@@ -288,15 +347,23 @@ async function readPage(key: string): Promise<boolean> {
   admission.ensureFresh()
   loading.value = true
   error.value = ''
-  const [pos, ord, fill, acc, riskRes, chan] = await Promise.allSettled([
+  const [pos, ord, fill, acc, riskRes, chan, tcaRes] = await Promise.allSettled([
     listPositions(book),
     listOrders(book),
     listFills(book),
     getAccount(book),
     getRiskState(),
     getChannelStatus(),
+    withOfflineSettlement((signal) => fetchLiveTca({ account: book }, { signal }), { timeoutMs: 2500 }),
   ])
   if (disposed || key !== refreshKey() || sequence !== readSequence || account.value !== book) return false
+  if (tcaRes.status === 'fulfilled' && tcaRes.value.ok) {
+    const map: Record<string, number | null> = {}
+    for (const o of tcaRes.value.data.orders) {
+      if (o.clientOrderId) map[o.clientOrderId] = o.vwapSlippageBps
+    }
+    tcaVwapMap.value = map
+  }
   positionsOk.value = pos.status === 'fulfilled'
   ordersOk.value = ord.status === 'fulfilled'
   fillsOk.value = fill.status === 'fulfilled'
@@ -334,6 +401,7 @@ async function readPage(key: string): Promise<boolean> {
 /* ---------- 撤单 / 改价 / 导出 CSV / 双击持仓反卖 ---------- */
 
 async function cancel(id: string) {
+  if (!wsLive.value) return
   error.value = ''
   try {
     await cancelOrder(id)
@@ -345,7 +413,7 @@ async function cancel(id: string) {
 }
 
 async function modifyOrder(row: OrderRow) {
-  if (auth.isViewer() || !canCancelOrder(row.status)) return
+  if (auth.isViewer() || !wsLive.value || !canCancelOrder(row.status)) return
   const remaining =
     row.volume != null && row.filled != null && row.filled > 0
       ? Math.max(0, row.volume - row.filled)
@@ -374,6 +442,7 @@ async function modifyOrder(row: OrderRow) {
 }
 
 async function cancelAll() {
+  if (!wsLive.value) return
   const list = openOrders.value
   if (!list.length) return
   if (!cancelAllArmed.value) {
@@ -405,6 +474,7 @@ async function cancelAll() {
 }
 
 function prefillReverseSell(row: PosRow) {
+  panelLink.broadcast(row.symbol, undefined, { forceSelfRefetch: false })
   const qty = row.available != null && row.available > 0 ? row.available : row.quantity
   if (typeof ticketRef.value?.prefill === 'function') {
     ticketRef.value.prefill({
@@ -524,7 +594,7 @@ function onPositionContextMenu(row: PosRow, event: MouseEvent) {
 }
 
 function onOrderContextMenu(row: OrderRow, event: MouseEvent) {
-  const cancellable = canCancelOrder(row.status) && !auth.isViewer()
+  const cancellable = canCancelOrder(row.status) && !auth.isViewer() && wsLive.value
   openContextMenu(event, `${row.symbol} 委托操作`, [
     {
       id: 'ord-cancel',
@@ -613,7 +683,15 @@ function onSignalCleared(msg: string) {
 
 const offPanelParams = onPanelParams('trade', applyOrderParams)
 
+function syncPanelIdFromDom() {
+  const host = pageEl.value?.closest<HTMLElement>('[data-nt-panel-id]')
+  const detected = host?.dataset.ntPanelId?.trim()
+  if (detected && detected !== panelId.value) panelId.value = detected
+}
+
 onMounted(() => {
+  syncPanelIdFromDom()
+  window.addEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   admission.startPolling()
   const panelParams = consumePanelParams('trade') ?? {}
   const q = router.currentRoute.value.query
@@ -626,6 +704,9 @@ onMounted(() => {
   if (!signalContext.value?.book && (accountStore.book || 'SIM') !== account.value) {
     account.value = accountStore.book
   }
+  ageTimer = setInterval(() => {
+    if (!document.hidden) nowTick.value = serverNow()
+  }, 1000)
   pollTimer = setInterval(() => {
     if (!document.hidden) void load()
   }, 10_000)
@@ -657,14 +738,16 @@ onBeforeUnmount(() => {
   offPanelParams()
   offPush()
   offResync()
+  window.removeEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   document.removeEventListener('visibilitychange', onVisible)
+  if (ageTimer) clearInterval(ageTimer)
   if (pollTimer) clearInterval(pollTimer)
   if (cancelAllTimer) clearTimeout(cancelAllTimer)
 })
 </script>
 
 <template>
-  <div class="nt-page trade-view">
+  <div ref="pageEl" class="nt-page trade-view">
     <header class="tv-head">
       <div class="tv-head__left">
         <h1 class="tv-title">交易中心</h1>
@@ -746,10 +829,16 @@ onBeforeUnmount(() => {
         <template #cell-pnlPct="{ value }">
           <span :class="pnlClass(value)">{{ ratioPct(value) }}</span>
         </template>
+        <template #cell-actions="{ row }">
+          <div class="tv-row-acts" @click.stop>
+            <NtButton size="sm" variant="ghost" title="预填反向卖单" @click="prefillReverseSell(row)">反卖</NtButton>
+            <NtButton size="sm" variant="quiet" title="查看 F10 基本面" @click="useF10Store().openFor(row.symbol, 'quote')">F10</NtButton>
+          </div>
+        </template>
       </NtTable>
     </section>
 
-    <!-- 委托表（虚拟滚动 + 右键撤单/改价/F10/CSV） -->
+    <!-- 委托表（虚拟滚动 + 进度/时长/TCA 滑点 + 全部可见行操作与右键菜单镜像） -->
     <section class="tv-sec">
       <header class="tv-sec__head">
         <div class="tv-sec__title-wrap">
@@ -763,7 +852,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <NtBadge v-if="hiddenTerminal" tone="neutral">终态已收起</NtBadge>
-          <NtHint text="右键活动委托行可快速撤单、改价重下、打开 F10 基本面或导出 CSV。" />
+          <NtHint text="行内按钮与右键菜单一致：支持撤单、改价重下、打开 F10 与导出 CSV；实时链路断开时自动锁定撤改。" />
         </div>
         <div class="tv-sec__actions">
           <NtButton size="sm" variant="ghost" :disabled="!orderRows.length" @click="exportOrdersCsv">导出 CSV</NtButton>
@@ -772,6 +861,8 @@ onBeforeUnmount(() => {
             size="sm"
             variant="danger"
             :loading="cancelAllBusy"
+            :disabled="!wsLive"
+            :title="!wsLive ? '实时链路未就绪，全撤已锁定' : undefined"
             @click="cancelAll"
           >
             {{ cancelAllArmed ? `确认全撤 ${openOrders.length} 笔？` : `一键全撤（${openOrders.length}）` }}
@@ -802,14 +893,36 @@ onBeforeUnmount(() => {
         <template #cell-status="{ value }">{{ orderStatusLabel(value) }}</template>
         <template #cell-price="{ row, value }">{{ price(value as number | null, row.symbol) }}</template>
         <template #cell-actions="{ row }">
-          <NtButton v-if="canCancelOrder(row.status) && !auth.isViewer()" size="sm" variant="ghost" @click="cancel(String(row.id))">
-            撤单
-          </NtButton>
+          <div class="tv-row-acts" @click.stop>
+            <NtButton
+              v-if="canCancelOrder(row.status) && !auth.isViewer()"
+              size="sm"
+              variant="ghost"
+              :disabled="!wsLive"
+              :title="!wsLive ? '实时链路未就绪，改价已锁定' : '先撤原单再预填改价单'"
+              @click="modifyOrder(row)"
+            >
+              改价重下
+            </NtButton>
+            <NtButton
+              v-if="canCancelOrder(row.status) && !auth.isViewer()"
+              size="sm"
+              variant="ghost"
+              :disabled="!wsLive"
+              :title="!wsLive ? '实时链路未就绪，撤单已锁定' : undefined"
+              @click="cancel(String(row.id))"
+            >
+              撤单
+            </NtButton>
+            <NtButton size="sm" variant="quiet" title="查看 F10 基本面" @click="useF10Store().openFor(row.symbol, 'quote')">
+              F10
+            </NtButton>
+          </div>
         </template>
       </NtTable>
     </section>
 
-    <!-- 成交表（虚拟滚动 + CSV 导出） -->
+    <!-- 成交表（虚拟滚动 + TCA 滑点 + CSV 导出） -->
     <section class="tv-sec">
       <header class="tv-sec__head">
         <div class="tv-sec__title-wrap">
@@ -838,6 +951,11 @@ onBeforeUnmount(() => {
         </template>
         <template #cell-price="{ row, value }">{{ price(value as number | null, row.symbol) }}</template>
         <template #cell-amount="{ value }">{{ amount(value as number | null) }}</template>
+        <template #cell-actions="{ row }">
+          <NtButton size="sm" variant="quiet" title="查看 F10 基本面" @click.stop="useF10Store().openFor(row.symbol, 'quote')">
+            F10
+          </NtButton>
+        </template>
       </NtTable>
     </section>
 
@@ -1028,5 +1146,12 @@ onBeforeUnmount(() => {
 
 .tv-fill-sum strong.down {
   color: var(--nt-down);
+}
+
+.tv-row-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 </style>

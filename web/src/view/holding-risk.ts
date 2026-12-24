@@ -35,6 +35,10 @@ export function holdingRiskFlags(symbol: string, risk: RegRisk | null, notices: 
     if (risk.status === 'severe') danger.push(`严重异常波动（10 日偏离 ${signed(risk.dev10)}）`)
     else if (risk.status === 'abnormal') danger.push(`已达异常波动（3 日偏离 ${signed(risk.dev3)} / ${bound}）`)
     else if (risk.status === 'near') warn.push(`接近异常波动（3 日偏离 ${signed(risk.dev3)} / ${bound}）`)
+    if (risk.nextUp != null && Number.isFinite(risk.nextUp)) {
+      if (risk.nextUp < 4) danger.push(`距严重异动停牌余量 ${risk.nextUp.toFixed(1)}%（<4% 红线）`)
+      else if (risk.nextUp < 8) warn.push(`距严重异动停牌余量 ${risk.nextUp.toFixed(1)}%`)
+    }
   }
   const kinds = new Set(notices.map((n) => n.eventType || '').filter((k) => REG_EVENT_LABEL[k]))
   for (const k of kinds) {

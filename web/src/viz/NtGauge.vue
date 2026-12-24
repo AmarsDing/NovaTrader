@@ -28,10 +28,14 @@ const TONE_COLOR: Record<GaugeTone, string> = {
 const START = -220
 const SWEEP = 260
 
-const puree = computed(() => {
-  const v = Number(props.value)
-  if (!Number.isFinite(v)) return 0
-  return Math.max(0, Math.min(1, (v - props.min) / (props.max - props.min || 1)))
+const hasValue = computed(() => typeof props.value === 'number' && Number.isFinite(props.value))
+
+const ratio = computed<number | null>(() => {
+  if (!hasValue.value) return null
+  const v = props.value as number
+  const span = props.max - props.min
+  if (!Number.isFinite(span) || span === 0) return 0
+  return Math.max(0, Math.min(1, (v - props.min) / span))
 })
 
 function polar(angleDeg: number, r: number): [number, number] {
@@ -47,8 +51,12 @@ function arcPath(from: number, to: number, r: number): string {
 }
 
 const trackPath = computed(() => arcPath(START, START + SWEEP, 38))
-const barPath = computed(() => arcPath(START, START + SWEEP * Math.max(0.004, puree.value), 38))
-const color = computed(() => TONE_COLOR[props.tone])
+const barPath = computed<string | null>(() => {
+  if (ratio.value === null) return null
+  return arcPath(START, START + SWEEP * Math.max(0.004, ratio.value), 38)
+})
+const color = computed(() => (hasValue.value ? TONE_COLOR[props.tone] : 'var(--nt-text-3)'))
+const displayText = computed(() => (hasValue.value ? `${props.value}${props.unit}` : '—'))
 </script>
 
 <template>
@@ -56,16 +64,17 @@ const color = computed(() => TONE_COLOR[props.tone])
     <svg viewBox="0 0 100 66" class="nt-gauge__svg">
       <path :d="trackPath" fill="none" stroke="var(--nt-bg-3)" stroke-width="7" stroke-linecap="round" />
       <path
+        v-if="barPath"
         :d="barPath"
+        class="nt-gauge__bar"
         fill="none"
         :stroke="color"
         stroke-width="7"
         stroke-linecap="round"
-        :style="{ transition: 'stroke-dasharray .4s' }"
       />
     </svg>
     <figcaption class="nt-gauge__text">
-      <b class="nt-gauge__value" :style="{ color }">{{ value == null ? '—' : value }}{{ unit }}</b>
+      <b class="nt-gauge__value" :style="{ color }">{{ displayText }}</b>
       <span v-if="label" class="nt-gauge__label">{{ label }}</span>
     </figcaption>
   </figure>
@@ -92,6 +101,7 @@ const color = computed(() => TONE_COLOR[props.tone])
 
 .nt-gauge__value {
   font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-num-lg); /* 收编自 17px 裸值（§5.3 num-lg 档，同值） */
   font-weight: 700;
 }

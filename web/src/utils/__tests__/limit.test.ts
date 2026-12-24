@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { boardTag, isBrokenLimitUp, limitPrices, limitRatio, limitState } from '../limit'
+import {
+  boardTag,
+  cageBenchmark,
+  calcPriceCage,
+  callAuctionPhaseOf,
+  isBrokenLimitUp,
+  isCallAuctionPhase,
+  isNoCancelWindow,
+  limitPrices,
+  limitRatio,
+  limitState,
+  noCancelWindowCountdown,
+  onTick,
+} from '../limit'
 
 describe('limitRatio：代码前缀 → 涨跌幅档', () => {
   it('主板代码为 10%（含带后缀与裸码）', () => {
@@ -151,5 +164,144 @@ describe('boardTag：板块角标册键（status-map board.* 三键）', () => {
       expect(boardTag(sym), sym).toBeNull()
       expect(limitRatio(sym), sym).toBe(0.1)
     }
+  })
+})
+
+describe('W1-T2：ST 2026-07-06 切换、IPO 前 5 日无涨跌幅限制', () => {
+  it('主板 ST 在 2026-07-06 之前为 5%，2026-07-06 起为 10%；创业板/科创板 ST 恒 20%，北交所 ST 恒 30%', () => {
+    expect(limitRatio('600519.SH', { st: true, date: '2026-07-03' })).toBe(0.05)
+    expect(limitRatio('600519.SH', { st: true, date: '2026-07-05' })).toBe(0.05)
+    expect(limitRatio('600519.SH', { st: true, date: '2026-07-06' })).toBe(0.1)
+    expect(limitRatio('000001.SZ', { st: true, date: '2026-12-24' })).toBe(0.1)
+    expect(limitRatio('300750.SZ', { st: true, date: '2026-07-03' })).toBe(0.2)
+    expect(limitRatio('688981.SH', { st: true, date: '2026-07-03' })).toBe(0.2)
+    expect(limitRatio('830799.BJ', { st: true, date: '2026-07-03' })).toBe(0.3)
+    expect(limitPrices(10, '600519.SH', { st: true, date: '2026-07-03' })).toEqual({ up: 10.5, down: 9.5 })
+    expect(limitPrices(10, '600519.SH', { st: true, date: '2026-07-06' })).toEqual({ up: 11, down: 9 })
+  })
+
+  it('新股上市前 5 个交易日（listedDays <= 5）无涨跌幅限制返回 null', () => {
+    expect(limitRatio('600519.SH', { listedDays: 1 })).toBeNull()
+    expect(limitRatio('300750.SZ', { listedDays: 5 })).toBeNull()
+    expect(limitPrices(10, '688981.SH', { listedDays: 3 })).toBeNull()
+    expect(limitRatio('600519.SH', { listedDays: 6 })).toBe(0.1)
+    expect(limitRatio('300750.SZ', { listedDays: null })).toBe(0.2)
+  })
+})
+
+describe('W1-T2：连续竞价价格笼子（逐分镜像 backend/pkg/ashare/cage.go）', () => {
+  const continuousNow = '2026-12-24T10:15:00+08:00'
+
+  it('基准价顺序：买 ask1->bid1->last->prevClose；卖 bid1->ask1->last->prevClose', () => {
+    expect(cageBenchmark('buy', { ask1: 10, bid1: 9.99, last: 9.98, prevClose: 9.5 })).toBe(10)
+    expect(cageBenchmark('buy', { ask1: 0, bid1: 9.99, last: 9.98, prevClose: 9.5 })).toBe(9.99)
+    expect(cageBenchmark('buy', { ask1: null, bid1: 0, last: 9.98, prevClose: 9.5 })).toBe(9.98)
+    expect(cageBenchmark('sell', { ask1: 10, bid1: 9.99, last: 9.98, prevClose: 9.5 })).toBe(9.99)
+    expect(cageBenchmark('sell', { ask1: 0, bid1: 0, last: 0, prevClose: 9.5 })).toBe(9.5)
+    expect(cageBenchmark('sell', { ask1: 0, bid1: 0, last: 0, prevClose: 0 })).toBeNull()
+  })
+
+  it('全板块价格笼子数值与 Go TestCage 18 组用例逐分一致', () => {
+    const cases: Array<{
+      symbol: string
+      side: 'buy' | 'sell'
+      bench: number
+      want: number
+      action: 'REJECTED' | 'STAGED_INACTIVE'
+    }> = [
+      { symbol: '600519.SH', side: 'buy', bench: 10.0, want: 10.2, action: 'REJECTED' },
+      { symbol: '600519.SH', side: 'buy', bench: 3.0, want: 3.1, action: 'REJECTED' },
+      { symbol: '600519.SH', side: 'sell', bench: 10.0, want: 9.8, action: 'REJECTED' },
+      { symbol: '600519.SH', side: 'sell', bench: 3.0, want: 2.9, action: 'REJECTED' },
+      { symbol: '000001.SZ', side: 'buy', bench: 3.0, want: 3.1, action: 'REJECTED' },
+      { symbol: '000001.SZ', side: 'sell', bench: 3.0, want: 2.9, action: 'REJECTED' },
+      { symbol: '300750.SZ', side: 'buy', bench: 3.0, want: 3.06, action: 'STAGED_INACTIVE' },
+      { symbol: '300750.SZ', side: 'sell', bench: 3.0, want: 2.94, action: 'STAGED_INACTIVE' },
+      { symbol: '300750.SZ', side: 'buy', bench: 10.0, want: 10.2, action: 'STAGED_INACTIVE' },
+      { symbol: '301001.SZ', side: 'buy', bench: 3.0, want: 3.06, action: 'STAGED_INACTIVE' },
+      { symbol: '301001.SZ', side: 'sell', bench: 3.0, want: 2.94, action: 'STAGED_INACTIVE' },
+      { symbol: '688981.SH', side: 'buy', bench: 3.0, want: 3.06, action: 'REJECTED' },
+      { symbol: '688981.SH', side: 'sell', bench: 3.0, want: 2.94, action: 'REJECTED' },
+      { symbol: '830001.BJ', side: 'buy', bench: 10.5, want: 11.02, action: 'REJECTED' },
+      { symbol: '830001.BJ', side: 'sell', bench: 9.5, want: 9.03, action: 'REJECTED' },
+      { symbol: '830001.BJ', side: 'buy', bench: 1.0, want: 1.1, action: 'REJECTED' },
+      { symbol: '600519.SH', side: 'buy', bench: 10.01, want: 10.21, action: 'REJECTED' },
+      { symbol: '600519.SH', side: 'sell', bench: 10.01, want: 9.81, action: 'REJECTED' },
+    ]
+    for (const c of cases) {
+      const res = calcPriceCage({
+        symbol: c.symbol,
+        side: c.side,
+        ask1: c.side === 'buy' ? c.bench : 0,
+        bid1: c.side === 'sell' ? c.bench : 0,
+        now: continuousNow,
+      })
+      expect(res.active, `${c.symbol} ${c.side}`).toBe(true)
+      expect(res.outOfCageAction).toBe(c.action)
+      expect(res.benchmark).toBe(c.bench)
+      if (c.side === 'buy') {
+        expect(res.upper, `${c.symbol} buy ${c.bench}`).toBe(c.want)
+        expect(res.lower).toBeNull()
+      } else {
+        expect(res.lower, `${c.symbol} sell ${c.bench}`).toBe(c.want)
+        expect(res.upper).toBeNull()
+      }
+    }
+    expect(onTick(10.01)).toBe(true)
+    expect(onTick(10.015)).toBe(false)
+  })
+
+  it('开盘（09:15–09:25）与收盘（14:57–15:00）集合竞价期间价格笼子不生效（active: false）', () => {
+    const openRes = calcPriceCage({
+      symbol: '600519.SH',
+      side: 'buy',
+      ask1: 10,
+      now: '2026-12-24T09:20:30+08:00',
+    })
+    expect(openRes.active).toBe(false)
+    expect(openRes.upper).toBeNull()
+    expect(openRes.lower).toBeNull()
+
+    const closeRes = calcPriceCage({
+      symbol: '300750.SZ',
+      side: 'sell',
+      bid1: 10,
+      now: '2026-12-24T14:58:00+08:00',
+    })
+    expect(closeRes.active).toBe(false)
+    expect(closeRes.lower).toBeNull()
+    expect(closeRes.outOfCageAction).toBe('STAGED_INACTIVE')
+  })
+
+  it('isCallAuctionPhase / isNoCancelWindow / noCancelWindowCountdown 精准识别不可撤单窗口与剩余秒数', () => {
+    expect(isCallAuctionPhase('2026-12-24T09:15:00+08:00')).toBe(true)
+    expect(callAuctionPhaseOf('2026-12-24T09:24:59+08:00')).toBe('open')
+    expect(isCallAuctionPhase('2026-12-24T09:25:00+08:00')).toBe(false)
+    expect(callAuctionPhaseOf('2026-12-24T14:57:00+08:00')).toBe('close')
+    expect(isCallAuctionPhase('2026-12-24T15:00:00+08:00')).toBe(false)
+
+    // 09:19:50 前 10 秒预警
+    expect(isNoCancelWindow('2026-12-24T09:19:49+08:00')).toBe(false)
+    expect(isNoCancelWindow('2026-12-24T09:19:50+08:00')).toBe(true)
+    const openWarn = noCancelWindowCountdown('2026-12-24T09:19:55+08:00')
+    expect(openWarn).toMatchObject({ active: true, phase: 'open', locked: false, secondsToLock: 5, remainingSeconds: 305 })
+
+    // 09:20:00–09:25:00 正式不可撤单锁定期
+    const openLock = noCancelWindowCountdown('2026-12-24T09:24:00+08:00')
+    expect(openLock).toMatchObject({ active: true, phase: 'open', locked: true, secondsToLock: 0, remainingSeconds: 60 })
+
+    // 14:56:50–15:00:00 收盘不可撤单窗口
+    expect(isNoCancelWindow('2026-12-24T14:56:49+08:00')).toBe(false)
+    expect(isNoCancelWindow('2026-12-24T14:56:50+08:00')).toBe(true)
+    const closeLock = noCancelWindowCountdown('2026-12-24T14:59:15+08:00')
+    expect(closeLock).toMatchObject({ active: true, phase: 'close', locked: true, secondsToLock: 0, remainingSeconds: 45 })
+
+    // 常规盘中
+    expect(noCancelWindowCountdown('2026-12-24T10:30:00+08:00')).toMatchObject({
+      active: false,
+      phase: null,
+      locked: false,
+      remainingSeconds: 0,
+    })
   })
 })

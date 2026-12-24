@@ -11,36 +11,60 @@ const mocks = vi.hoisted(() => ({
   rebalanceMatrixWeights: vi.fn(),
   fetchPlaybooks: vi.fn(),
   fetchStrategyLifecycle: vi.fn(),
+  evaluateStrategyLifecycle: vi.fn(),
   getArenaLeaderboard: vi.fn(),
   previewCashRepoPlan: vi.fn(),
   getQuote: vi.fn(),
   getAutonomyConfig: vi.fn(),
   updateAutonomyConfig: vi.fn(),
   listHitlPending: vi.fn(),
+  decideHitlTicket: vi.fn(),
   getLatestRegime: vi.fn(),
   listExitRules: vi.fn(),
+  createExitRule: vi.fn(),
+  cancelExitRule: vi.fn(),
   listPlans: vi.fn(),
+  authorizePlan: vi.fn(),
   listIntents: vi.fn(),
   listOrders: vi.fn(),
   getChannelStatus: vi.fn(),
   listCandidates: vi.fn(),
   getMissFunnel: vi.fn(),
+  addBlacklist: vi.fn(),
+  removeBlacklist: vi.fn(),
+  tryRule: vi.fn(),
   getRiskLimits: vi.fn(),
   getRejectTrend: vi.fn(),
   getRejectRecords: vi.fn(),
   getRiskState: vi.fn(),
   setMode: vi.fn(),
   getAdmission: vi.fn(),
+  getOpsReadiness: vi.fn(),
   accountRefresh: vi.fn(),
 }))
 
 const accountState = reactive({
   book: 'SIM' as 'SIM' | 'LIVE',
-  equity: 1_000_000,
+  equity: 1_000_000 as number | null,
+  cash: 200_000 as number | null,
   paperDays: 14 as number | null,
+  openHalted: false,
+  haltReason: '',
   positions: [] as unknown[],
   positionsOk: true,
   refresh: () => mocks.accountRefresh(),
+})
+
+const authState = reactive({
+  user: { id: '1', name: 'trader-ops', displayName: 'trader-ops', role: 'owner', local: true } as {
+    id: string
+    name: string
+    displayName: string
+    role: string
+    local: boolean
+  } | null,
+  isViewer: () => String(authState.user?.role || '').toLowerCase() === 'viewer',
+  operatorName: 'trader-ops',
 })
 
 vi.mock('@/api/deep', () => ({
@@ -50,6 +74,7 @@ vi.mock('@/api/deep', () => ({
   rebalanceMatrixWeights: mocks.rebalanceMatrixWeights,
   fetchPlaybooks: mocks.fetchPlaybooks,
   fetchStrategyLifecycle: mocks.fetchStrategyLifecycle,
+  evaluateStrategyLifecycle: mocks.evaluateStrategyLifecycle,
 }))
 
 vi.mock('@/api/arena', () => ({
@@ -68,6 +93,7 @@ vi.mock('@/api/hitl', async (importOriginal) => {
     getAutonomyConfig: mocks.getAutonomyConfig,
     updateAutonomyConfig: mocks.updateAutonomyConfig,
     listHitlPending: mocks.listHitlPending,
+    decideHitlTicket: mocks.decideHitlTicket,
   }
 })
 
@@ -87,20 +113,27 @@ vi.mock('@/api/trade', async (importOriginal) => {
     listOrders: mocks.listOrders,
     getChannelStatus: mocks.getChannelStatus,
     cancelOrder: vi.fn(),
-    createExitRule: vi.fn(),
-    cancelExitRule: vi.fn(),
+    createExitRule: mocks.createExitRule,
+    cancelExitRule: mocks.cancelExitRule,
   }
 })
 
 vi.mock('@/api/automation', () => ({
   listPlans: mocks.listPlans,
   listIntents: mocks.listIntents,
-  authorizePlan: vi.fn(),
+  authorizePlan: mocks.authorizePlan,
 }))
 
 vi.mock('@/api/strategy', () => ({
   listCandidates: mocks.listCandidates,
   getMissFunnel: mocks.getMissFunnel,
+  addBlacklist: mocks.addBlacklist,
+  removeBlacklist: mocks.removeBlacklist,
+  tryRule: mocks.tryRule,
+}))
+
+vi.mock('@/api/ops', () => ({
+  getOpsReadiness: mocks.getOpsReadiness,
 }))
 
 vi.mock('@/api/risk', async (importOriginal) => {
@@ -120,7 +153,7 @@ vi.mock('@/api/admission', () => ({
 }))
 
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ isViewer: () => false, operatorName: 'trader-ops' }),
+  useAuthStore: () => authState,
 }))
 
 vi.mock('@/stores/account', () => ({
@@ -142,16 +175,93 @@ import AutoRiskChain from '../../AutoRiskChain.vue'
 import AutoExitRules from '../../AutoExitRules.vue'
 import AutoStress from '../../AutoStress.vue'
 import AutopilotHubView from '../../AutopilotHubView.vue'
+import RuleScreen from '../../RuleScreen.vue'
 import { buildStress, computePortfolioTailRisk } from '@/view/risk-scenario'
 import { useRegimeStore } from '@/stores/regime'
 import { useRiskStore } from '@/stores/risk'
 
 function seedHappyMocks() {
   accountState.book = 'SIM'
+  accountState.equity = 1_000_000
+  accountState.cash = 200_000
   accountState.paperDays = 14
+  accountState.openHalted = false
+  accountState.haltReason = ''
   accountState.positions = []
   accountState.positionsOk = true
+  authState.user = { id: '1', name: 'trader-ops', displayName: 'trader-ops', role: 'owner', local: true }
+  authState.operatorName = 'trader-ops'
   mocks.accountRefresh.mockResolvedValue(true)
+  mocks.getOpsReadiness.mockResolvedValue({
+    asOf: '2026-12-24T14:52:00+08:00',
+    ready: true,
+    gates: [
+      { gate: 'risk_engine', state: 'ok' },
+      { gate: 'risk_config', state: 'ok' },
+      { gate: 'risk_killswitch', state: 'ok' },
+      { gate: 'datahub_sources', state: 'ok' },
+      { gate: 'llm_config', state: 'ok' },
+    ],
+    blockers: [],
+  })
+  mocks.authorizePlan.mockResolvedValue({})
+  mocks.decideHitlTicket.mockResolvedValue({})
+  mocks.addBlacklist.mockResolvedValue({})
+  mocks.removeBlacklist.mockResolvedValue({})
+  mocks.createExitRule.mockResolvedValue({
+    id: 'er-1',
+    symbol: '600000.SH',
+    kind: 'trailing_stop',
+    status: 'active',
+    trailPct: 0.05,
+    highWater: null,
+    sealedSeen: false,
+    atTime: '',
+    price: 0,
+    sellRatio: 1,
+    openMinPct: null,
+    validUntil: '2026-12-25T15:00:00+08:00',
+    reason: '',
+  })
+  mocks.cancelExitRule.mockResolvedValue({
+    id: 'er-1',
+    symbol: '600000.SH',
+    kind: 'trailing_stop',
+    status: 'cancelled',
+    trailPct: 0.05,
+    highWater: null,
+    sealedSeen: false,
+    atTime: '',
+    price: 0,
+    sellRatio: 1,
+    openMinPct: null,
+    validUntil: '2026-12-25T15:00:00+08:00',
+    reason: '',
+  })
+  mocks.evaluateStrategyLifecycle.mockResolvedValue({
+    strategy: 'leader_relay_short',
+    asOf: '2026-12-24T15:10:00+08:00',
+    currentStage: 'S3',
+    nextStage: 'S4',
+    transition: 'promote',
+    changed: true,
+    stageMeta: { stage: 'S3', order: 3, title: '20日SIM', automationTier: 'L1', maxWeightCap: 0.15, terminal: false },
+    checks: [],
+    blockers: [],
+    degradeTriggers: [],
+    recommendedWeightMult: 1,
+    targetWeightCap: 0.15,
+    recommendedWeight: 0.15,
+    retrainTrigger: null,
+    actions: [],
+  })
+  mocks.tryRule.mockResolvedValue({
+    name: 'dsl_local_screen',
+    title: '本地规则',
+    universe: 120,
+    matched: 1,
+    hits: [{ symbol: '600519.SH', name: '贵州茅台', score: 88, entry: 1500 }],
+  })
 
   mocks.fetchPortfolioMatrix.mockResolvedValue({
     account: 'SIM',
@@ -798,9 +908,9 @@ describe('V2-3D AutopilotHub Pro', () => {
     expect(wrapper.text()).toContain('日单 18/2000')
     expect(wrapper.text()).toContain('Lv2 收缩')
 
-    const catalogTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('R01–R17'))
+    const catalogTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('R01–R19'))
     await catalogTab!.trigger('click')
-    expect(wrapper.findAll('.cat-row').length).toBe(17)
+    expect(wrapper.findAll('.cat-row').length).toBe(19)
   })
 
   it('AutoExitRules immediately settles offline without hanging on loading or showing 0', async () => {
@@ -840,7 +950,7 @@ describe('V2-3D AutopilotHub Pro', () => {
     expect(mocks.accountRefresh).not.toHaveBeenCalled()
     offWrapper.unmount()
 
-    // 2. Happy mount + cross-book reload + split-brain prevention + KillSwitch / LIVE L2&L3 gates
+    // 2. Happy mount + L3 maturity lock + modal confirm on L3 upgrade + split-brain prevention + KillSwitch / LIVE L2&L3 gates
     resetReachabilityState()
     vi.resetAllMocks()
     seedHappyMocks()
@@ -851,24 +961,47 @@ describe('V2-3D AutopilotHub Pro', () => {
     const risk = useRiskStore()
     expect(regime.autonomyLevel).toBe('L2')
 
-    // Risk rejection must NOT call regime.setAutonomyLevel (prevents split-brain)
-    mocks.setMode.mockRejectedValueOnce(new Error('live_admitted required'))
+    // With paperDays = 14 (<20) and liveEnabled = false, L3 is locked even on SIM
+    const l3LockedBtn = wrapper.findAll('.modes .mode').find((b) => b.text().includes('L3'))
+    expect(l3LockedBtn?.attributes('disabled')).toBeDefined()
+
+    // Unlock L3 once 20-day SIM admission gate is met
+    accountState.paperDays = 20
+    await flushPromises()
     const l3Btn = wrapper.findAll('.modes .mode').find((b) => b.text().includes('L3'))
+    expect(l3Btn?.attributes('disabled')).toBeUndefined()
+
+    // Clicking L3 opens explicit NtModal confirmation (does NOT switch immediately)
+    mocks.setMode.mockRejectedValueOnce(new Error('live_admitted required'))
     await l3Btn!.trigger('click')
     await flushPromises()
+    expect(mocks.setMode).not.toHaveBeenCalled()
+    const confirmL3Btn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.includes('确认切换至 L3'),
+    )
+    expect(confirmL3Btn).toBeTruthy()
+    confirmL3Btn!.click()
+    await flushPromises()
+    // Risk rejection must NOT call regime.setAutonomyLevel (prevents split-brain)
     expect(mocks.updateAutonomyConfig).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('live_admitted required')
 
-    // Happy L3 switch calls risk.switchMode then regime.setAutonomyLevel
+    // Happy L3 switch after confirmation calls risk.switchMode then regime.setAutonomyLevel
     mocks.setMode.mockResolvedValueOnce({})
     await l3Btn!.trigger('click')
+    await flushPromises()
+    const confirmL3Btn2 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.includes('确认切换至 L3'),
+    )
+    confirmL3Btn2!.click()
     await flushPromises()
     expect(mocks.setMode).toHaveBeenCalledWith(expect.objectContaining({ mode: 'L3' }))
     expect(mocks.updateAutonomyConfig).toHaveBeenCalledWith(
       expect.objectContaining({ level: 'L3', actor: 'trader-ops' }),
     )
 
-    // Book switch SIM -> LIVE triggers reload with LIVE book and locks BOTH L2 & L3 when !simGateMet
+    // Book switch SIM -> LIVE with unmet gate triggers reload with LIVE book and locks BOTH L2 & L3
+    accountState.paperDays = 14
     accountState.book = 'LIVE'
     await flushPromises()
     expect(mocks.listPlans).toHaveBeenLastCalledWith('LIVE')
@@ -888,6 +1021,7 @@ describe('V2-3D AutopilotHub Pro', () => {
     expect(l1Btn?.attributes('disabled')).toBeDefined()
     expect(l1Btn?.classes()).toContain('is-l3-locked')
     expect(l1Btn?.classes()).toContain('is-kill-locked')
+    wrapper.unmount()
   })
 
   it('Wave 2: AutopilotHubView collapses offline child cards with zero dashed .nt-offline-state walls and zero ghost grids', async () => {
@@ -1114,6 +1248,12 @@ describe('V2-3D AutopilotHub Pro', () => {
     const wrapper = mount(AutopilotHubView)
     await flushPromises()
 
+    // Switch to the progressive sub-tab '条件单与退出'
+    const plansTab = wrapper.findAll('.ap-tabs [role="tab"]').find((b) => b.text().includes('条件单与退出'))
+    expect(plansTab).toBeTruthy()
+    await plansTab!.trigger('click')
+    await flushPromises()
+
     // Recent orders shows 10 rows initially and expands to 12 on click
     const orderCard = wrapper.find('section[aria-label="委托与执行意图"]')
     expect(orderCard.findAll('tbody tr').length).toBe(10)
@@ -1121,9 +1261,11 @@ describe('V2-3D AutopilotHub Pro', () => {
     await expandOrdersBtn!.trigger('click')
     expect(orderCard.findAll('tbody tr').length).toBe(12)
 
-    // Conditional plans filter: 全部 (2) -> 待触发 (1) -> 已撤权 (1)
+    // Conditional plans filter: 全部 (2) -> 待触发 (1) -> 已撤权 (1), with Chinese status labels (no raw English enums)
     const planCard = wrapper.find('section[aria-label="条件单"]')
     expect(planCard.findAll('tbody tr').length).toBe(2)
+    expect(planCard.text()).toContain('已布防 · SIM 自动')
+    expect(planCard.text()).not.toContain('armed · sim_auto')
     const activeTab = planCard.findAll('[role="tab"]').find((b) => b.text().includes('待触发'))
     await activeTab!.trigger('click')
     expect(planCard.findAll('tbody tr').length).toBe(1)
@@ -1134,5 +1276,354 @@ describe('V2-3D AutopilotHub Pro', () => {
     await revokedTab!.trigger('click')
     expect(planCard.findAll('tbody tr').length).toBe(1)
     expect(planCard.text()).toContain('P-REV-1')
+    wrapper.unmount()
+  })
+
+  it('Wave 2 Track D: AutopilotHubView routes plan authorization through fail-closed W3c NtPreflightChecklist + Owner RBAC + HITL modal + HaltNewOpens telemetry + 20-day neutral grid', async () => {
+    accountState.paperDays = null
+    accountState.openHalted = true
+    mocks.getAdmission.mockResolvedValue({
+      liveEnabled: false,
+      brokerConnected: true,
+      report: null,
+    })
+    mocks.listHitlPending.mockResolvedValue([
+      {
+        id: 'HITL-1',
+        signalId: '101',
+        shadowDecisionId: null,
+        clientOrderId: 'co-1',
+        account: 'SIM',
+        symbol: '600519.SH',
+        side: 'buy',
+        price: 1500,
+        originalVolume: 100,
+        decidedVolume: null,
+        strategy: 'core',
+        autonomyLevel: 'L2',
+        status: 'pending',
+        triggers: [{ code: 'G1', name: '大额单', detail: '>10万', value: 150000, threshold: 100000 }],
+        createdAt: '2026-12-24T10:00:00+08:00',
+        expiresAt: '2026-12-24T10:03:00+08:00',
+        remainingSeconds: 120,
+        decidedBy: '',
+        decisionAction: '',
+        reasonCode: '',
+        note: '',
+        decidedAt: null,
+      },
+    ])
+    const draftPlan = {
+      plan: {
+        version: 1,
+        plan_id: 'P-DRAFT-1',
+        revision: 1,
+        snapshot_id: 's1',
+        signal_id: 1,
+        account_type: 'SIM',
+        account_id: 'default',
+        symbol: '600000.SH',
+        side: 'buy',
+        price_origin: 'rules',
+        entry_low: 9.8,
+        entry_high: 10.2,
+        limit_price: 10.2,
+        stop_loss: 9.2,
+        take_profit: 11.5,
+        max_notional: 50_000,
+        valid_from: '2026-12-24T09:30:00+08:00',
+        valid_until: '2026-12-25T15:00:00+08:00',
+        execution_day: '2026-12-24',
+        summary: 'rule plan',
+        invalidation: [],
+      },
+      snapshot: {
+        version: 1,
+        snapshot_id: 's1',
+        config_revision: 1,
+        strategy_revision: 1,
+        account_generation: 1,
+        formed_at: '',
+        source_time: '',
+        evidence: [],
+        counter_evidence: [],
+        unknowns: [],
+        reason: '',
+      },
+      state: 'draft',
+      mode: 'sim_confirm',
+      operator: '',
+      reason: '',
+    }
+    mocks.listPlans.mockResolvedValue([draftPlan])
+
+    const wrapper = mount(AutopilotHubView)
+    await flushPromises()
+
+    // 1. paperDays === null -> 20 neutral dots and — percentage (没取到 ≠ 0)
+    expect(wrapper.findAll('.admit__dot').length).toBe(20)
+    expect(wrapper.findAll('.admit__dot.is-neutral').length).toBe(20)
+    expect(wrapper.text()).toContain('暂停新开 · 持仓续管')
+
+    // 2. Top-band '待裁决 1' opens inline HITL modal & decides ticket without Dock ejection
+    const hitlBtn = wrapper.find('.ap-hitl-pill')
+    expect(hitlBtn.text()).toContain('待裁决 1')
+    await hitlBtn.trigger('click')
+    await flushPromises()
+    const approveBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.trim() === '放行',
+    )
+    expect(approveBtn).toBeTruthy()
+    approveBtn!.click()
+    await flushPromises()
+    expect(mocks.decideHitlTicket).toHaveBeenCalledWith(
+      'HITL-1',
+      expect.objectContaining({ action: 'approve', actor: 'trader-ops' }),
+    )
+    // Close HITL modal
+    const closeHitl = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.trim() === '关闭',
+    )
+    closeHitl?.click()
+    await flushPromises()
+
+    // 3. Switch to '条件单与退出' tab & verify W3c fail-closed preflight blocks when risk_engine is down
+    const plansTab = wrapper.findAll('.ap-tabs [role="tab"]').find((b) => b.text().includes('条件单与退出'))
+    await plansTab!.trigger('click')
+    await flushPromises()
+
+    mocks.getOpsReadiness.mockResolvedValueOnce({
+      asOf: '',
+      ready: false,
+      gates: [
+        { gate: 'risk_engine', state: 'down', why: '风控引擎离线' },
+        { gate: 'risk_config', state: 'ok' },
+        { gate: 'risk_killswitch', state: 'ok' },
+      ],
+      blockers: [],
+    })
+    const authBtn = wrapper.find('section[aria-label="条件单"]').findAll('button').find((b) => b.text().trim() === '授权')
+    await authBtn!.trigger('click')
+    await flushPromises()
+    const confirmAuth = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.includes('确认授权'),
+    )
+    expect(confirmAuth?.disabled).toBe(true)
+    expect(mocks.authorizePlan).not.toHaveBeenCalled()
+
+    // Re-open with all blocking gates ok -> confirm unlocks and calls authorizePlan
+    mocks.getOpsReadiness.mockResolvedValueOnce({
+      asOf: '',
+      ready: true,
+      gates: [
+        { gate: 'risk_engine', state: 'ok' },
+        { gate: 'risk_config', state: 'ok' },
+        { gate: 'risk_killswitch', state: 'ok' },
+      ],
+      blockers: [],
+    })
+    await authBtn!.trigger('click')
+    await flushPromises()
+    const confirmAuth2 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.includes('确认授权'),
+    )
+    expect(confirmAuth2?.disabled).toBe(false)
+    confirmAuth2!.click()
+    await flushPromises()
+    expect(mocks.authorizePlan).toHaveBeenCalledWith(draftPlan, 'sim_auto', 'trader-ops')
+
+    // 4. Blacklist add/remove uses real /api/strategy/blacklist
+    const blInput = wrapper.find('section[aria-label="标的黑名单与禁买遥测"] input')
+    await blInput.setValue('600519.SH')
+    await wrapper.find('section[aria-label="标的黑名单与禁买遥测"] form').trigger('submit')
+    await flushPromises()
+    expect(mocks.addBlacklist).toHaveBeenCalledWith(expect.objectContaining({ symbol: '600519.SH' }))
+    wrapper.unmount()
+  })
+
+  it('Wave 2 Track D: AutoRiskChain renders real R18 HHI (0.15/0.25) + R19 CVaR bars, ALL PB3 rows, R04/R09 tab, and inline drilldown drawer', async () => {
+    const posture = {
+      account: 'SIM',
+      evaluatedAt: '2026-12-24T14:50:00+08:00',
+      haltNewOpens: false,
+      haltSatelliteBuys: false,
+      activeCrisisTier: 0,
+      crisisRecovering: false,
+      effectivePosCap: 1,
+      blockedBuySymbols: [],
+      triggeredCount: 1,
+      armedCount: 1,
+      highestSeverity: 'critical',
+      severeAnomalyHoldings: [
+        { symbol: '300750.SZ', cumReturn10dPct: 97.1, cumReturn30dPct: 196.4, regNextUpHeadroomPct: 2.9, trimShares: 200, status: 'triggered' },
+        { symbol: '600519.SH', cumReturn10dPct: 92.5, cumReturn30dPct: 155.0, regNextUpHeadroomPct: 7.5, trimShares: 0, status: 'armed' },
+      ],
+      playbooks: [],
+      auditLogs: [],
+    }
+    const wrapper = mount(AutoRiskChain, {
+      props: {
+        limits: [
+          { key: 'risk.max_stock_hhi', name: '个股集中度 HHI', unit: 'HHI', limit: 0.15, used: 0.12, ratio: 0.8, note: 'R18 个股 HHI' },
+          { key: 'risk.max_sector_hhi', name: '板块集中度 HHI', unit: 'HHI', limit: 0.25, used: 0.22, ratio: 0.88, note: 'R18 板块 HHI' },
+          { key: 'risk.max_portfolio_cvar', name: '组合日度 CVaR(95%)', unit: '%', limit: 0.025, used: 0.018, ratio: 0.72, note: 'R19 CVaR' },
+        ],
+        limitsReady: true,
+        rejects: [
+          {
+            clientOrderId: 'c1',
+            accountType: 'SIM',
+            symbol: '300750.SZ',
+            side: 'buy',
+            source: 'auto',
+            operator: 'sys',
+            price: 200,
+            volumeReq: 200,
+            volumeFinal: 0,
+            rule: 'R18',
+            ruleName: '组合集中度 HHI',
+            reason: '个股 HHI 超 0.15',
+            latencyUs: 120,
+            createdAt: '2026-12-24T10:15:00+08:00',
+          },
+        ],
+        rejectsReady: true,
+        trend: null,
+        pending: { count: 0, addValue: 0, used: null, limit: null, after: null, ratioAfter: null, partial: false },
+        playbookPosture: posture,
+        positions: [{ symbol: '300750.SZ', quantity: 100, available: 100, avgCost: 190, lastPrice: 200 }],
+        equity: 100_000,
+        sectorMap: { '300750.SZ': '新能源' },
+      },
+    })
+
+    // Real backend limits 0.15 / 0.25 / 2.50%
+    expect(wrapper.text()).toContain('0.12 / 0.15')
+    expect(wrapper.text()).toContain('0.22 / 0.25')
+    expect(wrapper.text()).toContain('1.80% / 2.50%')
+    // BOTH PB3 rows rendered (not just list[0])
+    expect(wrapper.findAll('.pb3-item').length).toBe(2)
+    expect(wrapper.text()).toContain('300750.SZ')
+    expect(wrapper.text()).toContain('600519.SH')
+
+    // R04 & R09 tab renders price cage & sector exposure
+    const cageTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('R04'))
+    await cageTab!.trigger('click')
+    expect(wrapper.text()).toContain('±2%')
+    expect(wrapper.text()).toContain('新能源')
+
+    // Clickable inline rule drilldown drawer (no Dock ejection)
+    const r18Meter = wrapper.findAll('.hhi-meter')[0]
+    await r18Meter!.trigger('click')
+    expect(wrapper.find('.rc-drawer').exists()).toBe(true)
+    expect(wrapper.find('.rc-drawer').text()).toContain('个股 HHI 超 0.15')
+  })
+
+  it('Wave 2 Track D: AutoExitRules enforces LIVE read-only banner and SIM T+1 / 14:57 confirmation modal', async () => {
+    accountState.book = 'LIVE'
+    const liveW = mount(AutoExitRules)
+    await flushPromises()
+    expect(liveW.text()).toContain('M08 R01–R19 风控链')
+    expect(liveW.text()).toContain('PB1–PB6 极端处置剧本')
+    expect(liveW.find('.exit-form').exists()).toBe(false)
+    liveW.unmount()
+
+    accountState.book = 'SIM'
+    accountState.positions = [{ symbol: '600000.SH', quantity: 300, available: 100, avgCost: 10, lastPrice: 10.5 }]
+    const simW = mount(AutoExitRules)
+    await flushPromises()
+    const submitBtn = simW.findAll('button').find((b) => b.text().trim() === '挂上')
+    await submitBtn!.trigger('click')
+    await flushPromises()
+    expect(document.body.textContent ?? '').toContain('今买次日可卖')
+    expect(document.body.textContent ?? '').toContain('14:57')
+    const confirmBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.nt-modal button')).find((b) =>
+      b.textContent?.includes('确认挂上'),
+    )
+    confirmBtn!.click()
+    await flushPromises()
+    expect(mocks.createExitRule).toHaveBeenCalledTimes(1)
+    simW.unmount()
+  })
+
+  it('Wave 2 Track D: AutoStress keeps stable 4-card KPI grid, locks slider on structural presets, shows sector breakdown, and links to AutoExitRules', async () => {
+    const positions = [
+      { symbol: '600000.SH', quantity: 1000, available: 1000, avgCost: 10, lastPrice: 10 },
+      { symbol: '300750.SZ', quantity: 100, available: 0, avgCost: 200, lastPrice: 200 },
+    ]
+    const stress = buildStress(positions, 100_000, 0.05)
+    const wrapper = mount(AutoStress, {
+      props: {
+        stress,
+        positions,
+        equity: 100_000,
+        dailyLossLimit: 0.05,
+        positionsOk: true,
+        sectorMap: { '600000.SH': '银行', '300750.SZ': '新能源' },
+      },
+    })
+    expect(wrapper.findAll('.st__kpi').length).toBe(4)
+
+    // Click T+1 structural preset -> still 4 KPI cards AND slider is locked
+    const t1Preset = wrapper.findAll('.st__preset').find((b) => b.text().includes('T+1锁仓连跌停'))
+    await t1Preset!.trigger('click')
+    expect(wrapper.findAll('.st__kpi').length).toBe(4)
+    expect(wrapper.find('input.nt-slider').attributes('disabled')).toBeDefined()
+
+    // Sector breakdown tab
+    const secTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('板块拆解'))
+    await secTab!.trigger('click')
+    expect(wrapper.text()).toContain('银行')
+    expect(wrapper.text()).toContain('新能源')
+
+    // Link to AutoExitRules emits open-exit-rules
+    const linkBtn = wrapper.findAll('button').find((b) => b.text().includes('卖出条件'))
+    await linkBtn!.trigger('click')
+    expect(wrapper.emitted('open-exit-rules')).toBeTruthy()
+  })
+
+  it('Wave 2 Track D: StrategyLifecycleCard supports parallel comparison table and evaluateStrategyLifecycle() trigger', async () => {
+    const wrapper = mount(StrategyLifecycleCard)
+    await flushPromises()
+
+    const tableTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('并行对比表'))
+    await tableTab!.trigger('click')
+    expect(wrapper.find('.lc__tbl').exists()).toBe(true)
+
+    const evalBtn = wrapper.findAll('.lc__tbl button').find((b) => b.text().includes('重新裁决'))
+    await evalBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.evaluateStrategyLifecycle).toHaveBeenCalledTimes(1)
+  })
+
+  it('Wave 2 Track D: PortfolioMatrixCard bridges rebalance output to discrete A-share PortfolioPreview modal', async () => {
+    accountState.positions = [{ symbol: '518880.SH', quantity: 1000, available: 500, avgCost: 5.5, lastPrice: 5.82 }]
+    const wrapper = mount(PortfolioMatrixCard, { props: { book: 'SIM' } })
+    await flushPromises()
+
+    const simBtn = wrapper.findAll('button').find((b) => b.text().includes('整手 T+1 模拟'))
+    await simBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('simulate-preview')).toBeTruthy()
+    expect(document.body.textContent ?? '').toContain('影子模拟 · 不下单')
+    wrapper.unmount()
+  })
+
+  it('Wave 2 Track D: RuleScreen translates locally without ad-hoc decision anchor and unifies onto .nt-terminal-card', async () => {
+    const wrapper = mount(RuleScreen)
+    expect(wrapper.find('.nt-terminal-card').exists()).toBe(true)
+
+    await wrapper.find('input.rs__input').setValue('量比大于 3、换手率 5% 到 15% 的首板')
+    await wrapper.find('form.rs__ask').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('连板数 = 1')
+    expect(wrapper.text()).toContain('量比 > 3')
+
+    const tryBtn = wrapper.findAll('button').find((b) => b.text().trim() === '试扫')
+    await tryBtn!.trigger('click')
+    await flushPromises()
+    expect(mocks.tryRule).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('命中 1 只')
+    wrapper.unmount()
   })
 })

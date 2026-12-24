@@ -207,6 +207,11 @@ export async function getBackfill(id: string): Promise<BackfillJob> {
   return normalizeBackfillJob(await request(`/api/datahub/backfill/${encodeURIComponent(id)}`))
 }
 
+export async function listBackfills(limit = 10, opts?: { signal?: AbortSignal }): Promise<BackfillJob[]> {
+  const data = await request('/api/datahub/backfills', { query: { limit }, signal: opts?.signal })
+  return asList(data, 'items', 'jobs', 'backfills').map(normalizeBackfillJob)
+}
+
 /** 可回补的数据域（与 datahub.proto BackfillRequest 注释一致）。 */
 export const BACKFILL_DOMAINS: { value: string; label: string }[] = [
   { value: 'daily_bar', label: '日线' },

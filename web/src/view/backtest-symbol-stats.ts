@@ -75,3 +75,81 @@ export function aggregateSymbolStats(trades: readonly BacktestTrade[]): SymbolSt
       return b.fills - a.fills || a.symbol.localeCompare(b.symbol)
     })
 }
+
+/** ⑤ 交易明细「出场分布」启发式文本归类结果（显式声明非结构化枚举，无法匹配归入「未归类」）。 */
+export interface ExitBucketStat {
+  bucket: string
+  count: number
+  /** 占所有出场笔数的比例（0..1）；总出场数为 0 时为 null */
+  share: number | null
+  closedPnl: number | null
+  winRate: number | null
+  avgPnl: number | null
+}
+
+const EXIT_BUCKETS: ReadonlyArray<{ bucket: string; pattern: RegExp }> = [
+  { bucket: '止损出场', pattern: /(止损|stop[\s_-]?loss|sl\b|跌破|硬止损|移动止损|trailing)/i },
+  { bucket: '止盈出场', pattern: /(止盈|take[\s_-]?profit|tp\b|目标价|获利了结|达标)/i },
+  { bucket: '时间/尾盘出场', pattern: /(尾盘|收盘|超时|到期|隔日|持有期|time[\s_-]?exit|eod|timeout)/i },
+  { bucket: '风控/信号反转', pattern: /(风控|熔断|反转|破位|炸板|死叉|清仓|撤退|risk|reversal|veto|regime)/i },
+]
+
+export function classifyExitReasonText(reason: string): string {
+  const clean = (reason || '').trim()
+  if (!clean) return '未归类'
+  for (const rule of EXIT_BUCKETS) {
+    if (rule.pattern.test(clean)) return rule.bucket
+  }
+  return '未归类'
+}
+
+/**
+ * 基于成交理由文本的启发式出场分布归类：
+ * - 仅统计出场腿（side==='sell' 或带有效 pnl 的平仓腿）；
+ * - 无法匹配关键词或理由为空的记录严格归入「未归类」，绝不捏造归因；
+ * - 胜率与均盈亏分母为带有限 pnl 的笔数，分母 0 保持 null（没取到 ≠ 0）。
+ */
+export function classifyExitReasons(trades: readonly BacktestTrade[]): ExitBucketStat[] {
+  const exits = trades.filter((t) => t.side === 'sell' || (t.pnl != null && Number.isFinite(t.pnl)))
+  if (!exits.length) return []
+
+  interface Acc {
+    bucket: string
+    count: number
+    closedPnl: number
+    closedLegs: number
+    wins: number
+  }
+
+  const map = new Map<string, Acc>()
+  for (const t of exits) {
+    const bucket = classifyExitReasonText(t.reason)
+    let acc = map.get(bucket)
+    if (!acc) {
+      acc = { bucket, count: 0, closedPnl: 0, closedLegs: 0, wins: 0 }
+      map.set(bucket, acc)
+    }
+    acc.count += 1
+    if (t.pnl != null && Number.isFinite(t.pnl)) {
+      acc.closedPnl += t.pnl
+      acc.closedLegs += 1
+      if (t.pnl > 0) acc.wins += 1
+    }
+  }
+
+  const total = exits.length
+  return [...map.values()]
+    .map<ExitBucketStat>((acc) => ({
+      bucket: acc.bucket,
+      count: acc.count,
+      share: total > 0 ? acc.count / total : null,
+      closedPnl: acc.closedLegs > 0 ? acc.closedPnl : null,
+      winRate: acc.closedLegs > 0 ? acc.wins / acc.closedLegs : null,
+      avgPnl: acc.closedLegs > 0 ? acc.closedPnl / acc.closedLegs : null,
+    }))
+    .sort((a, b) => {
+      if (a.bucket === '未归类' && b.bucket !== '未归类') return 1
+      if (b.bucket === '未归类' && a.bucket !== '未归类') return -1
+      return b.count - a.count || a.bucket.localeCompare(b.bucket)
+    })
+}

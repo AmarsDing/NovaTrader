@@ -94,27 +94,111 @@ export function usageOf(card: FunctionCard): string {
 export interface HotkeyRow {
   keys: string
   action: string
+  scope?: 'global' | 'cockpit' | 'dock' | 'desktop'
 }
 
+export interface CockpitLaneCard {
+  id: 'command' | 'intel' | 'autopilot' | 'pipeline' | 'review'
+  key: string
+  title: string
+  en: string
+  description: string
+  freshness: string
+  panelHotkeys: string[]
+}
+
+export interface SyntaxExample {
+  syntax: string
+  meaning: string
+}
+
+export const COCKPIT_LANE_CARDS: readonly CockpitLaneCard[] = [
+  {
+    id: 'command',
+    key: '1',
+    title: '作战中枢',
+    en: 'Command',
+    description: '盘前/竞价/盘中/盘后作战主屏：三栏扫描队列、K 线主战区与右侧买/卖执行舱及归因证据。',
+    freshness: '行情实时 ≤500ms · 信号 30s 降噪兜底',
+    panelHotkeys: ['Alt+B 买入预填', 'Alt+S 卖出预填', 'F10 个股基本面', 'j/k 队列切换'],
+  },
+  {
+    id: 'intel',
+    key: '2',
+    title: '情报与追踪',
+    en: 'Intel',
+    description: '涨停梯队与炸板池、龙虎榜席位生态、叙事雷达、事件因果图与公告排雷。',
+    freshness: '情报 ≤3s · 龙虎榜按 T-1 交易日标注',
+    panelHotkeys: ['600519 LHB 直达席位', 'Shift+M 涨停梯队', 'Ctrl+K 拼音搜票'],
+  },
+  {
+    id: 'autopilot',
+    key: '3',
+    title: '自动交易与风控',
+    en: 'Autopilot',
+    description: 'R01–R19 风控链、极端情景剧本、条件计划准入与 20 日模拟盘准入进度。',
+    freshness: '风控 10s 轮询 + WS 实时推送',
+    panelHotkeys: ['Shift+R 风控链', 'Shift+K Kill Switch', 'L0–L3 顶栏档位'],
+  },
+  {
+    id: 'pipeline',
+    key: '4',
+    title: '数据管线拓扑',
+    en: 'Pipeline',
+    description: '数据源降级链、NATS/通道状态、补采任务与本地大模型用量观测。',
+    freshness: '链路 /healthz 5s 心跳 + 延迟 RTT',
+    panelHotkeys: ['Ctrl+K → 重连行情通道', '配置数据源'],
+  },
+  {
+    id: 'review',
+    key: '5',
+    title: '复盘与绩效',
+    en: 'Review',
+    description: '机构绩效总览、Brinson 归因、样本外 Walk-Forward、TCA 校准与盘中交易回放。',
+    freshness: '盘后定稿 + 按账本与窗口切换',
+    panelHotkeys: ['点击标的回作战中枢', 'F10 个股核验'],
+  },
+] as const
+
+export function cockpitLaneOf(tab: string | undefined): CockpitLaneCard | null {
+  if (!tab) return null
+  return COCKPIT_LANE_CARDS.find((lane) => lane.id === tab) ?? null
+}
+
+export const SYNTAX_EXAMPLES: readonly SyntaxExample[] = [
+  { syntax: 'GP 600519 / gzmt GP', meaning: '双向直达个股行情（支持代码 / 拼音 / 简称）' },
+  { syntax: '600519 F10 / 贵州茅台 F10', meaning: '直接打开指定标的 F10 基本面与公告抽屉' },
+  { syntax: '600519 LHB', meaning: '直达该标的龙虎榜与资金席位视图' },
+  { syntax: '600519 AI', meaning: '打开随行智脑抽屉并锁定该标的研判' },
+  { syntax: 'BUY 600519 100 / SELL 600519', meaning: '仅预填买/卖单并触发 M08 试算（绝不自动提交）' },
+  { syntax: '帮助 GP / 设置 风控', meaning: '检索面板功能卡或直达配置中心指定分组' },
+] as const
+
+export const WINDOW_POLICY_NOTES: readonly string[] = [
+  'Ctrl+Shift+N 为系统级桌面热键：窗口最小化或隐入托盘时可一键唤起主窗（若被其他软件占用则自动降级告警，不阻塞启动）。',
+  '专家多屏支持 22 个只读/行情面板弹出至独立副屏；下单（trade / trade-bar）、配置（settings）、数据源凭据与运维面板禁止弹出，防止多窗状态分裂。',
+  '桌面运行时自动屏蔽 F5 / Ctrl+R / Ctrl+P / Alt+←→ 破坏性浏览器默认热键，并全局禁用非输入区原生右键菜单。',
+] as const
+
 /**
- * 全局热键清单（呈现副本）：与 workspace/shortcuts.ts 的裸键/Shift 表和 WorkbenchView 的 Ctrl 表一一对应。
- * 改任一处热键必须同步本表——快照测试盯着这份清单漂移。
+ * 全局热键清单（呈现副本）：与 workspace/shortcut-registry.ts / shortcuts.ts 一一对应。
+ * 裸 B / S 已彻底废除，统一收敛为单主人的 Alt+B / Alt+S 预填热键。
  */
 export const HOTKEY_ROWS: readonly HotkeyRow[] = [
-  { keys: 'B / S', action: '驾驶舱内聚焦买/卖执行舱（多屏模式开交易面板）' },
-  { keys: 'Shift+T', action: '开交易面板' },
-  { keys: 'Shift+K', action: '开 Kill Switch 对话框（需二次确认）' },
-  { keys: 'Shift+M', action: '开涨停梯队' },
-  { keys: 'Shift+R', action: '开风控链' },
-  { keys: 'Shift+1..4', action: '切换交易时段桌（盘前/竞价/打板/复盘）' },
-  { keys: 'Shift+5..9', action: '套用已保存的布局预设（保存时自动分配空位）' },
-  { keys: '1..5 / 1..9', action: '驾驶舱切 5 大航道（多屏模式聚焦第 N 面板）' },
-  { keys: 'F10', action: '打开当前标的 F10 基本面与公告抽屉' },
-  { keys: 'Ctrl+K', action: '命令面板（面板态）' },
-  { keys: 'Ctrl+Shift+P / Ctrl+Shift+K', action: '命令面板（命令态）' },
-  { keys: 'Ctrl+Z / Ctrl+Shift+Z', action: '布局撤销 / 重做' },
-  { keys: 'F1', action: '本帮助浮层' },
-  { keys: 'Alt+B / Alt+S', action: '下单条：按表单方向直接提交买 / 卖（仅下单页，与提交钮同闸）' },
+  { keys: 'Alt+B / Alt+S', action: '安全买入 / 卖出预填（驾驶舱聚焦执行舱 / 多屏预填交易面板，绝不自动提交）', scope: 'global' },
+  { keys: 'Ctrl+K / /', action: '打开命令面板（标的拼音直达 / 双向助记符 / 面板）', scope: 'global' },
+  { keys: 'Ctrl+Shift+P / Ctrl+Shift+K', action: '打开命令面板（命令态 `>`）', scope: 'global' },
+  { keys: '1..5 / 1..9', action: '驾驶舱切 5 大航道（多屏模式聚焦组内第 N 面板）', scope: 'global' },
+  { keys: 'F10', action: '打开当前标的 F10 基本面与公告抽屉', scope: 'global' },
+  { keys: 'Shift+T', action: '模式感知打开交易执行（驾驶舱切作战中枢 / 多屏开交易面板）', scope: 'global' },
+  { keys: 'Shift+K', action: '打开 Kill Switch 急停确认对话框（需二次确认）', scope: 'global' },
+  { keys: 'Shift+M', action: '打开涨停梯队（驾驶舱切情报航道 / 多屏开涨停梯队面板）', scope: 'global' },
+  { keys: 'Shift+R', action: '打开风控链（驾驶舱切自动风控航道 / 多屏开风控链面板）', scope: 'global' },
+  { keys: 'Shift+1..4', action: '切换交易时段桌（盘前 / 竞价 / 打板 / 复盘，仅专家多屏 Dock 模式）', scope: 'dock' },
+  { keys: 'Shift+5..9', action: '套用已保存的布局预设（仅专家多屏 Dock 模式）', scope: 'dock' },
+  { keys: 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y', action: '布局撤销 / 重做（含 Windows 标准 Ctrl+Y，仅专家多屏 Dock 模式）', scope: 'dock' },
+  { keys: 'Ctrl+Shift+N', action: '桌面全局热键：从托盘或后台唤起 NovaTrader 主窗口', scope: 'desktop' },
+  { keys: 'F1', action: '打开本功能卡与热键帮助浮层', scope: 'global' },
 ]
 
 /* ---------- 「设置 <关键词>」直达（§9.3，S2 批） ----------

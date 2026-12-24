@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWsHub, type HubDeps, type WsHub } from '@/ws/hub'
-import { BASE_TOPICS, type WsPushMessage, type WsTopic } from '@/ws/topics'
+import { ALL_TOPICS, BASE_TOPICS, type CompactDepth, type MarketPushPayload, type WsPushMessage, type WsTopic } from '@/ws/topics'
 
 class FakeWebSocket {
   static readonly CONNECTING = 0
@@ -538,19 +538,47 @@ describe('market_filters 订阅收窄（P0-3）', () => {
     expect(frame.op).toBe('sub')
     expect(frame.market_filters).toEqual([{ symbol: '600000.SH', freq: '1m' }])
   })
-  it('未声明兴趣的订阅不下发字段；多个收窄订阅者取并集并去重', () => {
+  it('背景无参订阅不覆盖活跃的定向收窄订阅（激活服务端 market_filters/compactDepth）；显式 wildcard 才回退全量', () => {
     const h = makeHub()
     h.startLink()
     const ws = FakeWebSocket.last()
     ws.serverOpen()
-    h.subscribe('market')
+    // 仅有背景无参订阅时不下发 market_filters（维持全量兼容）
+    const offBg = h.subscribe('market')
     expect(FakeWebSocket.frames(ws).at(-1)!).not.toHaveProperty('market_filters')
+    expect(h.desiredMarketFilters()).toBeUndefined()
+
+    // 加入定向收窄订阅者后，必须激活 market_filters 而不被背景订阅者擦除
     const offA = h.subscribe('market', { symbol: '600000.SH', freq: '1m' })
-    const count = ws.sent.length
-    // 已有一个未收窄订阅者 → 一票全量，字段仍缺席
+    expect(FakeWebSocket.frames(ws).at(-1)!.market_filters).toEqual([{ symbol: '600000.SH', freq: '1m' }])
+    expect(h.desiredMarketFilters()).toEqual([{ symbol: '600000.SH', freq: '1m' }])
+
+    // 显式声明 wildcard: true 时才强制回退全量
+    const offWild = h.subscribe('market', { wildcard: true })
     expect(FakeWebSocket.frames(ws).at(-1)!).not.toHaveProperty('market_filters')
+    expect(h.desiredMarketFilters()).toBeUndefined()
+
+    // 显式 wildcard 退出后，立即恢复定向收窄
+    offWild()
+    expect(FakeWebSocket.frames(ws).at(-1)!.market_filters).toEqual([{ symbol: '600000.SH', freq: '1m' }])
+
+    // 定向收窄者离开、背景订阅者仍在：退回全量（不下发 market_filters）
     offA()
-    expect(ws.sent.length).toBe(count) // 收窄者离开、全量者仍在：期望未变不重发
+    expect(FakeWebSocket.frames(ws).at(-1)!).not.toHaveProperty('market_filters')
+    offBg()
+  })
+  it('支持 { symbols: string[] } 多标的收窄订阅并自动去重清洗', () => {
+    const h = makeHub()
+    h.startLink()
+    const ws = FakeWebSocket.last()
+    ws.serverOpen()
+    const off = h.subscribe('market', { symbols: ['600519.SH', ' 300750.SZ ', '600519.SH', '  '], freq: '1m' })
+    expect(FakeWebSocket.frames(ws).at(-1)!.market_filters).toEqual([
+      { symbol: '600519.SH', freq: '1m' },
+      { symbol: '300750.SZ', freq: '1m' },
+    ])
+    off()
+    expect(h.desiredTopics()).not.toContain('market')
   })
   it('两个收窄订阅者并集下发；其一退订后立即重发更新后的 filters', () => {
     const h = makeHub()
@@ -596,6 +624,127 @@ describe('market_filters 订阅收窄（P0-3）', () => {
     expect(FakeWebSocket.frames(ws).at(-1)!).not.toHaveProperty('market_filters')
     expect(ws.sent.length).toBe(count + 1)
     off()
+  })
+
+  it('多个背景视图先后挂载/卸载时持续保持 market_filters 激活，断线重连仍携带以触发 compactDepth 捎带', async () => {
+    const h = makeHub()
+    register(h, ALL_TOPICS)
+    const received: WsPushMessage[] = []
+    h.onPush((m) => {
+      received.push(m)
+    })
+    h.startLink()
+    const ws1 = FakeWebSocket.last()
+    ws1.serverOpen()
+    await ready(h, ws1)
+
+    // 背景视图 1 与背景视图 2 均无参订阅 market
+    const offBg1 = h.subscribe('market')
+    const offBg2 = h.subscribe('market', { symbol: '' })
+    expect(h.desiredMarketFilters()).toBeUndefined()
+
+    // 前台作战视图声明定向收窄，激活服务端 ui_lease + compactDepth 捎带
+    const offFocus = h.subscribe('market', { symbols: ['600519.SH', '300750.SZ'], freq: '1m' })
+    const narrowedFilters = [
+      { symbol: '600519.SH', freq: '1m' },
+      { symbol: '300750.SZ', freq: '1m' },
+    ]
+    expect(h.desiredMarketFilters()).toEqual(narrowedFilters)
+    expect(FakeWebSocket.frames(ws1).at(-1)!.market_filters).toEqual(narrowedFilters)
+
+    // 再挂载第 3 个背景视图不应擦除 market_filters，也不应发送冗余 sub 帧
+    const sentBeforeBg3 = ws1.sent.length
+    const offBg3 = h.subscribe('market')
+    expect(ws1.sent.length).toBe(sentBeforeBg3)
+    expect(h.desiredMarketFilters()).toEqual(narrowedFilters)
+
+    // 服务端确认订阅后，定向帧携带精简五档 compactDepth（保留 null 缺位与实际档位长度，不补 0）
+    control(ws1, 'sub_ack', cursors(h.desiredTopics()))
+    await flush()
+    const compactDepth: CompactDepth = {
+      bids: [
+        [1500.0, 420],
+        [1499.9, 180],
+      ],
+      asks: [[1500.1, 260]],
+      limit_up: 1650.0,
+      limit_down: null,
+      obi_top5: 0.395,
+      ts: '2026-12-24T09:35:02+08:00',
+    }
+    data(ws1, 1, 'market', { symbol: '600519.SH', freq: '1m', tick: { last: 1500.0 }, depth: compactDepth })
+    await flush()
+
+    const marketMsg = received.find((m) => m.topic === 'market')
+    expect(marketMsg).toBeDefined()
+    const payload = marketMsg!.data as MarketPushPayload
+    expect(payload.depth).toEqual(compactDepth)
+    expect(payload.depth?.bids).toHaveLength(2)
+    expect(payload.depth?.asks).toHaveLength(1)
+    expect(payload.depth?.limit_down).toBeNull()
+
+    // 卸载部分背景视图，market_filters 保持激活
+    offBg1()
+    offBg2()
+    expect(h.desiredMarketFilters()).toEqual(narrowedFilters)
+
+    // 断线重连后，在背景视图仍活跃时新连接首帧仍携带 narrowed market_filters
+    ws1.serverClose()
+    await vi.advanceTimersByTimeAsync(1000)
+    const ws2 = FakeWebSocket.last()
+    ws2.serverOpen()
+    expect(FakeWebSocket.frames(ws2)[0]).toMatchObject({
+      op: 'sub',
+      market_filters: narrowedFilters,
+    })
+
+    offFocus()
+    expect(h.desiredMarketFilters()).toBeUndefined()
+    expect(FakeWebSocket.frames(ws2).at(-1)!).not.toHaveProperty('market_filters')
+    offBg3()
+  })
+
+  it('严格对齐服务端 5-topic 白名单（signal/position/alert 常驻 + market/brain 按需），未知主题帧不污染游标', async () => {
+    expect(BASE_TOPICS).toEqual(['signal', 'position', 'alert'])
+    expect(ALL_TOPICS).toEqual(['signal', 'position', 'alert', 'market', 'brain'])
+    expect(new Set(ALL_TOPICS).size).toBe(5)
+
+    const h = makeHub()
+    register(h, ALL_TOPICS)
+    const seenTopics: string[] = []
+    h.onPush((m) => {
+      if (m.topic !== 'resume') seenTopics.push(m.topic)
+    })
+    h.startLink()
+    const ws = FakeWebSocket.last()
+    ws.serverOpen()
+    await ready(h, ws)
+
+    expect(h.desiredTopics()).toEqual(['signal', 'position', 'alert'])
+
+    const offMarket = h.subscribe('market', { symbol: '600519.SH', freq: '1m' })
+    const offBrain = h.subscribe('brain')
+    expect(h.desiredTopics()).toEqual(['signal', 'position', 'alert', 'market', 'brain'])
+    expect(FakeWebSocket.frames(ws).at(-1)!.topics).toEqual(['signal', 'position', 'alert', 'market', 'brain'])
+
+    control(ws, 'sub_ack', cursors(h.desiredTopics()))
+    await flush()
+
+    // 推送未知/未声明主题（如旧版 orderbook）应被忽略且不写入游标
+    data(ws, 1, 'orderbook', { symbol: '600519.SH' })
+    data(ws, 1, 'unknown_topic', { foo: 'bar' })
+    data(ws, 1, 'brain', { stage: 'debate', symbol: '600519.SH' })
+    await flush()
+
+    expect(seenTopics).toEqual(['brain'])
+    const savedSeq = JSON.parse(sessionStorage.getItem(CURSOR_KEY)!).seq as Record<string, number>
+    expect(savedSeq.brain).toBe(1)
+    expect(savedSeq.orderbook).toBeUndefined()
+    expect(savedSeq.unknown_topic).toBeUndefined()
+
+    offMarket()
+    offBrain()
+    expect(h.desiredTopics()).toEqual(['signal', 'position', 'alert'])
   })
 })
 

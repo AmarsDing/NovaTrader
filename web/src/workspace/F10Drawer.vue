@@ -1,34 +1,47 @@
 <script setup lang="ts">
 /**
- * 个股全景抽屉（F10，业务深度方案第一期 D3 升级，2026-12-07）：右锚 Teleport 浮层，订阅 stores/f10。
- * 页签：盘面 / 资金 / 基本面 / 公告 / 信号 / 我的 / 智脑，各页签内容在 workspace/panorama/。
- * 以下为 F10 抽屉原有说明（方案 §6.5）：
- * - 唤出：宿主经 f10.openFor(code, tab?)；遮罩点击 / Esc（useOverlay 栈顶）→ close()；
- * - 页签 ↔ store.tab 双向同步（NtTabs 既有件）：
- *   · 概况 = security 字典身份（代码/名称/市场/行业 + ST·停牌章）+ 估值（PE(TTM)/PB/流通市值/总市值，
- *     缺显「—」；总市值=字典日级 total_mv 原样透传，禁 total_share×现价派生），角落标注来源「security 字典」；
- *   · 公告 = intel.timeline 过滤 kind==='announcement' 全列（标题+时间+来源章）；
- *     有 url 新窗口打开，无 url 走内链 intel 面板；
- *   · 财务摘要 = 附录 B-3 端点未接入，显式占位不展示任何指标（避免虚构）；
- *   · AI 研判 = 证据链未接入本抽屉，接入前不呈现结论。
+ * 个股全景抽屉（F10 2 秒买入前排雷全景）：右锚 Teleport 浮层，订阅 stores/f10。
+ * - Sticky 顶栏：证券标识 + <NtBoardTag> + 板块涨跌幅档位（主板 10% / 创业 20% / 科创 20% / 北交 30% / ST）
+ *   + 实时价/涨跌额·幅（3 位小数适配 ETF/可转债，prevClose<=0 严显 —）+ 响应式「自选」开关 + 监管异动胶囊；
+ * - 28px 排雷副栏：实时聚合 ST/停牌/异动/解禁/减持/业绩窗/雷区公告，点击直达对应页签；
+ * - 页签面板包裹 <KeepAlive :max="7"> 实现 0ms 零延迟切签；公告页签按需惰性加载；
+ * - 键盘合同：F10 开关关闭（preventDefault 抑制 WebView2 焦点劫持）、受保护的 `[` / `]` 与 `Alt+1..7` 切签
+ *   （绝不劫持 .f10-switcher__input 等可编辑输入框）。
  */
-import { computed, nextTick, ref, watch } from 'vue'
-import { timeline, type IntelItem } from '@/api/intel'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { listCalendar, timeline, type CalendarEvent, type IntelItem } from '@/api/intel'
+import {
+  getQuote,
+  getRegRisk,
+  getWatchlist,
+  setWatchlist,
+  type QuoteView,
+  type RegRisk,
+} from '@/api/market'
+import NtBoardTag from '@/display/NtBoardTag.vue'
 import SymbolName from '@/display/SymbolName.vue'
-import NtBadge from '@/ui/NtBadge.vue'
+import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtIcon from '@/ui/NtIcon.vue'
 import NtTabs from '@/ui/NtTabs.vue'
+import { getShellBridge } from '@/ui/shell-bridge'
 import { statusOf } from '@/ui/status-map'
 import { useOverlay } from '@/ui/useOverlay'
+import { useToast } from '@/ui/useToast'
 import { useAiRequestStore, type AiTask } from '@/stores/ai-request'
+import { useAuthStore } from '@/stores/auth'
 import { useF10Store, type F10Tab } from '@/stores/f10'
 import { normalizeCode, useSecurityStore } from '@/stores/security'
 import { useSymbolStore } from '@/stores/symbol'
+import { pnlClass, price } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
-import { formatDateTime } from '@/utils/time'
+import { serverNow } from '@/utils/server-clock'
+import { formatDate, formatDateTime } from '@/utils/time'
+import { boardLimitLabel, extractMinefieldPills, rangeStart, sameSymbol } from '@/view/panorama'
 import { getWorkbench } from '@/workspace/inject'
+import { isComposingEvent, isEditableTarget } from '@/workspace/shortcut-registry'
 import PanoFundamentals from '@/workspace/panorama/PanoFundamentals.vue'
 import PanoMine from '@/workspace/panorama/PanoMine.vue'
 import PanoMoney from '@/workspace/panorama/PanoMoney.vue'
@@ -36,11 +49,13 @@ import PanoQuote from '@/workspace/panorama/PanoQuote.vue'
 import PanoSignals from '@/workspace/panorama/PanoSignals.vue'
 
 const store = useF10Store()
+const auth = useAuthStore()
 const security = useSecurityStore()
 const symbolStore = useSymbolStore()
+const aiRequest = useAiRequestStore()
+const toast = useToast()
 const overlay = useOverlay(() => store.close())
 
-/** 字段无数据源/字典缺行统一显「—」（数据纪律，禁虚构禁派生）。 */
 const MISS = '—'
 
 const sheet = ref<HTMLElement | null>(null)
@@ -49,6 +64,45 @@ const symbolInput = ref('')
 const switchError = ref('')
 
 const VALID_SYMBOL_RE = /^\d{6}\.(SH|SZ|BJ)$/
+
+const TABS: Array<{ value: Exclude<F10Tab, 'finance'>; label: string }> = [
+  { value: 'quote', label: '盘面' },
+  { value: 'chips', label: '资金' },
+  { value: 'overview', label: '基本面' },
+  { value: 'announce', label: '公告' },
+  { value: 'signals', label: '信号' },
+  { value: 'mine', label: '我的' },
+  { value: 'ai', label: '智脑' },
+]
+
+const PANO_COMPONENTS: Partial<Record<F10Tab, Component>> = {
+  quote: PanoQuote,
+  chips: PanoMoney,
+  overview: PanoFundamentals,
+  finance: PanoFundamentals,
+  signals: PanoSignals,
+  mine: PanoMine,
+}
+
+const tab = computed({
+  get: () => store.tab,
+  set: (value: string | number) => {
+    store.tab = value as F10Tab
+  },
+})
+
+const activePanoComponent = computed<Component | null>(() => PANO_COMPONENTS[tab.value] ?? null)
+
+const PREFS_KEY = 'nt.prefs.f10.v2'
+const PREFS_ALLOW = { tab: ['quote', 'chips', 'overview', 'announce', 'signals', 'mine', 'ai'] } as const
+const savedTab = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW).tab
+if (savedTab && store.tab === 'quote') store.tab = savedTab as F10Tab
+watch(
+  () => store.tab,
+  (value) => {
+    savePanelPrefs(PREFS_KEY, PREFS_ALLOW, { tab: value })
+  },
+)
 
 watch(
   [() => store.open, code],
@@ -60,6 +114,249 @@ watch(
   },
   { immediate: true },
 )
+
+watch(
+  () => store.open,
+  async (value) => {
+    if (value) {
+      overlay.open()
+      await nextTick()
+      sheet.value?.focus()
+    } else {
+      overlay.close()
+    }
+  },
+  { immediate: true },
+)
+
+/* ---------- 头部实时价、板块档位、监管风险、排雷胶囊、自选开关 ---------- */
+
+const basic = computed(() => (code.value ? security.get(code.value) : undefined))
+const stBadge = computed(() => (basic.value?.st ? statusOf('security.st') : null))
+const suspendBadge = computed(() =>
+  basic.value?.suspended || headQuote.value?.tradeStatus === 'SUSPEND' ? statusOf('quote.suspended') : null,
+)
+const limitTierText = computed(() =>
+  code.value ? boardLimitLabel(code.value, { st: Boolean(basic.value?.st || headRegRisk.value?.st) }) : '',
+)
+
+const headQuote = ref<QuoteView | null>(null)
+const headRegRisk = ref<RegRisk | null>(null)
+const headCalendar = ref<CalendarEvent[]>([])
+const headScanFailed = ref(false)
+let headSeq = 0
+
+const headHasValidPrevClose = computed(() => Boolean(headQuote.value && headQuote.value.prevClose > 0))
+const headLastText = computed(() =>
+  headQuote.value && headQuote.value.last > 0 ? price(headQuote.value.last, code.value) : MISS,
+)
+const headChgText = computed(() => {
+  const q = headQuote.value
+  if (!q || !headHasValidPrevClose.value) return MISS
+  return `${q.chg > 0 ? '+' : ''}${price(q.chg, code.value)}`
+})
+const headPctText = computed(() => {
+  const q = headQuote.value
+  if (!q || !headHasValidPrevClose.value) return MISS
+  return `${q.pctChg > 0 ? '+' : ''}${q.pctChg.toFixed(2)}%`
+})
+const headPriceTone = computed(() => (headHasValidPrevClose.value ? pnlClass(headQuote.value?.pctChg) : ''))
+
+const regSeverityPill = computed<{ label: string; tone: BadgeTone } | null>(() => {
+  const status = headRegRisk.value?.status
+  if (!status || status === 'unknown') return null
+  if (status === 'severe') return { label: '严重异动', tone: 'danger' }
+  if (status === 'abnormal') return { label: '已达异动', tone: 'danger' }
+  if (status === 'near') return { label: '接近异动', tone: 'warn' }
+  return { label: '异动正常', tone: 'success' }
+})
+
+const minefieldPills = computed(() =>
+  extractMinefieldPills({
+    regRisk: headRegRisk.value,
+    announcements: newsLoadedFor.value === code.value ? news.value : [],
+    calendar: headCalendar.value,
+    st: basic.value?.st,
+    suspended: basic.value?.suspended || headQuote.value?.tradeStatus === 'SUSPEND',
+  }),
+)
+
+/* ---------- 响应式自选开关 ---------- */
+
+const ownerName = computed(() => auth.operatorName || 'web')
+const watchlistSymbols = ref<string[]>([])
+const watchlistLoaded = ref(false)
+const watchlistBusy = ref(false)
+
+const isWatched = computed(() => Boolean(code.value && watchlistSymbols.value.some((s) => sameSymbol(s, code.value))))
+
+async function loadWatchlistState() {
+  const settled = await withOfflineSettlement(
+    (signal) => getWatchlist(ownerName.value, { signal }),
+    { fastFailIfOffline: false },
+  )
+  if (settled.ok) {
+    const mine = settled.data.find((l) => l.owner === ownerName.value)
+    watchlistSymbols.value = (mine?.symbols ?? []).map(normalizeCode).filter(Boolean)
+    watchlistLoaded.value = true
+  }
+}
+
+async function toggleWatchlist() {
+  const sym = code.value
+  if (!sym || auth.isViewer() || watchlistBusy.value) return
+  watchlistBusy.value = true
+  try {
+    const norm = normalizeCode(sym)
+    const next = isWatched.value
+      ? watchlistSymbols.value.filter((s) => !sameSymbol(s, norm))
+      : [...new Set([...watchlistSymbols.value, norm])]
+    const settled = await withOfflineSettlement(
+      (signal) => setWatchlist(ownerName.value, next, { signal }),
+      { fastFailIfOffline: false },
+    )
+    if (!settled.ok) {
+      toast.warn('自选更新失败', settled.reason || '请稍后重试')
+      return
+    }
+    watchlistSymbols.value = next
+    watchlistLoaded.value = true
+    window.dispatchEvent(new CustomEvent('nt:watchlist-updated', { detail: { owner: ownerName.value, symbols: next, symbol: norm } }))
+    toast.success(isWatched.value ? '已加入自选' : '已移出自选', norm)
+  } finally {
+    watchlistBusy.value = false
+  }
+}
+
+async function loadHeaderContext(sym: string) {
+  const my = ++headSeq
+  headQuote.value = null
+  headRegRisk.value = null
+  headCalendar.value = []
+  headScanFailed.value = false
+  const today = formatDate(serverNow())
+  const end = rangeStart(today, -60)
+
+  const [qRes, rRes, cRes] = await Promise.all([
+    withOfflineSettlement((signal) => getQuote(sym, { signal }), { fastFailIfOffline: false }),
+    withOfflineSettlement((signal) => getRegRisk(sym, { signal }), { fastFailIfOffline: false }),
+    withOfflineSettlement((signal) => listCalendar({ symbol: sym, start: today, end, signal }), { fastFailIfOffline: false }),
+  ])
+  if (my !== headSeq || sym !== code.value) return
+  headQuote.value = qRes.ok ? qRes.data : null
+  headRegRisk.value = rRes.ok ? rRes.data : null
+  headCalendar.value = cRes.ok ? cRes.data.filter((e) => sameSymbol(e.symbol, sym)) : []
+  headScanFailed.value = !qRes.ok || !rRes.ok || !cRes.ok
+}
+
+/* ---------- 公告页：按需惰性加载（仅 tab === 'announce' 或显式触发时拉取） ---------- */
+
+const news = ref<IntelItem[]>([])
+const newsPhase = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+const newsLoadedFor = ref('')
+let loadSeq = 0
+
+async function loadAnnouncements(force = false) {
+  const sym = code.value
+  if (!sym || !store.open) return
+  if (!force && newsLoadedFor.value === sym && newsPhase.value === 'ready') return
+  const seq = ++loadSeq
+  newsPhase.value = 'loading'
+  const settled = await withOfflineSettlement(
+    (signal) => timeline(sym, { signal }),
+    { fastFailIfOffline: false },
+  )
+  if (seq !== loadSeq || sym !== code.value) return
+  if (settled.ok) {
+    news.value = settled.data.items.filter((it) => it.kind === 'announcement')
+    newsLoadedFor.value = sym
+    newsPhase.value = 'ready'
+  } else {
+    newsPhase.value = 'failed'
+  }
+}
+
+watch(
+  [() => store.open, code],
+  ([opened, sym]) => {
+    if (opened && sym) {
+      security.ensure([sym])
+      void loadHeaderContext(sym)
+      void loadWatchlistState()
+      if (newsLoadedFor.value !== sym) {
+        news.value = []
+        newsPhase.value = 'idle'
+      }
+      if (tab.value === 'announce') {
+        void loadAnnouncements()
+      }
+    }
+  },
+  { immediate: true },
+)
+
+watch(tab, (nextTab) => {
+  if (store.open && code.value && nextTab === 'announce' && newsLoadedFor.value !== code.value) {
+    void loadAnnouncements()
+  }
+})
+
+/* ---------- 键盘合同：F10 开关关闭 + 受保护的 [ / ] 与 Alt+1..7 切签 ---------- */
+
+function onWindowKeydown(ev: KeyboardEvent) {
+  if (!store.open || ev.defaultPrevented || isComposingEvent(ev)) return
+
+  // F10 开关关闭：始终 preventDefault 抑制 WebView2 原生菜单栏聚焦
+  if (ev.key === 'F10' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+    ev.preventDefault()
+    ev.stopPropagation()
+    store.close()
+    return
+  }
+
+  // 绝不劫持 .f10-switcher__input 或任何可编辑输入态
+  if (isEditableTarget(ev.target)) return
+
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && /^[1-7]$/.test(ev.key)) {
+    const idx = Number(ev.key) - 1
+    const target = TABS[idx]
+    if (target) {
+      ev.preventDefault()
+      tab.value = target.value
+    }
+    return
+  }
+
+  if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === '[' || ev.key === ']')) {
+    const curIdx = TABS.findIndex((t) => t.value === (tab.value === 'finance' ? 'overview' : tab.value))
+    if (curIdx >= 0) {
+      ev.preventDefault()
+      const delta = ev.key === '[' ? -1 : 1
+      const nextIdx = (curIdx + delta + TABS.length) % TABS.length
+      tab.value = TABS[nextIdx]!.value
+    }
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
+  overlay.close()
+})
+
+/* ---------- 快捷动作（模式感知，严守 autoExecute: false） ---------- */
+
+function openPanelSmart(panelId: string, params?: Record<string, unknown>) {
+  const bridgeOpen = getShellBridge().openPanel
+  if (bridgeOpen) {
+    bridgeOpen(panelId, params)
+    return
+  }
+  getWorkbench()?.openPanel(panelId, params)
+}
 
 function submitSymbolSwitch() {
   const normalized = normalizeCode(symbolInput.value)
@@ -75,7 +372,7 @@ function submitSymbolSwitch() {
 function goKline() {
   if (!code.value) return
   symbolStore.setSymbol(code.value, 'f10-drawer')
-  getWorkbench()?.openPanel('market', { symbol: code.value })
+  openPanelSmart('market', { symbol: code.value })
   store.close()
 }
 
@@ -95,114 +392,27 @@ function prefillOrder() {
   store.close()
 }
 
-const TABS = [
-  { value: 'quote', label: '盘面' },
-  { value: 'chips', label: '资金' },
-  { value: 'overview', label: '基本面' },
-  { value: 'announce', label: '公告' },
-  { value: 'signals', label: '信号' },
-  { value: 'mine', label: '我的' },
-  { value: 'ai', label: '智脑' },
-]
-
-/** 页签与 store.tab 双向同步。 */
-const tab = computed({
-  get: () => store.tab,
-  set: (value: string | number) => {
-    store.tab = value as F10Tab
-  },
-})
-
-// W3-2 面板偏好持久化：键版勿改，旧档自然失效。
-const PREFS_KEY = 'nt.prefs.f10.v2'
-const PREFS_ALLOW = { tab: ['quote', 'chips', 'overview', 'announce', 'signals', 'mine', 'ai'] } as const
-// drawer 挂载在宿主任何 openFor 之前：此刻 store.tab 仍是初始默认即说明宿主未显式指定页签，
-// 用存档值刷入；之后经 openFor(code, nextTab) 的显式指定与用户点签，由下方 watch 统一收档不被覆盖。
-const savedTab = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW).tab
-if (savedTab && store.tab === 'quote') store.tab = savedTab as F10Tab
-watch(
-  () => store.tab,
-  (value) => {
-    savePanelPrefs(PREFS_KEY, PREFS_ALLOW, { tab: value })
-  },
-)
-
-watch(
-  () => store.open,
-  async (value) => {
-    if (value) {
-      overlay.open()
-      await nextTick()
-      sheet.value?.focus()
-    } else {
-      overlay.close()
-    }
-  },
-  { immediate: true },
-)
-
-/* 身份与估值已移到「基本面」页签（workspace/panorama/PanoFundamentals.vue）；这里只留 ST / 停牌章 */
-
-const basic = computed(() => (code.value ? security.get(code.value) : undefined))
-
-/** ST/停牌章：文案/tone 收口 §7.1 status-map 册，缺省不显（quote-sidebar 同口径）。 */
-const stBadge = computed(() => (basic.value?.st ? statusOf('security.st') : null))
-const suspendBadge = computed(() => (basic.value?.suspended ? statusOf('security.suspended') : null))
-
-/* ---------- 公告页：timeline 过滤 announcement 全列 ---------- */
-
-const news = ref<IntelItem[]>([])
-const newsPhase = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
-let loadSeq = 0
-
-async function loadAnnouncements() {
-  const sym = code.value
-  if (!sym || !store.open) return
-  const seq = ++loadSeq
-  newsPhase.value = 'loading'
-  try {
-    const res = await timeline(sym)
-    if (seq !== loadSeq || sym !== code.value) return
-    news.value = res.items.filter((it) => it.kind === 'announcement')
-    newsPhase.value = 'ready'
-  } catch {
-    if (seq !== loadSeq) return
-    newsPhase.value = 'failed'
-  }
-}
-
-watch(
-  [() => store.open, code],
-  ([opened, sym]) => {
-    if (opened && sym) {
-      security.ensure([sym])
-      void loadAnnouncements()
-    }
-  },
-  { immediate: true },
-)
-
-/** 智脑页签：登记任务后收起抽屉，让随行智脑抽屉显示结果；事件推演取最近一条公告做上下文 */
-const aiRequest = useAiRequestStore()
 function askAi(task: AiTask) {
-  const ctx = task === 'event' ? news.value[0]?.title || '' : ''
+  const ctx = task === 'event' && newsLoadedFor.value === code.value ? news.value[0]?.title || '' : ''
   aiRequest.ask(task, code.value, ctx)
   store.close()
 }
 
-/** 五档点价：带到作战中枢执行舱（与行情侧栏同一事件），并收起抽屉让位。 */
 function onPickPrice(px: number, side: 'buy' | 'sell') {
-  window.dispatchEvent(new CustomEvent('nt:quick-price', { detail: { symbol: code.value, price: px, side } }))
+  window.dispatchEvent(
+    new CustomEvent('nt:quick-price', {
+      detail: { symbol: code.value, price: px, side, autoExecute: false, readOnlyPrefill: true },
+    }),
+  )
   store.close()
 }
 
-/** 打开公告：有 url 新窗口（noopener 防反链）；无 url 内链 intel 面板并收抽屉让位。 */
 function openAnnouncement(item: IntelItem) {
   if (item.url) {
     window.open(item.url, '_blank', 'noopener')
     return
   }
-  getWorkbench()?.openPanel('intel', { symbol: code.value || undefined, highlight: item.id || undefined })
+  openPanelSmart('intel', { symbol: code.value || undefined, highlight: item.id || undefined })
   store.close()
 }
 </script>
@@ -216,55 +426,103 @@ function openAnnouncement(item: IntelItem) {
       @mousedown.self="store.close()"
     >
       <aside ref="sheet" class="f10-drawer" role="dialog" aria-modal="true" aria-label="个股全景" tabindex="-1">
-        <header class="f10-drawer__head">
-          <div class="f10-drawer__identity">
-            <SymbolName v-if="code" :code="code" mode="stacked" :clickable="false" />
-            <div class="f10-drawer__badges">
-              <NtBadge v-if="stBadge" :tone="stBadge.tone">{{ stBadge.text }}</NtBadge>
-              <NtBadge v-if="suspendBadge" :tone="suspendBadge.tone">{{ suspendBadge.text }}</NtBadge>
+        <!-- Sticky 顶栏：证券标识 + 板块/涨跌幅档 + 实时价 + 自选开关 + 监管异动胶囊 -->
+        <div class="f10-sticky">
+          <header class="f10-drawer__head">
+            <div class="f10-drawer__identity">
+              <SymbolName v-if="code" :code="code" mode="stacked" :clickable="false" />
+              <div class="f10-drawer__badges">
+                <NtBoardTag v-if="code" :code="code" />
+                <NtBadge v-if="limitTierText" tone="neutral">{{ limitTierText }}</NtBadge>
+                <NtBadge v-if="stBadge" :tone="stBadge.tone">{{ stBadge.text }}</NtBadge>
+                <NtBadge v-if="suspendBadge" :tone="suspendBadge.tone">{{ suspendBadge.text }}</NtBadge>
+                <NtBadge v-if="regSeverityPill" :tone="regSeverityPill.tone">{{ regSeverityPill.label }}</NtBadge>
+              </div>
+              <div v-if="headQuote" class="f10-head-quote mono" :class="headPriceTone" aria-label="实时报价">
+                <strong>{{ headLastText }}</strong>
+                <span>{{ headChgText }} {{ headPctText }}</span>
+              </div>
             </div>
+
+            <form class="f10-switcher" @submit.prevent="submitSymbolSwitch">
+              <input
+                v-model="symbolInput"
+                type="text"
+                class="f10-switcher__input mono"
+                :class="{ 'is-err': Boolean(switchError) }"
+                placeholder="600519.SH"
+                aria-label="快速切换标的代码"
+                :title="switchError || '输入 6 位代码或全码后按回车切换'"
+                @input="switchError = ''"
+              />
+            </form>
+
+            <div class="f10-drawer__actions" role="toolbar" aria-label="标的快捷动作">
+              <button
+                type="button"
+                class="f10-watch-btn"
+                :class="{ 'is-on': isWatched }"
+                :disabled="auth.isViewer() || watchlistBusy || !code"
+                :aria-pressed="isWatched"
+                @click="toggleWatchlist"
+              >
+                <span>{{ isWatched ? '★ 已自选' : '☆ 自选' }}</span>
+              </button>
+              <NtButton size="sm" variant="ghost" @click="goKline">去K线</NtButton>
+              <NtButton size="sm" variant="ghost" @click="prefillOrder">预填下单</NtButton>
+              <NtButton size="sm" variant="primary" @click="askAi('diagnose')">智脑诊断</NtButton>
+              <NtButton class="f10-drawer__close" variant="quiet" size="sm" aria-label="关闭" @click="store.close()">
+                <NtIcon name="close" :size="16" />
+              </NtButton>
+            </div>
+          </header>
+
+          <p v-if="switchError" class="f10-switch-err" role="alert">{{ switchError }}</p>
+
+          <!-- 2 秒买入前排雷副栏 (28px) -->
+          <div class="f10-minefield-bar" aria-label="2秒买入前排雷摘要">
+            <span class="f10-minefield-bar__label">2s 排雷</span>
+            <template v-if="minefieldPills.length">
+              <button
+                v-for="pill in minefieldPills"
+                :key="pill.id"
+                type="button"
+                class="f10-mine-pill"
+                :class="`is-${pill.tone}`"
+                :title="pill.detail"
+                @click="tab = pill.targetTab"
+              >
+                {{ pill.label }}
+              </button>
+            </template>
+            <span v-else-if="headScanFailed" class="f10-mine-clean is-warn">部分排雷未返回</span>
+            <span v-else class="f10-mine-clean">未见明显硬雷</span>
+            <span class="f10-kbd-hint mono" title="支持 [ / ] 或 Alt+1..7 切签，F10 关闭">[ ] · Alt+1-7</span>
           </div>
 
-          <form class="f10-switcher" @submit.prevent="submitSymbolSwitch">
-            <input
-              v-model="symbolInput"
-              type="text"
-              class="f10-switcher__input mono"
-              :class="{ 'is-err': Boolean(switchError) }"
-              placeholder="600519.SH"
-              aria-label="快速切换标的代码"
-              :title="switchError || '输入 6 位代码或全码后按回车切换'"
-              @input="switchError = ''"
-            />
-          </form>
-
-          <div class="f10-drawer__actions" role="toolbar" aria-label="标的快捷动作">
-            <NtButton size="sm" variant="ghost" @click="goKline">去K线</NtButton>
-            <NtButton size="sm" variant="ghost" @click="prefillOrder">预填下单</NtButton>
-            <NtButton size="sm" variant="primary" @click="askAi('diagnose')">智脑诊断</NtButton>
-            <NtButton class="f10-drawer__close" variant="quiet" size="sm" aria-label="关闭" @click="store.close()">
-              <NtIcon name="close" :size="16" />
-            </NtButton>
+          <div class="f10-tabs">
+            <NtTabs v-model="tab" :items="TABS" />
           </div>
-        </header>
-        <p v-if="switchError" class="f10-switch-err" role="alert">{{ switchError }}</p>
-
-        <div class="f10-tabs">
-          <NtTabs v-model="tab" :items="TABS" />
         </div>
 
         <div class="f10-drawer__body">
-          <PanoQuote v-if="tab === 'quote' && code" :code="code" @pick-price="onPickPrice" />
-          <PanoMoney v-else-if="tab === 'chips' && code" :code="code" />
-          <PanoFundamentals v-else-if="(tab === 'overview' || tab === 'finance') && code" :code="code" />
-          <PanoSignals v-else-if="tab === 'signals' && code" :code="code" />
-          <PanoMine v-else-if="tab === 'mine' && code" :code="code" />
-          <section v-else-if="tab === 'announce'" class="f10-sec">
-            <!-- 三分态（R-UI 空态纪律）：idle 不冒充「加载中」，failed 给明确重试出口。 -->
+          <KeepAlive :max="7">
+            <component
+              :is="activePanoComponent"
+              v-if="activePanoComponent && code"
+              :key="tab === 'finance' ? 'overview' : tab"
+              :code="code"
+              @pick-price="onPickPrice"
+            />
+          </KeepAlive>
+
+          <section v-if="tab === 'announce'" class="f10-sec">
             <p v-if="newsPhase === 'loading'" class="f10-empty">公告读取中…</p>
-            <p v-else-if="newsPhase === 'idle'" class="f10-empty">待拉取公告 · <NtButton variant="quiet" size="sm" @click="loadAnnouncements">读取</NtButton></p>
+            <p v-else-if="newsPhase === 'idle'" class="f10-empty">
+              待拉取公告 · <NtButton variant="quiet" size="sm" @click="loadAnnouncements(true)">读取</NtButton>
+            </p>
             <p v-else-if="newsPhase === 'failed'" class="f10-empty">
-              公告未返回 · <NtButton variant="quiet" size="sm" @click="loadAnnouncements">重试</NtButton>
+              公告未返回 · <NtButton variant="quiet" size="sm" @click="loadAnnouncements(true)">重试</NtButton>
             </p>
             <p v-else-if="!news.length" class="f10-empty">暂无公告记录</p>
             <ul v-else class="f10-news">
@@ -278,7 +536,7 @@ function openAnnouncement(item: IntelItem) {
             </ul>
           </section>
 
-          <section v-else class="f10-sec">
+          <section v-else-if="tab === 'ai'" class="f10-sec">
             <div class="f10-ai-card">
               <div class="f10-ai-card__head">
                 <span class="f10-sec__title">随行智脑快捷研判</span>
@@ -297,14 +555,12 @@ function openAnnouncement(item: IntelItem) {
 </template>
 
 <style scoped>
-/* 右锚抽屉浮层：与 NtModal/FunctionIndexOverlay 同一条玻璃弹层语言，无 hero 级效果。 */
 .f10-mask {
   position: fixed;
   inset: 0;
   display: flex;
   justify-content: flex-end;
   background: var(--nt-scrim);
-  transition: opacity var(--nt-transition);
 }
 
 .f10-drawer {
@@ -313,22 +569,30 @@ function openAnnouncement(item: IntelItem) {
   flex-direction: column;
   width: min(760px, 100vw);
   height: 100%;
-  padding: 14px 16px;
-  background: var(--nt-overlay-bg); /* 浮层统一配方，见 theme/skin-obsidian.css */
+  padding: 0 16px 14px;
+  background: var(--nt-overlay-bg);
   -webkit-backdrop-filter: var(--nt-overlay-filter);
   backdrop-filter: var(--nt-overlay-filter);
   border-left: 1px solid var(--nt-overlay-border);
   box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
   outline: none;
-  transition: transform var(--nt-transition);
+}
+
+.f10-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  flex-shrink: 0;
+  padding-top: 12px;
+  background: var(--nt-overlay-bg);
 }
 
 .f10-drawer__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 10px;
+  gap: 8px;
+  padding-bottom: 8px;
   flex-wrap: wrap;
 }
 
@@ -338,13 +602,37 @@ function openAnnouncement(item: IntelItem) {
   gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
+  flex-wrap: wrap;
 }
 
 .f10-drawer__badges {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
+  flex-wrap: wrap;
+}
+
+.f10-head-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+.f10-head-quote strong {
+  font-size: var(--nt-fs-body);
+  font-weight: 600;
+}
+
+.f10-head-quote.up {
+  color: var(--nt-up);
+}
+
+.f10-head-quote.down {
+  color: var(--nt-down);
 }
 
 .f10-switcher {
@@ -354,7 +642,7 @@ function openAnnouncement(item: IntelItem) {
 }
 
 .f10-switcher__input {
-  width: 112px;
+  width: 108px;
   height: 26px;
   padding: 0 8px;
   border-radius: var(--nt-radius-s);
@@ -362,7 +650,6 @@ function openAnnouncement(item: IntelItem) {
   background: var(--nt-data-inset);
   color: var(--nt-text-1);
   font-size: var(--nt-fs-caption);
-  transition: border-color var(--nt-transition);
 }
 
 .f10-switcher__input:focus {
@@ -376,7 +663,7 @@ function openAnnouncement(item: IntelItem) {
 }
 
 .f10-switch-err {
-  margin: -4px 0 8px;
+  margin: -2px 0 6px;
   font-size: var(--nt-fs-micro);
   color: var(--nt-danger);
 }
@@ -388,8 +675,117 @@ function openAnnouncement(item: IntelItem) {
   flex-shrink: 0;
 }
 
+.f10-watch-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.f10-watch-btn:hover:not(:disabled) {
+  border-color: var(--nt-accent-border);
+  color: var(--nt-text-1);
+}
+
+.f10-watch-btn.is-on {
+  border-color: color-mix(in srgb, var(--nt-warn) 50%, var(--nt-border-1));
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
+.f10-watch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .f10-drawer__close {
   flex: none;
+}
+
+/* 28px 排雷副栏 */
+.f10-minefield-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 8px;
+  margin-bottom: 6px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-0);
+  background: var(--nt-data-inset);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-wrap: nowrap;
+}
+
+.f10-minefield-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.f10-minefield-bar__label {
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.f10-mine-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: var(--nt-radius-pill);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font: 500 var(--nt-fs-micro)/1 var(--nt-font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.f10-mine-pill.is-danger {
+  border-color: color-mix(in srgb, var(--nt-danger) 55%, transparent);
+  background: var(--nt-danger-soft);
+  color: var(--nt-danger);
+}
+
+.f10-mine-pill.is-warn {
+  border-color: color-mix(in srgb, var(--nt-warn) 55%, transparent);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+}
+
+.f10-mine-pill.is-accent {
+  border-color: var(--nt-accent-border);
+  background: var(--nt-accent-soft);
+  color: var(--nt-accent);
+}
+
+.f10-mine-clean {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-success);
+  white-space: nowrap;
+}
+
+.f10-mine-clean.is-warn {
+  color: var(--nt-text-3);
+}
+
+.f10-kbd-hint {
+  margin-left: auto;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .f10-tabs {
@@ -427,49 +823,10 @@ function openAnnouncement(item: IntelItem) {
 }
 
 .f10-sec__title {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: var(--nt-fs-caption);
   font-weight: 600;
   color: var(--nt-text-3);
-}
-
-.f10-sec__title + .pairs {
-  margin-bottom: 16px;
-}
-
-/* 对齐 quote-sidebar .pairs 布局（令牌字号替代裸 px）。 */
-.pairs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 16px;
-  margin: 0;
-  font-size: var(--nt-fs-body);
-}
-
-.pairs dt {
-  color: var(--nt-text-3);
-}
-
-.pairs dd {
-  margin: 0;
-  text-align: right;
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--nt-text-1);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pairs dd.miss {
-  color: var(--nt-text-3);
-}
-
-.f10-src {
-  margin: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-  text-align: right;
 }
 
 .f10-empty {
@@ -497,10 +854,6 @@ function openAnnouncement(item: IntelItem) {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.f10-ai-card__head .f10-sec__title {
-  margin: 0;
 }
 
 .f10-news {
@@ -544,12 +897,6 @@ function openAnnouncement(item: IntelItem) {
   min-width: 0;
   font-size: var(--nt-fs-body);
   color: var(--nt-text-1);
-}
-
-/* 即刻显隐兜底：全局 [data-motion='reduced'] 已归零 transition，此处显式对齐抽屉合同。 */
-:root[data-motion='reduced'] .f10-mask,
-:root[data-motion='reduced'] .f10-drawer {
-  transition: none;
 }
 
 .f10-ai {

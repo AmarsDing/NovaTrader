@@ -45,11 +45,10 @@ import {
 import { normalizeCode } from '@/utils/symbol'
 import { chartTime, parseTime } from '@/utils/time'
 import { router } from '@/router'
-import { useSymbolStore } from '@/stores/symbol'
+import { usePanelLinkGroup, useSymbolStore } from '@/stores/symbol'
 import { useTradeStore } from '@/stores/trade'
 import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
 import { getWorkbench } from '@/workspace/inject'
-import { getPanelLinkGroup } from '@/workspace/panel-registry'
 import { isLive, onPush, onResync, subscribe, type MarketSnapshotMeta, type WsPushMessage } from '@/ws/hub'
 import { dataFrame } from '@/ws/data-frame'
 import { quoteFlash, type FlashSample } from '@/utils/quote-flash'
@@ -94,8 +93,9 @@ const symbolStore = useSymbolStore()
 const tradeStore = useTradeStore()
 const toast = useToast()
 
-const linkGroup = computed(() => getPanelLinkGroup(panelId.value))
-const linkedSymbol = computed(() => symbolStore.getGroupSymbol(linkGroup.value))
+const panelLink = usePanelLinkGroup(panelId)
+const linkGroup = panelLink.group
+const linkedSymbol = panelLink.symbol
 
 /** 面板参数与路由 query 延后至 onMounted() 识别真实 panelId 后再消费，避免多实例 market#2 误吞 market 参数。 */
 const symbol = ref('')
@@ -352,7 +352,7 @@ function onKlineCrosshair(t: number | string | null) {
   const g = linkGroup.value
   if (g === 'unlinked') return
   if (t == null) {
-    symbolStore.clearGroupCrosshair(g)
+    panelLink.setCrosshair(null)
     return
   }
   let utcSec: number | null = null
@@ -363,7 +363,7 @@ function onKlineCrosshair(t: number | string | null) {
     const dt = parseTime(t)
     if (dt) utcSec = Math.floor(dt.getTime() / 1000)
   }
-  symbolStore.setGroupCrosshair(g, utcSec, panelId.value)
+  panelLink.setCrosshair(utcSec)
 }
 
 /* ---------- 画线与 plotConfig 本地/云端持久化 ---------- */
@@ -429,7 +429,7 @@ function onToggleKronos(visible: boolean) {
   }
 }
 
-/** 拖拽止损/止盈/挂单/预警线松手后：严禁自动提交！仅派发事件预填下单条或告警编辑表单。 */
+/** 拖拽止损/止盈/挂单/预警线松手后：严禁自动提交（autoExecute: false）！仅派发事件预填下单条或告警编辑表单。 */
 function onAdjustPriceLine(payload: AdjustPriceLinePayload) {
   const code = (payload.symbol || symbol.value.trim()).toUpperCase()
   if (!code) return
@@ -442,6 +442,7 @@ function onAdjustPriceLine(payload: AdjustPriceLinePayload) {
           targetPrice: payload.newPrice,
           oldPrice: payload.oldPrice,
           title: payload.title,
+          autoExecute: false,
         },
       }),
     )
@@ -449,6 +450,7 @@ function onAdjustPriceLine(payload: AdjustPriceLinePayload) {
       symbol: code,
       targetPrice: payload.newPrice,
       alertId: payload.refId,
+      autoExecute: false,
     })
     void toast.info('预警价已预填', `${code} 调整至 ${price(payload.newPrice, code)}，请确认保存`)
     return
@@ -458,13 +460,16 @@ function onAdjustPriceLine(payload: AdjustPriceLinePayload) {
     payload.kind === 'stop_loss' || payload.kind === 'take_profit' ? 'sell' : undefined
   window.dispatchEvent(
     new CustomEvent('nt:quick-price', {
-      detail: { symbol: code, price: payload.newPrice, side },
+      detail: { symbol: code, price: payload.newPrice, side, autoExecute: false },
     }),
   )
-  window.dispatchEvent(new CustomEvent('nt:adjust-price-line', { detail: { ...payload, symbol: code } }))
+  window.dispatchEvent(
+    new CustomEvent('nt:adjust-price-line', { detail: { ...payload, symbol: code, autoExecute: false } }),
+  )
   getWorkbench()?.openPanel('trade-bar', {
     symbol: code,
     price: payload.newPrice,
+    autoExecute: false,
     ...(side ? { side } : {}),
   })
   void toast.info('改价已预填试算', `${code} ${payload.title || '价格线'} → ${price(payload.newPrice, code)}（需人工确认）`)
@@ -865,7 +870,7 @@ watch(
     if (panelId.value !== 'market' || typeof value !== 'string' || !value) return
     const code = normalizeCode(value)
     if (!code || code === symbol.value) return
-    symbolStore.setGroupSymbol(linkGroup.value, code, panelId.value)
+    panelLink.broadcast(code)
     symbol.value = code
     void reloadWithRefit()
   },
@@ -934,7 +939,7 @@ function bindPanelParams(id: string) {
   offPanelParams = onPanelParams(id, (params) => {
     const code = typeof params.symbol === 'string' ? normalizeCode(params.symbol) : ''
     if (!code) return
-    symbolStore.setGroupSymbol(linkGroup.value, code, id)
+    panelLink.broadcast(code)
     symbol.value = code
     void reloadWithRefit()
   })
@@ -950,7 +955,7 @@ function syncPanelIdFromDom(isInitial = false) {
   if (staged && typeof staged.symbol === 'string') {
     const code = normalizeCode(staged.symbol)
     if (code) {
-      symbolStore.setGroupSymbol(linkGroup.value, code, detected)
+      panelLink.broadcast(code)
       symbol.value = code
       void reloadWithRefit()
     }
@@ -965,7 +970,7 @@ function onPanelIdAssigned() {
 function applyManualSymbol() {
   const next = normalizeCode(symbol.value)
   if (next && next !== symbol.value.trim()) symbol.value = next
-  symbolStore.setGroupSymbol(linkGroup.value, next, panelId.value)
+  if (next) panelLink.broadcast(next)
   void reloadWithRefit()
 }
 
@@ -987,13 +992,11 @@ function retryLoadBars() {
 
 const currentFreqLabel = computed(() => freqOptions.find((o) => o.value === freq.value)?.label ?? freq.value)
 
-/** 跟随所属 4 色联动组（global / red / blue / green / purple）的标的切换；unlinked 保持独立。 */
+/** 跟随所属 FDC3 联动组（global / red / blue / green / purple）的标的切换；带 isSelfEcho 回声抑制（forceSelfRefetch: false）。 */
 watch(
   [linkGroup, linkedSymbol],
   ([group, next]) => {
-    if (group === 'unlinked' || !next) return
-    const src = group === 'global' ? symbolStore.source : symbolStore.groupSymbols[group].source
-    if (src === panelId.value) return
+    if (group === 'unlinked' || !next || panelLink.isSelfEcho.value) return
     if (next !== symbol.value.trim()) {
       symbol.value = next
       void reloadWithRefit()
@@ -1116,7 +1119,7 @@ onMounted(() => {
   const initialCode = fromStaged || fromQuery
   if (initialCode) {
     symbol.value = initialCode
-    symbolStore.setGroupSymbol(linkGroup.value, initialCode, panelId.value)
+    panelLink.broadcast(initialCode)
   } else if (linkedSymbol.value) {
     symbol.value = linkedSymbol.value
   } else if (symbolStore.code) {
@@ -1607,7 +1610,7 @@ onBeforeUnmount(() => {
 }
 
 .lv-dot--gap {
-  background: var(--nt-info);
+  background: var(--nt-link-2);
 }
 
 .lv-dot--round {

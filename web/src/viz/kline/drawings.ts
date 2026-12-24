@@ -84,6 +84,9 @@ export interface TrendlineDrawing {
   fromPrice: number
   toLogical: number
   toPrice: number
+  /** Optional timestamp anchors so trendlines stay locked across bar prepends/refetches. */
+  fromTime?: string | number
+  toTime?: string | number
   label?: string
   tone?: 'accent' | 'warn'
 }
@@ -94,6 +97,10 @@ export interface DragPreviewState {
   lineId: string
   kind: InteractivePriceLineKind
   price: number
+  oldPrice?: number
+  entryPrice?: number | null
+  stopPrice?: number | null
+  takePrice?: number | null
   label: string
 }
 
@@ -210,14 +217,19 @@ export function hitTestDrawing(
   logicalToCoord: (logical: number) => number | null,
   priceToCoord: (price: number) => number | null,
   tolerancePx = 7,
+  timeToCoord?: (time: string | number) => number | null,
 ): KlineDrawing | null {
   let best: KlineDrawing | null = null
   let bestDist = tolerancePx + 0.001
   for (const item of drawings) {
     let dist: number | null = null
     if (item.type === 'trendline') {
-      const x1 = logicalToCoord(item.fromLogical)
-      const x2 = logicalToCoord(item.toLogical)
+      const x1 =
+        (item.fromTime != null && timeToCoord ? timeToCoord(item.fromTime) : null) ??
+        logicalToCoord(item.fromLogical)
+      const x2 =
+        (item.toTime != null && timeToCoord ? timeToCoord(item.toTime) : null) ??
+        logicalToCoord(item.toLogical)
       const y1 = priceToCoord(item.fromPrice)
       const y2 = priceToCoord(item.toPrice)
       if (x1 != null && x2 != null && y1 != null && y2 != null) {
@@ -233,6 +245,36 @@ export function hitTestDrawing(
     }
   }
   return best
+}
+
+/** Format live Δ% and optional R:R ratio for interactive price-line drag ghost tag. */
+export function formatDragMetrics(preview: DragPreviewState): string {
+  const parts: string[] = []
+  const refPrice =
+    preview.entryPrice != null && Number.isFinite(preview.entryPrice) && preview.entryPrice > 0
+      ? preview.entryPrice
+      : preview.oldPrice != null && Number.isFinite(preview.oldPrice) && preview.oldPrice > 0
+        ? preview.oldPrice
+        : null
+  if (refPrice != null) {
+    const deltaPct = ((preview.price - refPrice) / refPrice) * 100
+    if (Number.isFinite(deltaPct)) {
+      parts.push(`Δ${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(2)}%`)
+    }
+  }
+  const entry = preview.entryPrice
+  if (entry != null && Number.isFinite(entry) && entry > 0) {
+    const sl = preview.kind === 'stop_loss' ? preview.price : preview.stopPrice
+    const tp = preview.kind === 'take_profit' ? preview.price : preview.takePrice
+    if (sl != null && Number.isFinite(sl) && tp != null && Number.isFinite(tp)) {
+      const risk = Math.abs(entry - sl)
+      const reward = Math.abs(tp - entry)
+      if (risk > 1e-6 && reward > 1e-6) {
+        parts.push(`R:R 1:${(reward / risk).toFixed(2)}`)
+      }
+    }
+  }
+  return parts.length ? ` · ${parts.join(' · ')}` : ''
 }
 
 /** Generate a deterministic-friendly unique ID for newly created drawings. */
@@ -281,9 +323,17 @@ export function createDrawingsPrimitive(paletteGetter: () => Palette): DrawingsP
         ctx.font = '500 10px "IBM Plex Mono", Consolas, monospace'
         ctx.textBaseline = 'middle'
 
+        const resolveTrendX = (logical: number, t?: string | number): number | null => {
+          if (t != null && typeof timeScale.timeToCoordinate === 'function') {
+            const byTime = timeScale.timeToCoordinate(t as Time)
+            if (byTime != null) return byTime
+          }
+          return timeScale.logicalToCoordinate(logical as Logical)
+        }
+
         const renderTrend = (tr: TrendlineDrawing, dashed: boolean) => {
-          const x1 = timeScale.logicalToCoordinate(tr.fromLogical as Logical)
-          const x2 = timeScale.logicalToCoordinate(tr.toLogical as Logical)
+          const x1 = resolveTrendX(tr.fromLogical, tr.fromTime)
+          const x2 = resolveTrendX(tr.toLogical, tr.toTime)
           const y1 = activeSeries.priceToCoordinate(tr.fromPrice)
           const y2 = activeSeries.priceToCoordinate(tr.toPrice)
           if (x1 == null || x2 == null || y1 == null || y2 == null) return
@@ -381,7 +431,8 @@ export function createDrawingsPrimitive(paletteGetter: () => Palette): DrawingsP
             ctx.stroke()
             ctx.setLineDash([])
 
-            const tag = `调整 ${current.dragPreview.label} → ${current.dragPreview.price.toFixed(digits)} (松手预填试算)`
+            const metrics = formatDragMetrics(current.dragPreview)
+            const tag = `调整 ${current.dragPreview.label} → ${current.dragPreview.price.toFixed(digits)}${metrics} (松手预填试算)`
             const padX = 6
             const tw = ctx.measureText(tag).width + padX * 2
             const tx = Math.max(8, (mediaSize.width - tw) / 2)

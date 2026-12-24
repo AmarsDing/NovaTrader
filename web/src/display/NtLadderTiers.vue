@@ -1,13 +1,10 @@
 <script setup lang="ts">
 /**
- * 涨停梯队（M02 涨停生态核心展示）。
- * tiers: 连板高度分组，每组一列股票；sealed/broken 计数。
- * 个股一律走 SymbolName stacked（方案 §6.3 R5）：名称出自 security 名称字典，缺名显「名称未返回」。
- * U4 视觉语言：梯队卡左 inset 1px 轨道（accent）+ hover 底色走 bg 阶层提亮（bg-1→bg-2，
- * 非 glow、零常驻 tint——数据背板稳定底色纪律）；个股行右列 = 板块角标（NtBoardTag，
- * 主板不打标）+ 封单额 compactAmount（null 显「—」，数据纪律）。
- * FE-L2/三页签收口：个股行右列补首封时间（formatMinute，缺时点显「—」不编）——
- * 打板视角「谁带的头」一眼可读，时间排在封单额下弱一档。
+ * 涨停梯队（M02 涨停生态核心展示，W1-T3 升级）：
+ * - 个股一律走 SymbolName stacked（零 store 直连，经 shell-bridge 解析）；
+ * - 显式渲染开板/回封次数 openCount（>0 时展示「开N」微标）；
+ * - 炸板（status === 'BROKEN'）采用空心琥珀 --nt-warn「炸」徽标（严禁实心 --nt-up 红底，符合 HC-06）；
+ * - 右列 = 板块角标 + 封单额 compactAmount + 首封时间 formatMinute（缺位显 —）。
  */
 import NtBoardTag from '@/display/NtBoardTag.vue'
 import SymbolName from '@/display/SymbolName.vue'
@@ -31,6 +28,14 @@ export interface LadderTier {
 }
 
 defineProps<{ tiers: LadderTier[]; empty?: string }>()
+
+function isBroken(s: LadderStock): boolean {
+  return String(s.status || '').toUpperCase() === 'BROKEN'
+}
+
+function hasOpens(s: LadderStock): boolean {
+  return typeof s.openCount === 'number' && Number.isFinite(s.openCount) && s.openCount > 0
+}
 </script>
 
 <template>
@@ -47,9 +52,17 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
             v-for="s in tier.stocks"
             :key="s.symbol"
             class="nt-ladder__stock"
-            :class="{ broken: s.status === 'BROKEN' }"
+            :class="{ broken: isBroken(s) }"
           >
-            <SymbolName :code="s.symbol" mode="stacked" />
+            <div class="nt-ladder__id">
+              <SymbolName :code="s.symbol" :name="s.name" mode="stacked" />
+              <div v-if="isBroken(s) || hasOpens(s)" class="nt-ladder__flags">
+                <span v-if="isBroken(s)" class="nt-ladder__broken-badge" title="炸板">炸</span>
+                <span v-if="hasOpens(s)" class="nt-ladder__open-cnt mono" :title="`盘中开板 ${s.openCount} 次`">
+                  开{{ s.openCount }}
+                </span>
+              </div>
+            </div>
             <span class="nt-ladder__meta">
               <NtBoardTag :code="s.symbol" />
               <b class="nt-ladder__seal">{{ compactAmount(s.sealAmount) }}</b>
@@ -86,7 +99,6 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   transition: background-color var(--nt-transition);
 }
 
-/* U4 hover 提亮：走 bg 阶层一步抬升，禁 glow/禁 tint。 */
 .nt-ladder__tier:hover {
   background: var(--nt-bg-2);
 }
@@ -96,7 +108,7 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 10px 6px 12px;
+  padding: 6px 8px 6px 12px;
   background: var(--nt-bg-1);
   border-bottom: 1px solid var(--nt-border-1);
 }
@@ -121,7 +133,7 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 .nt-ladder__stocks {
   list-style: none;
   margin: 0;
-  padding: 4px 10px 4px 12px;
+  padding: 4px 8px 4px 12px;
   display: flex;
   flex-direction: column;
 }
@@ -132,7 +144,7 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 5px 0;
+  padding: 4px 0;
   border-bottom: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
@@ -144,7 +156,42 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 
 .nt-ladder__stock.broken {
   color: var(--nt-text-3);
-  text-decoration: line-through;
+}
+
+.nt-ladder__id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nt-ladder__flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 炸板空心琥珀徽标（HC-06）：严禁使用实心 --nt-up 红底 */
+.nt-ladder__broken-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 4px;
+  font-size: var(--nt-fs-micro);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--nt-warn);
+  background: transparent;
+  border: 1px solid var(--nt-warn);
+  border-radius: var(--nt-radius-s);
+  white-space: nowrap;
+}
+
+.nt-ladder__open-cnt {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
 }
 
 .nt-ladder__meta {
@@ -166,7 +213,6 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   white-space: nowrap;
 }
 
-/* 首封时间：封单额下弱一档（打板带队顺序的辅读数，不抢金额）。 */
 .nt-ladder__time {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
@@ -178,11 +224,16 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 
 .nt-ladder__empty {
   margin: 0;
-  padding: 12px 14px;
+  padding: 12px;
   background: var(--nt-data-inset);
   border: 1px solid var(--nt-border-0);
   border-radius: var(--nt-radius-m);
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 </style>

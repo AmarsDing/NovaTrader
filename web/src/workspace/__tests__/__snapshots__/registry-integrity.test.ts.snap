@@ -32,10 +32,12 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "行情",
   },
   {
-    "aliases": [],
+    "aliases": [
+      "PORT",
+    ],
     "argHint": "buy|sell",
     "argKind": "side",
-    "description": "下单与持仓：JY buy 预填买单、JY sell 预填卖单（与 B/S 热键同源）。",
+    "description": "下单与持仓：JY buy / PORT 预填买单、JY sell 预填卖单（与 Alt+B/Alt+S 热键同源）。",
     "id": "trade",
     "prefix": "JY",
     "title": "交易",
@@ -50,10 +52,12 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "下单条",
   },
   {
-    "aliases": [],
+    "aliases": [
+      "NEWS",
+    ],
     "argHint": "600519",
     "argKind": "ticker",
-    "description": "个股消息面聚合：公告、新闻与情绪线索，QB 600519 直达个股。",
+    "description": "个股消息面聚合：公告、新闻与情绪线索，QB / NEWS 600519 直达个股。",
     "id": "intel",
     "prefix": "QB",
     "title": "情报",
@@ -86,10 +90,12 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "配置",
   },
   {
-    "aliases": [],
+    "aliases": [
+      "LHB",
+    ],
     "argHint": "",
     "argKind": "none",
-    "description": "连板高度、梯队结构与开板率，打板情绪一屏看全。",
+    "description": "连板高度、梯队结构与开板率，打板情绪一屏看全（别名 LHB）。",
     "id": "limit-ladder",
     "prefix": "DB",
     "title": "涨停梯队",
@@ -106,10 +112,11 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
   {
     "aliases": [
       "SX",
+      "SCAN",
     ],
     "argHint": "",
     "argKind": "none",
-    "description": "实时多列量化选股扫描器：策略预设、多因子区间筛选、Veto 闸门与 4 色联动组。",
+    "description": "实时多列量化选股扫描器：策略预设、多因子区间筛选、Veto 闸门与 4 色联动组（别名 SCAN）。",
     "id": "screener",
     "prefix": "SC",
     "title": "量化选股",
@@ -124,10 +131,12 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "异动流",
   },
   {
-    "aliases": [],
+    "aliases": [
+      "DES",
+    ],
     "argHint": "600519",
     "argKind": "ticker",
-    "description": "单券快照侧栏：报价/五档/概况恒随当前证券，QL 600519 直达。",
+    "description": "单券快照侧栏：报价/五档/概况恒随当前证券，QL / DES 600519 直达。",
     "id": "quote-sidebar",
     "prefix": "QL",
     "title": "行情侧栏",
@@ -163,7 +172,7 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "aliases": [],
     "argHint": "",
     "argKind": "none",
-    "description": "自选池内的信号与异动筛选。",
+    "description": "自选池内的实时报价、策略信号与异动筛选。",
     "id": "watchlist",
     "prefix": "HY",
     "title": "自选扫描",
@@ -178,10 +187,12 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "股池黑名单",
   },
   {
-    "aliases": [],
+    "aliases": [
+      "RISK",
+    ],
     "argHint": "",
     "argKind": "none",
-    "description": "R 系列规则逐条状态与闸门明细。",
+    "description": "R01–R19 规则逐条状态、限额用量与订单预检（别名 RISK）。",
     "id": "risk-chain",
     "prefix": "FK",
     "title": "风控链",
@@ -196,10 +207,12 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "风控日报",
   },
   {
-    "aliases": [],
+    "aliases": [
+      "ALERT",
+    ],
     "argHint": "",
     "argKind": "none",
-    "description": "价格三态（上破/下破/穿越）的列表、新建编辑与布防重置，附分级静默窗口。",
+    "description": "价格三态（上破/下破/穿越）的列表、新建编辑与布防重置，附分级静默窗口（别名 ALERT）。",
     "id": "alert-rules",
     "prefix": "GJ",
     "title": "告警规则",
@@ -276,7 +289,9 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
     "title": "晨报",
   },
   "DB": {
-    "aliases": [],
+    "aliases": [
+      "LHB",
+    ],
     "arg": "none",
     "id": "limit-ladder",
     "title": "涨停梯队",
@@ -294,7 +309,9 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
     "title": "情绪复盘",
   },
   "FK": {
-    "aliases": [],
+    "aliases": [
+      "RISK",
+    ],
     "arg": "none",
     "id": "risk-chain",
     "title": "风控链",
@@ -312,7 +329,9 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
     "title": "股池黑名单",
   },
   "GJ": {
-    "aliases": [],
+    "aliases": [
+      "ALERT",
+    ],
     "arg": "none",
     "id": "alert-rules",
     "title": "告警规则",
@@ -344,7 +363,9 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
     "title": "决策台",
   },
   "JY": {
-    "aliases": [],
+    "aliases": [
+      "PORT",
+    ],
     "arg": "side(buy|sell)",
     "id": "trade",
     "title": "交易",
@@ -368,13 +389,17 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
     "title": "配置",
   },
   "QB": {
-    "aliases": [],
+    "aliases": [
+      "NEWS",
+    ],
     "arg": "ticker(600519)",
     "id": "intel",
     "title": "情报",
   },
   "QL": {
-    "aliases": [],
+    "aliases": [
+      "DES",
+    ],
     "arg": "ticker(600519)",
     "id": "quote-sidebar",
     "title": "行情侧栏",
@@ -382,6 +407,7 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
   "SC": {
     "aliases": [
       "SX",
+      "SCAN",
     ],
     "arg": "none",
     "id": "screener",

@@ -17,6 +17,8 @@ export interface ShortcutSpec {
   desc: string
   /** 归属面板 id；缺省 'global'，面板注销按此全量释放 */
   scope?: string
+  /** 是否允许在可编辑输入框内触发（如 Ctrl+K / Ctrl+Shift+P）；默认 false，绝不劫持打字。 */
+  allowInInput?: boolean
 }
 
 /** 处理器返回 false 表示当前模式下主动放行（例如 cockpit 模式忽略 Shift+1..9），不吞事件。 */
@@ -85,6 +87,40 @@ export function comboFromEvent(e: KeyboardEvent): string {
   return normalizeCombo(parts.join('+'))
 }
 
+/** IME 组合输入守卫：中文/日文输入法组字期间一律放行，禁止快捷键截胡。 */
+export function isComposingEvent(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229)
+}
+
+/** 阻塞模态窗守卫：存在 aria-modal="true" 对话框（含 L4 告警、LIVE 确认单、配置中心等）时抑制全局快捷键。 */
+export function hasBlockingModal(): boolean {
+  if (typeof document === 'undefined') return false
+  return Boolean(document.querySelector('[aria-modal="true"]'))
+}
+
+/** 原生右键菜单抑制判据（AGENTS.md §6 #18）：放行输入控件与非空选中文本，其余静默拦截。 */
+export function shouldSuppressContextMenu(event: MouseEvent, win: Window | null = typeof window !== 'undefined' ? window : null): boolean {
+  if (event.defaultPrevented) return false
+  if (isEditableTarget(event.target)) return false
+  const selection = win?.getSelection()?.toString().trim() ?? ''
+  if (selection) return false
+  return true
+}
+
+/** 桌面 WebView2 破坏性默认热键判据（F5 / Ctrl+R / Ctrl+P / Alt+Left / Alt+Right）。
+ *  注意：Ctrl+Shift+P 为命令面板快捷键，不可拦截。 */
+export function isDestructiveWebViewKey(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented) return false
+  const key = event.key.toLowerCase()
+  if (key === 'f5') return true
+  if ((event.ctrlKey || event.metaKey) && key === 'r') return true
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === 'p') return true
+  if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    return true
+  }
+  return false
+}
+
 /** 焦点在可编辑控件里时不触发快捷键（不劫持打字）。 */
 export function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -111,7 +147,7 @@ export interface ShortcutRegistry {
 }
 
 export function createShortcutRegistry(): ShortcutRegistry {
-  const specs = new Map<string, Required<ShortcutSpec>>()
+  const specs = new Map<string, Required<Omit<ShortcutSpec, 'allowInInput'>> & { allowInInput: boolean }>()
   const handlers = new Map<string, ShortcutHandler>()
   /** `${scope}|${combo}` → id */
   const index = new Map<string, string>()
@@ -126,7 +162,7 @@ export function createShortcutRegistry(): ShortcutRegistry {
     const key = `${scope}|${combo}`
     const existing = index.get(key)
     if (existing) throw new ShortcutConflictError(combo, scope, existing, spec.id)
-    specs.set(spec.id, { ...spec, combo, scope })
+    specs.set(spec.id, { ...spec, combo, scope, allowInInput: Boolean(spec.allowInInput) })
     index.set(key, spec.id)
   }
 
@@ -166,9 +202,11 @@ export function createShortcutRegistry(): ShortcutRegistry {
     },
     resolve,
     run(e, scope = 'global') {
-      if (isEditableTarget(e.target)) return false
+      if (isComposingEvent(e) || e.repeat) return false
       const id = resolve(e, scope)
       if (!id) return false
+      const spec = specs.get(id)
+      if (!spec?.allowInInput && isEditableTarget(e.target)) return false
       const handler = handlers.get(id)
       if (!handler) return false
       return handler() !== false
@@ -185,10 +223,22 @@ export function createShortcutRegistry(): ShortcutRegistry {
  * - Shift+1..9 仅在专家多屏（dock）模式生效，驾驶舱（cockpit）模式下守卫放行。
  */
 export const GLOBAL_SHORTCUT_SPECS: readonly ShortcutSpec[] = [
+  { id: 'global.palette.panel', combo: 'Ctrl+K', desc: '打开命令面板（标的直达与面板）', scope: 'global', allowInInput: true },
+  { id: 'global.palette.panel.meta', combo: 'Meta+K', desc: '打开命令面板（macOS 标的与面板）', scope: 'global', allowInInput: true },
+  { id: 'global.palette.command', combo: 'Ctrl+Shift+P', desc: '打开命令面板（命令态）', scope: 'global', allowInInput: true },
+  { id: 'global.palette.command.meta', combo: 'Meta+Shift+P', desc: '打开命令面板（macOS 命令态）', scope: 'global', allowInInput: true },
+  { id: 'global.palette.command.alt', combo: 'Ctrl+Shift+K', desc: '打开命令面板（命令态备用键）', scope: 'global', allowInInput: true },
+  { id: 'global.palette.command.alt.meta', combo: 'Meta+Shift+K', desc: '打开命令面板（macOS 命令态备用键）', scope: 'global', allowInInput: true },
+  { id: 'global.palette.slash', combo: '/', desc: '打开命令面板（非输入态一键搜索）', scope: 'global' },
+  { id: 'global.layout.undo', combo: 'Ctrl+Z', desc: '专家多屏布局撤销（仅 Dock 模式）', scope: 'global' },
+  { id: 'global.layout.undo.meta', combo: 'Meta+Z', desc: '专家多屏布局撤销（macOS，仅 Dock 模式）', scope: 'global' },
+  { id: 'global.layout.redo', combo: 'Ctrl+Shift+Z', desc: '专家多屏布局重做（仅 Dock 模式）', scope: 'global' },
+  { id: 'global.layout.redo.meta', combo: 'Meta+Shift+Z', desc: '专家多屏布局重做（macOS，仅 Dock 模式）', scope: 'global' },
+  { id: 'global.layout.redo.win', combo: 'Ctrl+Y', desc: '专家多屏布局重做（Windows 标准，仅 Dock 模式）', scope: 'global' },
   { id: 'global.help', combo: 'F1', desc: '打开功能卡与热键帮助浮层', scope: 'global' },
   { id: 'global.f10', combo: 'F10', desc: '打开当前标的 F10 基本面与公告抽屉', scope: 'global' },
-  { id: 'global.order.buy', combo: 'Alt+B', desc: '快捷买入（驾驶舱聚焦买单舱 / 多屏预填买单）', scope: 'global' },
-  { id: 'global.order.sell', combo: 'Alt+S', desc: '快捷卖出（驾驶舱聚焦卖单舱 / 多屏预填卖单）', scope: 'global' },
+  { id: 'global.order.buy', combo: 'Alt+B', desc: '快捷买入预填（驾驶舱聚焦买单舱 / 多屏预填买单，不自动提交）', scope: 'global' },
+  { id: 'global.order.sell', combo: 'Alt+S', desc: '快捷卖出预填（驾驶舱聚焦卖单舱 / 多屏预填卖单，不自动提交）', scope: 'global' },
   { id: 'global.slot.1', combo: '1', desc: '驾驶舱切第 1 航道 / 多屏切第 1 面板', scope: 'global' },
   { id: 'global.slot.2', combo: '2', desc: '驾驶舱切第 2 航道 / 多屏切第 2 面板', scope: 'global' },
   { id: 'global.slot.3', combo: '3', desc: '驾驶舱切第 3 航道 / 多屏切第 3 面板', scope: 'global' },

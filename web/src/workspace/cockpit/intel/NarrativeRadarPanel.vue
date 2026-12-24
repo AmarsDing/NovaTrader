@@ -26,12 +26,14 @@ import {
   formatHalfLife,
   formatViralVelocity,
   gprBadgeOf,
+  NARRATIVE_STAGE_FILTERS,
   narrativeStageLabel,
   narrativeStageTone,
   severityOf,
   sortAndPartitionRadar,
   type CalibrationPresetKey,
   type NarrativeRadarItem,
+  type NarrativeStageFilter,
   type RadarFilterMode,
   type RadarSortMode,
 } from './narrative-metrics'
@@ -57,6 +59,7 @@ const props = withDefaults(
     offline?: boolean
     offlineReason?: string
     calibratingKey?: string
+    generatingKey?: string
     readonly?: boolean
   }>(),
   {
@@ -66,6 +69,7 @@ const props = withDefaults(
     offline: false,
     offlineReason: '',
     calibratingKey: '',
+    generatingKey: '',
     readonly: false,
   },
 )
@@ -74,6 +78,7 @@ const emit = defineEmits<{
   (e: 'select', item: NarrativeRadarItem): void
   (e: 'update:sortMode', mode: RadarSortMode): void
   (e: 'calibrate', payload: { item: NarrativeRadarItem; preset: CalibrationPresetKey }): void
+  (e: 'generate-profile', item: NarrativeRadarItem): void
   (e: 'ask-ai', item: NarrativeRadarItem): void
   (e: 'refresh'): void
   (e: 'retry'): void
@@ -81,11 +86,23 @@ const emit = defineEmits<{
 
 const showFolded = ref(false)
 const activeFilter = ref<RadarFilterMode>('all')
+const activeStage = ref<NarrativeStageFilter>('all')
 
-const filteredItems = computed(() => filterRadarItems(props.items, activeFilter.value))
+const filteredItems = computed(() => filterRadarItems(props.items, activeFilter.value, activeStage.value))
 const partitioned = computed(() => sortAndPartitionRadar(filteredItems.value, props.sortMode))
 const visiblePrimary = computed(() => partitioned.value.primary)
 const foldedItems = computed(() => partitioned.value.folded)
+
+function resetAllFilters() {
+  activeFilter.value = 'all'
+  activeStage.value = 'all'
+}
+
+function onGenerateBtnClick(item: NarrativeRadarItem, event: MouseEvent) {
+  event.stopPropagation()
+  if (props.readonly || props.offline || props.generatingKey === item.key) return
+  emit('generate-profile', item)
+}
 
 function decayTooltip(item: NarrativeRadarItem): string {
   const parts: string[] = []
@@ -211,11 +228,11 @@ function formatImpact(val: number | null): string | null {
 
 <template>
   <section class="radar" aria-label="叙事线程冲击雷达" @contextmenu.prevent>
-    <header class="radar__head">
+    <header class="radar__head nt-card-head">
       <div class="radar__title-wrap">
         <h2 class="radar__title">叙事冲击雷达</h2>
         <NtHint
-          text="按衰减有效冲击分 I(t) 实时排序：含实锤 GPRA vs 威胁 GPRT、T1–T4 信源分层、贝叶斯后验概率 P(H|E)、半衰期衰减微折线与 Priced-in 进度。若事件前已兑现超 60%，标红「泄密预警」。点击卡片联动中右两栏因果图谱与历史 CAR，右键或点「校准」可一键修正。"
+          text="按衰减有效冲击分 I(t) 实时排序：含实锤 GPRA vs 威胁 GPRT、T1–T4 信源分层、贝叶斯后验概率 P(H|E)、半衰期衰减微折线与 Priced-in 进度。若事件前已兑现超 60%，标红「泄密预警」。支持生命周期阶段筛选与按需懒生成画像，右键或点「校准」可一键修正。"
         />
         <NtBadge v-if="offline && items.length" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
@@ -242,7 +259,7 @@ function formatImpact(val: number | null): string | null {
       </div>
     </header>
 
-    <div v-if="items.length" class="radar__filters" role="group" aria-label="叙事快捷筛选">
+    <div v-if="items.length" class="radar__filters nt-card-subbar" role="group" aria-label="叙事快捷筛选">
       <button
         v-for="pill in FILTER_PILLS"
         :key="pill.value"
@@ -254,6 +271,20 @@ function formatImpact(val: number | null): string | null {
       >
         {{ pill.label }}
       </button>
+      <span class="radar__subbar-sep" aria-hidden="true" />
+      <div class="radar__stages" role="group" aria-label="生命周期阶段筛选">
+        <button
+          v-for="st in NARRATIVE_STAGE_FILTERS"
+          :key="st.value"
+          type="button"
+          class="radar__stage-pill"
+          :class="{ 'is-active': activeStage === st.value }"
+          :aria-pressed="activeStage === st.value"
+          @click="activeStage = st.value"
+        >
+          {{ st.label }}
+        </button>
+      </div>
     </div>
 
     <div v-if="offline && !items.length" class="radar__offline-slot" role="status">
@@ -274,7 +305,7 @@ function formatImpact(val: number | null): string | null {
 
     <div v-else-if="!visiblePrimary.length && !foldedItems.length" class="radar__offline-slot" role="status">
       <span class="radar__offline-title">当前筛选条件下无匹配叙事</span>
-      <button type="button" class="radar__reset-filter" @click="activeFilter = 'all'">重置筛选</button>
+      <button type="button" class="radar__reset-filter" @click="resetAllFilters">重置筛选</button>
     </div>
 
     <div v-else class="radar__body">
@@ -425,10 +456,21 @@ function formatImpact(val: number | null): string | null {
               </NtBadge>
 
               <button
+                v-if="!item.profile && !readonly"
+                type="button"
+                class="ncard__gen-btn"
+                :disabled="offline || generatingKey === item.key"
+                :title="offline ? '离线状态不可生成事件画像' : '按需懒生成 9 维事件画像与因果传导'"
+                @click="onGenerateBtnClick(item, $event)"
+              >
+                {{ generatingKey === item.key ? '生成中' : '生成画像' }}
+              </button>
+
+              <button
                 type="button"
                 class="ncard__cal-btn"
                 :disabled="readonly || calibratingKey === item.key || !canCalibrate(item)"
-                :title="canCalibrate(item) ? '一键人工校准事件画像' : '该叙事尚无事件画像编号，暂不可校准'"
+                :title="canCalibrate(item) ? '一键人工校准事件画像' : '该叙事尚无事件画像编号，请先点击「生成画像」或等待入库'"
                 :aria-label="`校准 ${item.title}`"
                 @click="onCalibrateBtnClick(item, $event)"
               >
@@ -539,8 +581,9 @@ function formatImpact(val: number | null): string | null {
   gap: 8px;
   min-height: 32px;
   height: var(--nt-card-head-h, 34px);
-  max-height: 36px;
-  padding-bottom: 6px;
+  max-height: 34px;
+  padding: 0 0 6px;
+  background: transparent;
   border-bottom: 1px solid var(--nt-border-0);
   flex-wrap: nowrap;
   flex-shrink: 0;
@@ -593,11 +636,35 @@ function formatImpact(val: number | null): string | null {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  min-height: 28px;
+  height: 28px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   flex-shrink: 0;
 }
 
-.radar__filter-pill {
+.radar__filters::-webkit-scrollbar {
+  display: none;
+}
+
+.radar__subbar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--nt-border-1);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.radar__stages {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.radar__filter-pill,
+.radar__stage-pill {
   height: 22px;
   padding: 0 8px;
   border-radius: var(--nt-radius-pill);
@@ -609,13 +676,11 @@ function formatImpact(val: number | null): string | null {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition:
-    color var(--nt-dur-1, 120ms) var(--nt-ease, ease),
-    border-color var(--nt-dur-1, 120ms) var(--nt-ease, ease),
-    background-color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
+  flex-shrink: 0;
 }
 
-.radar__filter-pill:hover {
+.radar__filter-pill:hover,
+.radar__stage-pill:hover {
   color: var(--nt-text-1);
   border-color: var(--nt-border-2);
 }
@@ -626,7 +691,14 @@ function formatImpact(val: number | null): string | null {
   background: var(--nt-accent-soft);
 }
 
+.radar__stage-pill.is-active {
+  color: var(--nt-ai);
+  border-color: var(--nt-ai-border);
+  background: var(--nt-ai-soft);
+}
+
 .radar__filter-pill:focus-visible,
+.radar__stage-pill:focus-visible,
 .radar__reset-filter:focus-visible {
   outline: 2px solid var(--nt-accent);
   outline-offset: 2px;
@@ -917,6 +989,39 @@ function formatImpact(val: number | null): string | null {
 
 .ncard__bar > i.is-danger {
   background: var(--nt-danger);
+}
+
+.ncard__gen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border: 1px solid var(--nt-ai-border);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-ai-soft);
+  color: var(--nt-ai);
+  font-family: var(--nt-font-sans);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ncard__gen-btn:hover:not(:disabled) {
+  border-color: var(--nt-ai);
+  color: var(--nt-text-0);
+}
+
+.ncard__gen-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ncard__gen-btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .ncard__cal-btn {

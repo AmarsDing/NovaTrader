@@ -239,7 +239,7 @@ function dur(ms: number | null): string {
 
 <template>
   <section class="nt-terminal-card" aria-label="调度与到达">
-    <header class="nt-card-head">
+    <header class="nt-card-head tr-head">
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">调度与到达</h2>
         <NtHint text="今日定时任务执行台账：计划时刻、到达时刻、SLA 漂移（到达 − 计划，≥5m 预警 / ≥15m 严重超时）、耗时与重试次数（悬停查看历史失败原因）。" />
@@ -249,13 +249,15 @@ function dur(ms: number | null): string {
         <span v-else class="nt-card-head__meta">— 次</span>
       </div>
       <div class="nt-card-head__actions">
-        <div class="nd-seg" role="group" aria-label="任务范围">
-          <button type="button" class="nd-seg__btn" :aria-pressed="scope === 'datahub'" @click="switchScope('datahub')">采集</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="scope === 'all'" @click="switchScope('all')">全部</button>
-        </div>
         <NtButton v-if="!hubOffline" size="sm" variant="quiet" :loading="refreshing" @click="load(true)">刷新</NtButton>
       </div>
     </header>
+    <div class="nt-card-subbar tr-subbar">
+      <div class="nd-seg" role="group" aria-label="任务范围">
+        <button type="button" class="nd-seg__btn" :aria-pressed="scope === 'datahub'" @click="switchScope('datahub')">采集</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="scope === 'all'" @click="switchScope('all')">全部</button>
+      </div>
+    </div>
 
     <div class="tr-body">
       <div v-if="effectiveOffline" class="tr-offline-inline" role="status">
@@ -331,6 +333,22 @@ function dur(ms: number | null): string {
 </template>
 
 <style scoped>
+.tr-head {
+  flex-wrap: nowrap;
+  height: var(--nt-card-head-h, 34px);
+}
+
+.tr-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-1);
+}
+
 .tr-body {
   background: var(--nt-data-bg);
 }

@@ -48,6 +48,7 @@ import type { VisualQuality } from '@/theme/visual-quality'
 import NtButton from '@/ui/NtButton.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSegmented from '@/ui/NtSegmented.vue'
 import NtSwitch from '@/ui/NtSwitch.vue'
@@ -251,27 +252,46 @@ function onSchemaValue(id: string, value: unknown, field: { kind: ConfigField['k
 const schemaRows = computed<SchemaFormRow[]>(() => {
   const category = current.value
   if (!category) return []
-  return category.fields.map((field) => ({
-    id: fieldId(category.blobKey, field),
-    field: {
-      key: field.key,
-      label: field.label,
-      hint: field.hint || undefined,
-      kind: field.kind,
-      fallback: field.fallback,
-      section: field.section,
-      options: field.options,
-      wide: field.wide,
-      clearable: field.clearable,
-    },
-    value: draft.value[fieldId(category.blobKey, field)] ?? '',
-    secretState: field.kind === 'secret' ? secretStateOf(field) : undefined,
-    secretTail: configSnapshot.value?.secretTail?.[field.key] || undefined,
-    secretSource: configSnapshot.value?.secretSource?.[field.key] || undefined,
-    effective: effectiveScopeOf(field.key),
-    testable: TESTABLE_KEYS.has(field.key),
-    testResult: testResults.value[field.key],
-  }))
+  return category.fields.map((field) => {
+    const id = fieldId(category.blobKey, field)
+    return {
+      id,
+      field: {
+        key: field.key,
+        label: field.label,
+        hint: field.hint || undefined,
+        kind: field.kind,
+        fallback: field.fallback,
+        section: field.section,
+        options: field.options,
+        wide: field.wide,
+        clearable: field.clearable,
+      },
+      value: draft.value[id] ?? '',
+      secretState: field.kind === 'secret' ? secretStateOf(field) : undefined,
+      secretTail: configSnapshot.value?.secretTail?.[field.key] || undefined,
+      secretSource: configSnapshot.value?.secretSource?.[field.key] || undefined,
+      effective: effectiveScopeOf(id),
+      testable: TESTABLE_KEYS.has(field.key),
+      testResult: testResults.value[field.key],
+    }
+  })
+})
+
+const colorVisionHint = computed(() =>
+  settings.colorVision === 'safe'
+    ? '色觉安全：涨跌与成败改为朱红/钴蓝暖冷对，红绿色盲下仍可分辨；A 股红涨绿跌约定以暖冷方式保留。'
+    : '红涨绿跌：A 股惯例配色，正常视觉下区分度最佳。',
+)
+
+const visualQualityHint = computed(() => {
+  const base =
+    settings.visualQuality === 'eco'
+      ? '节能：使用实体背板，关闭玻璃模糊、光晕与装饰运动。'
+      : settings.visualQuality === 'reduced'
+        ? '减少动态：保留玻璃和静态光轨，停止装饰运动。'
+        : '完整：浮层玻璃、局部光效与真实事件反馈。'
+  return `${base}${settings.systemReducedMotion ? ' 系统已要求减少动态，动态效果已关闭。' : ''} 数据更新、告警与交易规则保持运行；选择会自动保存。`
 })
 
 function pickField(category: ConfigCategory, field: ConfigField): string {
@@ -498,6 +518,25 @@ async function previewRollback(target: number) {
   const generation = ++configGeneration
   try { error.value = ''; const next = await previewConfig({}, configSnapshot.value.revision, target); if (generation !== configGeneration) return; impact.value = next; rollbackTarget.value = target; prepared.value = {} } catch (err) { error.value = messageOf(err) }
 }
+function cancelPreview() {
+  configGeneration++
+  impact.value = null
+  rollbackTarget.value = null
+  prepared.value = {}
+  error.value = ''
+  hint.value = '已取消变更预览'
+}
+function discardDraft() {
+  configGeneration++
+  impact.value = null
+  rollbackTarget.value = null
+  prepared.value = {}
+  clearSecrets.value = []
+  testResults.value = {}
+  error.value = ''
+  if (current.value) fill(current.value)
+  hint.value = '已放弃未保存草稿'
+}
 async function saveCurrent() {
   if (!current.value || saving.value || auth.isViewer()) return
   if (schemaError.value) { error.value = '配置 schema 不可达，不能保存（R-UI-38）'; return }
@@ -579,9 +618,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="cfg" :class="{ overlay }">
     <header class="cfg__head">
-      <div>
+      <div class="cfg__head-left">
         <h1 class="nt-title">配置</h1>
-        <p class="nt-note">按分类修改运行参数。保存成功表示配置已存储，各服务是否加载仍需核验。外观和连接保存在这台电脑。</p>
+        <NtHint text="按分类修改运行参数。保存成功表示配置已存储，各服务是否加载仍需核验。外观和连接保存在这台电脑。" />
       </div>
       <NtButton v-if="props.overlay" size="sm" @click="emit('close')">关闭</NtButton>
     </header>
@@ -606,79 +645,91 @@ onBeforeUnmount(() => {
         <p v-if="schemaError" class="cfg-schema-error" role="alert" data-testid="schema-error">
           配置结构已变更或不可达：{{ schemaError }}。字段目录由后端下发，本次不能保存任何配置分类（R-UI-38）。
         </p>
+
         <section v-if="currentId === 'look'" class="block">
-          <p class="nt-note">改完立即作用在这个窗口。</p>
-          <div class="pref">
-            <span>主题</span>
-            <NtSegmented
-              :model-value="settings.theme"
-              :options="themeOptions"
-              @update:model-value="settings.setTheme($event as ThemeName)"
-            />
+          <div class="sec-head">
+            <h2 class="sec-head__title">外观偏好</h2>
+            <NtHint text="改完立即作用在这个窗口并自动保存。数据更新、告警与交易规则始终保持运行。" />
+            <NtBadge v-if="settings.systemReducedMotion" tone="warn">系统减少动态已生效</NtBadge>
           </div>
-          <div class="pref">
-            <span>密度</span>
-            <NtSegmented
-              :model-value="settings.density"
-              :options="densityOptions"
-              @update:model-value="settings.setDensity($event as DensityName)"
-            />
-          </div>
-          <div class="pref">
-            <span>色觉</span>
-            <NtSegmented
-              :model-value="settings.colorVision"
-              :options="colorVisionOptions"
-              @update:model-value="settings.setColorVision($event as ColorVisionName)"
-            />
-          </div>
-          <p class="nt-note quality-note">
-            {{ settings.colorVision === 'safe' ? '色觉安全：涨跌与成败改为朱红/钴蓝暖冷对，红绿色盲下仍可分辨；A 股红涨绿跌约定以暖冷方式保留。' : '红涨绿跌：A 股惯例配色，正常视觉下区分度最佳。' }}
-          </p>
-          <div class="pref">
-            <span>显示质量</span>
-            <NtSegmented
-              :model-value="settings.visualQuality"
-              :options="qualityOptions"
-              @update:model-value="settings.setVisualQuality($event as VisualQuality)"
-            />
-          </div>
-          <p class="nt-note quality-note">
-            {{ settings.visualQuality === 'eco' ? '节能：使用实体背板，关闭玻璃模糊、光晕与装饰运动。' : settings.visualQuality === 'reduced' ? '减少动态：保留玻璃和静态光轨，停止装饰运动。' : '完整：浮层玻璃、局部光效与真实事件反馈。' }}
-            <template v-if="settings.systemReducedMotion">系统已要求减少动态，动态效果已关闭。</template>
-            数据更新、告警与交易规则保持运行；选择会自动保存。
-          </p>
-          <div class="material-preview" aria-hidden="true">
-            <span class="material-preview__rail"></span>
-            <div><b>{{ materialPreviewTitle }}</b><small>{{ materialPreviewSub }}</small></div>
-          </div>
-          <div class="pref">
-            <span>预警声</span>
-            <NtSwitch
-              :model-value="settings.sound"
-              :label="settings.sound ? '极端预警时循环响铃' : '已静音'"
-              @update:model-value="settings.setSound($event)"
-            />
+          <div class="look-grid">
+            <div class="pref-card">
+              <div class="pref-card__head"><span>主题</span></div>
+              <NtSegmented
+                :model-value="settings.theme"
+                :options="themeOptions"
+                @update:model-value="settings.setTheme($event as ThemeName)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head"><span>密度</span></div>
+              <NtSegmented
+                :model-value="settings.density"
+                :options="densityOptions"
+                @update:model-value="settings.setDensity($event as DensityName)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head">
+                <span>色觉</span>
+                <NtHint :text="colorVisionHint" />
+              </div>
+              <NtSegmented
+                :model-value="settings.colorVision"
+                :options="colorVisionOptions"
+                @update:model-value="settings.setColorVision($event as ColorVisionName)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head">
+                <span>显示质量</span>
+                <NtHint :text="visualQualityHint" />
+              </div>
+              <NtSegmented
+                :model-value="settings.visualQuality"
+                :options="qualityOptions"
+                @update:model-value="settings.setVisualQuality($event as VisualQuality)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head"><span>预警声</span></div>
+              <NtSwitch
+                :model-value="settings.sound"
+                :label="settings.sound ? '极端预警时循环响铃' : '已静音'"
+                @update:model-value="settings.setSound($event)"
+              />
+            </div>
+            <div class="material-preview" aria-hidden="true">
+              <span class="material-preview__rail"></span>
+              <div><b>{{ materialPreviewTitle }}</b><small>{{ materialPreviewSub }}</small></div>
+            </div>
           </div>
         </section>
 
         <section v-else-if="currentId === 'link'" class="block">
-          <p class="nt-note">填 admin 主机与端口。默认 HTTP 2001、WebSocket 2003；共享机部署可改。关闭窗口会缩进托盘。</p>
-          <form class="nt-form" @submit.prevent="saveHost">
+          <div class="sec-head">
+            <h2 class="sec-head__title">连接与桌面</h2>
+            <NtHint text="填 admin 主机与端口。默认 HTTP 2001、WebSocket 2003；共享机部署可改。关闭窗口会缩进托盘。" />
+          </div>
+          <form class="nt-form link-form" @submit.prevent="saveHost">
             <label class="grow"><span>admin 主机</span><NtInput v-model="host" mono /></label>
             <label><span>HTTP</span><NtInput v-model="httpPort" mono /></label>
             <label><span>WS</span><NtInput v-model="wsPort" mono /></label>
             <NtButton variant="primary" @click="saveHost">保存</NtButton>
           </form>
-          <NtButton v-if="desktop" @click="toggleAuto">开机自启：{{ auto ? '已开' : '已关' }}</NtButton>
-          <p v-else class="nt-empty">开机自启和系统通知只在桌面壳里可用。令牌放在系统凭据库。</p>
-          <!-- W0-3b/FE-D1：数据源清单=NtSourceTable(ops) 单一事实组件，与 OpsView 数据源块同源。
-               健康状态（灯/成功率/新鲜度）在数据源面板，此处只回答「连没连上」。 -->
+          <div class="link-desktop">
+            <NtButton v-if="desktop" size="sm" variant="ghost" @click="toggleAuto">开机自启：{{ auto ? '已开' : '已关' }}</NtButton>
+            <NtBadge v-else tone="neutral">浏览器模式（桌面自启与系统凭据仅桌面壳可用）</NtBadge>
+          </div>
           <NtSourceTable variant="ops" :ops="opsRows" empty="数据源清单未返回。健康状态在数据源面板。" />
         </section>
 
         <section v-else-if="currentId === 'mode'" class="block">
-          <p class="nt-note">当前 {{ risk.mode || '—' }}。切到 L2 / L3 需要实盘准入已经打开。</p>
+          <div class="sec-head">
+            <h2 class="sec-head__title">运行模式</h2>
+            <NtBadge tone="accent" dot>当前 {{ risk.mode || '—' }}</NtBadge>
+            <NtHint text="切到 L2 / L3 需要实盘准入已经打开。" />
+          </div>
           <div class="modes">
             <NtButton
               v-for="mode in modes"
@@ -694,26 +745,32 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else-if="currentId === 'security'" class="block">
-          <p class="nt-note">只读观察区：启动密钥、加密密钥指纹、配置来源与 ntmcp 状态。这里不提供编辑。</p>
+          <div class="sec-head">
+            <h2 class="sec-head__title">运维只读</h2>
+            <NtHint text="只读观察区：启动密钥、加密密钥指纹、配置来源与 ntmcp 状态。这里不提供编辑。" />
+            <NtBadge v-if="security?.effectiveOrder.length" tone="neutral">
+              优先级：{{ security.effectiveOrder.map(sourceLabel).join(' → ') }}
+            </NtBadge>
+          </div>
           <p v-if="securityError" class="cfg-schema-error" role="alert">{{ securityError }}</p>
-          <template v-if="security">
+          <div v-if="security" class="ops-grid">
             <article class="ops-card">
               <header>
                 <strong>令牌签名密钥 NT_AUTH_KEY</strong>
                 <NtBadge :tone="security.authKey.ok ? 'success' : 'danger'">{{ security.authKey.ok ? '可用' : '不达标' }}</NtBadge>
+                <NtHint v-if="security.authKey.hint" :text="security.authKey.hint" />
               </header>
               <p>来源：{{ sourceLabel(security.authKey.source) }} · 长度 {{ security.authKey.length }} · 不可在界面修改</p>
-              <p class="nt-note">{{ security.authKey.hint }}</p>
             </article>
             <article class="ops-card">
               <header>
                 <strong>配置加密密钥</strong>
                 <NtBadge :tone="security.configKey.ok ? 'success' : 'danger'">{{ security.configKey.ok ? '可用' : '不可用' }}</NtBadge>
+                <NtHint v-if="security.configKey.hint" :text="security.configKey.hint" />
               </header>
               <p>指纹：<code>{{ security.configKey.fingerprint || '—' }}</code>（来源：{{ sourceLabel(security.configKey.source) }}）</p>
               <p v-if="security.configKey.error" class="access-card__warn">{{ security.configKey.error }}</p>
               <p>明文密钥数：{{ security.configKey.plaintextSecrets }} · 解密失败：{{ security.configKey.decryptFailures }}</p>
-              <p class="nt-note">{{ security.configKey.hint }}</p>
             </article>
             <article class="ops-card">
               <header><strong>账号来源</strong></header>
@@ -725,12 +782,20 @@ onBeforeUnmount(() => {
               </ul>
             </article>
             <article class="ops-card">
-              <header><strong>指标抓取令牌</strong><NtBadge :tone="security.metricsToken.set ? 'success' : 'neutral'">{{ security.metricsToken.set ? '已配置' : '未配置' }}</NtBadge></header>
-              <p>来源：{{ sourceLabel(security.metricsToken.source) }}；留空时回落到 NT_METRICS_TOKEN。</p>
+              <header>
+                <strong>指标抓取令牌</strong>
+                <NtBadge :tone="security.metricsToken.set ? 'success' : 'neutral'">{{ security.metricsToken.set ? '已配置' : '未配置' }}</NtBadge>
+                <NtHint text="留空时回落到 NT_METRICS_TOKEN。" />
+              </header>
+              <p>来源：{{ sourceLabel(security.metricsToken.source) }}</p>
             </article>
             <article class="ops-card">
-              <header><strong>允许来源</strong><NtBadge tone="neutral">来源：{{ sourceLabel(security.allowedOrigins.source) }}</NtBadge></header>
-              <p v-if="!security.allowedOrigins.values.length" class="nt-note">白名单为空：只放行同源与回环地址。</p>
+              <header>
+                <strong>允许来源</strong>
+                <NtBadge tone="neutral">来源：{{ sourceLabel(security.allowedOrigins.source) }}</NtBadge>
+                <NtHint text="白名单为空时只放行同源与回环地址。" />
+              </header>
+              <p v-if="!security.allowedOrigins.values.length">仅同源与回环地址</p>
               <ul v-else class="ops-list">
                 <li v-for="origin in security.allowedOrigins.values" :key="origin">{{ origin }}</li>
               </ul>
@@ -739,17 +804,20 @@ onBeforeUnmount(() => {
               <header>
                 <strong>nt-mcp</strong>
                 <NtBadge :tone="security.ntmcp.enabled ? 'accent' : 'neutral'">{{ security.ntmcp.enabled ? '已启用' : '未启用' }}</NtBadge>
-                <NtBadge tone="warn">改它需要重建容器</NtBadge>
+                <NtBadge tone="warn">需重建容器</NtBadge>
+                <NtHint text="本期不在界面编辑，避免半生效。" />
               </header>
-              <p>静态令牌：{{ security.ntmcp.tokenConfigured ? '已配置' : '未配置' }}；本期不在界面编辑，避免半生效。</p>
+              <p>静态令牌：{{ security.ntmcp.tokenConfigured ? '已配置' : '未配置' }}</p>
             </article>
-            <p class="nt-note">生效顺序固定为：{{ security.effectiveOrder.map(sourceLabel).join(' → ') }}。</p>
-          </template>
+          </div>
           <p v-else-if="!securityError" class="nt-empty">正在读取运维状态。</p>
         </section>
 
         <section v-else-if="current" class="block">
-          <p class="nt-note">{{ current.note }}</p>
+          <div class="sec-head">
+            <h2 class="sec-head__title">{{ current.title }}</h2>
+            <NtHint v-if="current.note" :text="current.note" />
+          </div>
           <NtSchemaForm
             v-if="ready"
             :rows="schemaRows"
@@ -765,12 +833,16 @@ onBeforeUnmount(() => {
           <article v-if="current.id === 'access'" class="access-card">
             <header class="access-card__head">
               <strong>登录口令</strong>
-              <span class="nt-note">改完本账号在所有设备上的旧登录立即失效；本窗口会自动换用新令牌。</span>
+              <NtBadge tone="neutral">来源：{{ sourceLabel(currentUser?.passwordSource) }}</NtBadge>
+              <NtHint
+                :text="
+                  currentUser?.passwordSource === 'env'
+                    ? '改完本账号在所有设备上的旧登录立即失效，本窗口会自动换用新令牌。当前口令由环境变量注入（admin 是 NT_ADMIN_PASSWORD），本页修改会立即生效并写入配置版本。'
+                    : '改完本账号在所有设备上的旧登录立即失效；本窗口会自动换用新令牌。'
+                "
+              />
             </header>
             <p v-if="currentUser?.passwordDefault" class="access-card__warn">当前仍在用内置默认口令，建议立即修改。</p>
-            <p v-if="currentUser?.passwordSource === 'env'" class="nt-note">
-              当前口令由环境变量注入（admin 是 NT_ADMIN_PASSWORD）：长期改法是改 deploy/env/.env 后重启 nt-app；本页修改会立即生效并写入配置版本，此后重启也以配置值为准。
-            </p>
             <div class="access-card__grid">
               <label><span>当前口令</span><NtInput v-model="pwdCurrent" type="password" autocomplete="current-password" /></label>
               <label><span>新口令（至少 8 位）</span><NtInput v-model="pwdNew" type="password" autocomplete="new-password" /></label>
@@ -778,11 +850,18 @@ onBeforeUnmount(() => {
             </div>
             <div class="access-card__actions">
               <NtButton variant="primary" :disabled="auth.isViewer() || pwdBusy || !pwdCurrent || !pwdNew" @click="submitPassword">修改口令</NtButton>
-              <span class="nt-note">当前来源：{{ sourceLabel(currentUser?.passwordSource) }}</span>
             </div>
           </article>
           <template v-if="!schemaError">
-            <ConfigRevisionPanel :snapshot="configSnapshot" :preview="impact" :dirty="dirty" @refresh="refreshReceipts" @rollback="previewRollback" />
+            <ConfigRevisionPanel
+              :snapshot="configSnapshot"
+              :preview="impact"
+              :dirty="dirty"
+              @refresh="refreshReceipts"
+              @rollback="previewRollback"
+              @cancel-preview="cancelPreview"
+              @discard-draft="discardDraft"
+            />
             <div class="savebar">
               <NtButton variant="primary" :disabled="auth.isViewer() || saving || (!dirty && !impact)" @click="saveCurrent">
                 {{ impact ? (rollbackTarget == null ? '确认保存新版本' : '确认回滚为新版本') : '预览本类变更' }}
@@ -796,9 +875,11 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else class="block">
-          <p class="nt-note">
-            下面这些仍由服务在启动时从 backend/configs/config.yaml 读取，改完需要重启对应服务。数据接口、模型、智能体和通知在左边的分类里。
-          </p>
+          <div class="sec-head">
+            <h2 class="sec-head__title">启动项（需重启生效）</h2>
+            <NtHint text="下面这些仍由服务在启动时从 backend/configs/config.yaml 读取，改完需要重启对应服务。数据接口、模型、智能体和通知在左边的分类里。" />
+            <NtBadge tone="warn">重启后生效</NtBadge>
+          </div>
           <ul class="files">
             <li v-for="item in fileItems" :key="item.name">
               <strong>{{ item.name }}</strong>
@@ -808,7 +889,7 @@ onBeforeUnmount(() => {
         </section>
 
         <NtErrorGuide :error="error" />
-        <p v-if="hint" class="nt-note">{{ hint }}</p>
+        <p v-if="hint" class="cfg-feedback" role="status">{{ hint }}</p>
       </div>
     </div>
   </div>
@@ -839,7 +920,38 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  align-items: flex-start;
+  align-items: center;
+}
+
+.cfg__head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sec-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sec-head__title {
+  margin: 0;
+  font-size: var(--nt-fs-panel);
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.cfg-feedback {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--nt-border-1);
+  border-left: 2px solid var(--nt-accent);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
 }
 
 .cfg-schema-error {
@@ -917,40 +1029,47 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.pref {
+.look-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pref-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-1);
+  min-width: 0;
+}
+
+.pref-card__head {
   display: flex;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.pref > span {
-  width: 60px;
+  gap: 6px;
   color: var(--nt-text-2);
-  font-size: var(--nt-fs-body);
-}
-
-.quality-note {
-  max-width: 620px;
+  font-size: var(--nt-fs-caption);
+  font-weight: 500;
 }
 
 .material-preview {
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: 620px;
-  padding: 16px;
-  border: 1px solid var(--nt-glass-border);
+  padding: 12px 16px;
+  border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  background: var(--nt-glass-sheen), var(--nt-glass-raised);
-  box-shadow: var(--nt-edge-light), var(--nt-glow-soft);
+  background: var(--nt-bg-1);
 }
 
 .material-preview__rail {
   width: 3px;
   height: 32px;
   background: var(--nt-accent);
-  box-shadow: var(--nt-glow-accent);
 }
 
 .material-preview b,
@@ -966,74 +1085,16 @@ onBeforeUnmount(() => {
   font-weight: 400;
 }
 
+.link-desktop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .modes {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px 16px;
-}
-
-.src-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.src-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-  border-radius: var(--nt-radius-m);
-  background: var(--nt-data-inset);
-}
-
-.src-card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.src-card__head h3 {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  font-weight: 600;
-  color: var(--nt-text-1);
-}
-
-.src-card__body {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px 16px;
-}
-
-.src-card__body .field.wide {
-  grid-column: 1 / -1;
-}
-
-.sec {
-  grid-column: 1 / -1;
-  margin: 4px 0 0;
-  font-size: var(--nt-fs-caption);
-  font-weight: 600;
-  color: var(--nt-text-2);
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.field.wide {
-  grid-column: 1 / -1;
 }
 
 .savebar {
@@ -1042,22 +1103,23 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-/* W0-3b：数据源清单改走 NtSourceTable(ops)，.src 列表样式随 ul 一并退役；.files 保留。 */
 .files {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .files li {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--nt-border-1);
+  padding: 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-1);
 }
 
 .files strong {
@@ -1071,13 +1133,23 @@ onBeforeUnmount(() => {
   font-size: var(--nt-fs-caption);
 }
 
-/* 访问与安全：口令独立写口 + 运维只读卡片（同心圆角 radius-m 嵌套在 overlay radius-l 内，去双框化）。 */
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
 .access-card,
 .ops-card {
-  margin-top: 16px;
-  padding: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  background: var(--nt-bg-2);
+  background: var(--nt-bg-1);
+  min-width: 0;
+}
+
+.access-card {
+  margin-top: 4px;
 }
 
 .access-card__head,
@@ -1158,6 +1230,12 @@ onBeforeUnmount(() => {
     flex-direction: row;
     flex-wrap: wrap;
     position: static;
+  }
+
+  .look-grid,
+  .ops-grid,
+  .files {
+    grid-template-columns: 1fr;
   }
 }
 </style>

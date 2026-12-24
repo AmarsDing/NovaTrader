@@ -24,4 +24,11 @@ describe('影响面登记（N-09）', () => {
     expect(u.blocks.filter((b) => b === '情报与追踪 · 涨停题材')).toHaveLength(1)
     expect(impactOf('unknown_domain')).toBeNull()
   })
+
+  it('包含 hsgt_top10 沪深股通十大域影响登记', () => {
+    const entry = impactOf('hsgt_top10')
+    expect(entry).not.toBeNull()
+    expect(entry?.brain).toBe('资金面')
+    expect(entry?.blocks.length).toBeGreaterThan(0)
+  })
 })

@@ -60,7 +60,7 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  gap: 6px;
+  gap: 8px;
   min-height: var(--nt-ctl-h, 32px);
   padding: 0 12px;
   font-size: var(--nt-fs-body);
@@ -87,8 +87,7 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   white-space: nowrap;
 }
 
-/* 禁用原因包裹（B3）：自身不可点，悬停把原因托给 title；不影响内层按钮布局。
-   tabindex=0+aria-label：disabled 钮不可聚焦，禁态原因须键盘/读屏可达（B3 走查 P2 销号，直觉5）。 */
+/* 禁用原因包裹（B3）：自身不可点，悬停把原因托给 title；不影响内层按钮布局。 */
 .nt-btn-why {
   display: inline-flex;
   flex-shrink: 0;
@@ -101,7 +100,6 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
-/* block+disabled+disabledReason 组合：包裹 shrink-to-fit 会吞掉 width:100%，显式补回整宽（B3 走查 P2 销号）。 */
 .nt-btn-why:has(> .nt-btn--block) {
   display: flex;
   flex-shrink: 1;
@@ -129,28 +127,33 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn--with-icon {
-  padding-left: 10px;
+  padding-left: 8px;
 }
 
+/* 严格 4/8px 栅格与密度联动高度 */
 .nt-btn--sm {
-  min-height: 24px;
-  padding: 0 9px;
-  gap: 5px;
+  min-height: var(--nt-ctl-h-sm, 24px);
+  padding: 0 8px;
+  gap: 4px;
   font-size: var(--nt-fs-caption);
 }
 
 .nt-btn--sm.nt-btn--with-icon {
-  padding-left: 7px;
+  padding-left: 8px;
+}
+
+:global(:root[data-density='compact']) .nt-btn--sm {
+  min-height: var(--nt-ctl-h-sm, 22px);
 }
 
 .nt-btn--lg {
   min-height: var(--nt-ctl-h-lg, 44px);
-  padding: 0 18px;
-  font-size: var(--nt-fs-title); /* 阶梯走查（B3 走查 P1 销号）：裸 14px 钉死会绕过 compact 密度等比缩放，归 title 档随密度联动。 */
+  padding: 0 16px;
+  font-size: var(--nt-fs-title);
 }
 
 .nt-btn--lg.nt-btn--with-icon {
-  padding-left: 14px;
+  padding-left: 12px;
 }
 
 @media (pointer: coarse) {
@@ -225,5 +228,10 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   to {
     transform: rotate(360deg);
   }
+}
+
+:global(:root[data-motion='reduced']) .nt-btn__spin,
+:global(:root[data-visual-quality='eco']) .nt-btn__spin {
+  animation: none;
 }
 </style>

@@ -18,6 +18,9 @@ export const DECK_SESSIONS: readonly SessionFocusItem[] = [
 
 <script setup lang="ts">
 /**
+ * @deprecated V1 独立四时段焦点条已被 `DeckTelemetryStrip.vue` 内联承载。
+ * 保留组件与 `DeckFocusSession` / `DECK_SESSIONS` 导出以维持既有单测与类型引用 100% 兼容。
+ *
  * 作战航道 · 四时段动态焦点条（曜石 Obsidian）：
  * - 盘前态势（<09:15）→ 集合竞价（09:15–09:30）→ 盘中实战（09:30–15:00）→ 盘后复盘（≥15:00）
  * - 默认随服务端上海时钟自动判定当前时段，并柔和高亮对应核心卡片（绝不隐藏任何其他区块）；

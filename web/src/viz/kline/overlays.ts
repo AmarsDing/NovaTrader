@@ -222,9 +222,14 @@ export function createSignalOverlayPrimitive(paletteGetter: () => Palette): Sign
           ctx.fillRect(left, 0, width, 2)
         }
 
-        // 2. BOCPD Change-Point vertical dashed lines + compact top pill label
+        // 2. BOCPD Change-Point vertical dashed lines + collision-free staggered top pill labels
         ctx.font = '600 10px "IBM Plex Mono", Consolas, monospace'
         ctx.textBaseline = 'top'
+        const placedTags: Array<{ left: number; right: number; row: number }> = []
+        const BASE_TAG_Y = 26
+        const TAG_H = 16
+        const TAG_ROW_STEP = 18
+
         for (const cp of state.changePoints) {
           const x = timeScale.logicalToCoordinate(cp.logical as Logical)
           if (x == null) continue
@@ -240,19 +245,26 @@ export function createSignalOverlayPrimitive(paletteGetter: () => Palette): Sign
           ctx.stroke()
           ctx.setLineDash([])
 
-          // Compact tag badge at top of vertical line
+          // Compact tag badge offset below OHLCV HUD and staggered across rows to avoid collisions
           const padX = 4
-          const tagH = 16
           const textW = ctx.measureText(cp.label).width
           const tagW = textW + padX * 2
           const tagX = Math.max(2, Math.min(mediaSize.width - tagW - 2, lineX - tagW / 2))
-          const tagY = 4
+          let row = 0
+          while (
+            row < 4 &&
+            placedTags.some((prev) => prev.row === row && !(tagX + tagW + 3 < prev.left || tagX > prev.right + 3))
+          ) {
+            row += 1
+          }
+          placedTags.push({ left: tagX, right: tagX + tagW, row })
+          const tagY = BASE_TAG_Y + row * TAG_ROW_STEP
 
           ctx.fillStyle = colorWithAlpha(p.bg1, 0.92)
-          ctx.fillRect(tagX, tagY, tagW, tagH)
+          ctx.fillRect(tagX, tagY, tagW, TAG_H)
           ctx.strokeStyle = colorWithAlpha(strokeColor, 0.6)
           ctx.lineWidth = 1
-          ctx.strokeRect(tagX + 0.5, tagY + 0.5, tagW - 1, tagH - 1)
+          ctx.strokeRect(tagX + 0.5, tagY + 0.5, tagW - 1, TAG_H - 1)
           ctx.fillStyle = strokeColor
           ctx.fillText(cp.label, tagX + padX, tagY + 3)
         }

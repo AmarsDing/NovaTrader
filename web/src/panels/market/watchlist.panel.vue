@@ -4,23 +4,29 @@
  * 写操作仅 owner；扫描结果跳到 pool-manager 面板查看。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { analyzeBatch, type Analysis } from '@/api/brain'
 import { scan, type ScanReply } from '@/api/strategy'
 import { listSignals } from '@/api/signals'
 import { getQuote, getWatchlist, setWatchlist, type WatchLeaseView } from '@/api/market'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import { useAuthStore } from '@/stores/auth'
-import { useSymbolStore } from '@/stores/symbol'
+import { usePanelLinkGroup } from '@/stores/symbol'
 import { getWorkbench } from '@/workspace/inject'
 import { compactAmount, messageOf, missLabel, pnlClass, ppText, price, signed } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
 import { raiseAlert } from '@/utils/notify'
 
 const auth = useAuthStore()
-const symbolStore = useSymbolStore()
+const pageEl = ref<HTMLElement | null>(null)
+const panelId = ref('watchlist')
+const panelLink = usePanelLinkGroup(panelId)
 
 /** 本机登记 owner：与后端 SetWatchlist 同一口径（operatorName 缺省 'web'）。 */
 const ownerName = computed(() => auth.operatorName || 'web')
@@ -28,9 +34,119 @@ const ownerName = computed(() => auth.operatorName || 'web')
 const draft = ref('')
 const saving = ref(false)
 const scanning = ref(false)
+const batchAnalyzing = ref(false)
+const quotesLoading = ref(false)
 const error = ref('')
+const offlineReason = ref('')
 const expiresAt = ref('')
 const lastScan = ref<ScanReply | null>(null)
+
+interface WatchQuoteRow extends Record<string, unknown> {
+  symbol: string
+  last: number | null
+  pctChg: number | null
+  amount: number | null
+  turnoverRate: number | null
+  aiScore: number | null
+  aiVerdict: string
+}
+
+const watchQuoteColumns: NtTableColumn<WatchQuoteRow>[] = [
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '148px', hideable: false },
+  { key: 'last', title: '现价', align: 'right', mono: true, flash: 'price', sortable: true },
+  { key: 'pctChg', title: '涨幅%', align: 'right', mono: true, flash: 'diff', sortable: true },
+  { key: 'amount', title: '成交额', align: 'right', mono: true, sortable: true },
+  { key: 'turnoverRate', title: '换手', align: 'right', mono: true, sortable: true },
+  { key: 'aiScore', title: '智脑分', align: 'right', mono: true, sortable: true },
+  { key: 'aiVerdict', title: '研判' },
+]
+
+const watchQuoteRows = ref<WatchQuoteRow[]>([])
+const watchQuotesFreshAt = ref<number | null>(null)
+const batchAnalysisMap = ref<Record<string, Analysis>>({})
+
+const activeWatchSymbols = computed(() => {
+  const fromDraft = draft.value
+    .split(/[\s,;，；]+/)
+    .map((s) => s.trim().toUpperCase())
+    .filter((s) => SYMBOL_RE.test(s))
+  if (fromDraft.length) return [...new Set(fromDraft)]
+  const mine = leases.value.find((row) => row.owner === ownerName.value)
+  return mine ? [...new Set(mine.symbols)] : []
+})
+
+async function refreshWatchQuotes(symbols = activeWatchSymbols.value) {
+  if (!symbols.length) {
+    watchQuoteRows.value = []
+    watchQuotesFreshAt.value = null
+    return
+  }
+  quotesLoading.value = true
+  try {
+    const times: number[] = []
+    const resList = await Promise.all(
+      symbols.slice(0, 40).map(async (sym): Promise<WatchQuoteRow> => {
+        const res = await withOfflineSettlement(() => getQuote(sym), { timeoutMs: 3000 })
+        const ai = batchAnalysisMap.value[sym]
+        if (!res.ok) {
+          return {
+            symbol: sym,
+            last: null,
+            pctChg: null,
+            amount: null,
+            turnoverRate: null,
+            aiScore: ai?.score ?? null,
+            aiVerdict: ai?.verdict || '',
+          }
+        }
+        const q = res.data
+        const at = Date.parse(q.asOf || '')
+        if (Number.isFinite(at)) times.push(at)
+        return {
+          symbol: sym,
+          last: q.last > 0 ? q.last : null,
+          pctChg: q.prevClose > 0 ? q.pctChg : null,
+          amount: q.amount > 0 ? q.amount : null,
+          turnoverRate: q.turnoverRate > 0 ? q.turnoverRate : null,
+          aiScore: ai?.score ?? null,
+          aiVerdict: ai?.verdict || '',
+        }
+      }),
+    )
+    if (dead) return
+    watchQuoteRows.value = resList
+    watchQuotesFreshAt.value = times.length ? Math.max(...times) : null
+  } finally {
+    if (!dead) quotesLoading.value = false
+  }
+}
+
+async function runBatchAnalyze() {
+  const symbols = activeWatchSymbols.value
+  if (auth.isViewer() || !symbols.length || batchAnalyzing.value) return
+  batchAnalyzing.value = true
+  error.value = ''
+  try {
+    const res = await withOfflineSettlement(() => analyzeBatch(symbols), { timeoutMs: 120_000, fastFailIfOffline: false })
+    if (dead) return
+    if (!res.ok) {
+      if (res.offline) offlineReason.value = res.reason
+      else error.value = messageOf(res.error)
+      return
+    }
+    const nextMap = { ...batchAnalysisMap.value }
+    for (const item of res.data) {
+      if (item.symbol) nextMap[item.symbol.toUpperCase()] = item
+    }
+    batchAnalysisMap.value = nextMap
+    watchQuoteRows.value = watchQuoteRows.value.map((r) => {
+      const ai = nextMap[r.symbol.toUpperCase()]
+      return ai ? { ...r, aiScore: ai.score ?? null, aiVerdict: ai.verdict || '' } : r
+    })
+  } finally {
+    if (!dead) batchAnalyzing.value = false
+  }
+}
 
 /** dropped: 规则号 → 只数，按数量倒序。 */
 const droppedRows = computed(() =>
@@ -166,11 +282,11 @@ function notifyZeroHit() {
   })
 }
 
-function openHit(row: HitRow) {
+function openHit(row: { symbol: string }) {
   if (!row.symbol) return
-  // 与 SymbolName 自身点击合同一致：行点击同样 setSymbol + 打开行情侧栏。
-  symbolStore.setSymbol(row.symbol, 'WL')
-  getWorkbench()?.openPanel('quote-sidebar', { symbol: row.symbol })
+  // 经 usePanelLinkGroup 广播（含 sourcePanelId 回声抑制）+ 打开同组行情侧栏。
+  panelLink.broadcast(row.symbol, undefined, { forceSelfRefetch: false })
+  getWorkbench()?.openPanel('quote-sidebar', { symbol: row.symbol, linkGroup: panelLink.group.value })
 }
 
 const SYMBOL_RE = /^\d{6}\.(SZ|SH|BJ)$/i
@@ -194,12 +310,15 @@ const leaseRows = computed(() =>
 )
 
 async function loadLeases() {
-  try {
-    leases.value = await getWatchlist()
+  const res = await withOfflineSettlement(() => getWatchlist(), { timeoutMs: 3500 })
+  if (dead) return
+  if (res.ok) {
+    leases.value = res.data
     leasesFailed.value = false
-  } catch {
-    // 读口失败不挡登记/扫描主流程；置失败态让列表显「状态未知」，不冒充空（也防误导用户整池替换）。
+    offlineReason.value = ''
+  } else {
     leasesFailed.value = true
+    if (res.offline) offlineReason.value = res.reason
   }
 }
 
@@ -234,12 +353,21 @@ async function save() {
   // 残存的一拍；界面侧迟到回包由 beat() 的代际号丢弃，不把旧 expires/lease 行写回。失败即恢复原心跳。
   stopHeartbeat()
   try {
-    expiresAt.value = await setWatchlist(ownerName.value, symbols)
+    const res = await withOfflineSettlement(() => setWatchlist(ownerName.value, symbols), {
+      timeoutMs: 3500,
+      fastFailIfOffline: false,
+    })
+    if (!res.ok) {
+      if (res.offline) offlineReason.value = res.reason
+      else error.value = messageOf(res.error)
+      startHeartbeat(beatSymbols)
+      return
+    }
+    expiresAt.value = res.data
+    offlineReason.value = ''
     startHeartbeat(symbols)
     void loadLeases()
-  } catch (err) {
-    error.value = messageOf(err)
-    startHeartbeat(beatSymbols)
+    void refreshWatchQuotes(symbols)
   } finally {
     saving.value = false
   }
@@ -290,13 +418,24 @@ async function runScan() {
   scanning.value = true
   error.value = ''
   try {
-    lastScan.value = await scan({})
-    void loadHits(lastScan.value)
-  } catch (err) {
-    error.value = messageOf(err)
+    const res = await withOfflineSettlement(() => scan({}), { timeoutMs: 60_000, fastFailIfOffline: false })
+    if (!res.ok) {
+      if (res.offline) offlineReason.value = res.reason
+      else error.value = messageOf(res.error)
+      return
+    }
+    offlineReason.value = ''
+    lastScan.value = res.data
+    void loadHits(res.data)
   } finally {
     scanning.value = false
   }
+}
+
+function syncPanelIdFromDom() {
+  const host = pageEl.value?.closest<HTMLElement>('[data-nt-panel-id]')
+  const detected = host?.dataset.ntPanelId?.trim()
+  if (detected && detected !== panelId.value) panelId.value = detected
 }
 
 function openPool() {
@@ -304,6 +443,8 @@ function openPool() {
 }
 
 onMounted(async () => {
+  syncPanelIdFromDom()
+  window.addEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   // 倒计时 tick（1s，P2-10 纪律：有效期判定一律 serverNow，禁本地钟）；隐藏标签页不空转，回前台下一秒自对齐。
   tickTimer = setInterval(() => {
     if (document.hidden) return
@@ -312,21 +453,19 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', onVisible)
   const genAtMount = saveGen
   await loadLeases()
-  // 卸载/登记竞态护栏：GET 在飞期间面板被关（dead）或用户已完成一次登记（saveGen 前进），
-  // 迟到回包一律丢弃——否则会以旧名单重启心跳，下一拍把刚登记的池整体改回（整池替换语义）。
   if (dead || genAtMount !== saveGen) return
-  // 本机活租约自动回显并重启续期——面板重开不失忆；「任一桌面开着本面板即续期」口径见页注。
   const mine = leases.value.find((row) => row.owner === ownerName.value)
   if (mine && Date.parse(mine.expiresAt) > serverNow()) {
     if (!draft.value.trim()) draft.value = mine.symbols.join(' ')
     expiresAt.value = mine.expiresAt
     startHeartbeat(mine.symbols)
-    // 恢复即补一拍：剩余 TTL<8 分钟的租约等不到首个整拍就到期，立即续满 10 分钟消除推送空窗。
     void beat(mine.symbols, beatSeq)
+    void refreshWatchQuotes(mine.symbols)
   }
 })
 onBeforeUnmount(() => {
   dead = true
+  window.removeEventListener('nt:panel-id-assigned', syncPanelIdFromDom)
   document.removeEventListener('visibilitychange', onVisible)
   stopHeartbeat()
   if (tickTimer) clearInterval(tickTimer)
@@ -334,23 +473,47 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="nt-page">
-    <header class="nt-head">
-      <div>
-        <h1 class="nt-title">自选 / 扫描</h1>
-        <p class="nt-note">登记候选池租约 10 分钟；任一桌面开着本面板即每 8 分钟续期，全部关闭后约 10 分钟停止池中标的的分钟行情推送（扫描不受影响）。</p>
+  <div ref="pageEl" class="nt-terminal-card wl">
+    <header class="nt-card-head">
+      <div class="nt-card-head__left">
+        <h1 class="nt-card-head__title">自选 / 扫描</h1>
+        <NtHint
+          text="登记候选池租约 10 分钟（开着本面板每 8 分钟续期）；支持实时报价表、一键策略扫描与批量智脑分析。"
+          placement="bottom"
+        />
+      </div>
+      <div class="nt-card-head__actions">
+        <NtButton v-if="!auth.isViewer()" size="sm" variant="primary" :loading="scanning" @click="runScan">
+          立即扫描
+        </NtButton>
+        <NtButton
+          v-if="!auth.isViewer()"
+          size="sm"
+          variant="quiet"
+          :loading="batchAnalyzing"
+          :disabled="!activeWatchSymbols.length"
+          @click="runBatchAnalyze"
+        >
+          批量智脑
+        </NtButton>
+        <NtButton size="sm" variant="quiet" @click="openPool">股池 ↗</NtButton>
       </div>
     </header>
+
+    <div class="wl-body">
+    <div v-if="offlineReason" class="nt-offline-state wl-offline" role="status">
+      <span class="nt-offline-state__badge">后端离线</span>
+      <span class="nt-offline-state__meta">{{ offlineReason }}</span>
+      <NtButton size="sm" variant="quiet" @click="loadLeases">重连</NtButton>
+    </div>
 
     <section class="nt-panel">
       <h2 class="nt-panel__title">候选池</h2>
       <textarea v-model="draft" class="draft" rows="3" placeholder="000001.SZ 600519.SH …（空格或逗号分隔）" />
       <div class="row">
         <NtButton v-if="!auth.isViewer()" size="sm" :loading="saving" :disabled="!draft.trim()" @click="save">登记</NtButton>
-        <NtButton v-if="!auth.isViewer()" size="sm" variant="primary" :loading="scanning" @click="runScan">
-          立即扫描
-        </NtButton>
-        <NtButton size="sm" @click="openPool">打开股池面板</NtButton>
+        <NtButton size="sm" variant="quiet" :loading="quotesLoading" :disabled="!activeWatchSymbols.length" @click="refreshWatchQuotes()">刷新报价</NtButton>
+        <NtButton size="sm" variant="quiet" @click="openPool">打开股池面板</NtButton>
       </div>
       <ul v-if="leaseRows.length" class="leases">
         <li v-for="row in leaseRows" :key="row.owner" class="lease" :class="{ 'lease--dead': row.remain <= 0 }">
@@ -434,10 +597,75 @@ onBeforeUnmount(() => {
 
       <p class="nt-note">trace {{ lastScan.traceId || '—' }}，凭它可以在股池面板核对候选。</p>
     </section>
+
+    <section v-if="watchQuoteRows.length" class="nt-panel">
+      <div class="wl-sec-head">
+        <h2 class="nt-panel__title">自选实时行情</h2>
+        <NtFreshness label="自选" :at="watchQuotesFreshAt" />
+      </div>
+      <NtTable
+        :columns="watchQuoteColumns"
+        :rows="watchQuoteRows"
+        row-key="symbol"
+        dense
+        clickable
+        @row-click="openHit"
+      >
+        <template #cell-last="{ row }">{{ row.last != null ? price(row.last, row.symbol) : '—' }}</template>
+        <template #cell-pctChg="{ row }">
+          <span :class="pnlClass(row.pctChg)">
+            {{ row.pctChg != null ? `${row.pctChg >= 0 ? '+' : ''}${row.pctChg.toFixed(2)}%` : '—' }}
+          </span>
+        </template>
+        <template #cell-amount="{ row }">{{ row.amount != null ? compactAmount(row.amount) : '—' }}</template>
+        <template #cell-turnoverRate="{ row }">{{ row.turnoverRate != null ? ppText(row.turnoverRate) : '—' }}</template>
+        <template #cell-aiScore="{ row }">
+          <NtBadge v-if="row.aiScore != null" :tone="row.aiScore >= 60 ? 'accent' : 'warn'">
+            {{ Math.round(row.aiScore) }}
+          </NtBadge>
+          <span v-else>—</span>
+        </template>
+        <template #cell-aiVerdict="{ row }">{{ row.aiVerdict || '—' }}</template>
+      </NtTable>
+    </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.wl {
+  height: 100%;
+  min-height: 0;
+}
+
+.wl-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--nt-sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nt-sp-3);
+}
+
+.wl-offline {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 6px 10px;
+}
+
+.wl-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.wl-sec-head .nt-panel__title {
+  margin: 0;
+}
+
 .row {
   display: flex;
   gap: 8px;

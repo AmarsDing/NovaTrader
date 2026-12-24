@@ -41,6 +41,7 @@ const props = withDefaults(
 const emit = defineEmits<{ (e: 'open-panel', id: string): void }>()
 
 const reach = useBackendReachability()
+const windowMode = ref<'today' | '1h' | '24h'>('today')
 const usage = ref<BrainUsage | null>(null)
 const usageLoaded = ref(false)
 const usageFailReason = ref('')
@@ -72,7 +73,7 @@ async function load(force = false) {
   }
 
   const [uRes, lRes, sRes, gRes] = await Promise.all([
-    withOfflineSettlement(() => brainUsage('today'), opts),
+    withOfflineSettlement(() => brainUsage(windowMode.value), opts),
     withOfflineSettlement(() => brainLatencyHistogram(60), opts),
     withOfflineSettlement(() => brainStats(), opts),
     withOfflineSettlement(() => getOpsGpu(), opts),
@@ -101,6 +102,12 @@ async function load(force = false) {
   }
 }
 
+function switchWindow(next: 'today' | '1h' | '24h') {
+  if (windowMode.value === next) return
+  windowMode.value = next
+  void load(false)
+}
+
 onMounted(() => {
   void load(false)
 })
@@ -124,11 +131,10 @@ function fmtMs(ms: number | null | undefined): string {
   return `${Math.round(ms)}ms`
 }
 
-/** 兼容 0..1 比率与 0..100 百分点两种 KV 缓存口径。 */
+/** vLLM kvCacheUsage 固定为 0..1 比例（后端未采集时返回 null），禁止量级猜测。 */
 function normalizePct(val: number | null | undefined): number | null {
   if (val == null || !Number.isFinite(val) || val < 0) return null
-  const pct = val <= 1 ? val * 100 : val
-  return Math.min(100, Math.max(0, Math.round(pct)))
+  return Math.min(100, Math.max(0, Math.round(val * 100)))
 }
 
 interface ComputeCard {
@@ -151,11 +157,12 @@ function matchTier(entry: { tier: string; model: string }, key: '7b' | '122b' | 
   const hay = `${entry.tier} ${entry.model}`.toLowerCase()
   if (key === 'kronos') return /kronos|ts-?core|forecast|time/.test(hay)
   if (key === '7b') return /\b(7b|8b|9b|14b)\b|fast|quick|small|flash|mini/.test(hay)
-  return /\b(32b|70b|72b|122b|235b)\b|deep|standard|std|heavy|pro|reason/.test(hay)
+  return /\b(32b|70b|72b|122b|235b)\b|large|deep|standard|std|heavy|pro|reason/.test(hay)
 }
 
 function pickCard(key: '7b' | '122b' | 'kronos', title: string, subtitle: string): ComputeCard {
-  const quotaLabel = key === 'kronos' ? '时序调用' : '今日 Token'
+  const winLabel = windowMode.value === 'today' ? '今日' : windowMode.value
+  const quotaLabel = key === 'kronos' ? '时序调用' : `${winLabel} Token`
   const verified = state.value === 'ready' && !effectiveOffline.value
   if (!verified) {
     return {
@@ -358,8 +365,13 @@ const latencyBuckets = computed<HistBar[]>(() => {
   const maxCount = Math.max(1, ...buckets.map((b) => b.count))
   return buckets.map((b, idx) => {
     const isOverflow = b.leMs <= 0 && idx === buckets.length - 1
+    const prevBoundMs = idx > 0 && buckets[idx - 1].leMs > 0 ? buckets[idx - 1].leMs : 5000
+    const overflowLabel =
+      prevBoundMs >= 1000
+        ? `>${(prevBoundMs / 1000).toFixed(prevBoundMs % 1000 === 0 ? 0 : 1)}s`
+        : `>${prevBoundMs}ms`
     const label = isOverflow
-      ? '+Inf'
+      ? overflowLabel
       : b.leMs >= 1000
         ? `${(b.leMs / 1000).toFixed(b.leMs % 1000 === 0 ? 0 : 1)}s`
         : `${b.leMs}ms`
@@ -372,7 +384,7 @@ const latencyBuckets = computed<HistBar[]>(() => {
       count: b.count,
       heightPct,
       tone,
-      title: `${isOverflow ? '溢出桶' : `≤${label}`}：${b.count} 次（${share}%）`,
+      title: `${isOverflow ? overflowLabel : `≤${label}`}：${b.count} 次（${share}%）`,
     }
   })
 })
@@ -391,7 +403,7 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
 
 <template>
   <section class="nt-terminal-card" aria-label="大模型与 Kronos 算力用量">
-    <header class="nt-card-head">
+    <header class="nt-card-head mu-head">
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title mu-title">大模型 &amp; Kronos 算力用量</h2>
         <NtHint text="展示 DGX Spark 本地三核（7B 快语义 / 122B 深研判 / Kronos 时序核）真实容量饱和度（KV 缓存 / 并发队列 / 错误预算）、GPU 温功耗与吞吐、以及近 60 分钟 8 桶尾延迟直方图；未取到一律显 —。" />
@@ -402,6 +414,19 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
         <button type="button" class="nd-link nd-link--ai" @click="emit('open-panel', 'brain-monitor')">模型链路</button>
       </div>
     </header>
+    <div class="nt-card-subbar mu-subbar">
+      <div class="nd-seg" role="group" aria-label="Token 统计窗口">
+        <button type="button" class="nd-seg__btn" :aria-pressed="windowMode === 'today'" @click="switchWindow('today')">今日</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="windowMode === '1h'" @click="switchWindow('1h')">1h</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="windowMode === '24h'" @click="switchWindow('24h')">24h</button>
+      </div>
+      <span class="mu-subbar__meta nt-tabular">
+        <template v-if="usageLoaded && usage">
+          总计 {{ fmtTokens(usage.total.totalTokens) }} (入 {{ fmtTokens(usage.total.promptTokens) }} / 出 {{ fmtTokens(usage.total.completionTokens) }})
+        </template>
+        <template v-else>总计 —</template>
+      </span>
+    </div>
 
     <div class="mu-body">
       <!-- 三核算力精简矩阵（7B / 122B / Kronos） -->
@@ -513,7 +538,10 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
               <th scope="col" class="r">失败率</th>
               <th scope="col" class="r">KV</th>
               <th scope="col" class="r">P95</th>
-              <th scope="col" class="r">Token</th>
+              <th scope="col" class="r">输入 Token</th>
+              <th scope="col" class="r">输出 Token</th>
+              <th scope="col" class="r">合计 Token</th>
+              <th scope="col" class="r">费用</th>
             </tr>
           </thead>
           <tbody>
@@ -533,7 +561,10 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
                 }}
               </td>
               <td class="r nd-mono t2">{{ fmtMs(statsForTier(t.tier, t.model)?.p95Ms) }}</td>
+              <td class="r nd-mono t2">{{ fmtTokens(t.promptTokens) }}</td>
+              <td class="r nd-mono t2">{{ fmtTokens(t.completionTokens) }}</td>
               <td class="r nd-mono">{{ fmtTokens(t.totalTokens) }}</td>
+              <td class="r nd-mono t3" title="本地算力或未配置费率，严禁以 Token 估算金额">—</td>
             </tr>
           </tbody>
         </table>
@@ -543,6 +574,30 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
 </template>
 
 <style scoped>
+.mu-head {
+  flex-wrap: nowrap;
+  height: var(--nt-card-head-h, 34px);
+}
+
+.mu-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-0);
+  background: var(--nt-bg-1);
+}
+
+.mu-subbar__meta {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .mu-title {
   color: var(--nt-ai);
 }

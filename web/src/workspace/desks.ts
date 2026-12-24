@@ -22,6 +22,8 @@ export interface DeskPanelSpec {
 export interface DeskDef {
   id: string
   title: string
+  /** Dock 32px 子工具栏胶囊短名（盘前 / 竞价 / 盘中 / 盘后）。 */
+  shortTitle: string
   /** Shift+N 的 N（全局唯一，1..4）。 */
   hotkey: number
   description: string
@@ -47,6 +49,7 @@ export const DESKS: DeskDef[] = [
   {
     id: 'preopen',
     title: '盘前准备',
+    shortTitle: '盘前',
     hotkey: 1,
     description: '晨报 · 数据源健康 · 股池黑名单',
     panels: [
@@ -59,11 +62,13 @@ export const DESKS: DeskDef[] = [
   {
     id: 'auction',
     title: '竞价监控',
+    shortTitle: '竞价',
     hotkey: 2,
-    description: '行情（预绑 000001）· 涨停梯队 · 自选扫描',
+    description: '行情 · 涨停梯队 · 异动流 · 自选扫描',
     panels: [
-      { id: 'market', params: { symbol: '000001' } },
+      { id: 'market' },
       { id: 'limit-ladder', ref: 'market', direction: 'right' },
+      { id: 'intraday-alerts', ref: 'limit-ladder', direction: 'below' },
       { id: 'watchlist', ref: 'limit-ladder', direction: 'within' },
     ],
     focus: 'market',
@@ -71,6 +76,7 @@ export const DESKS: DeskDef[] = [
   {
     id: 'trading',
     title: '打板作战',
+    shortTitle: '盘中',
     hotkey: 3,
     description: '行情 · 侧栏 · 信号 · 下单条 · 风控链',
     panels: [
@@ -85,10 +91,12 @@ export const DESKS: DeskDef[] = [
   {
     id: 'review',
     title: '盘后复盘',
+    shortTitle: '盘后',
     hotkey: 4,
-    description: '回测 · 影子进化 · 风控日报',
+    description: '回测 · 情绪复盘 · 影子进化 · 风控日报',
     panels: [
       { id: 'backtest' },
+      { id: 'emotion-review', ref: 'backtest', direction: 'within' },
       { id: 'evolution', ref: 'backtest', direction: 'right' },
       { id: 'risk-report', ref: 'evolution', direction: 'within' },
     ],

@@ -1,20 +1,20 @@
 <script setup lang="ts">
 /**
- * Walk-Forward 样本外滚动验证舱（2C-Hub-Review）：
- * - 消费 walkforward 回测任务/报告（WalkForwardResult）：
- *   1) 折间 IS vs OOS 收益率 / 夏普分组柱状对比图（NtEChart + useChartPalette，零裸色）；
- *   2) OOS 效率比（E_OOS / E_IS）+「样本外衰减」门禁徽标 + Purge/Embargo 隔离天；
- *   3) 拼接样本外权益曲线（NtEquityCurve）快速切换；
- *   4) 滚动参数稳定性与漂移表（各折最优参数、均值、变异系数 CV、稳定度标记）。
- * - 严守「没取到 ≠ 0」：无 Walk-Forward 运行记录时保持 4 槽 KPI 骨架与 NtMissing（—）。
+ * Walk-Forward 样本外滚动验证舱（Wave 2 升级）：
+ * - 统一 34px nowrap `.nt-card-head` + 28px `.nt-card-subbar`（含 NtSelect 任务选择器与口径切换）；
+ * - 折间 IS vs OOS 对比图 tooltip 显式输出每折 OOS/IS 效率比（%）；
+ * - Purged CV P/E 隔离守卫：当 Purge=0 或 Embargo=0 时亮起警戒徽标提示前视泄露风险；
+ * - 真实 Politis-Romano Monte Carlo 重采样分位数带（returnP5/P50/P95、drawdownCVaR95、lossProb、ddBreach）；
+ * - 严守「没取到 ≠ 0」：缺席项一律以 NtMissing（—）占位。
  */
 import { computed, ref } from 'vue'
 import type { EChartsCoreOption } from 'echarts/core'
-import type { BacktestTask } from '@/api/backtest'
+import type { BacktestTask, MonteCarloSummary } from '@/api/backtest'
 import { CHART_TEXT_STYLE, useChartPalette } from '@/theme/tokens'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
+import NtSelect, { type SelectOption } from '@/ui/NtSelect.vue'
 import NtEChart from '@/viz/NtEChart.vue'
 import NtEquityCurve from '@/viz/NtEquityCurve.vue'
 import { pnlClass, ratioPct } from '@/utils/format'
@@ -23,12 +23,15 @@ import type { WalkForwardSummary } from './review-metrics'
 const props = withDefaults(
   defineProps<{
     summary: WalkForwardSummary | null
+    /** 后端报告直出真实 Politis-Romano Monte Carlo 分位数与尾险。 */
+    monteCarlo?: MonteCarloSummary | null
     tasks?: BacktestTask[]
     selectedTaskId?: string
     loading?: boolean
     offline?: boolean
   }>(),
   {
+    monteCarlo: null,
     tasks: () => [],
     selectedTaskId: '',
     loading: false,
@@ -44,6 +47,13 @@ const emit = defineEmits<{
 const palette = useChartPalette()
 const chartMode = ref<'return' | 'sharpe' | 'equity'>('return')
 
+const taskOptions = computed<SelectOption[]>(() =>
+  props.tasks.map((t) => ({
+    value: t.id,
+    label: `${t.name || t.strategy} (#${t.id})`,
+  })),
+)
+
 const gateBadge = computed(() => {
   if (!props.summary) return { label: '待运行', tone: 'neutral' as const }
   if (props.summary.hasOosDecay) return { label: '样本外衰减', tone: 'danger' as const }
@@ -52,6 +62,24 @@ const gateBadge = computed(() => {
   }
   return { label: '样本外观察', tone: 'warn' as const }
 })
+
+/** Purged CV 守卫：有滚动前推报告但 Purge 或 Embargo 未配置/为 0 时预警。 */
+const purgedCvMissing = computed(() => {
+  const wf = props.summary
+  if (!wf) return false
+  const p = wf.purgeDays
+  const e = wf.embargoDays
+  return p == null || p <= 0 || e == null || e <= 0
+})
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
 
 const barOption = computed<EChartsCoreOption | null>(() => {
   const wf = props.summary
@@ -75,10 +103,25 @@ const barOption = computed<EChartsCoreOption | null>(() => {
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
-      valueFormatter: (val: unknown) => {
-        if (val == null) return '—'
-        const n = Number(val)
-        return isRet ? `${n > 0 ? '+' : ''}${n.toFixed(2)}%` : n.toFixed(2)
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params]
+        const first = list[0] as { dataIndex?: number } | undefined
+        const idx = typeof first?.dataIndex === 'number' ? first.dataIndex : -1
+        const fold = idx >= 0 ? wf.windows[idx] : undefined
+        if (!fold) return ''
+        const isV = isRet ? fold.isReturn : fold.isSharpe
+        const oosV = isRet ? fold.oosReturn : fold.oosSharpe
+        const eff = isRet ? fold.returnEfficiency : fold.sharpeEfficiency
+        const fmtVal = (v: number | null) =>
+          v == null ? '—' : isRet ? `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)}%` : v.toFixed(2)
+        const effText = eff != null && Number.isFinite(eff) ? `${(eff * 100).toFixed(1)}%` : '—'
+        const range = fold.testStart && fold.testEnd ? `${fold.testStart} ~ ${fold.testEnd}` : fold.label
+        return [
+          `<div style="font-weight:600;color:${p.text0};margin-bottom:4px">${escapeHtml(fold.label)} · ${escapeHtml(range)}</div>`,
+          `<div>样本内 IS：<strong>${fmtVal(isV)}</strong></div>`,
+          `<div>样本外 OOS：<strong>${fmtVal(oosV)}</strong></div>`,
+          `<div>OOS / IS 效率比：<strong>${effText}</strong></div>`,
+        ].join('')
       },
     },
     legend: {
@@ -133,61 +176,67 @@ function signedPct(v: number | null | undefined, digits = 2): string {
   return `${v > 0 ? '+' : ''}${ratioPct(v, digits)}`
 }
 
+function ddPct(v: number | null | undefined, digits = 2): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  return `-${ratioPct(Math.abs(v), digits)}`
+}
+
 function fmtParam(v: number | null): string {
   if (v == null || !Number.isFinite(v)) return '—'
   return Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
-function onTaskChange(ev: Event) {
-  const val = (ev.target as HTMLSelectElement).value
-  if (val) emit('select-task', val)
+function onSelectTask(val: string | number) {
+  const id = String(val || '')
+  if (id) emit('select-task', id)
 }
 </script>
 
 <template>
   <section class="wf" aria-label="Walk-Forward 样本外滚动验证">
-    <header class="wf__head">
-      <div class="wf__title-group">
-        <h2 class="wf__title">Walk-Forward 样本外验证</h2>
+    <header class="nt-card-head wf__head">
+      <div class="nt-card-head__left">
+        <h2 class="nt-card-head__title">Walk-Forward 样本外验证</h2>
         <NtHint
-          text="滚动前推验证（Train → Purge+Embargo 隔离 → OOS Test）：对比各折样本内/外收益与夏普，监测 OOS 效率比（E_OOS / E_IS）与参数漂移变异系数 CV，命中「样本外衰减」立即亮红灯。"
+          text="滚动前推验证（Train → Purge+Embargo 隔离 → OOS Test）：对比各折样本内/外收益与夏普（悬浮查每折 OOS/IS 效率比 %），叠加 Politis-Romano Monte Carlo 重采样尾险与参数漂移 CV 检验。"
         />
         <NtBadge :tone="gateBadge.tone" data-testid="wf-gate-badge">{{ gateBadge.label }}</NtBadge>
+        <NtBadge v-if="purgedCvMissing" tone="warn" data-testid="wf-pe-guard">未启用 Purge/Embargo</NtBadge>
         <NtBadge v-if="offline && !summary" tone="warn">离线待同步</NtBadge>
       </div>
-
-      <div class="wf__tools">
-        <select
-          v-if="tasks.length > 1"
-          class="wf__select mono"
-          :value="selectedTaskId"
-          aria-label="选择 Walk-Forward 任务"
-          @change="onTaskChange"
-        >
-          <option v-for="t in tasks" :key="t.id" :value="t.id">
-            {{ t.name || t.strategy }} (#{{ t.id }})
-          </option>
-        </select>
-        <div class="nd-seg" role="group" aria-label="图表口径">
-          <button type="button" class="nd-seg__btn" :aria-pressed="chartMode === 'return'" @click="chartMode = 'return'">收益</button>
-          <button type="button" class="nd-seg__btn" :aria-pressed="chartMode === 'sharpe'" @click="chartMode = 'sharpe'">夏普</button>
-          <button
-            type="button"
-            class="nd-seg__btn"
-            :disabled="!summary?.stitchedEquity.length"
-            :aria-pressed="chartMode === 'equity'"
-            @click="chartMode = 'equity'"
-          >
-            OOS 曲线
-          </button>
-        </div>
+      <div class="nt-card-head__actions">
+        <button type="button" class="nd-link" @click="emit('open-panel', 'backtest')">回测台</button>
       </div>
     </header>
 
+    <div class="nt-card-subbar wf__subbar">
+      <div v-if="taskOptions.length > 1" class="wf__select-wrap">
+        <NtSelect
+          :model-value="selectedTaskId"
+          :options="taskOptions"
+          aria-label="选择 Walk-Forward 任务"
+          @update:model-value="onSelectTask"
+        />
+      </div>
+      <div class="nd-seg" role="group" aria-label="图表口径">
+        <button type="button" class="nd-seg__btn" :aria-pressed="chartMode === 'return'" @click="chartMode = 'return'">收益</button>
+        <button type="button" class="nd-seg__btn" :aria-pressed="chartMode === 'sharpe'" @click="chartMode = 'sharpe'">夏普</button>
+        <button
+          type="button"
+          class="nd-seg__btn"
+          :disabled="!summary?.stitchedEquity.length"
+          :aria-pressed="chartMode === 'equity'"
+          @click="chartMode = 'equity'"
+        >
+          OOS 曲线
+        </button>
+      </div>
+    </div>
+
     <div class="wf__body">
-      <!-- 4 槽核心 KPI 始终占位，严守「没取到 ≠ 0」 -->
+      <!-- 4 槽核心 KPI 1px 发丝线矩阵（至多 1 枚焦点数字走 --nt-text-0） -->
       <div class="wf__kpis">
-        <div class="wf__kpi">
+        <div class="wf__kpi wf__kpi--focal">
           <span class="wf__k">OOS 效率比 (E_OOS / E_IS)</span>
           <span
             class="wf__v mono"
@@ -226,14 +275,65 @@ function onTaskChange(ev: Event) {
         </div>
 
         <div class="wf__kpi">
-          <span class="wf__k">滚动折数 / 隔离窗</span>
-          <span class="wf__v mono">
+          <span class="wf__k">滚动折数 / Purged CV</span>
+          <span class="wf__v mono" :class="{ 'wf-warn': purgedCvMissing }">
             <template v-if="summary">
               {{ summary.windows.length }} 折
               <small>· P{{ summary.purgeDays ?? '—' }}/E{{ summary.embargoDays ?? '—' }}</small>
             </template>
             <NtMissing v-else label="—" :reason="offline ? '离线待同步' : '未运行 Walk-Forward'" />
           </span>
+        </div>
+      </div>
+
+      <!-- 真实 Monte Carlo 分位数与尾部风险带 -->
+      <div class="wf__mc-box" data-testid="wf-monte-carlo">
+        <header class="wf__subhead">
+          <span class="wf__subtitle">Monte Carlo 重采样分位数与尾险</span>
+          <span class="wf__subhint mono">
+            <template v-if="monteCarlo?.runs != null">
+              {{ monteCarlo.runs }} 次 · 块长 {{ monteCarlo.block ?? '—' }} · {{ monteCarlo.method || 'Politis-Romano' }}
+            </template>
+            <template v-else>待报告下发 monte_carlo 分位数</template>
+          </span>
+        </header>
+        <div class="wf__mc-grid">
+          <div class="wf__mc-cell">
+            <span class="wf__k">收益 P5 / P50 / P95</span>
+            <span class="wf__mc-val mono">
+              <template v-if="monteCarlo && (monteCarlo.returnP5 != null || monteCarlo.returnP50 != null || monteCarlo.returnP95 != null)">
+                <em :class="pnlClass(monteCarlo.returnP5)">{{ signedPct(monteCarlo.returnP5, 1) }}</em>
+                <small>/</small>
+                <em :class="pnlClass(monteCarlo.returnP50)">{{ signedPct(monteCarlo.returnP50, 1) }}</em>
+                <small>/</small>
+                <em :class="pnlClass(monteCarlo.returnP95)">{{ signedPct(monteCarlo.returnP95, 1) }}</em>
+              </template>
+              <NtMissing v-else label="—" reason="报告未返回 Monte Carlo 分位数" />
+            </span>
+          </div>
+          <div class="wf__mc-cell">
+            <span class="wf__k">回撤 CVaR 95%</span>
+            <span class="wf__mc-val mono down">
+              <template v-if="monteCarlo?.drawdownCVaR95 != null">{{ ddPct(monteCarlo.drawdownCVaR95, 2) }}</template>
+              <NtMissing v-else label="—" reason="未返回 drawdown_cvar95" />
+            </span>
+          </div>
+          <div class="wf__mc-cell">
+            <span class="wf__k">亏损概率 LossProb</span>
+            <span class="wf__mc-val mono" :class="(monteCarlo?.lossProb ?? 0) >= 0.35 ? 'wf-bad' : ''">
+              <template v-if="monteCarlo?.lossProb != null">{{ ratioPct(monteCarlo.lossProb, 1) }}</template>
+              <NtMissing v-else label="—" reason="未返回 loss_prob" />
+            </span>
+          </div>
+          <div class="wf__mc-cell">
+            <span class="wf__k">
+              破阈概率 DDBreach<template v-if="monteCarlo?.ddThreshold != null"> (&gt;{{ ratioPct(Math.abs(monteCarlo.ddThreshold), 0) }})</template>
+            </span>
+            <span class="wf__mc-val mono" :class="(monteCarlo?.ddBreach ?? 0) >= 0.2 ? 'wf-warn' : ''">
+              <template v-if="monteCarlo?.ddBreach != null">{{ ratioPct(monteCarlo.ddBreach, 1) }}</template>
+              <NtMissing v-else label="—" reason="未返回 dd_breach" />
+            </span>
+          </div>
         </div>
       </div>
 
@@ -321,79 +421,72 @@ function onTaskChange(ev: Event) {
 .wf {
   min-width: 0;
   border-top: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
 }
 
 .wf__head {
+  flex-wrap: nowrap;
+}
+
+.wf__subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
-  padding: 4px var(--nt-gutter, 20px);
-  border-bottom: 1px solid var(--nt-border-0);
-  flex-wrap: wrap;
-}
-
-.wf__title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.wf__title {
-  margin: 0;
-  font-size: var(--nt-fs-panel);
-  line-height: 1.3;
-  font-weight: 600;
-  color: var(--nt-text-1);
-  white-space: nowrap;
-}
-
-.wf__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.wf__select {
-  height: 26px;
-  max-width: 180px;
-  padding: 0 8px;
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-s);
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--nt-border-1);
   background: var(--nt-bg-0);
-  color: var(--nt-text-1);
-  font-size: var(--nt-fs-caption);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wf__subbar::-webkit-scrollbar {
+  display: none;
+}
+
+.wf__select-wrap {
+  min-width: 150px;
+  max-width: 220px;
+}
+
+.wf__select-wrap :deep(select) {
+  height: 22px;
+  min-height: 22px;
+  font-size: var(--nt-fs-micro);
 }
 
 .wf__body {
   display: grid;
   gap: 10px;
-  padding: 12px var(--nt-gutter, 20px) 16px;
+  padding: 12px;
 }
 
-.wf__kpis {
+.wf__kpis,
+.wf__mc-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
+  background: var(--nt-border-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  overflow: hidden;
 }
 
 @media (max-width: 720px) {
-  .wf__kpis {
+  .wf__kpis,
+  .wf__mc-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.wf__kpi {
+.wf__kpi,
+.wf__mc-cell {
   display: grid;
   gap: 4px;
   padding: 8px 10px;
   background: var(--nt-data-bg);
-  border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
   min-width: 0;
 }
 
@@ -413,10 +506,29 @@ function onTaskChange(ev: Event) {
   white-space: nowrap;
 }
 
-.wf__v small {
+.wf__kpi--focal .wf__v {
+  font-size: var(--nt-fs-num-lg);
+  color: var(--nt-text-0);
+}
+
+.wf__v small,
+.wf__mc-val small {
+  margin: 0 2px;
   font-size: var(--nt-fs-micro);
   font-weight: 400;
   color: var(--nt-text-3);
+}
+
+.wf__mc-val {
+  font-size: var(--nt-fs-body);
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+.wf__mc-val em {
+  font-style: normal;
 }
 
 .wf-ok {
@@ -431,6 +543,7 @@ function onTaskChange(ev: Event) {
   color: var(--nt-danger);
 }
 
+.wf__mc-box,
 .wf__chart-box,
 .wf__param-box {
   display: grid;
@@ -438,7 +551,7 @@ function onTaskChange(ev: Event) {
   padding: 10px 12px;
   background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
-  border-radius: var(--nt-radius-m);
+  border-radius: var(--nt-radius-s);
   min-width: 0;
 }
 
@@ -452,7 +565,7 @@ function onTaskChange(ev: Event) {
   padding: 12px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   text-align: center;
 }
 
@@ -499,7 +612,7 @@ function onTaskChange(ev: Event) {
 .wf__tbl th,
 .wf__tbl td {
   padding: 6px 8px;
-  border-bottom: 1px solid var(--nt-border-0);
+  border-bottom: 1px solid var(--nt-border-1);
   white-space: nowrap;
 }
 
@@ -508,7 +621,7 @@ function onTaskChange(ev: Event) {
   font-weight: 500;
   color: var(--nt-text-3);
   text-align: left;
-  border-bottom: 1px solid var(--nt-border-1);
+  border-bottom: 1px solid var(--nt-border-2);
 }
 
 .wf__tbl tbody tr:last-child td {
@@ -531,7 +644,7 @@ function onTaskChange(ev: Event) {
   padding: 8px 10px;
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-inset, var(--nt-bg-0));
-  border: 1px solid var(--nt-border-0);
+  border: 1px solid var(--nt-border-1);
   font-size: var(--nt-fs-caption);
 }
 

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { BacktestTrade } from '@/api/types/backtest'
-import { buildTradeNavItems, navStep, tradeCostLines, tradeMarkers, tradeWindow } from '../backtest-replay'
+import {
+  buildTradeNavItems,
+  journalTripLevels,
+  journalTripMarkers,
+  journalTripWindow,
+  navStep,
+  tradeCostLines,
+  tradeMarkers,
+  tradeWindow,
+} from '../backtest-replay'
 
 const COLORS = { up: '#up', down: '#down', neutral: '#neutral' }
 
@@ -110,5 +119,38 @@ describe('tradeCostLines 成本线', () => {
     expect(tradeCostLines(trade({ price: null }), COLORS)).toEqual([])
     expect(tradeCostLines(trade({ price: 0 }), COLORS)).toEqual([])
     expect(tradeCostLines(trade({ price: Number.NaN }), COLORS)).toEqual([])
+  })
+})
+
+describe('JournalTrip 回合级回放（1m / 5m / 1d + SL/TP/MFE/MAE）', () => {
+  const trip = {
+    openAt: '2026-03-10T09:35:00+08:00',
+    closeAt: '2026-03-12T14:50:00+08:00',
+    status: 'closed',
+    avgEntry: 10,
+    avgExit: 11.2,
+    pnlPct: 0.12,
+    mfe: 0.15,
+    mae: -0.03,
+  }
+
+  it('按 1m / 5m / 1d 生成正确日期窗口', () => {
+    expect(journalTripWindow(trip, '1m')).toEqual({ start: '2026-03-10', end: '2026-03-12' })
+    expect(journalTripWindow(trip, '5m')).toEqual({ start: '2026-03-09', end: '2026-03-13' })
+    expect(journalTripWindow(trip, '1d')).toEqual({ start: '2026-02-18', end: '2026-03-27' })
+  })
+
+  it('生成开平仓标记与入场/出场/SL/TP/MFE/MAE 水平线（缺失 SL/TP 不伪造）', () => {
+    const marks = journalTripMarkers(trip, COLORS, '1d')
+    expect(marks).toHaveLength(2)
+    expect(marks[0]).toMatchObject({ time: '2026-03-10', shape: 'arrowUp', text: '开仓' })
+    expect(marks[1]).toMatchObject({ time: '2026-03-12', shape: 'arrowDown', text: '平仓 +12.0%' })
+
+    const linesNoRef = journalTripLevels(trip, COLORS)
+    expect(linesNoRef.map((l) => l.title)).toEqual(['入场均价', '出场均价', 'MFE +15.0%', 'MAE -3.0%'])
+
+    const linesWithRef = journalTripLevels(trip, COLORS, { stopLoss: 9.5, takeProfit: 12 })
+    expect(linesWithRef.map((l) => l.title)).toContain('止损 SL')
+    expect(linesWithRef.map((l) => l.title)).toContain('止盈 TP')
   })
 })

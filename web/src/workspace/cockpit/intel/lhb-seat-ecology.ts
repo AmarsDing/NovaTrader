@@ -2,8 +2,37 @@
  * 龙虎榜四维席位生态画像纯函数（机构专用 / 顶级游资 / 高频量化席位 / 拉萨散户天团）。
  * 严守「没取到 ≠ 0」数据纪律：任何缺失统计值均返回 null，由 UI 渲染为 `—`。
  */
+import type { SeatStatRow, SeatStatsReply } from '@/api/market'
 import type { LhbSeatProfile, LhbSeatTag } from '@/api/regime'
 import type { BadgeTone } from '@/ui/NtBadge.vue'
+import { formatDate, sessionOf } from '@/utils/time'
+
+export type LhbScope = '1d' | '3d'
+
+export interface LhbSeatStockRef {
+  symbol: string
+  name?: string
+  netBuy?: number | null
+  scope?: LhbScope
+}
+
+/** 统一龙虎榜席位生态行（融合 /api/market/lhb/seats 四维画像与 /api/market/seat-stats 60日 T+1/T+5 胜率）。 */
+export interface UnifiedLhbSeatRow extends LhbSeatProfile {
+  /** 60日 T+5 胜率（小数比率，缺省严格为 null） */
+  winRateT5?: number | null
+  /** 60日 T+5 平均收益（小数比率，缺省严格为 null） */
+  avgRetT5?: number | null
+  /** T+5 有效子样本数 */
+  sampleT5?: number | null
+  /** 严格隔离 1 日榜与 3 日榜口径；未显式标注默认 '1d' */
+  scope?: LhbScope
+  /** 净买入金额（元，缺失严格为 null，绝不伪造 0） */
+  netBuyAmount?: number | null
+  /** 席位关联上榜标的（支持 1-click 标的钻取） */
+  recentSymbols?: LhbSeatStockRef[]
+  /** 龙虎榜归属交易日 YYYY-MM-DD */
+  tradeDate?: string
+}
 
 export interface LhbDimensionMeta {
   tag: LhbSeatTag
@@ -379,4 +408,144 @@ export function buildSeatQuadrantPoints(items: LhbSeatProfile[]): SeatQuadrantPo
     })
   })
   return out
+}
+
+const QUANT_SEAT_RE = /中金.*上海|华鑫.*上海|量化|摩根|瑞银|高盛|中信.*总部|国泰君安.*总部|东亚前海|联储.*上海/
+const LASA_SEAT_RE = /拉萨/
+const INST_SEAT_RE = /机构专用|沪股通专用|深股通专用/
+
+/** 当仅拿到 seat-stats 营业部名而无显式 seatTag 时，按席位名归入四维标签。 */
+export function inferSeatTagFromName(seatName: string): LhbSeatTag {
+  const name = (seatName || '').trim()
+  if (INST_SEAT_RE.test(name)) return 'institution'
+  if (LASA_SEAT_RE.test(name)) return 'lasa'
+  if (QUANT_SEAT_RE.test(name)) return 'quant'
+  return 'hot_money'
+}
+
+function seatMatchKey(name: string): string {
+  return shortSeatName(name).replace(/\s+/g, '')
+}
+
+/**
+ * 将四维席位画像（listLhbSeatProfiles）与全市场 60 日席位统计（getSeatStats）合并为统一 Schema，
+ * 补齐 T+5 胜率/均收益、交易日戳与 1d/3d 口径；任何缺失指标严格保持 null。
+ */
+export function mergeLhbSeatsWithStats(
+  profiles: UnifiedLhbSeatRow[],
+  statsReply: SeatStatsReply | null | undefined,
+): UnifiedLhbSeatRow[] {
+  const tradeDate = statsReply?.tradeDate || ''
+  const statByExact = new Map<string, SeatStatRow>()
+  const statByShort = new Map<string, SeatStatRow>()
+  for (const row of statsReply?.rows ?? []) {
+    if (!row.seat) continue
+    statByExact.set(row.seat.trim(), row)
+    statByShort.set(seatMatchKey(row.seat), row)
+  }
+
+  return profiles.map((seat) => {
+    const matched = statByExact.get(seat.seatName.trim()) ?? statByShort.get(seatMatchKey(seat.seatName)) ?? null
+    return {
+      ...seat,
+      scope: seat.scope ?? '1d',
+      winRateT5: seat.winRateT5 !== undefined ? seat.winRateT5 : (matched && matched.sampleT5 > 0 ? matched.winRateT5 : null),
+      avgRetT5: seat.avgRetT5 !== undefined ? seat.avgRetT5 : (matched && matched.sampleT5 > 0 ? matched.avgRetT5 : null),
+      sampleT5: seat.sampleT5 !== undefined ? seat.sampleT5 : (matched?.sampleT5 ?? null),
+      netBuyAmount: seat.netBuyAmount ?? null,
+      tradeDate: seat.tradeDate || matched?.asOf || tradeDate || '',
+    }
+  })
+}
+
+/** 将 getSeatStats 行直接转为统一四维席位 Schema（供 IntelSeats 与 LhbSeatEcologyCard 共用口径）。 */
+export function adaptSeatStatsToUnified(reply: SeatStatsReply | null | undefined): UnifiedLhbSeatRow[] {
+  if (!reply?.rows?.length) return []
+  return reply.rows.map((r) => ({
+    seatName: r.seat,
+    seatTag: inferSeatTagFromName(r.seat),
+    winRateT1: r.winRateT1,
+    avgPremiumT1: r.avgRetT1,
+    sampleCnt: r.sample,
+    updatedAt: reply.asOf || r.asOf || '',
+    winRateT5: r.sampleT5 > 0 ? r.winRateT5 : null,
+    avgRetT5: r.sampleT5 > 0 ? r.avgRetT5 : null,
+    sampleT5: r.sampleT5,
+    scope: '1d',
+    netBuyAmount: null,
+    tradeDate: reply.tradeDate || r.asOf || '',
+  }))
+}
+
+/** 严格隔离 1 日榜与 3 日榜口径：不混算，不回退。 */
+export function filterSeatsByScope(rows: UnifiedLhbSeatRow[], scope: LhbScope): UnifiedLhbSeatRow[] {
+  return rows.filter((row) => (row.scope ?? '1d') === scope)
+}
+
+export interface SeatSynergyMeta {
+  label: string
+  tone: BadgeTone
+  reason: string
+}
+
+/** 基于当前上榜四维结构生成席位协同标签（机构合力 / 游资共振 / 量化分歧 / 拉萨接盘）。 */
+export function evaluateSeatSynergy(
+  seat: UnifiedLhbSeatRow,
+  peers: readonly UnifiedLhbSeatRow[],
+): SeatSynergyMeta | null {
+  const tag = normalizeSeatTag(seat.seatTag)
+  const hasInst = peers.some((p) => normalizeSeatTag(p.seatTag) === 'institution')
+  const hasHotMoney = peers.some((p) => normalizeSeatTag(p.seatTag) === 'hot_money')
+  const hasQuant = peers.some((p) => normalizeSeatTag(p.seatTag) === 'quant')
+  const hasLasa = peers.some((p) => normalizeSeatTag(p.seatTag) === 'lasa')
+
+  if (tag === 'institution' && hasHotMoney) {
+    return { label: '机构游资共振', tone: 'up', reason: '机构专用与一线游资同框活跃，情绪与承接协同较强' }
+  }
+  if (tag === 'hot_money' && hasInst) {
+    return { label: '游资机构联动', tone: 'up', reason: '一线游资获机构席位同框呼应，溢价持续性相对更佳' }
+  }
+  if (tag === 'hot_money' && hasLasa && !hasInst) {
+    return { label: '游资拉萨博弈', tone: 'warn', reason: '游资与拉萨散户席位同现，警惕次日筹码松动分歧' }
+  }
+  if (tag === 'quant' && (hasHotMoney || hasLasa)) {
+    return { label: '量化博弈分歧', tone: 'warn', reason: '高频量化席位与短线资金博弈，易触发次日早盘脉冲兑现' }
+  }
+  if (tag === 'lasa' && hasQuant) {
+    return { label: '量化派发接盘', tone: 'danger', reason: '量化与拉萨席位同现，散户接力筹码承压风险高' }
+  }
+  return null
+}
+
+export interface LhbDateStamp {
+  text: string
+  isTMinusOne: boolean
+  tooltip: string
+}
+
+/**
+ * 强制龙虎榜交易日期戳：
+ * 盘中时段（含集合竞价/上午/午休/下午/盘前，上海时间 <15:00）或数据日期早于今日，
+ * 一律显式标注「T-1 龙虎榜」，杜绝把昨日盘后龙虎榜误认为当日盘中实时资金流。
+ */
+export function formatLhbDateStamp(tradeDate: string | undefined, nowMs: number = Date.now()): LhbDateStamp {
+  const session = sessionOf(nowMs)
+  const today = formatDate(nowMs)
+  const cleanDate = (tradeDate || '').trim().slice(0, 10)
+  const shortDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? cleanDate.slice(5) : cleanDate
+  const isIntraday = session !== 'closed'
+  const isPriorDate = Boolean(cleanDate && today && cleanDate < today)
+
+  if (isIntraday || isPriorDate) {
+    return {
+      text: shortDate ? `T-1 龙虎榜 · ${shortDate}` : 'T-1 龙虎榜',
+      isTMinusOne: true,
+      tooltip: '龙虎榜为交易所盘后披露数据，盘中展示上一交易日（T-1）榜单，绝非当日实时主力资金流。',
+    }
+  }
+  return {
+    text: shortDate ? `盘后龙虎榜 · ${shortDate}` : '盘后龙虎榜',
+    isTMinusOne: false,
+    tooltip: '当日收盘后交易所已披露龙虎榜统计口径。',
+  }
 }

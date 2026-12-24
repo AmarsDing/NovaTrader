@@ -9,9 +9,10 @@
  * 兜底（P2-3）：双边都无档且给了最近价时，用「最近价 ± tick、封顶涨/跌停」
  * 生成占位阶梯并标「合成·待数据」；只画价格不伪造挂单量，量柱不渲染，委比/委差显 NtMissing。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import NtMissing from '@/ui/NtMissing.vue'
-import { canCancelOrder, price, pricePrecision } from '@/utils/format'
+import { canCancelOrder, compactAmount, price, pricePrecision } from '@/utils/format'
+import { limitPrices } from '@/utils/limit'
 import { buildSyntheticDepth, type SynthDepth } from './depth-synth'
 
 export interface DepthLevel {
@@ -39,10 +40,18 @@ const props = withDefaults(
     lastPrice?: number | null
     /** 推断涨跌幅档与小数精度（ETF/可转债自动 3 位小数）；空串按主板 10% / 2 位。 */
     symbol?: string
-    /** 昨收；决定价格涨跌着色与合成档涨/跌停封顶。 */
+    /** 昨收；决定价格涨跌着色、涨跌停封板识别与合成档涨/跌停封顶。 */
     preClose?: number | null
     /** 最小报价，未传时按 pricePrecision(symbol) 自动选 0.01 / 0.001。 */
     tick?: number
+    /** 流通市值（元），用于封板时计算封流比（缺省显 '—'）。 */
+    circMv?: number | null
+    /** 当日成交额（元），用于封板时计算封成比（缺省显 '—'）。 */
+    dayTurnover?: number | null
+    /** 板块价格笼子买方上限价（可选，越界档位降暗并在边界绘制笼子分割线）。 */
+    cageUp?: number | null
+    /** 板块价格笼子卖方下限价（可选，越界档位降暗并在边界绘制笼子分割线）。 */
+    cageDown?: number | null
     /** B3：卖5..卖1/买1..买5 档位侧标（真实盘面阅读锚）。默认 off 保走查定格零变化。 */
     sideLabels?: boolean
     /** 点击五档盘口行快速取价（盘口点价下单）；默认 off 保 golden 定格零变化。 */
@@ -63,6 +72,10 @@ const props = withDefaults(
     symbol: '',
     preClose: null,
     tick: undefined,
+    circMv: null,
+    dayTurnover: null,
+    cageUp: null,
+    cageDown: null,
     sideLabels: false,
     pickable: false,
     activeOrders: () => [],
@@ -81,8 +94,35 @@ const LADDER_LEVELS = 5
 
 const digits = computed(() => pricePrecision(props.symbol))
 
-function onRowClick(level: DepthLevel, bookSide: 'ask' | 'bid') {
+const flashedRowKey = ref<string | null>(null)
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+
+function isReducedOrEco(): boolean {
+  if (typeof document === 'undefined') return false
+  const ds = document.documentElement.dataset
+  return ds.motion === 'reduced' || ds.visualQuality === 'eco'
+}
+
+function triggerRowFlash(key: string) {
+  if (isReducedOrEco()) return
+  if (flashTimer) clearTimeout(flashTimer)
+  flashedRowKey.value = key
+  flashTimer = setTimeout(() => {
+    flashedRowKey.value = null
+    flashTimer = null
+  }, 180)
+}
+
+onBeforeUnmount(() => {
+  if (flashTimer) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
+})
+
+function onRowClick(level: DepthLevel, bookSide: 'ask' | 'bid', rowKey: string) {
   if (!props.pickable || synthetic.value || level.price == null || level.price <= 0) return
+  triggerRowFlash(rowKey)
   // 点卖盘通常为扫单买入，点买盘通常为砸盘卖出
   emit('pick-price', level.price, bookSide === 'ask' ? 'buy' : 'sell')
 }
@@ -125,8 +165,8 @@ const missingBidSlots = computed<number[]>(() => {
   return Array.from({ length: missing }, (_, idx) => viewBids.value.length + idx + 1)
 })
 
-/** 实盘态中间分隔行买卖一档价差（含百分比，没取到不显示 0）。 */
-const midSpreadText = computed<string | null>(() => {
+/** 实盘态中间分隔行买卖一档价差（含百分比与倒挂/锁盘显式警示，没取到不显示 0）。 */
+const spreadInfo = computed<{ text: string; state: 'normal' | 'locked' | 'crossed' } | null>(() => {
   if (synthetic.value || isEmptyOffline.value) return null
   const ask1 = viewAsks.value[0]?.price
   const bid1 = viewBids.value[0]?.price
@@ -138,13 +178,128 @@ const midSpreadText = computed<string | null>(() => {
     Number.isFinite(bid1) &&
     bid1 > 0
   ) {
-    const spread = Math.max(0, ask1 - bid1)
+    const rawSpread = ask1 - bid1
+    const eps = 1e-9
+    if (rawSpread < -eps) {
+      return {
+        text: `倒挂 ${rawSpread.toFixed(digits.value)}`,
+        state: 'crossed',
+      }
+    }
+    if (Math.abs(rawSpread) <= eps) {
+      return {
+        text: `锁盘 ${(0).toFixed(digits.value)}`,
+        state: 'locked',
+      }
+    }
     const mid = (ask1 + bid1) / 2
-    const pct = mid > 0 ? (spread / mid) * 100 : null
+    const pct = mid > 0 ? (rawSpread / mid) * 100 : null
     const pctPart = pct != null ? ` · ${pct.toFixed(2)}%` : ''
-    return `价差 ${spread.toFixed(digits.value)}${pctPart}`
+    return {
+      text: `价差 ${rawSpread.toFixed(digits.value)}${pctPart}`,
+      state: 'normal',
+    }
   }
   return null
+})
+
+const midSpreadText = computed<string | null>(() => spreadInfo.value?.text ?? null)
+
+/** 涨跌停上下文封单情报条（仅在涨停封死或跌停封死时出现；常态交易 0px 零占位）。 */
+interface SealIntelligence {
+  side: 'up' | 'down'
+  label: string
+  sealAmountText: string
+  floatRatioText: string
+  turnoverRatioText: string
+}
+
+const sealIntelligence = computed<SealIntelligence | null>(() => {
+  if (synthetic.value || isEmptyOffline.value) return null
+  const bounds = limitPrices(props.preClose, props.symbol)
+  if (!bounds) return null
+  const eps = 1e-6
+  const ask1 = viewAsks.value[0]
+  const bid1 = viewBids.value[0]
+  const ask1Empty = !ask1 || ask1.price == null || (ask1.volume != null && ask1.volume <= 0)
+  const bid1Empty = !bid1 || bid1.price == null || (bid1.volume != null && bid1.volume <= 0)
+
+  const atLimitUp =
+    bid1?.price != null &&
+    Math.abs(bid1.price - bounds.up) <= eps &&
+    ask1Empty
+  const atLimitDown =
+    ask1?.price != null &&
+    Math.abs(ask1.price - bounds.down) <= eps &&
+    bid1Empty
+
+  if (!atLimitUp && !atLimitDown) return null
+
+  const sealLevel = atLimitUp ? bid1! : ask1!
+  const sealPrice = sealLevel.price
+  const sealVol = sealLevel.volume
+  const sealAmount =
+    sealPrice != null &&
+    Number.isFinite(sealPrice) &&
+    sealPrice > 0 &&
+    sealVol != null &&
+    Number.isFinite(sealVol) &&
+    sealVol > 0
+      ? sealPrice * sealVol * 100
+      : null
+
+  const sealAmountText = sealAmount != null ? compactAmount(sealAmount) : '—'
+  const floatRatioText =
+    sealAmount != null &&
+    props.circMv != null &&
+    Number.isFinite(props.circMv) &&
+    props.circMv > 0
+      ? `${((sealAmount / props.circMv) * 100).toFixed(2)}%`
+      : '—'
+  const turnoverRatioText =
+    sealAmount != null &&
+    props.dayTurnover != null &&
+    Number.isFinite(props.dayTurnover) &&
+    props.dayTurnover > 0
+      ? `${((sealAmount / props.dayTurnover) * 100).toFixed(2)}%`
+      : '—'
+
+  return {
+    side: atLimitUp ? 'up' : 'down',
+    label: atLimitUp ? '涨停封单' : '跌停封单',
+    sealAmountText,
+    floatRatioText,
+    turnoverRatioText,
+  }
+})
+
+/* ---------- 板块价格笼子越界降暗与边界分割线 ---------- */
+const hasCageUp = computed(() => props.cageUp != null && Number.isFinite(props.cageUp) && props.cageUp > 0)
+const hasCageDown = computed(() => props.cageDown != null && Number.isFinite(props.cageDown) && props.cageDown > 0)
+
+function isOutOfCage(px: number | null): boolean {
+  if (px == null || !Number.isFinite(px)) return false
+  const eps = 1e-9
+  if (hasCageUp.value && px > props.cageUp! + eps) return true
+  if (hasCageDown.value && px < props.cageDown! - eps) return true
+  return false
+}
+
+/** 卖盘（由高到低）在首个落入笼子内的档位之前插入买方笼子上限分割线。 */
+const askCageDividerIndex = computed<number>(() => {
+  if (synthetic.value || !hasCageUp.value || !displayAsks.value.length) return -1
+  const eps = 1e-9
+  const firstIn = displayAsks.value.findIndex((l) => l.price != null && l.price <= props.cageUp! + eps)
+  const hasOut = displayAsks.value.some((l) => l.price != null && l.price > props.cageUp! + eps)
+  if (!hasOut) return -1
+  return firstIn === -1 ? displayAsks.value.length : firstIn
+})
+
+/** 买盘（由高到低）在首个跌破卖方笼子下限的档位之前插入卖方笼子下限分割线。 */
+const bidCageDividerIndex = computed<number>(() => {
+  if (synthetic.value || !hasCageDown.value || !viewBids.value.length) return -1
+  const eps = 1e-9
+  return viewBids.value.findIndex((l) => l.price != null && l.price < props.cageDown! - eps)
 })
 
 const hasLastAnchor = computed(() => typeof props.lastPrice === 'number' && Number.isFinite(props.lastPrice) && props.lastPrice > 0)
@@ -209,8 +364,8 @@ const askScaleMax = computed(() => (props.sharedScale ? Math.max(maxAskVol.value
 const bidScaleMax = computed(() => (props.sharedScale ? Math.max(maxAskVol.value, maxBidVol.value) : maxBidVol.value))
 
 function barWidth(volume: number | null, maxVol: number): number {
-  if (volume == null || volume <= 0 || maxVol <= 0) return 0
-  return Math.min(100, Math.round((volume / maxVol) * 100))
+  if (volume == null || !Number.isFinite(volume) || volume <= 0 || maxVol <= 0) return 0
+  return Math.max(2, Math.min(100, Math.round((volume / maxVol) * 100)))
 }
 
 /** 价位格式走 pricePrecision(symbol)（普通股 2 位，ETF/可转债 3 位）；空值显 '—'。 */
@@ -248,12 +403,19 @@ const orderBalance = computed<OrderBalance | null>(() => {
   let askSum = 0
   let hasRealVol = false
   for (const l of viewBids.value) {
+    // 严守「没取到 ≠ 0」：任一有效价位档缺失 volume，禁止按 0 累加歪曲委比/委差
+    if (l.price != null && (typeof l.volume !== 'number' || !Number.isFinite(l.volume) || l.volume < 0)) {
+      return null
+    }
     if (typeof l.volume === 'number' && Number.isFinite(l.volume) && l.volume >= 0) {
       bidSum += l.volume
       hasRealVol = true
     }
   }
   for (const l of viewAsks.value) {
+    if (l.price != null && (typeof l.volume !== 'number' || !Number.isFinite(l.volume) || l.volume < 0)) {
+      return null
+    }
     if (typeof l.volume === 'number' && Number.isFinite(l.volume) && l.volume >= 0) {
       askSum += l.volume
       hasRealVol = true
@@ -330,7 +492,21 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 </script>
 
 <template>
-  <div class="nt-depth" :class="{ 'is-offline': isEmptyOffline, 'nt-depth--compact': compact }">
+  <div class="nt-depth" :class="{ 'is-offline': isEmptyOffline, 'nt-depth--compact': compact, 'is-labeled': sideLabels || isEmptyOffline }">
+    <!-- 上下文封单情报条：仅涨跌停封板时渲染，常态 0px 零占位 -->
+    <div
+      v-if="sealIntelligence"
+      class="nt-depth__seal-banner"
+      :class="`is-${sealIntelligence.side}`"
+      data-testid="depth-seal-banner"
+      role="status"
+    >
+      <span class="nt-depth__seal-tag">{{ sealIntelligence.label }}</span>
+      <span class="nt-depth__seal-kv"><em>封单额</em><strong>{{ sealIntelligence.sealAmountText }}</strong></span>
+      <span class="nt-depth__seal-kv"><em>封流</em><strong>{{ sealIntelligence.floatRatioText }}</strong></span>
+      <span class="nt-depth__seal-kv"><em>封成</em><strong>{{ sealIntelligence.turnoverRatioText }}</strong></span>
+    </div>
+
     <div class="nt-depth__side nt-depth__side--ask">
       <div
         v-for="rank in missingAskSlots"
@@ -344,49 +520,68 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
         <span class="nt-depth__slot-gap" />
         <span class="nt-depth__slot-vol">—</span>
       </div>
+      <template v-for="(level, index) in displayAsks" :key="`a${index}`">
+        <div
+          v-if="askCageDividerIndex === index"
+          class="nt-depth__cage-line"
+          data-testid="depth-cage-up"
+          aria-label="买方价格笼子上限"
+        >
+          <span>买笼上限 {{ price(cageUp, symbol) }}</span>
+        </div>
+        <div
+          class="nt-depth__row"
+          :class="{
+            'is-labeled': sideLabels,
+            'nt-depth__row--syn': synthetic,
+            'nt-depth__row--pick': pickable && !synthetic && level.price != null,
+            'nt-depth__row--has-order': ordersAt(level, 'ask').length > 0,
+            'nt-depth__row--out-cage': !synthetic && isOutOfCage(level.price),
+            'nt-depth__row--flash': flashedRowKey === `a${index}`,
+          }"
+          :role="pickable && !synthetic && level.price != null ? 'button' : undefined"
+          :tabindex="pickable && !synthetic && level.price != null ? 0 : undefined"
+          :title="pickable && !synthetic && level.price != null ? `点击以卖价 ${priceOf(level)} 预填买单` : undefined"
+          @click="onRowClick(level, 'ask', `a${index}`)"
+          @keydown.enter.prevent="onRowClick(level, 'ask', `a${index}`)"
+          @keydown.space.prevent="onRowClick(level, 'ask', `a${index}`)"
+        >
+          <span
+            v-if="!synthetic"
+            class="nt-depth__bar nt-depth__bar--ask"
+            :class="{ 'has-vol': (askBarVolumes[index] ?? 0) > 0 }"
+            :style="{ width: `${barWidth(askBarVolumes[index] ?? null, askScaleMax)}%` }"
+          />
+          <span v-if="sideLabels" class="nt-depth__side-tag">卖{{ displayAsks.length - index }}</span>
+          <span class="nt-depth__price" :class="priceTone(level.price)">{{ priceOf(level) }}</span>
+          <span class="nt-depth__orders">
+            <button
+              v-for="ord in ordersAt(level, 'ask')"
+              :key="ord.id"
+              type="button"
+              class="nt-depth__order-badge"
+              :aria-label="`撤单 卖出 ${priceOf(level)}`"
+              title="点击一键撤单"
+              @click.stop="onCancelOrder(ord)"
+              @keydown.enter.stop.prevent="onCancelOrder(ord)"
+              @keydown.space.stop.prevent="onCancelOrder(ord)"
+            >
+              <span>{{ orderBadgeLabel(ord) }}</span>
+              <span class="nt-depth__order-x" aria-hidden="true">×</span>
+            </button>
+          </span>
+          <span class="nt-depth__vol" :title="level.volume != null ? `${Math.round(level.volume)} 手` : undefined">
+            {{ formatVol(level.volume) }}
+          </span>
+        </div>
+      </template>
       <div
-        v-for="(level, index) in displayAsks"
-        :key="`a${index}`"
-        class="nt-depth__row"
-        :class="{
-          'is-labeled': sideLabels,
-          'nt-depth__row--syn': synthetic,
-          'nt-depth__row--pick': pickable && !synthetic && level.price != null,
-          'nt-depth__row--has-order': ordersAt(level, 'ask').length > 0,
-        }"
-        :role="pickable && !synthetic && level.price != null ? 'button' : undefined"
-        :tabindex="pickable && !synthetic && level.price != null ? 0 : undefined"
-        :title="pickable && !synthetic && level.price != null ? `点击以卖价 ${priceOf(level)} 预填买单` : undefined"
-        @click="onRowClick(level, 'ask')"
-        @keydown.enter.prevent="onRowClick(level, 'ask')"
-        @keydown.space.prevent="onRowClick(level, 'ask')"
+        v-if="askCageDividerIndex === displayAsks.length && askCageDividerIndex > 0"
+        class="nt-depth__cage-line"
+        data-testid="depth-cage-up"
+        aria-label="买方价格笼子上限"
       >
-        <span
-          v-if="!synthetic"
-          class="nt-depth__bar nt-depth__bar--ask"
-          :style="{ width: `${barWidth(askBarVolumes[index] ?? null, askScaleMax)}%` }"
-        />
-        <span v-if="sideLabels" class="nt-depth__side-tag">卖{{ displayAsks.length - index }}</span>
-        <span class="nt-depth__price" :class="priceTone(level.price)">{{ priceOf(level) }}</span>
-        <span class="nt-depth__orders">
-          <button
-            v-for="ord in ordersAt(level, 'ask')"
-            :key="ord.id"
-            type="button"
-            class="nt-depth__order-badge"
-            :aria-label="`撤单 卖出 ${priceOf(level)}`"
-            title="点击一键撤单"
-            @click.stop="onCancelOrder(ord)"
-            @keydown.enter.stop.prevent="onCancelOrder(ord)"
-            @keydown.space.stop.prevent="onCancelOrder(ord)"
-          >
-            <span>{{ orderBadgeLabel(ord) }}</span>
-            <span class="nt-depth__order-x" aria-hidden="true">×</span>
-          </button>
-        </span>
-        <span class="nt-depth__vol" :title="level.volume != null ? `${Math.round(level.volume)} 手` : undefined">
-          {{ formatVol(level.volume) }}
-        </span>
+        <span>买笼上限 {{ price(cageUp, symbol) }}</span>
       </div>
     </div>
 
@@ -399,7 +594,16 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
         </template>
         <template v-else-if="!isEmptyOffline && (midSpreadText || hasLastAnchor)">
           <b v-if="hasLastAnchor" class="nt-depth__last" :class="lastTone">{{ price(lastPrice, symbol) }}</b>
-          <span v-if="midSpreadText" class="nt-depth__spread">{{ midSpreadText }}</span>
+          <span
+            v-if="midSpreadText"
+            class="nt-depth__spread"
+            :class="{
+              'is-crossed': spreadInfo?.state === 'crossed',
+              'is-locked': spreadInfo?.state === 'locked',
+            }"
+          >
+            {{ midSpreadText }}
+          </span>
         </template>
         <template v-else>—</template>
       </div>
@@ -407,50 +611,61 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
     </div>
 
     <div class="nt-depth__side nt-depth__side--bid">
-      <div
-        v-for="(level, index) in viewBids"
-        :key="`b${index}`"
-        class="nt-depth__row"
-        :class="{
-          'is-labeled': sideLabels,
-          'nt-depth__row--syn': synthetic,
-          'nt-depth__row--pick': pickable && !synthetic && level.price != null,
-          'nt-depth__row--has-order': ordersAt(level, 'bid').length > 0,
-        }"
-        :role="pickable && !synthetic && level.price != null ? 'button' : undefined"
-        :tabindex="pickable && !synthetic && level.price != null ? 0 : undefined"
-        :title="pickable && !synthetic && level.price != null ? `点击以买价 ${priceOf(level)} 预填卖单` : undefined"
-        @click="onRowClick(level, 'bid')"
-        @keydown.enter.prevent="onRowClick(level, 'bid')"
-        @keydown.space.prevent="onRowClick(level, 'bid')"
-      >
-        <span
-          v-if="!synthetic"
-          class="nt-depth__bar nt-depth__bar--bid"
-          :style="{ width: `${barWidth(bidBarVolumes[index] ?? null, bidScaleMax)}%` }"
-        />
-        <span v-if="sideLabels" class="nt-depth__side-tag">买{{ index + 1 }}</span>
-        <span class="nt-depth__price" :class="priceTone(level.price)">{{ priceOf(level) }}</span>
-        <span class="nt-depth__orders">
-          <button
-            v-for="ord in ordersAt(level, 'bid')"
-            :key="ord.id"
-            type="button"
-            class="nt-depth__order-badge"
-            :aria-label="`撤单 买入 ${priceOf(level)}`"
-            title="点击一键撤单"
-            @click.stop="onCancelOrder(ord)"
-            @keydown.enter.stop.prevent="onCancelOrder(ord)"
-            @keydown.space.stop.prevent="onCancelOrder(ord)"
-          >
-            <span>{{ orderBadgeLabel(ord) }}</span>
-            <span class="nt-depth__order-x" aria-hidden="true">×</span>
-          </button>
-        </span>
-        <span class="nt-depth__vol" :title="level.volume != null ? `${Math.round(level.volume)} 手` : undefined">
-          {{ formatVol(level.volume) }}
-        </span>
-      </div>
+      <template v-for="(level, index) in viewBids" :key="`b${index}`">
+        <div
+          v-if="bidCageDividerIndex === index"
+          class="nt-depth__cage-line"
+          data-testid="depth-cage-down"
+          aria-label="卖方价格笼子下限"
+        >
+          <span>卖笼下限 {{ price(cageDown, symbol) }}</span>
+        </div>
+        <div
+          class="nt-depth__row"
+          :class="{
+            'is-labeled': sideLabels,
+            'nt-depth__row--syn': synthetic,
+            'nt-depth__row--pick': pickable && !synthetic && level.price != null,
+            'nt-depth__row--has-order': ordersAt(level, 'bid').length > 0,
+            'nt-depth__row--out-cage': !synthetic && isOutOfCage(level.price),
+            'nt-depth__row--flash': flashedRowKey === `b${index}`,
+          }"
+          :role="pickable && !synthetic && level.price != null ? 'button' : undefined"
+          :tabindex="pickable && !synthetic && level.price != null ? 0 : undefined"
+          :title="pickable && !synthetic && level.price != null ? `点击以买价 ${priceOf(level)} 预填卖单` : undefined"
+          @click="onRowClick(level, 'bid', `b${index}`)"
+          @keydown.enter.prevent="onRowClick(level, 'bid', `b${index}`)"
+          @keydown.space.prevent="onRowClick(level, 'bid', `b${index}`)"
+        >
+          <span
+            v-if="!synthetic"
+            class="nt-depth__bar nt-depth__bar--bid"
+            :class="{ 'has-vol': (bidBarVolumes[index] ?? 0) > 0 }"
+            :style="{ width: `${barWidth(bidBarVolumes[index] ?? null, bidScaleMax)}%` }"
+          />
+          <span v-if="sideLabels" class="nt-depth__side-tag">买{{ index + 1 }}</span>
+          <span class="nt-depth__price" :class="priceTone(level.price)">{{ priceOf(level) }}</span>
+          <span class="nt-depth__orders">
+            <button
+              v-for="ord in ordersAt(level, 'bid')"
+              :key="ord.id"
+              type="button"
+              class="nt-depth__order-badge"
+              :aria-label="`撤单 买入 ${priceOf(level)}`"
+              title="点击一键撤单"
+              @click.stop="onCancelOrder(ord)"
+              @keydown.enter.stop.prevent="onCancelOrder(ord)"
+              @keydown.space.stop.prevent="onCancelOrder(ord)"
+            >
+              <span>{{ orderBadgeLabel(ord) }}</span>
+              <span class="nt-depth__order-x" aria-hidden="true">×</span>
+            </button>
+          </span>
+          <span class="nt-depth__vol" :title="level.volume != null ? `${Math.round(level.volume)} 手` : undefined">
+            {{ formatVol(level.volume) }}
+          </span>
+        </div>
+      </template>
       <div
         v-for="rank in missingBidSlots"
         :key="`bs${rank}`"
@@ -494,6 +709,8 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 
 <style scoped>
 .nt-depth {
+  --nt-depth-cols: minmax(56px, 5.2em) 1fr minmax(52px, 5.2em);
+  --nt-depth-cols-labeled: 2.8em minmax(56px, 5.2em) 1fr minmax(52px, 5.2em);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -503,6 +720,81 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
   font-family: var(--nt-font-mono);
   /* R-UI-41 成对纪律（B3 走查销号）：等宽字体声明必配等宽数字，价量列纵向对齐不因字体回退漂移。 */
   font-variant-numeric: tabular-nums;
+}
+
+.nt-depth__seal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  font-size: var(--nt-fs-micro);
+  line-height: 1.25;
+}
+
+.nt-depth__seal-banner.is-up {
+  border-color: color-mix(in srgb, var(--nt-up) 45%, var(--nt-border-1));
+  background: var(--nt-up-soft);
+}
+
+.nt-depth__seal-banner.is-down {
+  border-color: color-mix(in srgb, var(--nt-down) 45%, var(--nt-border-1));
+  background: var(--nt-down-soft);
+}
+
+.nt-depth__seal-tag {
+  font-family: var(--nt-font-sans);
+  font-weight: 700;
+  color: var(--nt-text-0);
+  white-space: nowrap;
+}
+
+.nt-depth__seal-banner.is-up .nt-depth__seal-tag {
+  color: var(--nt-up);
+}
+
+.nt-depth__seal-banner.is-down .nt-depth__seal-tag {
+  color: var(--nt-down);
+}
+
+.nt-depth__seal-kv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.nt-depth__seal-kv em {
+  font-style: normal;
+  font-family: var(--nt-font-sans);
+  color: var(--nt-text-3);
+}
+
+.nt-depth__seal-kv strong {
+  color: var(--nt-text-1);
+  font-weight: 600;
+}
+
+.nt-depth__cage-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  font-size: var(--nt-fs-micro);
+  line-height: 14px;
+  color: var(--nt-warn);
+}
+
+.nt-depth__cage-line::before,
+.nt-depth__cage-line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  border-top: 1px dashed color-mix(in srgb, var(--nt-warn) 65%, transparent);
 }
 
 .nt-depth__side {
@@ -515,17 +807,26 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 .nt-depth__slot {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(52px, auto) 1fr minmax(48px, auto);
+  grid-template-columns: var(--nt-depth-cols);
   align-items: center;
   column-gap: 6px;
   min-height: 18px;
   line-height: 18px;
   padding: 1px 8px;
+  transition: background-color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
 
 .nt-depth__row.is-labeled,
 .nt-depth__slot.is-labeled {
-  grid-template-columns: 2.8em minmax(52px, auto) 1fr minmax(48px, auto);
+  grid-template-columns: var(--nt-depth-cols-labeled);
+}
+
+.nt-depth__row--out-cage {
+  opacity: 0.42;
+}
+
+.nt-depth__row--flash {
+  background: var(--nt-accent-hover);
 }
 
 .nt-depth__slot {
@@ -568,6 +869,11 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
   background: color-mix(in srgb, var(--nt-down) 11%, transparent);
   border-left: 1px solid color-mix(in srgb, var(--nt-down) 26%, transparent);
   pointer-events: none;
+  transition: width var(--nt-dur-1, 120ms) var(--nt-ease, ease);
+}
+
+.nt-depth__bar.has-vol {
+  min-width: 1px;
 }
 
 .nt-depth__bar--bid {
@@ -713,6 +1019,16 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 .nt-depth__spread {
   color: var(--nt-text-3);
   font-size: var(--nt-fs-micro);
+}
+
+.nt-depth__spread.is-locked {
+  color: var(--nt-warn);
+  font-weight: 600;
+}
+
+.nt-depth__spread.is-crossed {
+  color: var(--nt-danger);
+  font-weight: 600;
 }
 
 /* 占位口径用警示色标注，一眼可辨非真实五档；与册 depth.synth tone=warn 对齐。 */
@@ -861,5 +1177,18 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 
 .nt-depth--compact .nt-depth__totals {
   line-height: 12px;
+}
+
+:global(:root[data-motion='reduced']) .nt-depth__row,
+:global(:root[data-visual-quality='eco']) .nt-depth__row,
+:global(:root[data-motion='reduced']) .nt-depth__bar,
+:global(:root[data-visual-quality='eco']) .nt-depth__bar,
+:global(:root[data-motion='reduced']) .nt-depth__order-badge,
+:global(:root[data-visual-quality='eco']) .nt-depth__order-badge,
+:global(:root[data-motion='reduced']) .nt-depth__balance-bid,
+:global(:root[data-visual-quality='eco']) .nt-depth__balance-bid,
+:global(:root[data-motion='reduced']) .nt-depth__balance-ask,
+:global(:root[data-visual-quality='eco']) .nt-depth__balance-ask {
+  transition: none;
 }
 </style>

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 /**
- * 规则定价与 R 倍数水平标尺（V2.1 紧凑单带版）：
- * 把止损价 / 入场区间 / 现价锚 / 止盈价绘制在统一水平比例尺上，直观给出盈亏比与止损距。
- * 默认 compact 单带（~52px），确保执行舱下单按钮始终在 900px 首屏之上；传 :compact="false" 展开展开态。
- * 严格遵循「没取到 ≠ 0」：缺腿时显「—」且不虚构标尺位置。
+ * 规则定价与 R 倍数水平标尺（V2.1 + W1-T3 精修）：
+ * - 按买卖方向（side）严格计算方向性风险距与收益距：
+ *   买方：risk = anchor - stop（须 stop < anchor），reward = take - anchor（须 take > anchor）；
+ *   卖方：risk = stop - anchor（须 stop > anchor），reward = anchor - take（须 take < anchor）；
+ *   若止损/止盈倒挂则拒绝产出虚假正盈亏比（显示 —）；
+ * - 非紧凑态自动边缘对齐与相邻标签防重叠错位；
+ * - 严格遵循「没取到 ≠ 0」：缺腿时显「—」且不虚构标尺位置。
  */
 import { computed } from 'vue'
 import { price } from '@/utils/format'
@@ -26,17 +29,19 @@ const props = withDefaults(
   },
 )
 
+const isSellSide = computed(() => /^(sell|short|s)$/i.test(String(props.side || '').trim()))
+
 const anchor = computed(() => props.currentPrice ?? props.entry ?? props.entryLow ?? props.entryHigh)
 
 const riskDist = computed(() => {
   if (anchor.value == null || props.stop == null) return null
-  const d = Math.abs(anchor.value - props.stop)
+  const d = isSellSide.value ? props.stop - anchor.value : anchor.value - props.stop
   return d > 0 ? d : null
 })
 
 const rewardDist = computed(() => {
   if (anchor.value == null || props.take == null) return null
-  const d = Math.abs(props.take - anchor.value)
+  const d = isSellSide.value ? anchor.value - props.take : props.take - anchor.value
   return d > 0 ? d : null
 })
 
@@ -48,6 +53,11 @@ const rrRatio = computed(() => {
 const stopPct = computed(() => {
   if (anchor.value == null || anchor.value <= 0 || riskDist.value == null) return null
   return (riskDist.value / anchor.value) * 100
+})
+
+const stopPctLabel = computed(() => {
+  if (stopPct.value == null) return '—'
+  return `${isSellSide.value ? '+' : '-'}${stopPct.value.toFixed(1)}%`
 })
 
 const bounds = computed(() => {
@@ -77,6 +87,18 @@ const band = computed(() => {
   if (l == null || h == null) return null
   return { left: Math.min(l, h), width: Math.max(4, Math.abs(h - l)) }
 })
+
+function edgeAlignClass(pos: number | null): string {
+  if (pos == null) return ''
+  if (pos <= 16) return 'pin--edge-left'
+  if (pos >= 84) return 'pin--edge-right'
+  return ''
+}
+
+const staggerTake = computed(() => {
+  if (stopPos.value == null || takePos.value == null) return false
+  return Math.abs(stopPos.value - takePos.value) < 22
+})
 </script>
 
 <template>
@@ -95,12 +117,16 @@ const band = computed(() => {
 
       <span class="rr-pill mono" :class="{ warn: rrRatio != null && rrRatio < 1.5 }">
         盈亏比 {{ rrRatio != null ? `${rrRatio.toFixed(2)}R` : '—' }}
-        <template v-if="stopPct != null && compact"> · -{{ stopPct.toFixed(1) }}%</template>
+        <template v-if="stopPct != null && compact"> · {{ stopPctLabel }}</template>
         <template v-else-if="atr != null"> · ATR {{ price(atr) }}</template>
       </span>
     </div>
 
-    <div v-if="bounds" class="ruler-track-wrap" :class="{ 'ruler-track-wrap--compact': compact }">
+    <div
+      v-if="bounds"
+      class="ruler-track-wrap"
+      :class="{ 'ruler-track-wrap--compact': compact, 'ruler-track-wrap--stagger': !compact && staggerTake }"
+    >
       <div class="ruler-track" />
       <div
         v-if="band"
@@ -111,6 +137,7 @@ const band = computed(() => {
       <div
         v-if="stopPos != null"
         class="pin pin--stop"
+        :class="edgeAlignClass(stopPos)"
         :style="{ left: `${stopPos}%` }"
         :title="`止损价 ${price(stop)}`"
       >
@@ -120,6 +147,7 @@ const band = computed(() => {
       <div
         v-if="curPos != null"
         class="pin pin--cur"
+        :class="edgeAlignClass(curPos)"
         :style="{ left: `${curPos}%` }"
         :title="`${currentPrice != null ? '现价' : '入场价'} ${price(anchor)}`"
       >
@@ -129,6 +157,7 @@ const band = computed(() => {
       <div
         v-if="takePos != null"
         class="pin pin--take"
+        :class="[edgeAlignClass(takePos), { 'pin--stagger': !compact && staggerTake }]"
         :style="{ left: `${takePos}%` }"
         :title="`止盈价 ${price(take)}`"
       >
@@ -140,7 +169,7 @@ const band = computed(() => {
 
     <div v-if="!compact" class="ruler-foot mono">
       <span>入场区 {{ price(entryLow) }}–{{ price(entryHigh) }}</span>
-      <span>止损距 {{ stopPct != null ? `-${stopPct.toFixed(1)}%` : '—' }}</span>
+      <span>止损距 {{ stopPctLabel }}</span>
     </div>
   </div>
 </template>
@@ -150,15 +179,15 @@ const band = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px;
+  padding: 12px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-bg);
 }
 
 .ruler-card--compact {
-  gap: 5px;
-  padding: 6px 10px;
+  gap: 4px;
+  padding: 8px;
 }
 
 .ruler-head {
@@ -204,7 +233,7 @@ const band = computed(() => {
 }
 
 .rr-pill {
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: var(--nt-radius-pill);
   background: var(--nt-accent-soft);
   border: 1px solid var(--nt-accent-border);
@@ -222,9 +251,13 @@ const band = computed(() => {
 
 .ruler-track-wrap {
   position: relative;
-  height: 50px;
+  height: 52px;
   margin-top: 2px;
   user-select: none;
+}
+
+.ruler-track-wrap--stagger {
+  height: 68px;
 }
 
 .ruler-track-wrap--compact {
@@ -270,6 +303,16 @@ const band = computed(() => {
   white-space: nowrap;
 }
 
+.pin--edge-left {
+  align-items: flex-start;
+  transform: translateX(-4px);
+}
+
+.pin--edge-right {
+  align-items: flex-end;
+  transform: translateX(calc(-100% + 4px));
+}
+
 .pin--stop {
   top: 15px;
   color: var(--nt-down);
@@ -278,6 +321,10 @@ const band = computed(() => {
 .pin--take {
   top: 15px;
   color: var(--nt-up);
+}
+
+.pin--take.pin--stagger .pin__lbl {
+  margin-top: 16px;
 }
 
 .pin--cur {

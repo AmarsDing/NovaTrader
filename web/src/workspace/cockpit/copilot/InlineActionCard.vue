@@ -1,13 +1,18 @@
 <script setup lang="ts">
 /**
- * 安全动态内联动作卡（严守 AI 安全红线：永不自动提交订单！）：
- * 1. prefill_order_trial【预填风控试算卡】：点击派发预填事件到 <OrderTicketCore> / 下单条并触发 M08 风控试算；
- * 2. set_alert_rule【一键布防告警卡】：预填 M08 告警规则价格阈值（支持打开告警规则面板或人工二次点击写入）；
- * 3. evidence_jump【证据溯源跳板卡】：点击高亮/直达 F10 / 龙虎榜 / 风控链 / 因果图谱。
+ * 安全动态内联动作卡（严守 AI 安全红线：永不自动提交订单，autoExecute 恒为 false！）：
+ * 1. prefill_order_trial【预填风控试算卡】：点击派发预填事件到下单条并触发 M08 风控试算；
+ * 2. set_alert_rule【一键布防告警卡】：预填 M08 告警规则价格阈值（支持人工二次点击写入）；
+ * 3. evidence_jump【证据溯源跳板卡】：模式感知智能联动（优先 shell-bridge.openPanel，绝不把 Cockpit 踢去 Dock！）；
+ * 4. add_watchlist【加入自选候选池卡】：基于 withOfflineSettlement 读写真实 /api/market/watchlist 租约；
+ * 5. create_conditional_plan【预填条件计划卡】：仅预填或生成草稿计划（autoExecute: false，绝不自动授权执行）。
  */
 import { computed, ref } from 'vue'
 import { createAlertRule, validateRuleDraft } from '@/api/alert-rules'
+import { createPlan } from '@/api/automation'
+import { getWatchlist, setWatchlist } from '@/api/market'
 import type { SseInlineCard } from '@/api/sse-client'
+import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { useF10Store, type F10Tab } from '@/stores/f10'
 import { useSymbolStore } from '@/stores/symbol'
@@ -15,8 +20,11 @@ import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtIcon from '@/ui/NtIcon.vue'
 import NtMissing from '@/ui/NtMissing.vue'
+import { getShellBridge } from '@/ui/shell-bridge'
 import { useToast } from '@/ui/useToast'
 import { num, pick, price, type RawRecord } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { normalizeCode } from '@/utils/symbol'
 import { getWorkbench } from '@/workspace/inject'
 
 export interface InlineCardActionReceipt {
@@ -28,6 +36,7 @@ export interface InlineCardActionReceipt {
 
 const props = defineProps<{
   card: SseInlineCard
+  workspaceMode?: 'cockpit' | 'dock'
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +44,7 @@ const emit = defineEmits<{
 }>()
 
 const auth = useAuthStore()
+const account = useAccountStore()
 const f10 = useF10Store()
 const symbolStore = useSymbolStore()
 const toast = useToast()
@@ -43,8 +53,37 @@ const armingAlert = ref(false)
 const armedAlert = ref(false)
 const alertErr = ref('')
 
+const addingWatchlist = ref(false)
+const addedWatchlist = ref(false)
+const watchlistErr = ref('')
+
+const creatingPlan = ref(false)
+const createdPlanId = ref('')
+const planErr = ref('')
+
 const payload = computed<RawRecord>(() => props.card.payload || {})
-const cardSymbol = computed(() => props.card.symbol || pick<string>(payload.value, 'symbol') || symbolStore.code || '')
+const cardSymbol = computed(() => {
+  const raw = props.card.symbol || pick<string>(payload.value, 'symbol') || symbolStore.code || ''
+  return raw ? normalizeCode(raw) : ''
+})
+
+/**
+ * 模式感知面板打开器：
+ * - 生产工作台下优先走 shell-bridge.openPanel（经 WorkbenchView.navigateIntent，Cockpit 内留在航道不踢去 Dock）；
+ * - 若未注册 shell-bridge（如纯 Dock 宿主或单测），回退 getWorkbench().openPanel。
+ */
+function openPanelSmart(panelId: string, params?: Record<string, unknown>) {
+  const bridgeOpen = getShellBridge().openPanel
+  if (bridgeOpen) {
+    bridgeOpen(panelId, params)
+    return
+  }
+  if (props.workspaceMode === 'cockpit') {
+    window.dispatchEvent(new CustomEvent('nt:cockpit-navigate', { detail: { panelId, params } }))
+    return
+  }
+  getWorkbench()?.openPanel(panelId, params)
+}
 
 /* ---------- 1. 预填风控试算卡字段 ---------- */
 const orderSide = computed<'buy' | 'sell' | 'watch'>(() => {
@@ -100,6 +139,22 @@ const QUICK_JUMP_TARGETS = [
   { key: 'causal-graph', label: '因果图谱', icon: 'link' as const },
 ] as const
 
+/* ---------- 4. 加入自选卡字段 ---------- */
+const watchlistReason = computed(() => pick<string>(payload.value, 'reason', 'note') || props.card.subtitle || '')
+
+/* ---------- 5. 条件计划预填卡字段 ---------- */
+const planSignalId = computed(() => num(pick(payload.value, 'signal_id', 'signalId')))
+const planEntryLow = computed(() => num(pick(payload.value, 'entry_low', 'entryLow', 'entry_price', 'entryPrice')))
+const planEntryHigh = computed(() => num(pick(payload.value, 'entry_high', 'entryHigh')))
+const planLimitPrice = computed(() => num(pick(payload.value, 'limit_price', 'limitPrice')))
+const planStopLoss = computed(() => num(pick(payload.value, 'stop_loss', 'stopLoss')))
+const planTakeProfit = computed(() => num(pick(payload.value, 'take_profit', 'takeProfit')))
+const planInvalidation = computed(() => {
+  const raw = payload.value.invalidation
+  if (Array.isArray(raw)) return raw.map(String).filter(Boolean).join('；')
+  return pick<string>(payload.value, 'invalidation_cond', 'invalidationCond', 'note') || props.card.subtitle || ''
+})
+
 /* ---------- 动作处理（绝不自动下单） ---------- */
 
 function handlePrefillOrderTrial() {
@@ -136,7 +191,7 @@ function handlePrefillAlertRule() {
     source: 'ai-copilot',
   }
   window.dispatchEvent(new CustomEvent('nt:prefill-alert-rule', { detail }))
-  getWorkbench()?.openPanel('alert-rules', { prefill: detail })
+  openPanelSmart('alert-rules', { prefill: detail })
   toast.info('已预填 M08 告警规则', `${sym} ${alertCondLabel.value} ${triggerPrice.value != null ? price(triggerPrice.value, sym) : '—'}`)
   emit('action', { cardId: props.card.id, type: props.card.type, target: 'alert-rules-prefill', symbol: sym })
 }
@@ -157,14 +212,97 @@ async function handleDirectArmAlert() {
   armingAlert.value = true
   alertErr.value = ''
   try {
-    await createAlertRule(draft, auth.operatorName)
+    const settled = await withOfflineSettlement(
+      () => createAlertRule(draft, auth.operatorName),
+      { fastFailIfOffline: false },
+    )
+    if (!settled.ok) {
+      alertErr.value = settled.reason || '写入告警规则失败'
+      return
+    }
     armedAlert.value = true
     toast.success('M08 告警已布防', `${draft.symbol} ${alertCondLabel.value} ${price(triggerPrice.value, draft.symbol)}`)
     emit('action', { cardId: props.card.id, type: props.card.type, target: 'alert-rules-armed', symbol: draft.symbol })
-  } catch (err) {
-    alertErr.value = err instanceof Error ? err.message : '写入告警规则失败'
   } finally {
     armingAlert.value = false
+  }
+}
+
+async function handleAddWatchlist() {
+  const sym = cardSymbol.value
+  if (!sym || auth.isViewer() || addingWatchlist.value || addedWatchlist.value) return
+  addingWatchlist.value = true
+  watchlistErr.value = ''
+  const owner = auth.operatorName || 'web'
+  try {
+    const existing = await withOfflineSettlement(
+      (signal) => getWatchlist(owner, { signal }),
+      { fastFailIfOffline: false },
+    )
+    const currentSymbols = existing.ok
+      ? existing.data.find((l) => l.owner === owner)?.symbols.map(normalizeCode) ?? []
+      : []
+    const nextSymbols = [...new Set([...currentSymbols, sym])]
+    const saved = await withOfflineSettlement(
+      (signal) => setWatchlist(owner, nextSymbols, { signal }),
+      { fastFailIfOffline: false },
+    )
+    if (!saved.ok) {
+      watchlistErr.value = saved.reason || '加入自选失败'
+      return
+    }
+    addedWatchlist.value = true
+    window.dispatchEvent(new CustomEvent('nt:watchlist-updated', { detail: { owner, symbols: nextSymbols, symbol: sym } }))
+    toast.success('已加入自选候选池', `${sym}（共 ${nextSymbols.length} 只，租约 10 分钟）`)
+    emit('action', { cardId: props.card.id, type: props.card.type, target: 'watchlist-added', symbol: sym })
+  } finally {
+    addingWatchlist.value = false
+  }
+}
+
+function handlePrefillConditionalPlan() {
+  const sym = cardSymbol.value
+  if (sym) symbolStore.setSymbol(sym, 'ai-copilot')
+  const detail = {
+    symbol: sym,
+    signalId: planSignalId.value,
+    entryLow: planEntryLow.value,
+    entryHigh: planEntryHigh.value,
+    limitPrice: planLimitPrice.value,
+    stopLoss: planStopLoss.value,
+    takeProfit: planTakeProfit.value,
+    invalidation: planInvalidation.value,
+    readOnlyPrefill: true,
+    autoExecute: false as const,
+    source: 'ai-copilot',
+  }
+  window.dispatchEvent(new CustomEvent('nt:prefill-conditional-plan', { detail }))
+  openPanelSmart('signals', { symbol: sym, prefillPlan: detail })
+  toast.info('已预填条件执行计划', `${sym} 仅生成预填参数，须人工审核授权（永不自动执行）`)
+  emit('action', { cardId: props.card.id, type: props.card.type, target: 'conditional-plan-prefill', symbol: sym })
+}
+
+async function handleCreateDraftPlan() {
+  const sym = cardSymbol.value
+  const sigId = planSignalId.value
+  if (!sigId || sigId <= 0 || auth.isViewer() || creatingPlan.value || createdPlanId.value) return
+  creatingPlan.value = true
+  planErr.value = ''
+  try {
+    const book = account.book === 'LIVE' ? 'LIVE' : 'SIM'
+    const settled = await withOfflineSettlement(
+      () => createPlan(Math.round(sigId), book),
+      { fastFailIfOffline: false },
+    )
+    if (!settled.ok) {
+      planErr.value = settled.reason || '创建条件计划草稿失败'
+      return
+    }
+    createdPlanId.value = settled.data.plan.plan_id
+    toast.success('已创建条件计划草稿', `${sym} 计划 #${createdPlanId.value}（待人工授权，未启用自动执行）`)
+    emit('action', { cardId: props.card.id, type: props.card.type, target: 'conditional-plan-draft', symbol: sym })
+  } finally {
+    creatingPlan.value = false
   }
 }
 
@@ -172,7 +310,6 @@ function jumpTarget(target: string, evidenceId = '') {
   const sym = cardSymbol.value
   if (sym) symbolStore.setSymbol(sym, 'ai-copilot')
 
-  const wb = getWorkbench()
   switch (target) {
     case 'f10':
     case 'kline-desk': {
@@ -186,17 +323,17 @@ function jumpTarget(target: string, evidenceId = '') {
       break
     }
     case 'risk-chain': {
-      wb?.openPanel('risk-chain', { symbol: sym })
+      openPanelSmart('risk-chain', { symbol: sym })
       break
     }
     case 'knowledge-cases': {
-      wb?.openPanel('kb-search', { symbol: sym, query: evidenceId })
+      openPanelSmart('kb-search', { symbol: sym, query: evidenceId })
       break
     }
     case 'causal-graph':
     case 'intel-radar':
     case 'regime-pulse': {
-      wb?.openPanel('intel', { symbol: sym, highlight: evidenceId, view: target })
+      openPanelSmart('intel', { symbol: sym, highlight: evidenceId, view: target })
       break
     }
     default: {
@@ -328,6 +465,93 @@ function jumpTarget(target: string, evidenceId = '') {
       </div>
     </template>
 
+    <!-- 4. 加入自选候选池卡 -->
+    <template v-else-if="card.type === 'add_watchlist'">
+      <header class="card-head">
+        <div class="card-head__left">
+          <NtIcon name="signal" :size="15" />
+          <h4 class="card-title">{{ card.title || '加入自选观察池' }}</h4>
+        </div>
+        <span class="card-sym mono">{{ cardSymbol || '—' }}</span>
+      </header>
+
+      <p v-if="watchlistReason" class="card-sub">{{ watchlistReason }}</p>
+      <p v-if="watchlistErr" class="card-err" role="alert">{{ watchlistErr }}</p>
+
+      <footer class="card-foot">
+        <NtBadge v-if="addedWatchlist" tone="success">已加入自选</NtBadge>
+        <span v-else class="card-note">仅加入观察池跟踪行情，不触发交易</span>
+        <NtButton
+          v-if="!auth.isViewer() && !addedWatchlist"
+          size="sm"
+          variant="primary"
+          :loading="addingWatchlist"
+          :disabled="!cardSymbol"
+          @click="handleAddWatchlist"
+        >
+          加入自选
+        </NtButton>
+      </footer>
+    </template>
+
+    <!-- 5. 预填条件计划卡（严守 autoExecute: false） -->
+    <template v-else-if="card.type === 'create_conditional_plan'">
+      <header class="card-head">
+        <div class="card-head__left">
+          <NtIcon name="shield" :size="15" />
+          <h4 class="card-title">{{ card.title || '条件执行计划预填卡' }}</h4>
+        </div>
+        <NtBadge tone="neutral">仅草稿 · 人工授权</NtBadge>
+      </header>
+
+      <div class="level-grid">
+        <div class="level-cell">
+          <span class="level-cell__label">触发区间</span>
+          <strong v-if="planEntryLow !== null || planLimitPrice !== null" class="level-cell__val mono">
+            <template v-if="planEntryLow !== null && planEntryHigh !== null">
+              {{ price(planEntryLow, cardSymbol) }}–{{ price(planEntryHigh, cardSymbol) }}
+            </template>
+            <template v-else>
+              {{ price(planLimitPrice ?? planEntryLow, cardSymbol) }}
+            </template>
+          </strong>
+          <NtMissing v-else label="—" />
+        </div>
+        <div class="level-cell">
+          <span class="level-cell__label">计划止损</span>
+          <strong v-if="planStopLoss !== null" class="level-cell__val mono is-down">{{ price(planStopLoss, cardSymbol) }}</strong>
+          <NtMissing v-else label="—" />
+        </div>
+        <div class="level-cell">
+          <span class="level-cell__label">计划止盈</span>
+          <strong v-if="planTakeProfit !== null" class="level-cell__val mono is-up">{{ price(planTakeProfit, cardSymbol) }}</strong>
+          <NtMissing v-else label="—" />
+        </div>
+      </div>
+
+      <p v-if="planInvalidation" class="card-sub">失效条件：{{ planInvalidation }}</p>
+      <p v-if="planErr" class="card-err" role="alert">{{ planErr }}</p>
+
+      <footer class="card-foot">
+        <NtBadge v-if="createdPlanId" tone="success">草稿 #{{ createdPlanId }}</NtBadge>
+        <span v-else class="card-note">仅预填/建草稿，须人工二次授权，绝不自动报单</span>
+        <div class="card-actions">
+          <NtButton size="sm" variant="ghost" @click="handlePrefillConditionalPlan">
+            预填条件计划
+          </NtButton>
+          <NtButton
+            v-if="!auth.isViewer() && planSignalId !== null && planSignalId > 0 && !createdPlanId"
+            size="sm"
+            variant="primary"
+            :loading="creatingPlan"
+            @click="handleCreateDraftPlan"
+          >
+            生成草稿计划
+          </NtButton>
+        </div>
+      </footer>
+    </template>
+
     <!-- 通用只读兜底 -->
     <template v-else>
       <header class="card-head">
@@ -363,6 +587,14 @@ function jumpTarget(target: string, evidenceId = '') {
 
 .action-card--evidence_jump {
   border-left: 3px solid var(--nt-ai);
+}
+
+.action-card--add_watchlist {
+  border-left: 3px solid var(--nt-up);
+}
+
+.action-card--create_conditional_plan {
+  border-left: 3px solid var(--nt-accent);
 }
 
 .card-head {
@@ -509,10 +741,6 @@ function jumpTarget(target: string, evidenceId = '') {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition),
-    color var(--nt-transition);
 }
 
 .jump-chip:hover {
@@ -545,9 +773,6 @@ function jumpTarget(target: string, evidenceId = '') {
   font-size: var(--nt-fs-micro);
   text-align: left;
   cursor: pointer;
-  transition:
-    border-color var(--nt-transition),
-    background var(--nt-transition);
 }
 
 .ev-row:hover {

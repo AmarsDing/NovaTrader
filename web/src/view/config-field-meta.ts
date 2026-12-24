@@ -1,13 +1,12 @@
 /**
- * 配置字段元数据旁挂层（§9.1 字段卡配套，53 会话收窄版）。
- * 本件为旁挂元数据层：不 import、不改动 config-catalog.ts / ConfigCenter.vue（53 会话禁件）。
- * defaultOf 内收 config-catalog 归 53 会话批次，届时由主会话合并（留账）。
+ * 配置字段元数据旁挂层（§9.1 字段卡配套 + W2-TE 生效范围校准）。
+ * 精准区分：
+ * - 'immediate'：访问与安全即时读键（app.auth.*，≤5s）；
+ * - 'on-restart'：行情预热加载键（market.sentiment.rules / market.sector.weights 及其内层键）
+ *   及 config.yaml 启动项（端口/DB/NATS/账号/扫描节拍/初始资金/回测准入/ntmcp）；
+ * - 'on-save'：其余版本化配置键（保存后由目标服务热加载回执确认）。
  */
 
-/**
- * 已知键默认值种子表（先收限频 / 刷新间隔类数值默认；未收录返回 undefined）。
- * 值与 config-catalog 的 fallback 口径一致：保留字串形态，比对走 JSON.stringify（见 NtConfigField）。
- */
 const KNOWN_DEFAULTS: Record<string, unknown> = {
   'app.ds.tushare.qps': '2',
   'app.ds.tushare.timeout_sec': '15',
@@ -28,14 +27,44 @@ export function defaultOf(key: string): unknown {
   return KNOWN_DEFAULTS[key]
 }
 
-/**
- * 危险键名单（保存前置「试算 → 影响预览」强制门槛，§9.2）。
- * 注记：名单留空待 53 会话接入 ConfigCenter 时登记；本批只占位导出，不预写键名。
- */
 export const DANGER_KEYS: string[] = []
 
-/** 生效范围章口径（§9.1）：访问与安全为即时读取（≤5s），其余按保存后生效。 */
+const ON_RESTART_EXACT = new Set([
+  'market.sentiment.rules',
+  'market.sector.weights',
+  'strategy.scan_interval',
+  'strategy.buy_cutoff',
+  'trade.initial_cash',
+  'trade.paper_days_required',
+  'backtest.admission',
+  'admin.users',
+  'NT_AUTH_KEY',
+  'NT_CONFIG_KEY',
+])
+
+const ON_RESTART_PREFIXES = [
+  'market.sentiment.rules.',
+  'market.sector.weights.',
+  'server.',
+  'http.',
+  'grpc.',
+  'postgres.',
+  'redis.',
+  'nats.',
+  'db.',
+  'database.',
+  'admin.users.',
+  'backtest.admission.',
+  'ntmcp.',
+  'app.ntmcp.',
+]
+
+/** 生效范围判定：访问与安全即时生效；情绪/板块权重及启动项需重启生效；其余保存后生效。 */
 export function effectiveScopeOf(key: string): 'immediate' | 'on-save' | 'on-restart' {
-  if (key.startsWith('app.auth.')) return 'immediate'
+  const clean = key.trim()
+  if (ON_RESTART_EXACT.has(clean) || ON_RESTART_PREFIXES.some((prefix) => clean.startsWith(prefix))) {
+    return 'on-restart'
+  }
+  if (clean.startsWith('app.auth.')) return 'immediate'
   return 'on-save'
 }

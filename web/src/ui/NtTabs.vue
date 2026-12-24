@@ -1,28 +1,71 @@
 <script setup lang="ts">
+/**
+ * NtTabs（W1-T3）：
+ * - 完整 WAI-ARIA tablist 键盘导航（ArrowLeft / ArrowRight / Home / End + roving tabindex）；
+ * - 密度联动高度（normal 32px / compact 28px）。
+ */
+import { nextTick, ref } from 'vue'
+
 export interface TabItem {
   value: string | number
   label: string
 }
 
-withDefaults(defineProps<{ modelValue?: string | number | null; items?: TabItem[] }>(), {
+const props = withDefaults(defineProps<{ modelValue?: string | number | null; items?: TabItem[] }>(), {
   modelValue: '',
   items: () => [],
 })
 
 const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): void }>()
+
+const listRef = ref<HTMLElement | null>(null)
+
+function isSelected(tab: TabItem): boolean {
+  return String(tab.value) === String(props.modelValue)
+}
+
+function selectByIndex(index: number) {
+  const list = props.items
+  if (!list.length) return
+  const clamped = (index + list.length) % list.length
+  const item = list[clamped]
+  emit('update:modelValue', item.value)
+  void nextTick(() => {
+    const btns = listRef.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    btns?.[clamped]?.focus()
+  })
+}
+
+function onKeydown(event: KeyboardEvent, index: number) {
+  if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    selectByIndex(index + 1)
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    selectByIndex(index - 1)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    selectByIndex(0)
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    selectByIndex(props.items.length - 1)
+  }
+}
 </script>
 
 <template>
-  <div class="nt-tabs" role="tablist">
+  <div ref="listRef" class="nt-tabs" role="tablist">
     <button
-      v-for="tab in items"
+      v-for="(tab, idx) in items"
       :key="String(tab.value)"
       type="button"
       role="tab"
-      :aria-selected="String(tab.value) === String(modelValue)"
+      :aria-selected="isSelected(tab)"
+      :tabindex="isSelected(tab) || (!items.some(isSelected) && idx === 0) ? 0 : -1"
       class="nt-tabs__item"
-      :class="{ on: String(tab.value) === String(modelValue) }"
+      :class="{ on: isSelected(tab) }"
       @click="emit('update:modelValue', tab.value)"
+      @keydown="onKeydown($event, idx)"
     >
       {{ tab.label }}
     </button>
@@ -45,8 +88,8 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
 
 .nt-tabs__item {
   position: relative;
-  min-height: 32px;
-  padding: 0 14px;
+  min-height: var(--nt-ctl-h, 32px);
+  padding: 0 12px;
   font-size: var(--nt-fs-panel);
   font-weight: 500;
   color: var(--nt-text-2);
@@ -58,6 +101,11 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
   transition: color var(--nt-transition);
 }
 
+:global(:root[data-density='compact']) .nt-tabs__item {
+  min-height: var(--nt-ctl-h, 28px);
+  padding: 0 8px;
+}
+
 .nt-tabs__item:hover {
   color: var(--nt-text-1);
 }
@@ -67,8 +115,8 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
 }
 
 .nt-tabs__item:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: -4px;
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
 }
 
 .nt-tabs__item.on::after {

@@ -245,14 +245,17 @@ export function buildBudgetRows(items: RiskLimitItem[], keys: string[] = BUDGET_
   for (const key of keys) {
     const it = items.find((x) => x.key === key)
     if (!it) continue
-    // 后端用 -1 表示「没算出来」（账户快照缺失等）；当日亏损的 used 为其它负数表示当日是赚的
-    const usedKnown = it.used !== -1 && (it.unit === '%' || it.used >= 0)
-    const limitKnown = it.limit > 0
-    const profitDay = it.unit === '%' && usedKnown && it.used < 0
-    const ratio = profitDay ? 0 : it.ratio >= 0 ? it.ratio : null
+    // 后端用 -1 哨兵（适配层已归一为 null）表示「没算出来」；当日亏损的 used 为其它负数表示当日是赚的
+    const usedVal = it.used
+    const limitVal = it.limit
+    const ratioVal = it.ratio
+    const usedKnown = usedVal != null && usedVal !== -1 && (it.unit === '%' || usedVal >= 0)
+    const limitKnown = limitVal != null && limitVal > 0
+    const profitDay = it.unit === '%' && usedKnown && usedVal < 0
+    const ratio = profitDay ? 0 : ratioVal != null && ratioVal >= 0 ? ratioVal : null
     let leftText = ''
     if (limitKnown && usedKnown && !profitDay) {
-      const left = it.limit - it.used
+      const left = limitVal - usedVal
       if (it.unit === '笔') leftText = left > 0 ? `还可 ${Math.floor(left)} 笔` : '已用满'
       else if (it.unit === '元') leftText = left > 0 ? `还可用 ${wan(left)}` : '已用满'
       else if (it.unit === '%') leftText = left > 0 ? `距熔断 ${(left * 100).toFixed(2)}%` : '已触及'
@@ -263,8 +266,8 @@ export function buildBudgetRows(items: RiskLimitItem[], keys: string[] = BUDGET_
       note: it.note,
       ratio,
       tone: budgetTone(ratio),
-      usedText: profitDay ? '今日盈利' : usedKnown ? limitValueText(it.used, it.unit) : '—',
-      limitText: limitKnown ? limitValueText(it.limit, it.unit) : '—',
+      usedText: profitDay ? '今日盈利' : usedKnown ? limitValueText(usedVal, it.unit) : '—',
+      limitText: limitKnown ? limitValueText(limitVal, it.unit) : '—',
       leftText: profitDay ? '未消耗' : leftText,
     })
   }

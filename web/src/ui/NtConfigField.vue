@@ -1,15 +1,14 @@
 <script setup lang="ts">
 /**
- * NtConfigField —— 配置字段卡五件套（§9.1，53 会话收窄版：只做组件，不接 ConfigCenter）。
- * 五件套：标题 + 一句人话（hint, text-3）/ 控件（按 kind）/ 默认值徽注「已修改」accent 点 / 生效范围章。
- * 独立组件：不 import config-catalog / ConfigCenter（53 会话禁件）；默认值、生效范围等元数据
- * 旁挂在 @/view/config-field-meta.ts，由调用方组装成 props 传入，未来由主会话合并接入。
- * mono 合同（已拍板）：number / int / json / secret 恒 mono；text / select / bool 恒非 mono。
- * 数据纪律：密文一律掩码「••••••」+「已设置 / 未设置」章，不回显明文（§9.1）。
+ * NtConfigField —— 配置字段卡五件套（§9.1 + W1-T3 检查清单 §0 #3 收敛版）：
+ * - 字段说明（field.hint）收敛为标签旁 16px <NtHint> 感叹号悬停气泡，彻底消除常驻说明墙；
+ * - mono 合同：number / int / json / secret 恒 mono；text / select / bool 恒非 mono；
+ * - 数据纪律：密文一律掩码「••••••」+「已设置 / 未设置」章，不回显明文（§9.1）。
  */
 import { computed } from 'vue'
 import NtBadge, { type BadgeTone } from './NtBadge.vue'
 import NtButton from './NtButton.vue'
+import NtHint from './NtHint.vue'
 import NtInput from './NtInput.vue'
 import NtSelect from './NtSelect.vue'
 import NtSwitch from './NtSwitch.vue'
@@ -30,7 +29,7 @@ export type EffectiveScope = 'immediate' | 'on-save' | 'on-restart'
 const props = defineProps<{
   field: ConfigFieldLite
   modelValue?: unknown
-  /** 保存值基线：旁挂预留（53 会话接 ConfigCenter 时用于区分「未保存」），本批不渲染。 */
+  /** 保存值基线：旁挂预留。 */
   baseline?: unknown
   defaultValue?: unknown
   disabled?: boolean
@@ -92,7 +91,7 @@ function onUpdate(value: unknown) {
   <div class="nt-config-field">
     <div class="nt-config-field__head">
       <span class="nt-config-field__label">{{ field.label }}</span>
-      <span v-if="field.hint" class="nt-config-field__hint">{{ field.hint }}</span>
+      <NtHint v-if="field.hint" class="nt-config-field__hint" :text="field.hint" />
     </div>
     <div class="nt-config-field__row">
       <div class="nt-config-field__control">
@@ -105,7 +104,7 @@ function onUpdate(value: unknown) {
           :disabled="disabled"
           @update:model-value="onUpdate"
         />
-        <!-- number / int：恒 mono（NtInput number 步进恒为 any，int 的整数约束由上层 coerce 校验） -->
+        <!-- number / int：恒 mono -->
         <NtInput
           v-else-if="kind === 'number' || kind === 'int'"
           type="number"
@@ -125,7 +124,7 @@ function onUpdate(value: unknown) {
           :disabled="disabled"
           @update:model-value="onUpdate"
         />
-        <!-- json：多行 textarea，恒 mono；编辑的是文本，解析与回退由上层负责 -->
+        <!-- json：多行 textarea，恒 mono -->
         <textarea
           v-else-if="kind === 'json'"
           class="nt-config-field__json"
@@ -139,7 +138,6 @@ function onUpdate(value: unknown) {
         <div v-else class="nt-config-field__secret">
           <span class="nt-config-field__mask" aria-label="密文不回显明文">••••••</span>
           <NtBadge :tone="secretSet ? 'accent' : 'neutral'" dot>{{ secretSet ? '已设置' : '未设置' }}</NtBadge>
-          <!-- 基件从自己做起：清除钮走 NtButton quiet 档（保留 __clear 类名作测试钩子，attrs 落到根 button） -->
           <NtButton class="nt-config-field__clear" size="sm" variant="quiet" :disabled="secretClearDisabled" @click="emit('clear')"
             >清除</NtButton
           >
@@ -162,21 +160,16 @@ function onUpdate(value: unknown) {
 
 .nt-config-field__head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
 }
 
 .nt-config-field__label {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: var(--nt-fs-body);
   color: var(--nt-text-2);
-}
-
-.nt-config-field__hint {
-  min-width: 0;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
 }
 
 .nt-config-field__row {
@@ -188,7 +181,7 @@ function onUpdate(value: unknown) {
 }
 
 .nt-config-field__control {
-  flex: 1 1 200px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 
@@ -198,8 +191,8 @@ function onUpdate(value: unknown) {
   color: var(--nt-text-3);
 }
 
-/* json 多行编辑：边框肤感沿用全局 controls.css 的 textarea 规则，这里只补 mono 与行高。 */
 .nt-config-field__json {
+  width: 100%;
   font-family: var(--nt-font-mono);
   font-size: var(--nt-fs-body);
   min-height: 96px;

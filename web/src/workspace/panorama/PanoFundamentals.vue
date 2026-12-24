@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /**
  * 个股全景 · 基本面：身份与估值、质量 KPI（ROE / 毛利率 / 净利率 / OCF÷NI / 营收同比 / 目标价空间）、
- * 财务排雷（业绩预告 / 快报 / 指标）、研报预期（各年度 EPS 中位数与分歧、目标价区间、评级分布与变动）、AH 溢价。
- * 各块独立取数，严守「没取到 ≠ 0」：缺失指标一律以 NtMissing（—）呈现。
+ * 未来 60 日排雷日历（解禁 / 减持 / 业绩窗）、财务排雷（业绩预告 / 快报 / 指标，修复 null 净利同比误染红）、
+ * 研报预期（3 位小数目标价）、AH 溢价。
+ * 各块独立取数并走 withOfflineSettlement，严守「没取到 ≠ 0」：缺失指标一律以 NtMissing（—）呈现。
  */
 import { computed, ref, watch } from 'vue'
+import { CALENDAR_KIND_LABEL, listCalendar, type CalendarEvent } from '@/api/intel'
 import {
   getAHPremium,
   getFactors,
@@ -17,11 +19,15 @@ import {
   type QuoteView,
   type ReportEstimates,
 } from '@/api/market'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import { useSecurityStore } from '@/stores/security'
-import { FINANCE_KIND, summarizeEstimates } from '@/view/panorama'
-import { compactAmount, price, ratioPct } from '@/utils/format'
+import { FINANCE_KIND, rangeStart, sameSymbol, summarizeEstimates } from '@/view/panorama'
+import { compactAmount, pnlClass, price, ratioPct } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { serverNow } from '@/utils/server-clock'
+import { formatDate } from '@/utils/time'
 
 const props = defineProps<{ code: string }>()
 const security = useSecurityStore()
@@ -32,16 +38,15 @@ const est = ref<Cell<ReportEstimates>>({ state: 'loading', data: null })
 const ah = ref<Cell<AHPremium>>({ state: 'loading', data: null })
 const quote = ref<Cell<QuoteView>>({ state: 'loading', data: null })
 const fundFactors = ref<Cell<FactorPoint[]>>({ state: 'loading', data: null })
+const calEvents = ref<Cell<CalendarEvent[]>>({ state: 'loading', data: null })
 let seq = 0
 
-function track<T>(p: Promise<T>, target: { value: Cell<T> }, my: number) {
-  return p
-    .then((data) => {
-      if (my === seq) target.value = { state: 'ok', data }
-    })
-    .catch(() => {
-      if (my === seq) target.value = { state: 'error', data: null }
-    })
+function track<T>(fn: (signal: AbortSignal) => Promise<T>, target: { value: Cell<T> }, my: number) {
+  return withOfflineSettlement(fn, { fastFailIfOffline: false }).then((settled) => {
+    if (my !== seq) return
+    if (settled.ok) target.value = { state: 'ok', data: settled.data }
+    else target.value = { state: 'error', data: null }
+  })
 }
 
 watch(
@@ -49,17 +54,24 @@ watch(
   (code) => {
     if (!code) return
     const my = ++seq
+    const today = formatDate(serverNow())
     fin.value = { state: 'loading', data: null }
     est.value = { state: 'loading', data: null }
     ah.value = { state: 'loading', data: null }
     quote.value = { state: 'loading', data: null }
     fundFactors.value = { state: 'loading', data: null }
+    calEvents.value = { state: 'loading', data: null }
     security.ensure([code])
-    void track(getFinanceBrief(code, 4), fin, my)
-    void track(getReportEstimates(code, 120), est, my)
-    void track(getAHPremium(code), ah, my)
-    void track(getQuote(code), quote, my)
-    void track(getFactors(code, 'fundamental'), fundFactors, my)
+    void track((signal) => getFinanceBrief(code, 4, { signal }), fin, my)
+    void track((signal) => getReportEstimates(code, 120, { signal }), est, my)
+    void track((signal) => getAHPremium(code, { signal }), ah, my)
+    void track((signal) => getQuote(code, { signal }), quote, my)
+    void track((signal) => getFactors(code, 'fundamental', { signal }), fundFactors, my)
+    void track(
+      (signal) => listCalendar({ symbol: code, start: today, end: rangeStart(today, -60), signal }),
+      calEvents,
+      my,
+    )
   },
   { immediate: true },
 )
@@ -68,9 +80,16 @@ const basic = computed(() => (props.code ? security.get(props.code) : undefined)
 const estSum = computed(() => summarizeEstimates(est.value.data?.rows ?? []))
 const riskyForecast = (t: string) => /预减|首亏|续亏|增亏|略减/.test(t)
 
+const minefieldCalendar = computed(() => {
+  const rows = calEvents.value.data ?? []
+  return rows
+    .filter((e) => sameSymbol(e.symbol, props.code) && ['unlock', 'holding_decrease', 'earnings'].includes(e.kind))
+    .slice(0, 6)
+})
+
 const factorMap = computed<Record<string, number | null>>(() => {
   const rows = fundFactors.value.data ?? []
-  const row = rows.find((r) => r.symbol.toUpperCase() === props.code.toUpperCase()) ?? rows[0]
+  const row = rows.find((r) => sameSymbol(r.symbol, props.code)) ?? rows[0]
   if (!row) return {}
   const out: Record<string, number | null> = {}
   for (const item of row.values) {
@@ -187,7 +206,7 @@ function pctPlain(v: number | null): string {
         </div>
         <div class="pano-kpi">
           <span class="pano-kpi__label">营收同比 YoY</span>
-          <span v-if="revenueYoyPct !== null" class="pano-kpi__val" :class="revenueYoyPct > 0 ? 'up' : revenueYoyPct < 0 ? 'down' : ''">
+          <span v-if="revenueYoyPct !== null" class="pano-kpi__val" :class="pnlClass(revenueYoyPct)">
             {{ yoyText(revenueYoyPct) }}
           </span>
           <NtMissing v-else label="—" />
@@ -197,7 +216,7 @@ function pctPlain(v: number | null): string {
           <span
             v-if="targetUpsidePct !== null"
             class="pano-kpi__val"
-            :class="targetUpsidePct > 0 ? 'up' : targetUpsidePct < 0 ? 'down' : ''"
+            :class="pnlClass(targetUpsidePct)"
           >
             {{ yoyText(targetUpsidePct) }}
           </span>
@@ -221,6 +240,26 @@ function pctPlain(v: number | null): string {
       </dl>
     </section>
 
+    <!-- 未来 60 日排雷窗口（解禁 / 减持 / 业绩披露，纯真实日历数据） -->
+    <section class="pano-sec" aria-label="未来 60 日排雷日历">
+      <h3 class="pano-sec__t">
+        未来 60 日排雷窗口（解禁 / 减持 / 业绩）
+        <NtHint text="来自 ListCalendar 真实事件日历，重点排查限售解禁、大股东减持与业绩披露窗口。" />
+      </h3>
+      <p v-if="calEvents.state === 'loading'" class="pano-muted">日历读取中…</p>
+      <p v-else-if="calEvents.state === 'error'" class="pano-muted">事件日历接口未返回</p>
+      <p v-else-if="!minefieldCalendar.length" class="pano-muted">未来 60 日无解禁、减持或业绩披露日程</p>
+      <ul v-else class="cal-list">
+        <li v-for="e in minefieldCalendar" :key="e.id" class="cal-row">
+          <NtBadge :tone="e.kind === 'unlock' ? 'danger' : e.kind === 'holding_decrease' ? 'warn' : 'accent'">
+            {{ CALENDAR_KIND_LABEL[e.kind] || e.kind }}
+          </NtBadge>
+          <span class="pano-mono t3">{{ e.date }}</span>
+          <span class="cal-row__title">{{ e.title }}</span>
+        </li>
+      </ul>
+    </section>
+
     <section class="pano-sec">
       <h3 class="pano-sec__t">
         财务排雷
@@ -241,7 +280,7 @@ function pctPlain(v: number | null): string {
               <span v-if="r.forecastType" class="nd-tag" :class="riskyForecast(r.forecastType) ? 'nd-tag--danger' : 'nd-tag--ok'">{{ r.forecastType }}</span>
             </td>
             <td class="r pano-mono">{{ compactAmount(r.netProfit) }}</td>
-            <td class="r pano-mono" :class="r.netProfitYoy != null && r.netProfitYoy < 0 ? 'down' : 'up'">{{ yoyText(r.netProfitYoy) }}</td>
+            <td class="r pano-mono" :class="pnlClass(r.netProfitYoy)">{{ yoyText(r.netProfitYoy) }}</td>
             <td class="wrap">{{ r.summary || '—' }}</td>
           </tr>
         </tbody>
@@ -273,7 +312,7 @@ function pctPlain(v: number | null): string {
           </tbody>
         </table>
         <dl class="pano-kv kv-gap">
-          <div><dt>目标价区间</dt><dd>{{ estSum.aimLow != null ? `${price(estSum.aimLow)} – ${price(estSum.aimHigh)}` : '—' }}</dd></div>
+          <div><dt>目标价区间</dt><dd>{{ estSum.aimLow != null ? `${price(estSum.aimLow, code)} – ${price(estSum.aimHigh, code)}` : '—' }}</dd></div>
           <div><dt>给目标价的研报</dt><dd>{{ estSum.aimCount }}</dd></div>
           <div v-for="r in estSum.ratings.slice(0, 3)" :key="r.rating"><dt>评级「{{ r.rating }}」</dt><dd>{{ r.count }} 家</dd></div>
         </dl>
@@ -296,7 +335,7 @@ function pctPlain(v: number | null): string {
       <p v-else-if="ah.data?.status !== 'ok'" class="pano-muted">{{ ah.data?.reason || '报价不全，算不出溢价' }}</p>
       <dl v-else class="pano-kv">
         <div><dt>H 股</dt><dd>{{ ah.data.hName || ah.data.hCode }}</dd></div>
-        <div><dt>溢价</dt><dd :class="(ah.data.premiumPct ?? 0) > 0 ? 'up' : 'down'">{{ yoyText(ah.data.premiumPct) }}</dd></div>
+        <div><dt>溢价</dt><dd :class="pnlClass(ah.data.premiumPct)">{{ yoyText(ah.data.premiumPct) }}</dd></div>
         <div><dt>A / H 比价</dt><dd>{{ ah.data.ratio != null ? ah.data.ratio.toFixed(3) : '—' }}</dd></div>
         <div><dt>H 股价（港元）</dt><dd>{{ price(ah.data.hPrice) }}</dd></div>
       </dl>
@@ -307,6 +346,32 @@ function pctPlain(v: number | null): string {
 <style scoped>
 .kv-gap {
   margin-top: 12px;
+}
+
+.cal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: var(--nt-fs-caption);
+  border-bottom: 1px solid var(--nt-border-0);
+}
+
+.cal-row__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nt-text-1);
 }
 
 .changes {

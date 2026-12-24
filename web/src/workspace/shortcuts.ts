@@ -1,30 +1,51 @@
 /**
- * 工作台全局热键接线（统一由 shortcut-registry 驱动，输入态与模态窗自动保护）：
- * - Alt+B / Alt+S：安全下单热键（对齐 CLAUDE.md，废除裸 B/S）；驾驶舱内聚焦买/卖执行舱，多屏打开交易面板预填；
+ * 工作台全局热键接线（统一由 shortcut-registry 驱动，IME / repeat / 输入态 / 模态窗四重保护）：
+ * - Ctrl+K / Ctrl+Shift+P / Ctrl+Shift+K / `/`：打开命令面板（面板态 / 命令态）；
+ * - Alt+B / Alt+S：全站唯一安全下单预填热键（对齐 CLAUDE.md，废除裸 B/S；绝不穿透模态窗）；
+ * - Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y：仅专家多屏（dock）模式布局撤销 / 重做（含反馈回调）；
  * - 1..5：驾驶舱内切换 5 大主航道；1..9 多屏模式下切换组内第 N 个面板；
  * - F10：打开当前标的 F10 基本面与公告抽屉（严格遵守 A 股行业肌肉记忆）；
- * - Shift+T：打开交易面板；Shift+K：Kill Switch；Shift+M：涨停梯队；Shift+R：风控链；
- * - Shift+1..4：仅多屏（dock）模式切换 G6 交易时段桌；Shift+5..9：仅多屏（dock）模式套用布局预设
- *   （驾驶舱 cockpit 模式下严格守卫放行，不误改隐藏的 DockHost）；
+ * - Shift+T / Shift+K / Shift+M / Shift+R：模式感知打开交易 / Kill Switch / 涨停梯队 / 风控链；
+ * - Shift+1..4 / Shift+5..9：仅多屏（dock）模式切换时段桌或布局预设（驾驶舱模式守卫放行）；
  * - F1：打开 G2 帮助浮层（preventDefault 拦浏览器帮助）。
  */
 import type { DockviewApi } from 'dockview-core'
 import { useLayoutStore } from '@/stores/layout'
+import { inTauri } from '@/utils/tauri'
 import { deskByHotkey } from './desks'
 import { getWorkbench } from './inject'
 import { getPanel } from './panel-registry'
 import {
   ensureGlobalShortcuts,
   globalShortcutRegistry,
+  hasBlockingModal,
+  isComposingEvent,
+  isDestructiveWebViewKey,
   isEditableTarget,
+  shouldSuppressContextMenu,
   type ShortcutRegistry,
 } from './shortcut-registry'
+
+export type MissionTabId = 'command' | 'intel' | 'autopilot' | 'pipeline' | 'review'
+
+export type WorkspaceIntent =
+  | { kind: 'mission'; tab: MissionTabId }
+  | { kind: 'symbol'; code: string; name?: string; source?: string }
+  | { kind: 'order'; side: 'buy' | 'sell'; symbol?: string; qty?: number | null; autoExecute?: false }
+  | { kind: 'f10'; code?: string; tab?: 'quote' | 'chips' | 'overview' | 'announce' | 'signals' | 'mine' | 'ai' }
+  | { kind: 'lhb'; code: string }
+  | { kind: 'ai'; code?: string; prompt?: string }
+  | { kind: 'panel'; panelId: string; params?: Record<string, unknown>; forceDock?: boolean }
+  | { kind: 'config'; category?: string }
+  | { kind: 'notify' }
 
 export interface HotkeyOptions {
   dock: () => DockviewApi | null
   openKillSwitch: () => void
   /** F1：打开功能卡帮助浮层（G2）。 */
   openHelp: () => void
+  /** Ctrl+K / Ctrl+Shift+P / `/`：打开命令面板。 */
+  openPalette?: (mode: 'panel' | 'command') => void
   /** 当前工作模式（默认 dock 兼容旧调用方）。 */
   getMode?: () => 'cockpit' | 'dock'
   /** 驾驶舱模式 1..5 切换主航道。 */
@@ -33,6 +54,13 @@ export interface HotkeyOptions {
   openCockpitOrder?: (side: 'buy' | 'sell') => void
   /** F10：打开当前证券 F10 基本面抽屉。 */
   openF10?: () => void
+  /** 模式感知打开面板/航道回调（缺省回退 DockHost.openPanel）。 */
+  openPanel?: (panelId: string, params?: Record<string, unknown>) => void
+  /** Dock 布局撤销/重做（缺省回退 getWorkbench().undoLayout/redoLayout）。 */
+  undoLayout?: () => boolean
+  redoLayout?: () => boolean
+  /** Dock 布局撤销/重做结果提示回调。 */
+  onLayoutFeedback?: (kind: 'undo' | 'redo', applied: boolean) => void
   /** 可注入自定义注册表实例（单测隔离用；默认走全站 globalShortcutRegistry）。 */
   registry?: ShortcutRegistry
 }
@@ -41,11 +69,52 @@ export function isEditable(target: EventTarget | null): boolean {
   return isEditableTarget(target)
 }
 
+/**
+ * 为主窗或 Dockview popout 窗口挂接桌面端护栏：
+ * 1. 全局抑制浏览器原生 contextmenu（放行输入框与已选文本复制，AGENTS.md §6 #18）；
+ * 2. Tauri 桌面运行时抑制 WebView2 破坏性默认热键（F5 / Ctrl+R / Ctrl+P / Alt+Left / Alt+Right）。
+ */
+export function attachDesktopWindowGuardrails(
+  win: Window,
+  opts: { isDesktop?: () => boolean } = {},
+): () => void {
+  const isDesktop = opts.isDesktop ?? inTauri
+  const onContextMenu = (event: MouseEvent) => {
+    if (shouldSuppressContextMenu(event, win)) {
+      event.preventDefault()
+    }
+  }
+  const onKeydown = (event: KeyboardEvent) => {
+    if (!isDesktop()) return
+    if (isComposingEvent(event)) return
+    if (isDestructiveWebViewKey(event)) {
+      event.preventDefault()
+    }
+  }
+  win.addEventListener('contextmenu', onContextMenu)
+  win.addEventListener('keydown', onKeydown)
+  return () => {
+    win.removeEventListener('contextmenu', onContextMenu)
+    win.removeEventListener('keydown', onKeydown)
+  }
+}
+
 export function startHotkeys(opts: HotkeyOptions): () => void {
   const registry = opts.registry ?? globalShortcutRegistry
   ensureGlobalShortcuts(registry)
 
   const currentMode = (): 'cockpit' | 'dock' => opts.getMode?.() ?? 'dock'
+
+  function openPanelAware(panelId: string, params?: Record<string, unknown>): boolean {
+    if (opts.openPanel) {
+      opts.openPanel(panelId, params)
+      return true
+    }
+    const wb = getWorkbench()
+    if (!wb) return false
+    wb.openPanel(panelId, params)
+    return true
+  }
 
   function activateNth(index: number): boolean {
     if (currentMode() === 'cockpit') {
@@ -94,7 +163,36 @@ export function startHotkeys(opts: HotkeyOptions): () => void {
     return true
   }
 
+  function runLayoutHistory(kind: 'undo' | 'redo'): boolean {
+    // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 严格限定在专家多屏（dock）模式，避免在驾驶舱静默改动隐藏布局。
+    if (currentMode() !== 'dock') return false
+    const ok =
+      kind === 'undo'
+        ? Boolean(opts.undoLayout ? opts.undoLayout() : getWorkbench()?.undoLayout())
+        : Boolean(opts.redoLayout ? opts.redoLayout() : getWorkbench()?.redoLayout())
+    opts.onLayoutFeedback?.(kind, ok)
+    return true
+  }
+
+  function triggerPalette(mode: 'panel' | 'command'): boolean {
+    if (!opts.openPalette) return false
+    opts.openPalette(mode)
+    return true
+  }
+
   const unbinds: Array<() => void> = [
+    registry.bind('global.palette.panel', () => triggerPalette('panel')),
+    registry.bind('global.palette.panel.meta', () => triggerPalette('panel')),
+    registry.bind('global.palette.command', () => triggerPalette('command')),
+    registry.bind('global.palette.command.meta', () => triggerPalette('command')),
+    registry.bind('global.palette.command.alt', () => triggerPalette('command')),
+    registry.bind('global.palette.command.alt.meta', () => triggerPalette('command')),
+    registry.bind('global.palette.slash', () => triggerPalette('panel')),
+    registry.bind('global.layout.undo', () => runLayoutHistory('undo')),
+    registry.bind('global.layout.undo.meta', () => runLayoutHistory('undo')),
+    registry.bind('global.layout.redo', () => runLayoutHistory('redo')),
+    registry.bind('global.layout.redo.meta', () => runLayoutHistory('redo')),
+    registry.bind('global.layout.redo.win', () => runLayoutHistory('redo')),
     registry.bind('global.help', () => {
       opts.openHelp()
       return true
@@ -106,22 +204,13 @@ export function startHotkeys(opts: HotkeyOptions): () => void {
     }),
     registry.bind('global.order.buy', () => orderTicket('buy')),
     registry.bind('global.order.sell', () => orderTicket('sell')),
-    registry.bind('global.panel.trade', () => {
-      getWorkbench()?.openPanel('trade')
-      return true
-    }),
+    registry.bind('global.panel.trade', () => openPanelAware('trade')),
     registry.bind('global.killswitch', () => {
       opts.openKillSwitch()
       return true
     }),
-    registry.bind('global.panel.limit-ladder', () => {
-      getWorkbench()?.openPanel('limit-ladder')
-      return true
-    }),
-    registry.bind('global.panel.risk-chain', () => {
-      getWorkbench()?.openPanel('risk-chain')
-      return true
-    }),
+    registry.bind('global.panel.limit-ladder', () => openPanelAware('limit-ladder')),
+    registry.bind('global.panel.risk-chain', () => openPanelAware('risk-chain')),
   ]
 
   for (let i = 1; i <= 9; i++) {
@@ -135,12 +224,8 @@ export function startHotkeys(opts: HotkeyOptions): () => void {
     unbinds.push(registry.bind(`global.preset.${slot}`, () => applyPresetSlot(slot)))
   }
 
-  function hasBlockingModal(): boolean {
-    return typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]')
-  }
-
   function onKeydown(event: KeyboardEvent) {
-    if (isEditable(event.target) || hasBlockingModal()) return
+    if (event.defaultPrevented || isComposingEvent(event) || event.repeat || hasBlockingModal()) return
     if (registry.run(event, 'global')) {
       event.preventDefault()
     }

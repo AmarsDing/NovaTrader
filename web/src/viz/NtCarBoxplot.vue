@@ -64,6 +64,8 @@ const props = withDefaults(
     loading?: boolean
     /** 'ratio': 小数比率（0.032 → +3.20%）；'pct': 已是百分点（3.2 → +3.20%）。 */
     valueFormat?: 'ratio' | 'pct'
+    /** 胜率输入口径：'ratio'（0..1 → 0..100%）、'pct'（已是 0..100）、'auto'（默认兼容）。 */
+    winRateFormat?: 'auto' | 'ratio' | 'pct'
   }>(),
   {
     study: null,
@@ -71,6 +73,7 @@ const props = withDefaults(
     height: '220px',
     loading: false,
     valueFormat: 'ratio',
+    winRateFormat: 'auto',
   },
 )
 
@@ -100,9 +103,30 @@ function formatSignedPct(val: number | null | undefined): string | null {
   return `${sign}${pct.toFixed(2)}%`
 }
 
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function resolveMonoFont(): string {
+  if (typeof document === 'undefined') return CHART_TEXT_STYLE.fontFamily
+  return getComputedStyle(document.documentElement).getPropertyValue('--nt-font-mono').trim() || CHART_TEXT_STYLE.fontFamily
+}
+
 function formatWinRate(val: number | null | undefined): string | null {
   if (val === null || val === undefined || !Number.isFinite(val)) return null
-  const pct = val <= 1 && val >= 0 ? val * 100 : val
+  const pct =
+    props.winRateFormat === 'ratio'
+      ? val * 100
+      : props.winRateFormat === 'pct'
+        ? val
+        : val <= 1 && val >= 0
+          ? val * 100
+          : val
   return `${pct.toFixed(0)}%`
 }
 
@@ -215,20 +239,20 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
     }
   })
 
-  const allowMotion = visual.value.visible && !visual.value.reducedMotion
+  const monoFont = resolveMonoFont()
 
   return {
     backgroundColor: 'transparent',
-    animation: allowMotion,
     grid: { left: 48, right: 16, top: 18, bottom: 26 },
     tooltip: {
       trigger: 'item',
       confine: true,
       backgroundColor: p.bg2,
-      borderColor: p.border2,
+      borderColor: p.border1,
       borderWidth: 1,
       padding: [6, 10],
-      textStyle: { color: p.text1, fontSize: 12, fontFamily: CHART_TEXT_STYLE.fontFamily },
+      extraCssText: 'font-variant-numeric: tabular-nums;',
+      textStyle: { color: p.text1, fontSize: 12, fontFamily: monoFont },
       formatter: (params: unknown) => {
         const item = params as {
           name?: string
@@ -237,7 +261,8 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
           data?: { hasMin?: boolean; hasMax?: boolean }
         }
         if (item.seriesType === 'scatter' && Array.isArray(item.value)) {
-          return `${HORIZONS[item.value[0]]?.label ?? ''} 离群值：${item.value[1] > 0 ? '+' : ''}${item.value[1].toFixed(2)}%`
+          const hLabel = escapeHtml(HORIZONS[item.value[0]]?.label ?? '')
+          return `<div style="font-variant-numeric:tabular-nums">${hLabel} 离群值：${item.value[1] > 0 ? '+' : ''}${item.value[1].toFixed(2)}%</div>`
         }
         const v = item.value
         if (!Array.isArray(v) || v.length < 5) return ''
@@ -245,7 +270,7 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
         const fmt = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
         const highText = item.data?.hasMax ? fmt(v[offset + 4]) : '—'
         const lowText = item.data?.hasMin ? fmt(v[offset]) : '—'
-        return `${item.name}<br/>上须：${highText}<br/>P75：${fmt(v[offset + 3])}<br/>中位数：${fmt(v[offset + 2])}<br/>P25：${fmt(v[offset + 1])}<br/>下须：${lowText}`
+        return `<div style="font-variant-numeric:tabular-nums"><div style="font-weight:600;margin-bottom:2px">${escapeHtml(item.name)}</div>上须：${highText}<br/>P75：${fmt(v[offset + 3])}<br/>中位数：${fmt(v[offset + 2])}<br/>P25：${fmt(v[offset + 1])}<br/>下须：${lowText}</div>`
       },
     },
     xAxis: {
@@ -309,7 +334,8 @@ function renderChart() {
     chart.clear()
     return
   }
-  chart.setOption(chartOption.value, true)
+  const allowMotion = visual.value.visible && !visual.value.reducedMotion
+  chart.setOption({ ...chartOption.value, animation: allowMotion }, true)
 }
 
 function scheduleResize() {
@@ -376,8 +402,20 @@ function syncChart() {
 onMounted(syncChart)
 watch([chartEl, chartOption], syncChart, { flush: 'post' })
 
-watch([palette, visual], () => {
+watch(palette, () => {
   renderChart()
+})
+
+watch(visual, () => {
+  if (!chart || !chartOption.value) return
+  const allowMotion = visual.value.visible && !visual.value.reducedMotion
+  // Merge-only motion toggle so interactive state is preserved
+  chart.setOption({ animation: allowMotion })
+  if (!allowMotion) {
+    const zr = chart.getZr?.()
+    zr?.storage?.getDisplayList?.().forEach((item) => item.stopAnimation?.(undefined, true))
+    zr?.refreshImmediately?.()
+  }
 })
 
 onBeforeUnmount(() => {

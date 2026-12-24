@@ -1,7 +1,28 @@
-import { request } from '@/api/http'
+import { request, type RequestOptions } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 import { useSecurityStore, type SecurityBasicPatch } from '@/stores/security'
 import type { Bar, LimitBoard, MarketIndicator, SectorRow as BaseSectorRow, Sentiment, SentimentView } from './types/market'
+
+export interface MarketRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function mergeOpts(base?: RequestOptions, opts?: MarketRequestOptions): RequestOptions | undefined {
+  const hasSignal = opts?.signal !== undefined
+  const hasTimeout = opts?.timeoutMs !== undefined
+  if (!hasSignal && !hasTimeout) return base
+  return {
+    ...(base ?? {}),
+    ...(hasSignal ? { signal: opts!.signal } : {}),
+    ...(hasTimeout ? { timeoutMs: opts!.timeoutMs } : {}),
+  }
+}
+
+function callReq<T = unknown>(path: string, base?: RequestOptions, opts?: MarketRequestOptions): Promise<T> {
+  const merged = mergeOpts(base, opts)
+  return merged ? request<T>(path, merged) : request<T>(path)
+}
 
 export interface SectorRow extends BaseSectorRow {
   upLimitRatio?: number | null
@@ -23,11 +44,11 @@ let basicsFetcherBound = false
 function bindBasicsFetcher() {
   if (basicsFetcherBound) return
   basicsFetcherBound = true
-  useSecurityStore().registerBasicsFetcher(fetchSecurityBasics)
+  useSecurityStore().registerBasicsFetcher((codes) => fetchSecurityBasics(codes))
 }
 
 /** 附录 B-5 回填：各响应里现成的 {code,name,...} 归一化后顺手进字典；
- * put 内部判空码、null 名不覆盖旧名、updatedAt 只增。 */
+ * put 内部判空码、null 名不覆盖旧名、updatedAt 只增、不覆盖已有 basicsLoaded。 */
 function backfillSecurityBasics(list: SecurityBasicPatch[]): void {
   if (!list.length) return
   bindBasicsFetcher()
@@ -36,12 +57,15 @@ function backfillSecurityBasics(list: SecurityBasicPatch[]): void {
 
 /** 名称字典批量取数（§6.2 填充路 2）：GET /api/market/security-basics（admin 聚合透传 market 服务）。
  * codes 省略/为空 = 全量字典（上限 6000 行）；repeated query 逐参重复（?codes=A&codes=B）。
- * 归一为字典补丁：name 空串→null（缺失非空串）；peTtm/pb/circMv 后端 0=缺失→null（不伪造，§6.2 口径）；
- * totalMv 为 optional 字段（未采集整条缺省），缺省/0 同样归一为 null。 */
-export async function fetchSecurityBasics(codes?: string[]): Promise<SecurityBasicPatch[]> {
+ * 归一为字典补丁：name 空串→null（缺失非空串）；peTtm/pb/circMv/freeFloatMv/totalMv 后端 0=缺失→null；
+ * 标记 basicsLoaded: true，使 security.ensure() 正确区分全量水合与 quote 局部回填。 */
+export async function fetchSecurityBasics(
+  codes?: string[],
+  opts?: MarketRequestOptions,
+): Promise<SecurityBasicPatch[]> {
   bindBasicsFetcher()
   const suffix = codes?.length ? `?${codes.map((c) => `codes=${encodeURIComponent(c)}`).join('&')}` : ''
-  const data = await request(`/api/market/security-basics${suffix}`)
+  const data = await callReq(`/api/market/security-basics${suffix}`, undefined, opts)
   const rows = asList<RawRecord>((data ?? {}) as RawRecord, 'list')
   return rows
     .map((row): SecurityBasicPatch => {
@@ -49,6 +73,7 @@ export async function fetchSecurityBasics(codes?: string[]): Promise<SecurityBas
       const peTtm = num(pick(row, 'peTtm', 'pe_ttm'))
       const pb = num(pick(row, 'pb'))
       const circMv = num(pick(row, 'circMv', 'circ_mv'))
+      const freeFloatMv = num(pick(row, 'freeFloatMv', 'free_float_mv'))
       const totalMv = num(pick(row, 'totalMv', 'total_mv'))
       return {
         code: pick<string>(row, 'code') || '',
@@ -60,7 +85,9 @@ export async function fetchSecurityBasics(codes?: string[]): Promise<SecurityBas
         peTtm: peTtm === 0 ? null : peTtm,
         pb: pb === 0 ? null : pb,
         circMv: circMv === 0 ? null : circMv,
+        freeFloatMv: freeFloatMv == null || freeFloatMv === 0 ? null : freeFloatMv,
         totalMv: totalMv == null || totalMv === 0 ? null : totalMv,
+        basicsLoaded: true,
         updatedAt: Number.isFinite(updatedAt) ? updatedAt : undefined,
       }
     })
@@ -77,17 +104,26 @@ export interface BarsWindow {
   limit?: number
 }
 
-export async function getBars(symbol: string, freq: string, window?: BarsWindow): Promise<Bar[]> {
-  const data = await request('/api/market/bars', {
-    query: {
-      symbol,
-      freq,
-      limit: window?.limit ?? (freq === '1m' ? 240 : 180),
-      adjust: 'NONE',
-      start: window?.start || undefined,
-      end: window?.end || undefined,
+export async function getBars(
+  symbol: string,
+  freq: string,
+  window?: BarsWindow,
+  opts?: MarketRequestOptions,
+): Promise<Bar[]> {
+  const data = await callReq(
+    '/api/market/bars',
+    {
+      query: {
+        symbol,
+        freq,
+        limit: window?.limit ?? (freq === '1m' ? 240 : 180),
+        adjust: 'NONE',
+        start: window?.start || undefined,
+        end: window?.end || undefined,
+      },
     },
-  })
+    opts,
+  )
   return asList(data, 'bars').map((raw) => ({
     time: pick<string>(raw, 'time', 'barTime', 'bar_time') || '',
     open: num(pick(raw, 'open')),
@@ -99,10 +135,14 @@ export async function getBars(symbol: string, freq: string, window?: BarsWindow)
   }))
 }
 
-export async function getIndicators(symbol: string): Promise<MarketIndicator[]> {
-  const data = await request('/api/market/indicators', {
-    query: { symbol, adjust: 'NONE' },
-  })
+export async function getIndicators(symbol: string, opts?: MarketRequestOptions): Promise<MarketIndicator[]> {
+  const data = await callReq(
+    '/api/market/indicators',
+    {
+      query: { symbol, adjust: 'NONE' },
+    },
+    opts,
+  )
   return asList(data, 'points').map((raw) => {
     const values = raw.values && typeof raw.values === 'object' ? raw.values : raw
     return {
@@ -126,8 +166,12 @@ export interface FactorPoint {
 }
 
 /** 因子截面。kind=capital 时只取资金因子。 */
-export async function getFactors(symbol: string, kind = 'capital'): Promise<FactorPoint[]> {
-  const data = await request('/api/market/factors', { query: { symbols: symbol, kind } })
+export async function getFactors(
+  symbol: string,
+  kind = 'capital',
+  opts?: MarketRequestOptions,
+): Promise<FactorPoint[]> {
+  const data = await callReq('/api/market/factors', { query: { symbols: symbol, kind } }, opts)
   return asList(data, 'rows').map((raw) => {
     const values = raw.values && typeof raw.values === 'object' ? (raw.values as Record<string, unknown>) : {}
     return {
@@ -139,8 +183,8 @@ export async function getFactors(symbol: string, kind = 'capital'): Promise<Fact
   })
 }
 
-export async function getSentiment(): Promise<SentimentView> {
-  const raw = await request('/api/market/sentiment')
+export async function getSentiment(opts?: MarketRequestOptions): Promise<SentimentView> {
+  const raw = await callReq('/api/market/sentiment', undefined, opts)
   return {
     phase: pick<string>(raw, 'phase') || '',
     positionScale: num(pick(raw, 'positionScale', 'position_scale')),
@@ -152,8 +196,8 @@ export async function getSentiment(): Promise<SentimentView> {
   }
 }
 
-export async function listSectors(top = 8): Promise<SectorRow[]> {
-  const data = await request('/api/market/sectors', { query: { top } })
+export async function listSectors(top = 8, opts?: MarketRequestOptions): Promise<SectorRow[]> {
+  const data = await callReq('/api/market/sectors', { query: { top } }, opts)
   return asList(data, 'sectors').map((raw) => {
     const upLimitRatio = num(pick(raw, 'upLimitRatio', 'up_limit_ratio'))
     const amountShare = num(pick(raw, 'amountShare', 'amount_share'))
@@ -192,8 +236,8 @@ export async function listSectors(top = 8): Promise<SectorRow[]> {
 }
 
 /** 情绪快照全量（M02 §6）：五阶段 + 计数 + 系数 + 风险等级。 */
-export async function getSentimentDetail(): Promise<Sentiment> {
-  const data = await request('/api/market/sentiment')
+export async function getSentimentDetail(opts?: MarketRequestOptions): Promise<Sentiment> {
+  const data = await callReq('/api/market/sentiment', undefined, opts)
   const raw = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
   return {
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -217,8 +261,16 @@ export async function getSentimentDetail(): Promise<Sentiment> {
 }
 
 /** 涨跌停列表（M02 §5）：direction = UP / DOWN；tradeDate 空为当日（盘前回看上一交易日时传日期）。 */
-export async function listLimits(direction: 'UP' | 'DOWN' = 'UP', tradeDate = ''): Promise<LimitBoard[]> {
-  const data = await request('/api/market/limits', { query: { direction, trade_date: tradeDate || undefined } })
+export async function listLimits(
+  direction: 'UP' | 'DOWN' = 'UP',
+  tradeDate = '',
+  opts?: MarketRequestOptions,
+): Promise<LimitBoard[]> {
+  const data = await callReq(
+    '/api/market/limits',
+    { query: { direction, trade_date: tradeDate || undefined } },
+    opts,
+  )
   return asList(data, 'boards', 'limits', 'items').map((raw) => ({
     symbol: pick<string>(raw, 'symbol') || '',
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -279,8 +331,8 @@ function normalizeAuctionRow(raw: RawRecord): AuctionRow {
 /** 集合竞价截面（M02，09:25 落库）。found=false 表示当日还没有竞价因子。
  * 哨兵钉死（P3-10c）：totalAmount/limitUpCount 的 ?? 0 冗余——整日缺失由 found=false 表达且三处消费全先判 found；
  * found=true 时 totalAmount 仅正额行入和（0=真 0），limitUpCount 是真计数（0 家=真实市况）。 */
-export async function getAuction(top = 10): Promise<AuctionSummary> {
-  const data = await request('/api/market/auction', { query: { top } })
+export async function getAuction(top = 10, opts?: MarketRequestOptions): Promise<AuctionSummary> {
+  const data = await callReq('/api/market/auction', { query: { top } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -322,8 +374,8 @@ function normalizeLadderStep(raw: RawRecord): LadderStep {
 }
 
 /** 连板梯队晋级率（M02 跨日对比）。sample=0 的档由界面写「无样本」。 */
-export async function getLadder(days = 5): Promise<LadderSummary> {
-  const data = await request('/api/market/ladder', { query: { days } })
+export async function getLadder(days = 5, opts?: MarketRequestOptions): Promise<LadderSummary> {
+  const data = await callReq('/api/market/ladder', { query: { days } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     days: asList<RawRecord>(raw, 'days').map((d) => ({
@@ -398,8 +450,12 @@ function normalizePremiumDay(raw: RawRecord): PremiumDay {
 }
 
 /** 昨日涨停今日溢价（P2 快照表；live=true 表示快照未落、实时兜底）。溢价率为分数（0.0323=3.23%）。 */
-export async function getLimitPremium(days = 5, top = 50): Promise<PremiumSummary> {
-  const data = await request('/api/market/limit-premium', { query: { days, top } })
+export async function getLimitPremium(
+  days = 5,
+  top = 50,
+  opts?: MarketRequestOptions,
+): Promise<PremiumSummary> {
+  const data = await callReq('/api/market/limit-premium', { query: { days, top } }, opts)
   const raw = (data ?? {}) as RawRecord
   const rows = asList<RawRecord>(raw, 'rows').map((r) => ({
     symbol: pick<string>(r, 'symbol') || '',
@@ -452,8 +508,8 @@ export interface BreadthSummary {
 /** 20 日均线上占比（市场广度）。ratio 为分数。
  * 哨兵钉死（P3-10c）：window 恒 20（后端口径常量，?? 20 是约定兜底）；above/below/flat/total 真计数
  * （后端保证出现的行 total>0）；ratio=0 是真实市况（全市场在 MA20 下方），空态由 found=false 表达，勿改 ?? null。 */
-export async function getBreadth(days = 10): Promise<BreadthSummary> {
-  const data = await request('/api/market/breadth', { query: { days } })
+export async function getBreadth(days = 10, opts?: MarketRequestOptions): Promise<BreadthSummary> {
+  const data = await callReq('/api/market/breadth', { query: { days } }, opts)
   const raw = (data ?? {}) as RawRecord
   const norm = (r: RawRecord): BreadthDay => ({
     tradeDate: pick<string>(r, 'tradeDate', 'trade_date') || '',
@@ -495,8 +551,8 @@ export interface KlineGapsSummary {
 /** K 线连续性检查（交易日历开市但无 1d 收盘行的缺口日）。
  * 哨兵钉死（P3-10c）：universe/missing/present/missingTotal 全部真计数（0=无缺口真值），
  * 缺口有无由 found 先行表达（hud found=false 显「K 线无缺口」），?? 0 冗余勿改 ?? null。 */
-export async function getKlineGaps(days = 5): Promise<KlineGapsSummary> {
-  const data = await request('/api/market/kline-gaps', { query: { days } })
+export async function getKlineGaps(days = 5, opts?: MarketRequestOptions): Promise<KlineGapsSummary> {
+  const data = await callReq('/api/market/kline-gaps', { query: { days } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -547,11 +603,11 @@ export interface EmotionPath {
   missing: string[]
 }
 
-export async function getEmotionPath(date: string): Promise<EmotionPath> {
+export async function getEmotionPath(date: string, opts?: MarketRequestOptions): Promise<EmotionPath> {
   // 哨兵钉死（P3-10c）：auction 两字段缺失由 auctionFound 先行表达且面板先判；
   // points 只含 09:25 竞价占位与已落库截面（没存的时点根本不进 points，缺失由 missing 列表表达）——
   // 点位 ?? 0 是冗余兜底（截面真值，0=该时点真实读数），不会把「没存」伪装成全 0 截面。
-  const data = await request('/api/market/emotion-path', { query: { date } })
+  const data = await callReq('/api/market/emotion-path', { query: { date } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     date: pick<string>(raw, 'date') || '',
@@ -611,6 +667,8 @@ export interface QuoteView {
   pb: number
   circMv: number
   totalMv: number
+  /** 可选自由流通市值（元），缺失时为 null */
+  freeFloatMv?: number | null
   limitUp: number
   limitDown: number
   noLimit: boolean
@@ -638,8 +696,8 @@ export interface WatchLeaseView {
 }
 
 /** 读取候选池租约（只读）：owner 过滤，空=全部 owner 租约——登录即可读，单机私有部署下各桌面互见彼此与 trade.* 进程的池（WS 不广播租约，此为本读口独有的有意暴露面）。 */
-export async function getWatchlist(owner?: string): Promise<WatchLeaseView[]> {
-  const data = await request('/api/market/watchlist', owner ? { query: { owner } } : {})
+export async function getWatchlist(owner?: string, opts?: MarketRequestOptions): Promise<WatchLeaseView[]> {
+  const data = await callReq('/api/market/watchlist', owner ? { query: { owner } } : {}, opts)
   return asList(data, 'leases')
     .map((row) => ({
       owner: pick<string>(row, 'owner') || '',
@@ -650,24 +708,50 @@ export async function getWatchlist(owner?: string): Promise<WatchLeaseView[]> {
 }
 
 /** 登记候选池（同 owner 整体替换并续租），返回到期时刻。 */
-export async function setWatchlist(owner: string, symbols: string[]): Promise<string> {
-  const data = (await request('/api/market/watchlist', {
-    method: 'POST',
-    json: { owner, symbols },
-  })) as RawRecord
+export async function setWatchlist(
+  owner: string,
+  symbols: string[],
+  opts?: MarketRequestOptions,
+): Promise<string> {
+  const data = (await callReq(
+    '/api/market/watchlist',
+    {
+      method: 'POST',
+      json: { owner, symbols },
+    },
+    opts,
+  )) as RawRecord
   return pick<string>(data, 'expiresAt') || pick<string>(data, 'expires_at') || ''
 }
 
-export async function getQuote(symbol: string): Promise<QuoteView> {
+export async function getQuote(symbol: string, opts?: MarketRequestOptions): Promise<QuoteView> {
   // 哨兵钉死（P3-10c）：全字段遵守接口契约「0=未知」（proto 零值不猜，消费面板逐处 truthy/比较守卫显「未知」）；
   // prevClose=0 还是 chg/pctChg/amplitude/limit 派生的不可算总闸门。?? 0 即契约实现，勿改 ?? null（会把真 0 吞成「—」）。
-  const data = await request('/api/market/quote', { query: { symbol } })
+  const data = await callReq('/api/market/quote', { query: { symbol } }, opts)
   const raw = (data ?? {}) as RawRecord
   const quoteSymbol = pick<string>(raw, 'symbol') || symbol
   const quoteName = pick<string>(raw, 'name') || ''
   const quoteMarket = pick<string>(raw, 'market') || ''
-  // 附录 B-5 回填：单券快照的 name/market 顺手进名称字典。
-  backfillSecurityBasics([{ code: quoteSymbol, name: quoteName || null, market: quoteMarket || undefined }])
+  const peTtm = num(pick(raw, 'peTtm', 'pe_ttm')) ?? 0
+  const pb = num(pick(raw, 'pb')) ?? 0
+  const circMv = num(pick(raw, 'circMv', 'circ_mv')) ?? 0
+  const totalMv = num(pick(raw, 'totalMv', 'total_mv')) ?? 0
+  const freeFloatMvRaw = num(pick(raw, 'freeFloatMv', 'free_float_mv'))
+  const freeFloatMv = freeFloatMvRaw != null && freeFloatMvRaw > 0 ? freeFloatMvRaw : null
+
+  // 附录 B-5 / W1-T2 回填：单券快照携带的估值与市值字段顺手回填进字典（0 视为未知不覆写，且不触碰 basicsLoaded）。
+  const basicPatch: SecurityBasicPatch = {
+    code: quoteSymbol,
+    name: quoteName || null,
+    market: quoteMarket || undefined,
+  }
+  if (peTtm !== 0) basicPatch.peTtm = peTtm
+  if (pb !== 0) basicPatch.pb = pb
+  if (circMv > 0) basicPatch.circMv = circMv
+  if (totalMv > 0) basicPatch.totalMv = totalMv
+  if (freeFloatMv != null) basicPatch.freeFloatMv = freeFloatMv
+  backfillSecurityBasics([basicPatch])
+
   return {
     symbol: quoteSymbol,
     name: quoteName,
@@ -684,18 +768,23 @@ export async function getQuote(symbol: string): Promise<QuoteView> {
     amount: num(pick(raw, 'amount')) ?? 0,
     turnoverRate: num(pick(raw, 'turnoverRate', 'turnover_rate')) ?? 0,
     amplitude: num(pick(raw, 'amplitude')) ?? 0,
-    bid: quoteLevels(asList<RawRecord>(raw, 'bid').map((l) => ({
-      price: num(pick(l, 'price')) ?? 0,
-      volume: num(pick(l, 'volume')) ?? 0,
-    }))),
-    ask: quoteLevels(asList<RawRecord>(raw, 'ask').map((l) => ({
-      price: num(pick(l, 'price')) ?? 0,
-      volume: num(pick(l, 'volume')) ?? 0,
-    }))),
-    peTtm: num(pick(raw, 'peTtm', 'pe_ttm')) ?? 0,
-    pb: num(pick(raw, 'pb')) ?? 0,
-    circMv: num(pick(raw, 'circMv', 'circ_mv')) ?? 0,
-    totalMv: num(pick(raw, 'totalMv', 'total_mv')) ?? 0,
+    bid: quoteLevels(
+      asList<RawRecord>(raw, 'bid').map((l) => ({
+        price: num(pick(l, 'price')) ?? 0,
+        volume: num(pick(l, 'volume')) ?? 0,
+      })),
+    ),
+    ask: quoteLevels(
+      asList<RawRecord>(raw, 'ask').map((l) => ({
+        price: num(pick(l, 'price')) ?? 0,
+        volume: num(pick(l, 'volume')) ?? 0,
+      })),
+    ),
+    peTtm,
+    pb,
+    circMv,
+    totalMv,
+    ...(freeFloatMv != null ? { freeFloatMv } : {}),
     limitUp: num(pick(raw, 'limitUpPrice', 'limit_up_price')) ?? 0,
     limitDown: num(pick(raw, 'limitDownPrice', 'limit_down_price')) ?? 0,
     noLimit: !!(raw.noLimit ?? raw.no_limit),
@@ -724,10 +813,19 @@ export interface IntradayAlert {
   price: number | null
 }
 
-export async function getIntradayAlerts(date: string, minPct = 0, watchOnly = false): Promise<IntradayAlert[]> {
-  const data = await request('/api/market/intraday-alerts', {
-    query: { date, min_pct: minPct || undefined, watch_only: watchOnly || undefined },
-  })
+export async function getIntradayAlerts(
+  date: string,
+  minPct = 0,
+  watchOnly = false,
+  opts?: MarketRequestOptions,
+): Promise<IntradayAlert[]> {
+  const data = await callReq(
+    '/api/market/intraday-alerts',
+    {
+      query: { date, min_pct: minPct || undefined, watch_only: watchOnly || undefined },
+    },
+    opts,
+  )
   const alerts = asList(data, 'alerts').map((raw) => ({
     symbol: pick<string>(raw, 'symbol') || '',
     name: pick<string>(raw, 'name') || '',
@@ -774,10 +872,18 @@ export interface SeatStatsReply {
   asOf: string
 }
 
-export async function getSeatStats(tradeDate = '', top = 50): Promise<SeatStatsReply> {
-  const data = await request('/api/market/seat-stats', {
-    query: { trade_date: tradeDate || undefined, top: top || undefined },
-  })
+export async function getSeatStats(
+  tradeDate = '',
+  top = 50,
+  opts?: MarketRequestOptions,
+): Promise<SeatStatsReply> {
+  const data = await callReq(
+    '/api/market/seat-stats',
+    {
+      query: { trade_date: tradeDate || undefined, top: top || undefined },
+    },
+    opts,
+  )
   const raw = (data ?? {}) as RawRecord
   return {
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -827,8 +933,11 @@ export interface ChipDistribution {
   windowEnd: string
 }
 
-export async function getChipDistribution(symbol: string): Promise<ChipDistribution> {
-  const data = await request('/api/market/chip-distribution', { query: { symbol } })
+export async function getChipDistribution(
+  symbol: string,
+  opts?: MarketRequestOptions,
+): Promise<ChipDistribution> {
+  const data = await callReq('/api/market/chip-distribution', { query: { symbol } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     symbol: pick<string>(raw, 'symbol') || symbol,
@@ -877,8 +986,12 @@ export interface ReportEstimates {
   asOf: string
 }
 
-export async function getReportEstimates(symbol: string, days = 90): Promise<ReportEstimates> {
-  const data = await request('/api/market/report-estimates', { query: { symbol, days } })
+export async function getReportEstimates(
+  symbol: string,
+  days = 90,
+  opts?: MarketRequestOptions,
+): Promise<ReportEstimates> {
+  const data = await callReq('/api/market/report-estimates', { query: { symbol, days } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     symbol: pick<string>(raw, 'symbol') || symbol,
@@ -920,8 +1033,12 @@ export interface FinanceBrief {
   rows: FinanceBriefRow[]
 }
 
-export async function getFinanceBrief(symbol: string, periods = 4): Promise<FinanceBrief> {
-  const data = await request('/api/market/finance-brief', { query: { symbol, periods } })
+export async function getFinanceBrief(
+  symbol: string,
+  periods = 4,
+  opts?: MarketRequestOptions,
+): Promise<FinanceBrief> {
+  const data = await callReq('/api/market/finance-brief', { query: { symbol, periods } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     symbol: pick<string>(raw, 'symbol') || symbol,
@@ -956,8 +1073,8 @@ export interface AHPremium {
   asOf: string
 }
 
-export async function getAHPremium(symbol: string): Promise<AHPremium> {
-  const data = await request('/api/market/ah-premium', { query: { symbol } })
+export async function getAHPremium(symbol: string, opts?: MarketRequestOptions): Promise<AHPremium> {
+  const data = await callReq('/api/market/ah-premium', { query: { symbol } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     status: pick<string>(raw, 'status') || '',
@@ -1029,6 +1146,6 @@ export function normalizeRegRisk(raw: unknown): RegRisk {
   }
 }
 
-export async function getRegRisk(symbol: string): Promise<RegRisk> {
-  return normalizeRegRisk(await request('/api/market/reg-risk', { query: { symbol } }))
+export async function getRegRisk(symbol: string, opts?: MarketRequestOptions): Promise<RegRisk> {
+  return normalizeRegRisk(await callReq('/api/market/reg-risk', { query: { symbol } }, opts))
 }
