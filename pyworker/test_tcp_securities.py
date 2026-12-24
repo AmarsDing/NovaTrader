@@ -92,13 +92,13 @@ class TcpSecuritiesTest(unittest.TestCase):
 
         class FakeDF:
             @staticmethod
-            def _rows():
-                rows = [{"code": f"60{i:04d}", "name": n} for i, n in enumerate(list("甲乙丙丁") * 30)]
+            def _rows(prefix):
+                rows = [{"code": f"{prefix}{i:04d}", "name": n} for i, n in enumerate(list("甲乙丙丁") * 30)]
                 return pd.DataFrame(rows)
 
         # SH/SZ 各给 120 只，总数过 100 的 unavailable 闸。
         def stocks(market=1):
-            return FakeDF._rows()
+            return FakeDF._rows("60" if market == 1 else "00")
 
         fake.stocks = stocks
         status, body = app.tcp_securities()
