@@ -15,11 +15,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"server/pkg/secret"
+	"server/pkg/tradecal"
 )
 
 type Tier string
@@ -56,7 +59,13 @@ const (
 	excerptRunes     = 2000
 	breakerThreshold = 5
 	breakerCooldown  = 30 * time.Second
-	recordTimeout    = 5 * time.Second
+	// hungAfter：调用方的时限比网关短时，模型挂起表现为「调用方到点」。等了这么久还没回算模型的问题，
+	// 否则熔断永远不开，每只候选都要白等满整个时限。
+	hungAfter = 10 * time.Second
+	// 瞬时故障（连不上、429、502–504）只补一次，短暂退避。超时不补：重发只会让拥塞更重。
+	retryBackoff    = 300 * time.Millisecond
+	retryBackoffMax = 2 * time.Second
+	recordTimeout   = 5 * time.Second
 )
 
 type ModelConfig struct {
@@ -73,6 +82,9 @@ type ModelConfig struct {
 	// 各供应商的已知坑（含哪些模型必须置此开关）统一登记在 pkg/llm/providers/*.json——
 	// 改这里必须同步登记册，禁止只改注释。
 	DisableJSONMode bool
+	// DailyTokenBudget 是该档每个自然日（上海时间）的令牌上限，0 表示不限。
+	// 用完后除持仓风险外一律按不可用处理，调用方退回规则分。
+	DailyTokenBudget int64
 }
 
 type Message struct {
@@ -101,6 +113,7 @@ type Response struct {
 	CompletionTokens int
 	Latency          time.Duration
 	QueueWait        time.Duration
+	Truncated        bool // 回复被 max_tokens 截断
 }
 
 // CallRecord 对应 llm_call_log 的一行。
@@ -136,6 +149,10 @@ type tier struct {
 	mu        sync.Mutex
 	failures  int
 	openUntil time.Time
+	probing   bool
+
+	budgetDay  string
+	budgetUsed int64
 }
 
 // Overlay 是配置页写进参数表后，某一档模型要盖过启动配置的部分。空字段保持原值。
@@ -146,6 +163,8 @@ type Overlay struct {
 	// DisableJSONMode 非 nil 时盖过该档启动配置（M13-T06b：配置页 *_disable_json_mode 键的
 	// true/false）；nil 表示配置页未设定或已清除，保持启动配置。
 	DisableJSONMode *bool
+	// DailyTokenBudget 非 nil 时盖过启动配置；0 表示不限。
+	DailyTokenBudget *int64
 }
 
 type Gateway struct {
@@ -210,6 +229,9 @@ func (g *Gateway) overlay(t Tier, cfg ModelConfig) ModelConfig {
 	if over.DisableJSONMode != nil {
 		cfg.DisableJSONMode = *over.DisableJSONMode
 	}
+	if over.DailyTokenBudget != nil {
+		cfg.DailyTokenBudget = *over.DailyTokenBudget
+	}
 	return cfg
 }
 
@@ -219,7 +241,7 @@ func (g *Gateway) Configured(t Tier) bool {
 	return ok && g.overlay(t, tr.cfg).BaseURL != ""
 }
 
-// Chat 排队后调用一次模型，不做重试。重试由调用方带上错误原因再发。
+// Chat 排队后调用一次模型。瞬时故障补一次；输出不合格不在这里重试，由调用方带上错误原因再发。
 func (g *Gateway) Chat(ctx context.Context, req Request) (Response, error) {
 	if req.Attempt <= 0 {
 		req.Attempt = 1
@@ -240,20 +262,29 @@ func (g *Gateway) Chat(ctx context.Context, req Request) (Response, error) {
 		return Response{}, g.fail(ctx, &rec, statusUnavailable, fmt.Errorf("%w: tier %q not configured", ErrUnavailable, req.Tier))
 	}
 	rec.Model = cfg.Model
-	if tr.breakerOpen(g.now()) {
+	if req.Priority != PositionRisk && tr.overBudget(g.now(), cfg.DailyTokenBudget) {
+		return Response{}, g.fail(ctx, &rec, statusUnavailable, fmt.Errorf("%w: tier %q daily token budget %d used up", ErrUnavailable, req.Tier, cfg.DailyTokenBudget))
+	}
+	if !tr.allow(g.now()) {
 		return Response{}, g.fail(ctx, &rec, statusUnavailable, fmt.Errorf("%w: circuit open", ErrUnavailable))
 	}
 
 	queued := g.now()
 	if err := tr.queue.acquire(ctx, req.Priority); err != nil {
 		rec.QueueMS = int(g.now().Sub(queued).Milliseconds())
+		tr.abandon()
 		return Response{}, g.fail(ctx, &rec, statusUnavailable, fmt.Errorf("%w: %v", ErrUnavailable, err))
 	}
 	wait := g.now().Sub(queued)
 	rec.QueueMS = int(wait.Milliseconds())
 	started := g.now()
 	resp, err := g.post(ctx, cfg, req.Messages)
+	var tmp *transientError
+	if errors.As(err, &tmp) && sleepCtx(ctx, tmp.wait) == nil {
+		resp, err = g.post(ctx, cfg, req.Messages)
+	}
 	tr.queue.release()
+	tr.spend(g.now(), usedTokens(req.Messages, resp))
 	resp.QueueWait = wait
 	resp.Latency = g.now().Sub(started)
 	rec.LatencyMS = int(resp.Latency.Milliseconds())
@@ -268,8 +299,10 @@ func (g *Gateway) Chat(ctx context.Context, req Request) (Response, error) {
 			status = statusUnavailable
 		}
 		tr.stats.observe(resp.Latency, false)
-		if ctx.Err() == nil {
+		if ctx.Err() == nil || (errors.Is(ctx.Err(), context.DeadlineExceeded) && resp.Latency >= hungAfter) {
 			tr.fail(g.now())
+		} else {
+			tr.abandon()
 		}
 		return resp, g.fail(ctx, &rec, status, err)
 	}
@@ -277,6 +310,9 @@ func (g *Gateway) Chat(ctx context.Context, req Request) (Response, error) {
 	tr.succeed()
 	if req.Validate != nil {
 		if verr := req.Validate(resp.Content); verr != nil {
+			if resp.Truncated {
+				verr = fmt.Errorf("回复超过长度上限被截断，请写短一些（%v）", verr)
+			}
 			err := fmt.Errorf("%w: %v", ErrInvalid, verr)
 			g.record(ctx, &rec, statusInvalid, err)
 			return resp, err
@@ -304,6 +340,22 @@ func (g *Gateway) record(ctx context.Context, rec *CallRecord, status string, er
 	_ = g.rec.Record(rctx, *rec)
 }
 
+// allow 判断熔断器放不放行。冷却结束后只放一个试探请求，成功才全开；
+// 一下子全放行的话，模型还没好时又要让一批请求各等满一个超时。
+func (t *tier) allow(now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.openUntil.IsZero() {
+		return true
+	}
+	if now.Before(t.openUntil) || t.probing {
+		return false
+	}
+	t.probing = true
+	return true
+}
+
+// breakerOpen 只读，给统计用。
 func (t *tier) breakerOpen(now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -314,16 +366,85 @@ func (t *tier) fail(now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.failures++
-	if t.failures >= breakerThreshold {
+	if t.probing || t.failures >= breakerThreshold {
 		t.openUntil = now.Add(breakerCooldown)
 		t.failures = 0
 	}
+	t.probing = false
 }
 
 func (t *tier) succeed() {
 	t.mu.Lock()
-	t.failures = 0
+	t.failures, t.openUntil, t.probing = 0, time.Time{}, false
 	t.mu.Unlock()
+}
+
+// abandon 归还没有结论的试探名额（排队失败、调用方取消），下一个请求接着试。
+func (t *tier) abandon() {
+	t.mu.Lock()
+	t.probing = false
+	t.mu.Unlock()
+}
+
+func budgetDay(now time.Time) string { return now.In(tradecal.Shanghai()).Format("2006-01-02") }
+
+func (t *tier) overBudget(now time.Time, limit int64) bool {
+	if limit <= 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.budgetDay == budgetDay(now) && t.budgetUsed >= limit
+}
+
+func (t *tier) spend(now time.Time, tokens int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if d := budgetDay(now); t.budgetDay != d {
+		t.budgetDay, t.budgetUsed = d, 0
+	}
+	t.budgetUsed += tokens
+}
+
+// SeedUsage 启动时补上当天已用的令牌，重启不会让额度清零。
+func (g *Gateway) SeedUsage(t Tier, tokens int64) {
+	if tr, ok := g.tiers[t]; ok && tokens > 0 {
+		tr.spend(g.now(), tokens)
+	}
+}
+
+// usedTokens 取供应商给的用量；没给用量但有回复时按字数估，不能当成零花费。
+func usedTokens(msgs []Message, r Response) int64 {
+	if n := r.PromptTokens + r.CompletionTokens; n > 0 {
+		return int64(n)
+	}
+	if r.Content == "" {
+		return 0
+	}
+	n := utf8.RuneCountInString(r.Content)
+	for _, m := range msgs {
+		n += utf8.RuneCountInString(m.Content)
+	}
+	return int64(n)
+}
+
+// transientError 是值得马上补一次的故障。
+type transientError struct {
+	error
+	wait time.Duration
+}
+
+func (e *transientError) Unwrap() error { return e.error }
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 type chatBody struct {
@@ -340,6 +461,7 @@ type chatReply struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage struct {
 		PromptTokens     int `json:"prompt_tokens"`
@@ -374,12 +496,24 @@ func (g *Gateway) post(ctx context.Context, cfg ModelConfig, msgs []Message) (Re
 	}
 	hresp, err := g.http.Do(hreq)
 	if err != nil {
-		return Response{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		err = fmt.Errorf("%w: %v", ErrUnavailable, err)
+		if ctx.Err() == nil { // 连不上或被重置；超时时 ctx 已到点，不补
+			return Response{}, &transientError{err, retryBackoff}
+		}
+		return Response{}, err
 	}
 	defer hresp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(hresp.Body, 4<<20))
 	if err != nil {
 		return Response{}, fmt.Errorf("%w: read: %v", ErrUnavailable, err)
+	}
+	switch hresp.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		wait := retryBackoff
+		if s, err := strconv.Atoi(hresp.Header.Get("Retry-After")); err == nil && s > 0 {
+			wait = min(time.Duration(s)*time.Second, retryBackoffMax)
+		}
+		return Response{}, &transientError{fmt.Errorf("%w: http %d: %s", ErrUnavailable, hresp.StatusCode, clip(string(raw), 300)), wait}
 	}
 	if hresp.StatusCode >= 500 || hresp.StatusCode == http.StatusTooManyRequests {
 		return Response{}, fmt.Errorf("%w: http %d: %s", ErrUnavailable, hresp.StatusCode, clip(string(raw), 300))
@@ -399,6 +533,7 @@ func (g *Gateway) post(ctx context.Context, cfg ModelConfig, msgs []Message) (Re
 		Model:            rep.Model,
 		PromptTokens:     rep.Usage.PromptTokens,
 		CompletionTokens: rep.Usage.CompletionTokens,
+		Truncated:        rep.Choices[0].FinishReason == "length",
 	}, nil
 }
 

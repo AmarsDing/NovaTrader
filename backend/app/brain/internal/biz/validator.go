@@ -7,7 +7,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"server/pkg/ashare"
 	"server/pkg/symbol"
 )
 
@@ -79,28 +83,22 @@ type InlineCard struct {
 	Payload         map[string]any `json:"payload"`
 }
 
-// AShareLimitPct 按 A 股板块与 ST 状态返回当日涨跌停幅度（0.05/0.10/0.20/0.30）。
-func AShareLimitPct(sym, name string) float64 {
-	parsed, err := symbol.ParseAShare(sym)
-	code := ""
-	market := ""
-	if err == nil {
-		code = parsed.Code
-		market = parsed.Market
-	} else {
-		code = strings.TrimSpace(sym)
+// AShareLimitPct 返回某交易日的涨跌停幅度（0.05/0.10/0.20/0.30）。规则唯一出处是 pkg/ashare：
+// 自己维护代码前缀曾漏掉 302 创业板（按 10% 算），也没跟上主板 ST 2026-07-06 起放宽到 10%。
+func AShareLimitPct(sym, name string, day time.Time) float64 {
+	raw := strings.TrimSpace(sym)
+	if p, err := symbol.ParseAShare(raw); err == nil {
+		raw = p.Tongdaxin()
 	}
-	if market == "BJ" || strings.HasPrefix(code, "8") || strings.HasPrefix(code, "4") || strings.HasPrefix(code, "92") {
-		return 0.30
+	if day.IsZero() {
+		day = time.Now()
 	}
-	if strings.HasPrefix(code, "300") || strings.HasPrefix(code, "301") || strings.HasPrefix(code, "688") || strings.HasPrefix(code, "689") {
-		return 0.20
+	st := strings.Contains(strings.ToUpper(name), "ST")
+	pct, err := ashare.RatioOn(raw, st, day)
+	if err != nil {
+		return 0.10
 	}
-	upperName := strings.ToUpper(strings.TrimSpace(name))
-	if strings.Contains(upperName, "ST") {
-		return 0.05
-	}
-	return 0.10
+	return pct
 }
 
 // BuildMarketSnapshot 从事实包与原始日线组装权威行情快照；缺失项严格保持 nil。
@@ -108,7 +106,7 @@ func BuildMarketSnapshot(pack *FactPack, bars []Bar) MarketSnapshot {
 	snap := MarketSnapshot{
 		Symbol:   pack.Symbol,
 		Name:     pack.Name,
-		LimitPct: AShareLimitPct(pack.Symbol, pack.Name),
+		LimitPct: AShareLimitPct(pack.Symbol, pack.Name, pack.AsOf),
 	}
 	for _, f := range pack.Facts {
 		if f.Text != "" {
@@ -117,8 +115,12 @@ func BuildMarketSnapshot(pack *FactPack, bars []Bar) MarketSnapshot {
 		v := f.Value
 		switch f.ID {
 		case "F:close":
+			if snap.LastPrice == nil {
+				snap.LastPrice = f64Ptr(round(v, 2))
+			}
+		case "F:m06_last": // 盘中现价优先于上一根日线收盘
 			snap.LastPrice = f64Ptr(round(v, 2))
-		case "F:prev_close":
+		case "F:prev_close", "F:m06_prev_close":
 			snap.PrevClose = f64Ptr(round(v, 2))
 		case "F:pct_chg":
 			snap.PctChg = f64Ptr(round(v, 2))
@@ -147,8 +149,7 @@ func BuildMarketSnapshot(pack *FactPack, bars []Bar) MarketSnapshot {
 		}
 	}
 	if snap.PrevClose != nil && *snap.PrevClose > 0 {
-		up := round(*snap.PrevClose*(1.0+snap.LimitPct), 2)
-		dn := round(*snap.PrevClose*(1.0-snap.LimitPct), 2)
+		up, dn := ashare.Limit(*snap.PrevClose, snap.LimitPct)
 		snap.LimitUp = &up
 		snap.LimitDown = &dn
 	}
@@ -180,6 +181,24 @@ var (
 	// 抽取当日涨跌幅声称（通过前缀组显式区分 5日/竞价/板块 等非个股当日涨跌幅）
 	pctClaimRe = regexp.MustCompile(`(近?\d+日|竞价|板块平均|板块|离岸人民币|黄金|今日|当日)?(涨跌幅|收涨|收跌|上涨|下跌|涨幅|跌幅)\s*[:：为约]?\s*([+-]?\d+(?:\.\d+)?)%`)
 )
+
+// stockSubject 判断涨跌幅前文的主语是不是这只股票：句首、标点后，或明写股价、该股。
+func stockSubject(before string) bool {
+	t := strings.TrimSpace(before)
+	if t == "" {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(t)
+	if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		return true
+	}
+	for _, s := range []string{"股价", "该股", "个股", "收盘", "现价", "全天"} {
+		if strings.HasSuffix(t, s) {
+			return true
+		}
+	}
+	return false
+}
 
 // ExtractLevelClaims 从文本中抽取入场/止损/止盈价位，并与显式传入的 LevelClaim 合并（显式优先）。
 func ExtractLevelClaims(explicit *LevelClaim, texts ...string) LevelClaim {
@@ -274,12 +293,20 @@ func (v *DeterministicValidator) Validate(pack *FactPack, snap MarketSnapshot, f
 
 	// 2. 核验文本中显式提及的涨跌幅是否匹配权威快照且未超 A 股涨跌停幅度
 	for _, f := range fields {
-		for _, m := range pctClaimRe.FindAllStringSubmatch(f.Text, -1) {
-			if len(m) < 4 {
-				continue
+		for _, loc := range pctClaimRe.FindAllStringSubmatchIndex(f.Text, -1) {
+			m := make([]string, 4)
+			for i := range m {
+				if loc[2*i] >= 0 {
+					m[i] = f.Text[loc[2*i]:loc[2*i+1]]
+				}
 			}
 			prefix, kw, rawNum := m[1], m[2], m[3]
 			if prefix != "" && prefix != "今日" && prefix != "当日" {
+				continue
+			}
+			// 「营收上涨 12.4%」「行业涨幅 3%」的主语不是股价，不能拿个股涨跌停去卡，
+			// 否则正确的句子被判越界，再被纠偏改掉。
+			if prefix == "" && !stockSubject(f.Text[:loc[0]]) {
 				continue
 			}
 			claimed, err := strconv.ParseFloat(rawNum, 64)
@@ -320,8 +347,7 @@ func (v *DeterministicValidator) Validate(pack *FactPack, snap MarketSnapshot, f
 
 	// 4. 事实包全量数字出处核验（复用 numberSet 真实量纲校验 + 算式重算）
 	if pack != nil {
-		packText := renderPack(pack)
-		nums := newNumberSet(pack.Facts, packText)
+		nums := packNumbers(pack)
 		// 同时允许经过前面校验合法的 levels 数值本身通过，避免合法推导出的参考位被误伤
 		for _, f := range fields {
 			if strings.TrimSpace(f.Text) == "" {
@@ -337,6 +363,9 @@ func (v *DeterministicValidator) Validate(pack *FactPack, snap MarketSnapshot, f
 						continue
 					}
 					msg := fmt.Sprintf("数字 %s 在权威事实包中无出处", it.Span)
+					if it.Verdict == "omitted" && it.Match != "" {
+						msg = it.Match
+					}
 					if it.Verdict == "magnitude" {
 						msg = fmt.Sprintf("数字 %s 发生量级畸变（%s）", it.Span, it.Match)
 					}
@@ -471,12 +500,12 @@ func (v *DeterministicValidator) priceMatches(claimed, authoritative float64) bo
 }
 
 func (v *DeterministicValidator) isValidatedLevelToken(tok string, lv LevelClaim) bool {
-	val, scale, _, pct, ok := parseNumber(tok)
-	if !ok || pct || scale > 1 {
+	t, ok := parseToken(tok)
+	if !ok || t.unit == unitPct || t.scale > 1 {
 		return false
 	}
 	for _, p := range []*float64{lv.Entry, lv.StopLoss, lv.TakeProfit} {
-		if p != nil && math.Abs(val-*p) <= 1e-4 {
+		if p != nil && math.Abs(t.v-*p) <= 1e-4 {
 			return true
 		}
 	}
@@ -528,12 +557,24 @@ func (v *DeterministicValidator) ValidateAndRepair(
 	return second
 }
 
+// buyCardMinScore 是预填「买入」的最低综合分。50 是中性分，不能当成买入依据。
+const buyCardMinScore = 60
+
+// buyable 判断预填卡能不能带买入方向：要有未降级的研判、分数过线、风险审查做过且没有否决。
+// 追问（没有研判）和证据不足时一律给「观察」，由用户自己改方向。
+func buyable(a *Analysis, d *DebateResult) bool {
+	if a == nil || a.Degraded || a.Discarded || a.Composite < buyCardMinScore {
+		return false
+	}
+	return d == nil || (!d.RiskVetoTriggered && !d.RiskReviewMissing)
+}
+
 // BuildInlineCards 纯确定性 Go 规则构造动态内联卡片（严格只读/预填，AutoExecute 恒为 false）。
 func BuildInlineCards(pack *FactPack, snap MarketSnapshot, analysis *Analysis, debate *DebateResult) []InlineCard {
 	var cards []InlineCard
 
 	// 1. prefill_order_trial：仅当存在权威现价且非丢弃态时由确定性规则计算参考试算价位（绝不用 LLM 编造价）
-	if snap.LastPrice != nil && *snap.LastPrice > 0 && (analysis == nil || !analysis.Discarded) {
+	if snap.LastPrice != nil && *snap.LastPrice > 0 && (analysis == nil || (!analysis.Discarded && !analysis.Replay)) {
 		entry := *snap.LastPrice
 		if snap.LimitDown != nil && entry < *snap.LimitDown {
 			entry = *snap.LimitDown
@@ -558,9 +599,9 @@ func BuildInlineCards(pack *FactPack, snap MarketSnapshot, analysis *Analysis, d
 		if takeProfit <= entry {
 			takeProfit = round(entry*1.06, 2)
 		}
-		side := "buy"
-		if analysis != nil && analysis.Composite < 50 {
-			side = "watch"
+		side := "watch"
+		if buyable(analysis, debate) {
+			side = "buy"
 		}
 		payload := map[string]any{
 			"action":              "prefill_order_trial",

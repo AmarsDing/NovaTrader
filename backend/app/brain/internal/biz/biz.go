@@ -39,6 +39,7 @@ type Usecase struct {
 	progress    Progress
 	knowledge   KnowledgeClient // M13-T09：M04 知识库检索；nil = 未配置，kb 段按 kb_missing 处理
 	runs        *runRegistry
+	calib       calibState
 	cal         *tradecal.Calendar
 	log         *log.Helper
 	now         func() time.Time

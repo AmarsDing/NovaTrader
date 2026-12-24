@@ -220,8 +220,11 @@ const defaultFactorAlphaScale = 10.0
 
 // FuseParams 是规则分、AI 分与乘性-加性元评分引擎的融合参数。
 type FuseParams struct {
-	RuleWeight          float64
-	AIWeight            float64
+	RuleWeight float64
+	AIWeight   float64
+	// AIDownOnly 为真时 AI 分只能拉低、不能抬高规则分。AI 分没有校准出胜率之前，
+	// 60% 的权重能把规则分 60 的票抬过 75 的入选线（0.4×60+0.6×90=78）。默认关，保持原口径。
+	AIDownOnly          bool
 	FactorAlphaScale    float64 // 多因子合成 Z 值映射到 MetaScore 分值的增益系数（默认 10.0）
 	SelectScore         float64
 	HighScore           float64
@@ -265,6 +268,7 @@ func LoadFuse(get Lookup) FuseParams {
 	return FuseParams{
 		RuleWeight:          pick(get, "m06.rule_weight", d.RuleWeight),
 		AIWeight:            pick(get, "m06.ai_weight", d.AIWeight),
+		AIDownOnly:          pick(get, "m06.ai_down_only", 0) > 0,
 		FactorAlphaScale:    pick(get, "m06.factor_alpha_scale", d.FactorAlphaScale),
 		SelectScore:         pick(get, "m06.select_score", d.SelectScore),
 		HighScore:           pick(get, "m06.high_score", d.HighScore),
@@ -358,6 +362,9 @@ func (p FuseParams) Fuse(rule float64, ai *float64, stage Stage) (score float64,
 	out := p.RuleWeight*r + p.AIWeight*clamp(*ai, 0, 100)
 	if !isFinite(out) {
 		return 0, true
+	}
+	if p.AIDownOnly {
+		out = math.Min(out, r)
 	}
 	return clamp(out, 0, 100), false
 }
@@ -488,6 +495,9 @@ func (p FuseParams) FuseV2(in FuseInput) FuseResult {
 				degraded = true
 			} else {
 				baseMeta = clamp(raw, 0, 100)
+				if p.AIDownOnly {
+					baseMeta = math.Min(baseMeta, ruleClamped)
+				}
 				aiDelta = baseMeta - ruleClamped
 			}
 		} else {

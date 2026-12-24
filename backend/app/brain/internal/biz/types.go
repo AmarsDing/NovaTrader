@@ -42,6 +42,8 @@ type Intel struct {
 	SentimentOK bool   `json:"sentiment_ok,omitempty"`
 	Importance  int    `json:"importance"`
 	Symbol      string `json:"symbol,omitempty"`
+	// Quarantined 标记疑似操纵模型的情报：正文不进提示词，数字不作出处（见 intelguard.go）。
+	Quarantined bool `json:"quarantined,omitempty"`
 }
 
 type FactPack struct {
@@ -96,6 +98,12 @@ type Analysis struct {
 	Reason          string     `json:"reason,omitempty"`
 	LatencyMS       int64      `json:"latency_ms"`
 	RuleScore       float64    `json:"rule_score"`
+	// Replay 标记对历史时点的回放。模型可能在训练语料里见过之后的行情，回放分数不能当样本外成绩。
+	Replay bool `json:"replay,omitempty"`
+	// LeakageRisk 是回放的事后知识风险：high 时点早于模型知识截止；low 晚于截止；unknown 没配置截止日。
+	LeakageRisk string `json:"leakage_risk,omitempty"`
+	// Calibration 是综合分对应的历史胜率；样本不足或没有区分度时只给状态，不给概率。
+	Calibration *CalibratedScore `json:"calibration,omitempty"`
 }
 
 type AnalyzeInput struct {

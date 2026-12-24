@@ -1,4 +1,4 @@
-// Package core 是 brain 的常驻任务：交易日 08:30 晨报、15:35 收盘定稿、15:40 程序版复盘，以及 outbox 投递。
+// Package core 是 brain 的常驻任务：交易日 08:30 晨报、15:35 收盘定稿、15:40 程序版复盘、16:20 AI 分校准，以及 outbox 投递。
 package core
 
 import (
@@ -25,6 +25,7 @@ const (
 	jobVerify        = "brain.prediction_check"
 	jobReviewAI      = "brain.review_ai"
 	jobReviewWeekly  = "brain.review_ai_weekly"
+	jobCalibration   = "brain.score_calibration"
 	tickInterval     = 30 * time.Second
 	dispatchInterval = time.Second
 )
@@ -40,7 +41,8 @@ type Runner struct {
 	wg     sync.WaitGroup
 }
 
-func NewRunner(uc *biz.Usecase, store scheduler.Store, box *outbox.Dispatcher, logger log.Logger) *Runner {
+func NewRunner(uc *biz.Usecase, calibration biz.CalibrationRepo, store scheduler.Store, box *outbox.Dispatcher, logger log.Logger) *Runner {
+	uc.SetCalibration(calibration)
 	r := &Runner{uc: uc, box: box, log: log.NewHelper(log.With(logger, "module", "brain/core"))}
 	r.sched = scheduler.New(tradecal.Default, store,
 		scheduler.Job{
@@ -132,6 +134,16 @@ func NewRunner(uc *biz.Usecase, store scheduler.Store, box *outbox.Dispatcher, l
 				}
 				return uc.GenerateWeeklyReview(ctx, now)
 			},
+		},
+		// 16:20 AI 分校准：当日日线落库后重算历史胜率。盘中首次用到时也会在后台算一次。
+		scheduler.Job{
+			Name:           jobCalibration,
+			Spec:           "20 16 * * *",
+			TradingDayOnly: true,
+			Timeout:        5 * time.Minute,
+			Retry:          2,
+			MaxDelay:       3 * time.Hour,
+			Run:            uc.RefreshCalibration,
 		},
 	)
 	return r

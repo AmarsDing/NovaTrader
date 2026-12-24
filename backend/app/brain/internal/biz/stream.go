@@ -42,6 +42,8 @@ type AnalyzeStreamInput struct {
 	Mode     string      `json:"mode,omitempty"`      // fast / standard (std) / deep
 	ThreadID string      `json:"thread_id,omitempty"` // 空则自动生成
 	Levels   *LevelClaim `json:"levels,omitempty"`    // 可选待验证入场/止损/止盈参考位
+
+	live bool // 没指定 as_of，按当前时刻研判
 }
 
 // AskStreamInput 是 POST /api/brain/ask/stream 的请求结构。
@@ -83,7 +85,7 @@ const (
 
 var fastAnalyzePrompt = Prompt{
 	Name:    "fast_analyze",
-	Version: "v1",
+	Version: "v2",
 	System: commonRules + `
 
 本次执行【7B 极速研判】：综合【事实包】给出快速评分与简明核心结论。
@@ -94,7 +96,7 @@ evidence 至少 1 个，所有数字必须原样来自事实包。`,
 
 var validatorRepairPrompt = Prompt{
 	Name:    "validator.repair",
-	Version: "v1",
+	Version: "v2",
 	System: commonRules + `
 
 你的上一次输出未通过确定性数字校验器（Validator）。请严格按【权威行情快照】与【失败检查项】修正文字中的错误数字或价位描述，不要编造任何事实包以外的数字。
@@ -127,7 +129,7 @@ func (o *fastAnalyzeOut) check(ids map[string]bool, nums numberSet) error {
 	if err := checkEvidence(ids, o.Evidence, 1, "evidence"); err != nil {
 		return err
 	}
-	return nums.check(append([]string{o.Summary}, o.Risks...)...)
+	return nums.citing(o.Evidence...).check(append([]string{o.Summary}, o.Risks...)...)
 }
 
 // AnalyzeStream 执行可观测、可中止、可断点续跑的流式研判。
@@ -153,15 +155,52 @@ func (uc *Usecase) AnalyzeStream(ctx context.Context, in AnalyzeStreamInput, emi
 	if strings.TrimSpace(in.ThreadID) == "" {
 		in.ThreadID = "thr-" + uuid.NewString()
 	}
-	if in.AsOf.IsZero() {
+	in.live = in.AsOf.IsZero()
+	if in.live {
 		in.AsOf = uc.now()
 	}
 
-	var existing *RunCheckpoint
-	if cp, gerr := uc.checkpoints.Get(ctx, in.ThreadID); gerr == nil {
-		existing = cp
+	// 只有同一只股票、没跑完的研判才接着跑。thread_id 由客户端给，换了股票还沿用旧产物，
+	// 就会把 600519 的研判和下单卡显示在 000001 名下。
+	if cp, gerr := uc.checkpoints.Get(ctx, in.ThreadID); gerr == nil && cp.Kind != "ask" && cp.Symbol == sym && cp.Mode == mode && cp.Status != StatusDone && cp.Status != StatusAborted {
+		return uc.ResumeCheckpoint(ctx, in.ThreadID, emit)
 	}
-	return uc.runAnalyzeStream(ctx, in, existing, emit)
+	return uc.runAnalyzeStream(ctx, in, nil, emit)
+}
+
+// runBudget 是一次流式运行的总时限。模型挂起时不能让连接和排队位一直占着；
+// 到点按暂停落盘，用户可以接着跑。
+func (uc *Usecase) runBudget(mode ComputeMode) time.Duration {
+	unit := uc.cfg.AnalyzeTimeout
+	if unit <= 0 {
+		unit = defaultAnalyzeTimeout
+	}
+	switch mode {
+	case ModeFast:
+		return 2 * unit
+	case ModeDeep:
+		return 10 * unit
+	default:
+		return 4 * unit
+	}
+}
+
+// interruption 说明运行为什么停下。只有用户点了停止才算中止；断线和超时按暂停处理，
+// 前端自动重连时才接得上。
+func interruption(h *runHandle, ctx context.Context) (status, reason string, stopped bool) {
+	switch {
+	case h.superseded.Load():
+		return StatusAborted, "superseded", true
+	case h.aborted.Load():
+		return StatusAborted, "aborted", true
+	case h.paused.Load():
+		return StatusPaused, "user_paused", true
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return StatusPaused, "timeout", true
+	case ctx.Err() != nil:
+		return StatusPaused, "client_disconnected", true
+	}
+	return "", "", false
 }
 
 func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamInput, existing *RunCheckpoint, emit StreamEmitter) (*StreamRunOutcome, error) {
@@ -186,7 +225,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 	in.TraceID = trace
 
 	// 线程级可取消 Context：客户端断连或 AbortCheckpoint 立刻取消所有在途下游 LLM 请求。
-	runCtx, cancel := context.WithCancel(parentCtx)
+	runCtx, cancel := context.WithTimeout(parentCtx, uc.runBudget(mode))
 	defer cancel()
 	handle := uc.runs.register(threadID, cancel)
 	defer uc.runs.unregister(threadID, handle)
@@ -209,6 +248,11 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 				"phase":      in.Phase,
 				"mode":       string(mode),
 				"as_of":      in.AsOf.Format(time.RFC3339),
+				"live":       in.live,
+				// 重取数时还要用到调用方给的因子、情报和价位
+				"facts":  toAny(in.Facts),
+				"intel":  toAny(in.Intel),
+				"levels": toAny(in.Levels),
 			},
 			CreatedAt: start,
 			UpdatedAt: start,
@@ -219,6 +263,9 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 		cp.UpdatedAt = start
 	}
 	saveCP := func() {
+		if handle.superseded.Load() {
+			return
+		}
 		cp.TokenUsage.ElapsedMS = uc.now().Sub(start).Milliseconds()
 		cp.UpdatedAt = uc.now()
 		pctx, pcancel := persistCtx(parentCtx)
@@ -272,38 +319,22 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 
 	// 检查暂停或中止信号，返回是否已终结。
 	checkInterrupt := func() (*StreamRunOutcome, bool) {
-		switch {
-		case handle.paused.Load():
-			cp.Status = StatusPaused
-			saveCP()
-			send("paused", map[string]any{
-				"status":           StatusPaused,
-				"completed_stages": cp.CompletedStages,
-				"missing_tasks":    cp.UnrecoveredMissing(),
-				"reason":           "user_paused",
-			})
-			return &StreamRunOutcome{
-				ThreadID: threadID, Status: StatusPaused, Mode: mode, Symbol: sym,
-				MissingTasks: cp.UnrecoveredMissing(), TokenUsage: cp.TokenUsage,
-			}, true
-		case handle.aborted.Load() || runCtx.Err() != nil:
-			cp.Status = StatusAborted
-			saveCP()
-			reason := "aborted"
-			if runCtx.Err() != nil && !handle.aborted.Load() {
-				reason = "client_disconnected"
-			}
-			send("aborted", map[string]any{
-				"status":           StatusAborted,
-				"completed_stages": cp.CompletedStages,
-				"reason":           reason,
-			})
-			return &StreamRunOutcome{
-				ThreadID: threadID, Status: StatusAborted, Mode: mode, Symbol: sym,
-				MissingTasks: cp.UnrecoveredMissing(), TokenUsage: cp.TokenUsage,
-			}, true
+		status, reason, stopped := interruption(handle, runCtx)
+		if !stopped {
+			return nil, false
 		}
-		return nil, false
+		cp.Status = status
+		saveCP()
+		send(status, map[string]any{
+			"status":           status,
+			"completed_stages": cp.CompletedStages,
+			"missing_tasks":    cp.UnrecoveredMissing(),
+			"reason":           reason,
+		})
+		return &StreamRunOutcome{
+			ThreadID: threadID, Status: status, Mode: mode, Symbol: sym,
+			MissingTasks: cp.UnrecoveredMissing(), TokenUsage: cp.TokenUsage,
+		}, true
 	}
 
 	decisionID := 0
@@ -361,6 +392,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 		analysis.Phase = pack.Phase
 	}
 	analysis.PhaseCoef = uc.settings().coef(analysis.Phase)
+	uc.markReplay(analysis, in.AsOf)
 
 	var debate *DebateResult
 	var prompts []string
@@ -372,15 +404,17 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 		uc.degrade(analysis, "事实包为空（数据源均缺失），已跳过模型调用")
 	case mode == ModeFast:
 		// fast 档：单次 7B (llm.Small) 极速研判
-		if st, ok := cp.StageMap()[stageFastAnalyze]; ok && st.Output != nil && st.Output["analysis"] != nil {
-			_ = fromMap(st.Output["analysis"], analysis)
+		if st, ok := cp.StageMap()[stageFastAnalyze]; reusable(st, ok) && st.Output["analysis"] != nil {
+			restoreAnalysis(st.Output["analysis"], analysis)
+			prompts = append(prompts, toStrings(st.Output["prompts"])...)
+			models = append(models, toStrings(st.Output["models"])...)
 			emitStep(stageFastAnalyze, "fast_7b", "checkpoint.restore", "skipped", 0, "恢复极速研判结果")
 		} else {
 			t0 := uc.now()
 			emitStep(stageFastAnalyze, "fast_7b", "llm.small", "running", 0, "7B 极速研判中")
 			user := renderPack(&pack)
 			ids := pack.ids()
-			nums := newNumberSet(pack.Facts, fastAnalyzePrompt.System, user)
+			nums := packNumbers(&pack)
 			out, resp, ferr := callJSONWithTier(runCtx, uc, llm.Small, callSpec{
 				task: stageFastAnalyze, prompt: fastAnalyzePrompt, prio: in.Priority,
 				trace: trace, decision: decisionID, user: user,
@@ -419,7 +453,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 			cp.RecordStage(CompletedStage{
 				Stage: stageFastAnalyze, Agent: "fast_7b", Tool: "llm.small",
 				Status: stStatus, ElapsedMS: elapsed,
-				Output: map[string]any{"analysis": toMap(analysis)},
+				Output: map[string]any{"analysis": toMap(analysis), "prompts": prompts, "models": models},
 				At:     uc.now(),
 			})
 			saveCP()
@@ -428,11 +462,14 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 
 	default:
 		// standard / deep 档：四维并行 + 综合研判
-		if st, ok := cp.StageMap()[stageDimension]; ok && st.Output != nil && st.Output["analysis"] != nil {
-			_ = fromMap(st.Output["analysis"], analysis)
+		if st, ok := cp.StageMap()[stageDimension]; reusable(st, ok) && st.Output["analysis"] != nil {
+			restoreAnalysis(st.Output["analysis"], analysis)
+			prompts = append(prompts, toStrings(st.Output["prompts"])...)
+			models = append(models, toStrings(st.Output["models"])...)
 			emitStep(stageDimension, "4d_analysts", "checkpoint.restore", "skipped", 0, "恢复四维研判结果")
 		} else {
 			t0 := uc.now()
+			cp.CompletedStages = keepOnlyStages(cp.CompletedStages, stageFacts) // 四维重算，依赖它的后续阶段一并作废
 			emitStep(stageDimension, "4d_analysts", "llm.4d_parallel", "running", 0, "并行执行四维研判")
 			dp, dm := uc.scoreDimsStream(runCtx, &pack, analysis, in.Priority, &cp.TokenUsage, emitStep, emitDelta)
 			prompts = append(prompts, dp...)
@@ -453,7 +490,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 			cp.RecordStage(CompletedStage{
 				Stage: stageDimension, Agent: "4d_analysts", Tool: "llm.4d_parallel",
 				Status: stStatus, ElapsedMS: elapsed,
-				Output: map[string]any{"analysis": toMap(analysis)},
+				Output: map[string]any{"analysis": toMap(analysis), "prompts": prompts, "models": models},
 				At:     uc.now(),
 			})
 			saveCP()
@@ -466,7 +503,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 
 		// Synthesis 阶段
 		if !analysis.Degraded && !analysis.Discarded {
-			if st, ok := cp.StageMap()[stageSynthesis]; ok && st.Output != nil && st.Output["summary"] != nil {
+			if st, ok := cp.StageMap()[stageSynthesis]; reusable(st, ok) && st.Output["summary"] != nil {
 				if s, ok := st.Output["summary"].(string); ok {
 					analysis.Summary = s
 				}
@@ -475,7 +512,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 			} else {
 				t0 := uc.now()
 				emitStep(stageSynthesis, "synthesizer", "llm.synthesis", "running", 0, "合成四维综合结论")
-				sp, sm, resp := uc.synthesizeWithResp(runCtx, &pack, analysis, in.Priority)
+				sp, sm, resp, synthOK := uc.synthesizeWithResp(runCtx, &pack, analysis, in.Priority)
 				cp.TokenUsage.AddLLM(resp.PromptTokens, resp.CompletionTokens)
 				prompts = append(prompts, sp)
 				models = appendModel(models, sm)
@@ -487,12 +524,12 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 				emitDelta("synthesis", analysis.Summary)
 				cp.RecordStage(CompletedStage{
 					Stage: stageSynthesis, Agent: "synthesizer", Tool: "llm.synthesis",
-					Status: "ok", ElapsedMS: elapsed,
+					Status: statusBool(synthOK), ElapsedMS: elapsed,
 					Output: map[string]any{"summary": analysis.Summary, "evidence": analysis.SummaryEvidence},
 					At:     uc.now(),
 				})
 				saveCP()
-				emitStep(stageSynthesis, "synthesizer", "llm.synthesis", "ok", elapsed, "")
+				emitStep(stageSynthesis, "synthesizer", "llm.synthesis", statusBool(synthOK), elapsed, "")
 			}
 		}
 
@@ -502,11 +539,12 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 
 		// Deep 档专属：2 轮多空红蓝对抗 + 四角色投委会 + Pre-Mortem 事前验尸
 		if mode == ModeDeep && !analysis.Discarded {
-			if st, ok := cp.StageMap()[stageDebate]; ok && st.Output != nil && st.Output["debate"] != nil {
+			if st, ok := cp.StageMap()[stageDebate]; reusable(st, ok) && st.Output["debate"] != nil {
 				var restored DebateResult
 				if fromMap(st.Output["debate"], &restored) == nil {
 					debate = &restored
 					ApplyDebateRiskAdjustment(analysis, debate)
+					prompts = append([]string{debateJudgePrompt.Tag()}, prompts...)
 				}
 				emitStep(stageDebate, "red_blue_debate", "checkpoint.restore", "skipped", 0, "恢复红蓝对抗结论")
 			} else {
@@ -538,6 +576,8 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 					for _, m := range deb.Models {
 						models = appendModel(models, m)
 					}
+					// 放最前：prompt_version 只存 64 字，校准要靠它区分深度档
+					prompts = append([]string{debateJudgePrompt.Tag()}, prompts...)
 					stStatus := "ok"
 					if deb.Degraded {
 						stStatus = "degraded"
@@ -659,6 +699,10 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 	emitStep(stageInlineCards, "card_builder", "deterministic.cards", "ok", cardsElapsed, "")
 
 	// ---------------- Finalize & Persist ----------------
+	kind, confidence := decisionScore(analysis)
+	if confidence != nil {
+		analysis.Calibration = uc.calibrate(strings.Join(models, ","), strings.Join(prompts, ","), analysis.Composite)
+	}
 	analysis.LatencyMS = uc.now().Sub(start).Milliseconds()
 	cp.Status = StatusDone
 	saveCP()
@@ -666,9 +710,8 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 	if uc.decisions != nil && decisionID > 0 {
 		pctx, pcancel := persistCtx(parentCtx)
 		defer pcancel()
-		confidence := analysis.Composite
 		_ = uc.decisions.Finish(pctx, decisionID, DecisionRecord{
-			Kind: "analyze", Symbol: sym, TraceID: trace,
+			Kind: kind, Symbol: sym, TraceID: trace,
 			Content: toMap(map[string]any{
 				"thread_id":  threadID,
 				"mode":       string(mode),
@@ -678,7 +721,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 				"validation": valReport,
 				"cards":      cards,
 			}),
-			Confidence:    &confidence,
+			Confidence:    confidence,
 			PromptVersion: strings.Join(prompts, ","),
 			Model:         strings.Join(models, ","),
 			Degraded:      analysis.Degraded,
@@ -713,6 +756,8 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 		"inline_cards":  cards,
 		"missing_tasks": cp.UnrecoveredMissing(),
 		"token_usage":   cp.TokenUsage,
+		"ai_generated":  true,
+		"disclosure":    AIDisclosure,
 	})
 	return outcome, nil
 }
@@ -735,11 +780,15 @@ func (uc *Usecase) AskStream(ctx context.Context, in AskStreamInput, emit Stream
 	if strings.TrimSpace(in.ThreadID) == "" {
 		in.ThreadID = "thr-" + uuid.NewString()
 	}
-	var existing *RunCheckpoint
-	if cp, gerr := uc.checkpoints.Get(ctx, in.ThreadID); gerr == nil {
-		existing = cp
+	// 同一个问题没答完才接着跑；换了问题或标的就重新来，不能拿上一问的答案应付。
+	if cp, gerr := uc.checkpoints.Get(ctx, in.ThreadID); gerr == nil && cp.Kind == "ask" && cp.Status != StatusDone && cp.Status != StatusAborted {
+		old := askStreamFromMeta(cp)
+		sym, _ := normalizeSymbol(in.Symbol)
+		if old.Question == question && old.DecisionID == in.DecisionID && (in.DecisionID > 0 || cp.Symbol == sym) {
+			return uc.runAskStream(ctx, in, cp, emit)
+		}
 	}
-	return uc.runAskStream(ctx, in, existing, emit)
+	return uc.runAskStream(ctx, in, nil, emit)
 }
 
 func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, existing *RunCheckpoint, emit StreamEmitter) (*StreamRunOutcome, error) {
@@ -757,7 +806,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 		threadID = "thr-" + uuid.NewString()
 	}
 
-	runCtx, cancel := context.WithCancel(parentCtx)
+	runCtx, cancel := context.WithTimeout(parentCtx, uc.runBudget(mode))
 	defer cancel()
 	handle := uc.runs.register(threadID, cancel)
 	defer uc.runs.unregister(threadID, handle)
@@ -785,6 +834,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 				"question":    question,
 				"pane":        pane,
 				"mode":        string(mode),
+				"levels":      toAny(in.Levels),
 			},
 			CreatedAt: start,
 			UpdatedAt: start,
@@ -794,6 +844,9 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 		cp.UpdatedAt = start
 	}
 	saveCP := func() {
+		if handle.superseded.Load() {
+			return
+		}
 		cp.TokenUsage.ElapsedMS = uc.now().Sub(start).Milliseconds()
 		cp.UpdatedAt = uc.now()
 		pctx, pcancel := persistCtx(parentCtx)
@@ -836,19 +889,14 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 	})
 
 	checkInterrupt := func() (*StreamRunOutcome, bool) {
-		switch {
-		case handle.paused.Load():
-			cp.Status = StatusPaused
-			saveCP()
-			send("paused", map[string]any{"status": StatusPaused, "completed_stages": cp.CompletedStages, "reason": "user_paused"})
-			return &StreamRunOutcome{ThreadID: threadID, Status: StatusPaused, Mode: mode, Symbol: cp.Symbol, TokenUsage: cp.TokenUsage}, true
-		case handle.aborted.Load() || runCtx.Err() != nil:
-			cp.Status = StatusAborted
-			saveCP()
-			send("aborted", map[string]any{"status": StatusAborted, "completed_stages": cp.CompletedStages, "reason": "aborted"})
-			return &StreamRunOutcome{ThreadID: threadID, Status: StatusAborted, Mode: mode, Symbol: cp.Symbol, TokenUsage: cp.TokenUsage}, true
+		status, reason, stopped := interruption(handle, runCtx)
+		if !stopped {
+			return nil, false
 		}
-		return nil, false
+		cp.Status = status
+		saveCP()
+		send(status, map[string]any{"status": status, "completed_stages": cp.CompletedStages, "reason": reason})
+		return &StreamRunOutcome{ThreadID: threadID, Status: status, Mode: mode, Symbol: cp.Symbol, TokenUsage: cp.TokenUsage}, true
 	}
 
 	// Stage 1: Load Ask Context（支持断点恢复与缺数补跑复用）
@@ -938,7 +986,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 	// Stage 2: Ask LLM（支持断点跳过已完成问答）
 	reply := &AskReply{DecisionID: decisionID}
 	var respModel string
-	if st, ok := cp.StageMap()[stageAskAnswer]; ok && st.Output != nil && st.Output["answer"] != nil {
+	if st, ok := cp.StageMap()[stageAskAnswer]; reusable(st, ok) && st.Output["answer"] != nil {
 		if a, ok := st.Output["answer"].(string); ok {
 			reply.Answer = a
 		}
@@ -969,7 +1017,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 		}
 		user += "[问题]\n" + escapeData(question) + "\n"
 		ids := pack.ids()
-		nums := newNumberSet(pack.Facts, askPrompt.System, user)
+		nums := packNumbers(&pack, string(prior)).asked(question)
 		out, resp, aerr := callJSONWithTier(runCtx, uc, tier, callSpec{
 			task: "ask", prompt: askPrompt, prio: llm.Intraday, trace: traceID, decision: decisionID, user: user,
 		}, func(o *askOut) error { return o.check(ids, nums) })
@@ -1102,6 +1150,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 		"degraded": reply.Degraded, "discarded": reply.Discarded,
 		"answer": reply, "validation": valReport, "inline_cards": cards,
 		"missing_tasks": cp.UnrecoveredMissing(), "token_usage": cp.TokenUsage,
+		"ai_generated": true, "disclosure": AIDisclosure,
 	})
 	return outcome, nil
 }
@@ -1137,6 +1186,7 @@ func (uc *Usecase) loadPackWithMissing(ctx context.Context, sym string, asOf tim
 	if ierr != nil {
 		addMiss("market.stock", "stock_basic: "+ierr.Error())
 	}
+	info = pointInTime(info, isReplay(asOf, uc.now()))
 	n := barsForPack
 	if len(factors) > 0 {
 		n = 2 // 保留至少 2 根日线以便拿到权威昨收价计算 A 股涨跌停价
@@ -1153,11 +1203,7 @@ func (uc *Usecase) loadPackWithMissing(ctx context.Context, sym string, asOf tim
 	}
 
 	pack := buildPack(sym, asOf, info, bars, factors, news, in)
-	if len(bars) >= 2 && bars[len(bars)-2].Close > 0 {
-		pack.Facts = mergeFacts(pack.Facts, []Fact{
-			{ID: "F:prev_close", Label: "昨收价", Value: round(bars[len(bars)-2].Close, 2), Unit: "元", Dim: Technical},
-		})
-	}
+	pack.Facts = mergeFacts(pack.Facts, prevCloseFact(bars, asOf))
 	if uc.settings().KBEnabled && uc.knowledge != nil {
 		usage.ToolCalls++
 		pack = uc.attachKBCases(ctx, pack)
@@ -1170,6 +1216,19 @@ func (uc *Usecase) loadPackWithMissing(ctx context.Context, sym string, asOf tim
 	return pack, bars, missing
 }
 
+// prevCloseFact 给出计算涨跌停用的昨收。盘中最后一根日线是上一交易日，它的收盘就是昨收；
+// 封盘后最后一根才是当日，昨收取再前一根。取错会把涨跌停区间整体错开一天。
+func prevCloseFact(bars []Bar, asOf time.Time) []Fact {
+	i := len(bars) - 1
+	if i >= 0 && !bars[i].Time.IsZero() && !shDate(bars[i].Time).Before(shDate(asOf)) {
+		i--
+	}
+	if i < 0 || bars[i].Close <= 0 {
+		return nil
+	}
+	return []Fact{{ID: "F:prev_close", Label: "昨收价", Value: round(bars[i].Close, 2), Unit: "元", Dim: Technical}}
+}
+
 func (uc *Usecase) scoreDimsStream(
 	ctx context.Context,
 	pack *FactPack,
@@ -1179,8 +1238,6 @@ func (uc *Usecase) scoreDimsStream(
 	emitStep func(stage, agent, tool, status string, elapsedMS int64, detail string),
 	emitDelta func(ch, delta string),
 ) (prompts, models []string) {
-	user := renderPack(pack)
-	ids := pack.ids()
 	scores := make([]DimScore, len(Dims))
 	errs := make([]error, len(Dims))
 	var usageMu sync.Mutex
@@ -1201,7 +1258,8 @@ func (uc *Usecase) scoreDimsStream(
 			t0 := uc.now()
 			emitStep("dim_"+string(d), string(d)+"_analyst", "llm."+string(d), "running", 0, "分析"+dimNames[d])
 			p := dimPrompts[d]
-			nums := newNumberSet(pack.Facts, p.System, user)
+			view := dimView(pack, d)
+			user, ids, nums := renderPack(&view), view.ids(), packNumbers(&view)
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: string(d), prompt: p, prio: prio, trace: res.TraceID, decision: res.DecisionID, user: user,
 			}, func(o *dimOut) error { return o.check(ids, nums) })
@@ -1257,35 +1315,19 @@ func (uc *Usecase) scoreDimsStream(
 	return prompts, models
 }
 
-func (uc *Usecase) synthesizeWithResp(ctx context.Context, pack *FactPack, res *Analysis, prio llm.Priority) (string, string, llm.Response) {
-	var b strings.Builder
-	b.WriteString(renderPack(pack))
-	b.WriteString("[四维结论]\n")
-	for _, s := range res.Dims {
-		fmt.Fprintf(&b, "%s %d 分：", dimNames[s.Dim], s.Score)
-		for _, r := range s.Reasons {
-			b.WriteString(r.Text)
-			b.WriteString("；")
-		}
-		if len(s.Risks) > 0 {
-			b.WriteString("风险：" + strings.Join(s.Risks, "；"))
-		}
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "综合分 %s，情绪系数 %s\n", formatValue(res.Composite), formatValue(res.PhaseCoef))
-	user := b.String()
+func (uc *Usecase) synthesizeWithResp(ctx context.Context, pack *FactPack, res *Analysis, prio llm.Priority) (string, string, llm.Response, bool) {
+	user, nums := synthesisInput(pack, res)
 	ids := pack.ids()
-	nums := newNumberSet(pack.Facts, synthesisPrompt.System, user)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "synthesis", prompt: synthesisPrompt, prio: prio, trace: res.TraceID, decision: res.DecisionID, user: user,
 	}, func(o *summaryOut) error { return o.check(ids, nums) })
 	if err == nil {
 		res.Summary, res.SummaryEvidence = out.Summary, out.Evidence
-		return synthesisPrompt.Tag(), resp.Model, resp
+		return synthesisPrompt.Tag(), resp.Model, resp, true
 	}
 	uc.log.Warnf("analyze stream %s: synthesis fallback: %v", res.Symbol, err)
 	res.Summary, res.SummaryEvidence = fallbackSummary(res.Dims)
-	return synthesisPrompt.Tag(), resp.Model, resp
+	return synthesisPrompt.Tag(), resp.Model, resp, false
 }
 
 func (uc *Usecase) attemptTargetedRepair(
@@ -1310,7 +1352,7 @@ func (uc *Usecase) attemptTargetedRepair(
 	}
 	user := b.String()
 	ids := pack.ids()
-	nums := newNumberSet(pack.Facts, validatorRepairPrompt.System, user)
+	nums := packNumbers(pack)
 	out, resp, err := callJSONWithTier(ctx, uc, llm.Small, callSpec{
 		task: "validator_repair", prompt: validatorRepairPrompt, prio: prio, trace: trace, decision: decisionID, user: user,
 	}, func(o *summaryOut) error { return o.check(ids, nums) })
@@ -1543,6 +1585,13 @@ func statusBool(ok bool) string {
 	return "degraded"
 }
 
+// restoreAnalysis 恢复阶段产物，但保留本次运行自己的记录编号和链路号。
+func restoreAnalysis(raw any, a *Analysis) {
+	id, trace := a.DecisionID, a.TraceID
+	_ = fromMap(raw, a)
+	a.DecisionID, a.TraceID = id, trace
+}
+
 func analyzeStreamFromMeta(cp *RunCheckpoint) AnalyzeStreamInput {
 	in := AnalyzeStreamInput{
 		AnalyzeInput: AnalyzeInput{
@@ -1571,7 +1620,22 @@ func analyzeStreamFromMeta(cp *RunCheckpoint) AnalyzeStreamInput {
 			in.AsOf = t
 		}
 	}
+	in.live, _ = cp.RequestMeta["live"].(bool)
+	_ = fromMap(cp.RequestMeta["facts"], &in.Facts)
+	_ = fromMap(cp.RequestMeta["intel"], &in.Intel)
+	_ = fromMap(cp.RequestMeta["levels"], &in.Levels)
 	return in
+}
+
+// toAny 转成 JSON 通用值，检查点走内存和走库读回来的形状一致。空值返回 nil。
+func toAny(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return nil
+	}
+	var out any
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 func askStreamFromMeta(cp *RunCheckpoint) AskStreamInput {
@@ -1594,5 +1658,6 @@ func askStreamFromMeta(cp *RunCheckpoint) AskStreamInput {
 	if s, ok := cp.RequestMeta["pane"].(string); ok {
 		in.Pane = s
 	}
+	_ = fromMap(cp.RequestMeta["levels"], &in.Levels)
 	return in
 }

@@ -99,6 +99,14 @@ type DebateResult struct {
 	Committee           []CommitteeOpinion `json:"committee,omitempty"`
 	VoteTally           map[string]int     `json:"vote_tally,omitempty"`
 	RiskVetoTriggered   bool               `json:"risk_veto_triggered,omitempty"`
+	// RiskReviewMissing：空头证伪官两轮都没跑成。没审过不等于没风险，按否决同一上限封顶。
+	RiskReviewMissing bool `json:"risk_review_missing,omitempty"`
+	// SingleModel：多空和裁决出自同一个模型，是同一判断的不同角度，不是几份独立意见。
+	SingleModel bool `json:"single_model,omitempty"`
+	// CommitteeDerived：四角色票由四维分和空头结论换算得来，没有单独投票。
+	CommitteeDerived bool `json:"committee_derived,omitempty"`
+	// Round2Novelty 是第二轮论点相对第一轮的新内容占比（0–1）；nil 表示有一轮没跑成。
+	Round2Novelty *float64 `json:"round2_novelty,omitempty"`
 	RiskVetoReasons     []string           `json:"risk_veto_reasons,omitempty"`
 	RiskDiscountCoef    float64            `json:"risk_discount_coef,omitempty"`
 	CompositeCap        *float64           `json:"composite_cap,omitempty"`
@@ -114,7 +122,7 @@ type DebateResult struct {
 
 var debateBullPrompt = Prompt{
 	Name:    "debate.bull",
-	Version: "v2",
+	Version: "v3",
 	System: commonRules + `
 
 你扮演【多头逻辑官（蓝方 · 汇总技术微观结构/催化/资金多头视角）】。基于【事实包】构建最具说服力的看多逻辑；第 2 轮须正面回应空头提出的事前验尸风险。
@@ -125,7 +133,7 @@ theses 写 1 到 3 条，每条必须引用事实包编号。`,
 
 var debateBearPrompt = Prompt{
 	Name:    "debate.bear",
-	Version: "v2",
+	Version: "v3",
 	System: commonRules + `
 
 你扮演【首席风控与事前验尸官（红方 · RiskPreMortemOfficer）】。假设这笔交易在 3 到 5 个交易日后已经亏损失败，请从【事实包】中找出最致命的失败模式、触发条件、严重程度与是否触发 risk_veto；第 2 轮须针对多头论点逐一证伪。
@@ -136,7 +144,7 @@ premortems 写 1 到 3 条，每条必须引用事实包编号；仅当存在致
 
 var debateJudgePrompt = Prompt{
 	Name:    "debate.judge",
-	Version: "v2",
+	Version: "v3",
 	System: commonRules + `
 
 你扮演【投委会主席裁决官（Chair/Judge）】。综合四角色投委会投票、多头逻辑与首席风控事前验尸，给出清晰可观测的【逻辑证伪红线】、多空分歧度（0到100，越高分歧越大）和裁决摘要。
@@ -151,7 +159,7 @@ func committeeRolePrompt(role CommitteeRole, taskName, focus string) Prompt {
 	}
 	return Prompt{
 		Name:    "committee." + taskName,
-		Version: "v1",
+		Version: "v2",
 		System: commonRules + fmt.Sprintf(`
 
 你扮演机构投委会成员【%s（%s）】。%s%s
@@ -246,7 +254,7 @@ func (o *committeeMemberOut) check(role CommitteeRole, ids map[string]bool, nums
 			return fmt.Errorf("%s severity 只能是 high / medium / low", where)
 		}
 	}
-	return nums.check(texts...)
+	return nums.citing(o.Evidence...).check(texts...)
 }
 
 type debateBullOut struct {
@@ -257,7 +265,6 @@ func (o *debateBullOut) check(ids map[string]bool, nums numberSet) error {
 	if len(o.Theses) == 0 || len(o.Theses) > 4 {
 		return fmt.Errorf("theses 应为 1 到 4 条")
 	}
-	var texts []string
 	for i, th := range o.Theses {
 		where := fmt.Sprintf("第 %d 条多头论点", i+1)
 		if err := checkLen(th.Point, 160, where); err != nil {
@@ -277,9 +284,11 @@ func (o *debateBullOut) check(ids map[string]bool, nums numberSet) error {
 		if err := checkClaimCitations(ids, th.Citations, where); err != nil {
 			return err
 		}
-		texts = append(texts, th.Point)
+		if err := nums.citing(th.Evidence...).check(th.Point); err != nil {
+			return err
+		}
 	}
-	return nums.check(texts...)
+	return nil
 }
 
 type debateBearOut struct {
@@ -290,7 +299,6 @@ func (o *debateBearOut) check(ids map[string]bool, nums numberSet) error {
 	if len(o.PreMortems) == 0 || len(o.PreMortems) > 4 {
 		return fmt.Errorf("premortems 应为 1 到 4 条")
 	}
-	var texts []string
 	for i, pm := range o.PreMortems {
 		where := fmt.Sprintf("第 %d 条空头事前验尸", i+1)
 		if err := checkLen(pm.FailureMode, 120, where+".failure_mode"); err != nil {
@@ -310,9 +318,11 @@ func (o *debateBearOut) check(ids map[string]bool, nums numberSet) error {
 		if err := checkClaimCitations(ids, pm.Citations, where); err != nil {
 			return err
 		}
-		texts = append(texts, pm.FailureMode, pm.Trigger)
+		if err := nums.citing(pm.Evidence...).check(pm.FailureMode, pm.Trigger); err != nil {
+			return err
+		}
 	}
-	return nums.check(texts...)
+	return nil
 }
 
 type debateJudgeOut struct {
@@ -339,7 +349,7 @@ func (o *debateJudgeOut) check(ids map[string]bool, nums numberSet) error {
 	if err := checkClaimCitations(ids, o.Citations, "judge"); err != nil {
 		return err
 	}
-	return nums.check(o.InvalidationRedline, o.JudgeSummary)
+	return nums.citing(o.Evidence...).check(o.InvalidationRedline, o.JudgeSummary)
 }
 
 // debateHooks 让红蓝对抗可向 SSE 流推送阶段状态、token 增量与 token 用量统计。
@@ -358,6 +368,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 	res := &DebateResult{Rounds: 2}
 	ids := pack.ids()
 	baseUser := renderDebateContext(pack, analysis)
+	packText := renderPack(pack) // 数字出处从事实包结构里取，上文只算四维初评和对方论点
 
 	var (
 		mu       sync.Mutex
@@ -403,7 +414,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			t0 := uc.now()
 			emitStep("debate_r1_bull", "bull_advocate", "llm.debate_bull", "running", 0, "第 1 轮多头立论")
 			user := baseUser + "\n[对抗轮次] 第 1 轮：请基于事实包构建核心看多论点。\n"
-			nums := newNumberSet(pack.Facts, debateBullPrompt.System, user)
+			nums := packNumbers(pack, strings.TrimPrefix(user, packText))
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: "debate_bull", prompt: debateBullPrompt, prio: prio, trace: analysis.TraceID, decision: decisionID, user: user,
 			}, func(o *debateBullOut) error { return o.check(ids, nums) })
@@ -416,6 +427,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			}
 			recordModel(resp.Model)
 			for i := range out.Theses {
+				out.Theses[i].Citations = groundCitations(pack, out.Theses[i].Citations)
 				out.Theses[i].Round = 1
 			}
 			mu.Lock()
@@ -432,7 +444,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			t0 := uc.now()
 			emitStep("debate_r1_bear", "bear_premortem", "llm.debate_bear", "running", 0, "第 1 轮空头事前验尸")
 			user := baseUser + "\n[对抗轮次] 第 1 轮：假设交易已亏损失败，请列出最致命的事前验尸风险。\n"
-			nums := newNumberSet(pack.Facts, debateBearPrompt.System, user)
+			nums := packNumbers(pack, strings.TrimPrefix(user, packText))
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: "debate_bear", prompt: debateBearPrompt, prio: prio, trace: analysis.TraceID, decision: decisionID, user: user,
 			}, func(o *debateBearOut) error { return o.check(ids, nums) })
@@ -445,6 +457,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			}
 			recordModel(resp.Model)
 			for i := range out.PreMortems {
+				out.PreMortems[i].Citations = groundCitations(pack, out.PreMortems[i].Citations)
 				out.PreMortems[i].Round = 1
 				out.PreMortems[i].Severity = strings.ToLower(strings.TrimSpace(out.PreMortems[i].Severity))
 			}
@@ -479,7 +492,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			t0 := uc.now()
 			emitStep("debate_r2_bull", "bull_advocate", "llm.debate_bull", "running", 0, "第 2 轮多头回应事前验尸")
 			user := baseUser + "\n[第 1 轮空头事前验尸]\n" + escapeData(string(r1BearJSON)) + "\n[对抗轮次] 第 2 轮：请回应空头失败假设并加固看多论据。\n"
-			nums := newNumberSet(pack.Facts, debateBullPrompt.System, user)
+			nums := packNumbers(pack, strings.TrimPrefix(user, packText))
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: "debate_bull", prompt: debateBullPrompt, prio: prio, trace: analysis.TraceID, decision: decisionID, user: user,
 			}, func(o *debateBullOut) error { return o.check(ids, nums) })
@@ -492,6 +505,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			}
 			recordModel(resp.Model)
 			for i := range out.Theses {
+				out.Theses[i].Citations = groundCitations(pack, out.Theses[i].Citations)
 				out.Theses[i].Round = 2
 			}
 			mu.Lock()
@@ -508,7 +522,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			t0 := uc.now()
 			emitStep("debate_r2_bear", "bear_premortem", "llm.debate_bear", "running", 0, "第 2 轮空头证伪多头论点")
 			user := baseUser + "\n[第 1 轮多头论点]\n" + escapeData(string(r1BullJSON)) + "\n[对抗轮次] 第 2 轮：请针对多头论点给出反证与二次事前验尸。\n"
-			nums := newNumberSet(pack.Facts, debateBearPrompt.System, user)
+			nums := packNumbers(pack, strings.TrimPrefix(user, packText))
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: "debate_bear", prompt: debateBearPrompt, prio: prio, trace: analysis.TraceID, decision: decisionID, user: user,
 			}, func(o *debateBearOut) error { return o.check(ids, nums) })
@@ -521,6 +535,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 			}
 			recordModel(resp.Model)
 			for i := range out.PreMortems {
+				out.PreMortems[i].Citations = groundCitations(pack, out.PreMortems[i].Citations)
 				out.PreMortems[i].Round = 2
 				out.PreMortems[i].Severity = strings.ToLower(strings.TrimSpace(out.PreMortems[i].Severity))
 			}
@@ -550,7 +565,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 	bullRaw, _ := json.Marshal(res.BullThesis)
 	bearRaw, _ := json.Marshal(res.BearPreMortem)
 	judgeUser := baseUser + "\n[多头两轮论点]\n" + escapeData(string(bullRaw)) + "\n[空头两轮事前验尸]\n" + escapeData(string(bearRaw)) + "\n请给出裁决与证伪红线。\n"
-	judgeNums := newNumberSet(pack.Facts, debateJudgePrompt.System, judgeUser)
+	judgeNums := packNumbers(pack, strings.TrimPrefix(judgeUser, packText))
 	jOut, jResp, jErr := callJSON(ctx, uc, callSpec{
 		task: "debate_judge", prompt: debateJudgePrompt, prio: prio, trace: analysis.TraceID, decision: decisionID, user: judgeUser,
 	}, func(o *debateJudgeOut) error { return o.check(ids, judgeNums) })
@@ -568,7 +583,7 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 		res.JudgeSummary = jOut.JudgeSummary
 		res.JudgeEvidence = jOut.Evidence
 		if len(jOut.Citations) > 0 {
-			res.Citations = append(res.Citations, jOut.Citations...)
+			res.Citations = append(res.Citations, groundCitations(pack, jOut.Citations)...)
 		} else {
 			res.Citations = append(res.Citations, anchorCitations(pack, "judge", jOut.JudgeSummary, jOut.Evidence)...)
 		}
@@ -586,11 +601,14 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 		emitStep("debate_judge", "debate_judge", "llm.debate_judge", "degraded", jElapsed, jErr.Error())
 	}
 
+	res.RiskReviewMissing = len(res.BearPreMortem) == 0
+	res.Round2Novelty = roundNovelty(r1Bull, r2Bull, r1Bear, r2Bear)
 	// 将两轮对抗与四维评估结构化映射为四角色投委会投票、风险否决与论断引用锚点。
+	res.CommitteeDerived = true
 	res.Committee = synthesizeCommitteeFromDebate(pack, analysis, res.BullThesis, res.BearPreMortem)
+	res.Models = models
 	finalizeCommitteeMetrics(res)
 
-	res.Models = models
 	if len(degraded) > 0 {
 		res.Degraded = true
 		res.Reason = strings.Join(degraded, "；")
@@ -608,6 +626,7 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 	res := &DebateResult{Rounds: 1}
 	ids := pack.ids()
 	baseUser := renderDebateContext(pack, analysis)
+	packText := renderPack(pack) // 数字出处从事实包结构里取，上文只算四维初评和对方论点
 
 	var (
 		mu       sync.Mutex
@@ -653,7 +672,7 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 			emitStep(stage, string(r), "llm."+taskName, "running", 0, "投委会角色表决："+committeeRoleLabel[r])
 
 			user := baseUser + fmt.Sprintf("\n[投委会角色] 请以 %s（%s）身份给出方向投票、确信度、风控否决与论断锚定引用。\n", r, committeeRoleLabel[r])
-			nums := newNumberSet(pack.Facts, p.System, user)
+			nums := packNumbers(pack, strings.TrimPrefix(user, packText))
 			trace := ""
 			if analysis != nil {
 				trace = analysis.TraceID
@@ -677,7 +696,7 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 			recordModel(resp.Model)
 			vote, _ := normalizeVote(out.Vote)
 			sev := strings.ToLower(strings.TrimSpace(out.Severity))
-			cits := out.Citations
+			cits := groundCitations(pack, out.Citations)
 			if len(cits) == 0 {
 				cits = anchorCitations(pack, strings.ToLower(string(r)), out.Thesis, out.Evidence)
 			}
@@ -758,7 +777,7 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 	emitStep("debate_judge", "debate_judge", "llm.debate_judge", "running", 0, "投委会主席汇总投票与证伪红线")
 	commRaw, _ := json.Marshal(res.Committee)
 	judgeUser := baseUser + "\n[四角色投委会表决]\n" + escapeData(string(commRaw)) + "\n请以投委会主席身份汇总证伪红线、多空分歧度与综合裁决。\n"
-	judgeNums := newNumberSet(pack.Facts, debateJudgePrompt.System, judgeUser)
+	judgeNums := packNumbers(pack, strings.TrimPrefix(judgeUser, packText))
 	trace := ""
 	if analysis != nil {
 		trace = analysis.TraceID
@@ -773,6 +792,11 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 		return nil, err
 	}
 
+	for _, op := range opinions {
+		if op.Role == RoleRiskPreMortemOfficer && op.Degraded {
+			res.RiskReviewMissing = true
+		}
+	}
 	detScore := computeCommitteeDisagreementScore(analysis, res.Committee, res.BullThesis, res.BearPreMortem)
 	if jErr == nil {
 		recordModel(jResp.Model)
@@ -780,7 +804,7 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 		res.JudgeSummary = jOut.JudgeSummary
 		res.JudgeEvidence = jOut.Evidence
 		if len(jOut.Citations) > 0 {
-			res.Citations = append(res.Citations, jOut.Citations...)
+			res.Citations = append(res.Citations, groundCitations(pack, jOut.Citations)...)
 		} else {
 			res.Citations = append(res.Citations, anchorCitations(pack, "judge", jOut.JudgeSummary, jOut.Evidence)...)
 		}
@@ -797,14 +821,17 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 		emitStep("debate_judge", "debate_judge", "llm.debate_judge", "degraded", jElapsed, jErr.Error())
 	}
 
-	finalizeCommitteeMetrics(res)
 	res.Models = models
+	finalizeCommitteeMetrics(res)
 	if len(degraded) > 0 {
 		res.Degraded = true
 		res.Reason = strings.Join(degraded, "；")
 	}
 	return res, nil
 }
+
+// riskCap 是风控否决或没做风险审查时的综合分上限，低于预填买入卡的门槛。
+const riskCap = 55.0
 
 // ApplyDebateRiskAdjustment 将裁决官分歧度（DisagreementScore）与首席风控官（RiskPreMortemOfficer）
 // 高危一票否决（risk_veto / high-severity premortem）回传至 Analysis.Composite（风控折价与上限封顶）。
@@ -839,8 +866,12 @@ func ApplyDebateRiskAdjustment(analysis *Analysis, debate *DebateResult) {
 		if debate.DisagreementScore >= 70 {
 			setCap(45.0)
 		} else {
-			setCap(55.0)
+			setCap(riskCap)
 		}
+	}
+
+	if debate.RiskReviewMissing {
+		setCap(riskCap)
 	}
 
 	debate.RiskDiscountCoef = round(discount, 4)
@@ -848,6 +879,12 @@ func ApplyDebateRiskAdjustment(analysis *Analysis, debate *DebateResult) {
 
 	if analysis == nil || analysis.Discarded {
 		return
+	}
+	if debate.RiskReviewMissing {
+		note := "空头证伪官不可用，本次没有完成风险审查，综合分已封顶"
+		if !strings.Contains(analysis.Reason, note) {
+			analysis.Reason = strings.TrimPrefix(analysis.Reason+"；"+note, "；")
+		}
 	}
 	if discount < 1.0 || capPtr != nil {
 		adjusted := round(analysis.Composite*discount, 2)
@@ -890,8 +927,9 @@ func finalizeCommitteeMetrics(res *DebateResult) {
 		}
 	}
 
+	res.SingleModel = len(res.Models) == 1
 	for _, op := range res.Committee {
-		if v, ok := normalizeVote(op.Vote); ok {
+		if v, ok := normalizeVote(op.Vote); ok && !op.Degraded { // 没跑成的角色不算一张中性票
 			tally[v]++
 		}
 		if op.RiskVeto || (op.Role == RoleRiskPreMortemOfficer && strings.ToLower(op.Severity) == "high") {
@@ -1044,9 +1082,10 @@ func synthesizeCommitteeFromDebate(pack *FactPack, analysis *Analysis, bulls []D
 		Role:       RoleRiskPreMortemOfficer,
 		Vote:       "neutral",
 		Conviction: 50,
-		Thesis:     "暂未发现致命事前验尸硬伤",
+		Thesis:     "空头证伪官不可用，本次没有完成风险审查",
 		Evidence:   fallbackEv,
 		Round:      2,
+		Degraded:   true,
 	}
 	if len(bears) > 0 {
 		chosen := bears[0]
@@ -1191,6 +1230,46 @@ func computeDisagreementScore(analysis *Analysis, bulls []DebateThesis, bears []
 		score = 100
 	}
 	return round(score, 2)
+}
+
+// roundNovelty 用二字切片重合度衡量第二轮有多少新内容。同一个模型自问自答时，
+// 第二轮常常是第一轮换个说法，比例很低说明多跑的这一轮没有带来信息。
+func roundNovelty(b1, b2 []DebateThesis, r1, r2 []BearPreMortem) *float64 {
+	var first, second strings.Builder
+	for _, x := range b1 {
+		first.WriteString(x.Point + "\n")
+	}
+	for _, x := range r1 {
+		first.WriteString(x.FailureMode + x.Trigger + "\n")
+	}
+	for _, x := range b2 {
+		second.WriteString(x.Point + "\n")
+	}
+	for _, x := range r2 {
+		second.WriteString(x.FailureMode + x.Trigger + "\n")
+	}
+	grams := func(s string) map[string]bool {
+		out := map[string]bool{}
+		for _, line := range strings.Split(s, "\n") {
+			r := []rune(line)
+			for i := 0; i+1 < len(r); i++ {
+				out[string(r[i:i+2])] = true
+			}
+		}
+		return out
+	}
+	a, b := grams(first.String()), grams(second.String())
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	fresh := 0
+	for g := range b {
+		if !a[g] {
+			fresh++
+		}
+	}
+	v := round(float64(fresh)/float64(len(b)), 2)
+	return &v
 }
 
 func fallbackRedline(bears []BearPreMortem, analysis *Analysis) string {

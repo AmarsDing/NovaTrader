@@ -383,7 +383,7 @@ func (uc *Usecase) GenerateWeeklyReview(ctx context.Context, day time.Time) (ret
 
 	pack := FactPack{AsOf: seal, Facts: facts}
 	user := renderPack(&pack)
-	nums := newNumberSet(facts, reviewWeeklyPrompt.System, user)
+	nums := packNumbers(&pack)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "review.weekly", prompt: reviewWeeklyPrompt, prio: llm.Review, trace: trace, decision: decisionID, user: user,
 	}, func(o *reviewSynthesisOut) error { return o.check() })
@@ -417,7 +417,7 @@ func (uc *Usecase) GenerateWeeklyReview(ctx context.Context, day time.Time) (ret
 	observedDegraded = degraded
 
 	model := strings.Join(models, ",")
-	if err := uc.reviews.SaveReviewWithEvent(pctx, weekEnd, reviewWeekKind, summary, stats, lessons, model, trace, title); err != nil {
+	if err := uc.reviews.SaveReviewWithEvent(pctx, weekEnd, reviewWeekKind, withDisclosure(summary), stats, lessons, model, trace, title); err != nil {
 		return fmt.Errorf("brain: save weekly review: %w", err)
 	}
 	if err := uc.decisions.Finish(pctx, decisionID, DecisionRecord{

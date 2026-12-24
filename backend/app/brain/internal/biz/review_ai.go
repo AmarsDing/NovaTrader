@@ -144,7 +144,7 @@ func segEmotionFacts(f *Frozen) (facts []Fact, missing []string) {
 	put(derefFact("F:review.emotion.tier_red", "昨日梯队翻红占比", f.TierRedRate, "%"))
 	put(derefFact("F:review.emotion.tier_avg", "昨日梯队平均涨幅", f.TierAvg, "%"))
 	if len(f.StructureGaps) > 0 {
-		facts = append(facts, Fact{ID: "F:review.emotion.gaps", Label: "连板梯队断层", Text: fmt.Sprintf("%v 板断层", f.StructureGaps), Dim: External})
+		facts = append(facts, Fact{ID: "F:review.emotion.gaps", Label: "连板梯队断层", Text: joinInts(f.StructureGaps) + " 板断层", Dim: External})
 	}
 	if f.SealQ != nil {
 		facts = append(facts,
@@ -168,13 +168,14 @@ func (uc *Usecase) segCapitalFacts(ctx context.Context, day time.Time) (facts []
 		Fact{ID: "F:review.capital.decline", Label: "下跌家数", Value: float64(senti.Decline), Unit: "家", Dim: Capital},
 	)
 	if amounts, err := uc.reviews.SentimentAmounts(ctx, day, 61); err == nil {
-		if avg := meanOf(amounts[:min(len(amounts), 20)]); avg > 0 {
+		// amounts 按日升序，近 N 日取尾部；不足 N 日记缺失，不拿短样本冒充 N 日均值。
+		if avg := meanOf(lastN(amounts, 20)); avg > 0 {
 			facts = append(facts, Fact{ID: "F:review.capital.amount_r20", Label: "成交额/20日均值", Value: r2(senti.Amount / avg), Dim: Capital})
+		} else {
+			missing = append(missing, "amount_avg20")
 		}
-		if len(amounts) >= 60 {
-			if avg := meanOf(amounts[:60]); avg > 0 {
-				facts = append(facts, Fact{ID: "F:review.capital.amount_r60", Label: "成交额/60日均值", Value: r2(senti.Amount / avg), Dim: Capital})
-			}
+		if avg := meanOf(lastN(amounts, 60)); avg > 0 {
+			facts = append(facts, Fact{ID: "F:review.capital.amount_r60", Label: "成交额/60日均值", Value: r2(senti.Amount / avg), Dim: Capital})
 		}
 	} else {
 		missing = append(missing, "amount_avg")
@@ -662,6 +663,9 @@ func segLeaderFacts(f *Frozen) (facts []Fact, missing []string) {
 	if ladders == 0 {
 		missing = append(missing, "ladder")
 	}
+	if len(f.StructureGaps) > 0 {
+		facts = append(facts, Fact{ID: "F:review.leader.gaps", Label: "连板梯队断层", Text: joinInts(f.StructureGaps) + " 板断层", Dim: External})
+	}
 	put := func(fx Fact, ok bool) {
 		if ok {
 			facts = append(facts, fx)
@@ -751,7 +755,7 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 		user := renderPack(&pack)
 		p := reviewSegmentPrompts[seg]
 		ids := pack.ids()
-		nums := newNumberSet(facts, p.System, user)
+		nums := packNumbers(&pack)
 		out, resp, err := callJSON(ctx, uc, callSpec{
 			task: "review." + string(seg), prompt: p, prio: llm.Review, trace: trace, decision: decisionID, user: user,
 		}, func(o *segmentOut) error { return o.check(ids, seg) })
@@ -801,7 +805,7 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 	model := strings.Join(models, ",")
 	// M13-T07②：AI 日复盘落盘与 strategy.review 事件同一事务（trace 沿用本次研判链路）。
 	title := "AI 日复盘 " + day.Format("01.02")
-	if err := uc.reviews.SaveReviewWithEvent(pctx, day, reviewAIKind, summary, stats, lessons, model, trace, title); err != nil {
+	if err := uc.reviews.SaveReviewWithEvent(pctx, day, reviewAIKind, withDisclosure(summary), stats, lessons, model, trace, title); err != nil {
 		return fmt.Errorf("brain: save ai review: %w", err)
 	}
 	if err := uc.decisions.Finish(pctx, decisionID, DecisionRecord{
@@ -836,7 +840,7 @@ func (uc *Usecase) synthesizeReview(ctx context.Context, trace string, decisionI
 	}
 	user := "【今日分段复盘结论】\n" + strings.Join(usable, "\n")
 	user += "\n把上面各段读成一段总评和 2 到 6 条给明天的教训。"
-	nums := newNumberSet(allFacts, reviewSynthesisPrompt.System, user)
+	nums := newNumberSet(allFacts, usable...)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "review.synthesis", prompt: reviewSynthesisPrompt, prio: llm.Review, trace: trace, decision: decisionID, user: user,
 	}, func(o *reviewSynthesisOut) error { return o.check() })

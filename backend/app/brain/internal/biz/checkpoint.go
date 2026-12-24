@@ -251,6 +251,8 @@ type runHandle struct {
 	cancel   context.CancelFunc
 	paused   atomic.Bool
 	aborted  atomic.Bool
+	// superseded：同一 thread 又起了新的一次（断线重连、换股重跑）。旧的立刻停，且不再写检查点，否则会盖掉新的。
+	superseded atomic.Bool
 }
 
 func (h *runHandle) requestPause() {
@@ -280,6 +282,12 @@ func (r *runRegistry) register(threadID string, cancel context.CancelFunc) *runH
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	h := &runHandle{threadID: threadID, cancel: cancel}
+	if old, ok := r.handles[threadID]; ok {
+		old.superseded.Store(true)
+		if old.cancel != nil {
+			old.cancel()
+		}
+	}
 	r.handles[threadID] = h
 	return h
 }
@@ -290,6 +298,15 @@ func (r *runRegistry) unregister(threadID string, h *runHandle) {
 	if cur, ok := r.handles[threadID]; ok && cur == h {
 		delete(r.handles, threadID)
 	}
+}
+
+// checkpointMaxAge 内的断点可以接着跑；更久就重新取数：拿几十分钟前的价格续写研判，
+// 用户看到的却是「刚完成」。历史回放的时点是固定的，不受此限。
+const checkpointMaxAge = 15 * time.Minute
+
+// reusable 判断阶段产物能不能直接恢复。降级和失败的阶段要重跑，否则模型恢复了，续跑还是给出降级结果。
+func reusable(st CompletedStage, ok bool) bool {
+	return ok && st.Output != nil && st.Status == "ok"
 }
 
 func (r *runRegistry) get(threadID string) (*runHandle, bool) {
@@ -405,6 +422,12 @@ func (uc *Usecase) ResumeCheckpoint(ctx context.Context, threadID string, emit S
 	}
 	req := analyzeStreamFromMeta(cp)
 	req.ThreadID = cp.ThreadID
+	if live, _ := cp.RequestMeta["live"].(bool); live && uc.now().Sub(req.AsOf) > checkpointMaxAge {
+		uc.log.Infof("checkpoint %s: facts from %s are stale, restart", threadID, req.AsOf.Format(time.RFC3339))
+		req.AsOf = uc.now()
+		cp.CompletedStages, cp.MissingTasks = nil, nil
+		cp.RequestMeta["as_of"] = req.AsOf.Format(time.RFC3339)
+	}
 	return uc.runAnalyzeStream(ctx, req, cp, emit)
 }
 
@@ -541,6 +564,7 @@ func (uc *Usecase) retrySingleTool(ctx context.Context, mt *MissingTask, pack *F
 		if info == nil {
 			return fmt.Errorf("stock_basic 未找到 %s", sym)
 		}
+		info = pointInTime(info, isReplay(asOf, uc.now()))
 		if pack.Name == "" {
 			pack.Name = info.Name
 		}
@@ -564,19 +588,14 @@ func (uc *Usecase) retrySingleTool(ctx context.Context, mt *MissingTask, pack *F
 			return fmt.Errorf("market_data 无日线 %s", sym)
 		}
 		pack.Facts = mergeFacts(pack.Facts, barFacts(bars))
-		if len(bars) >= 2 {
-			prev := bars[len(bars)-2].Close
-			if prev > 0 {
-				pack.Facts = mergeFacts(pack.Facts, []Fact{{ID: "F:prev_close", Label: "昨收价", Value: round(prev, 2), Unit: "元", Dim: Technical}})
-			}
-		}
+		pack.Facts = mergeFacts(pack.Facts, prevCloseFact(bars, asOf))
 		return nil
 	case "market.news":
 		news, err := uc.market.StockNews(ctx, sym, asOf.Add(-newsWindow), asOf, newsForPack)
 		if err != nil {
 			return err
 		}
-		pack.Intel = mergeIntel(pack.Intel, news)
+		pack.attachIntel(mergeIntel(pack.Intel, news))
 		return nil
 	case "kb.similar_cases":
 		updated := uc.attachKBCases(ctx, *pack)

@@ -22,6 +22,9 @@ func NewLlmCallRepo(db *ent.Client) biz.LlmCallRepo {
 func (r *llmCallRepo) Usage(ctx context.Context, since time.Time) ([]biz.TierUsage, error) {
 	rows, err := r.db.LlmCallLog.Query().
 		Where(llmcalllog.CreatedAtGTE(since)).
+		// 只取计数列：每行还带着整段输入摘录和输出，30 天窗口全取会很重。
+		Select(llmcalllog.FieldTier, llmcalllog.FieldModel, llmcalllog.FieldStatus,
+			llmcalllog.FieldPromptTokens, llmcalllog.FieldCompletionTokens).
 		All(ctx)
 	if err != nil {
 		return nil, err

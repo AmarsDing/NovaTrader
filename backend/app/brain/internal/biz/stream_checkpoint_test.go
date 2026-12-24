@@ -119,15 +119,21 @@ func TestAnalyzeStreamContextCancellationAbortsDownstreamLLM(t *testing.T) {
 	<-blk.started
 	cancel()
 	out := <-done
-	if out == nil || out.Status != StatusAborted {
-		t.Fatalf("expected StatusAborted, got %+v", out)
+	// 断线不是用户中止：下游模型调用要停，检查点留在 paused，前端重连才能接着跑。
+	if out == nil || out.Status != StatusPaused {
+		t.Fatalf("expected StatusPaused, got %+v", out)
 	}
-	if !hasEvent(evs, "aborted") {
-		t.Fatalf("expected aborted SSE event, got %+v", evs)
+	if !hasEvent(evs, "paused") {
+		t.Fatalf("expected paused SSE event, got %+v", evs)
 	}
 	cp, err := e.uc.GetCheckpoint(context.Background(), "thr-abort-test")
-	if err != nil || cp.Status != StatusAborted {
-		t.Fatalf("expected persisted aborted checkpoint, got cp=%+v err=%v", cp, err)
+	if err != nil || cp.Status != StatusPaused {
+		t.Fatalf("expected persisted paused checkpoint, got cp=%+v err=%v", cp, err)
+	}
+	e.uc.llm = &fakeLLM{reply: fullModeReply}
+	resumed, err := e.uc.ResumeCheckpoint(context.Background(), "thr-abort-test", nil)
+	if err != nil || resumed.Status != StatusDone || resumed.Analysis == nil {
+		t.Fatalf("断线后应能续跑: %+v %v", resumed, err)
 	}
 }
 
@@ -434,15 +440,14 @@ func TestAskStreamRetryMissingAndValidatorRepairPauseResume(t *testing.T) {
 		entered:   make(chan struct{}),
 		delegate: func(req llm.Request) (string, error) {
 			if req.Task == "ask" {
-				// 故意混入张冠李戴的「现价 10.00 元」（10.00 是早期 bar 价格，实际收盘 12.90）触发 Validator repair
-				return `{"answer":"现价 10.00 元，走势偏稳","evidence":["F:close"]}`, nil
+				// 8% 是主力净流入占比，写成当日涨幅：数字有出处，但和涨跌幅 1.2% 对不上，由 Validator 拦下触发 repair
+				return `{"answer":"涨幅 8%，走势偏稳","evidence":["F:close"]}`, nil
 			}
 			return `{"summary":"最新收盘价 12.90 元，走势偏稳","evidence":["F:close"]}`, nil
 		},
 	}
 	e2.uc.llm = pl
-	// 确保 10.00 存在于 FactPack（low20=10.00 附近）以便 ask 阶段通过 numberSet、但被 Validator price_match 拦截触发 repair
-	e2.market.factors = map[string]float64{"ma5": 10.00}
+	e2.market.factors = map[string]float64{"pct_chg": 1.2, "main_net_ratio": 0.08}
 
 	repairThread := "thr-ask-repair-pause"
 	var firstEvs []SSEEvent
@@ -522,12 +527,12 @@ func TestAnalyzeStreamDeepModeFeedsVetoAndRepairsDimsAndDebate(t *testing.T) {
 	e2 := newEnv(func(req llm.Request) (string, error) {
 		switch req.Task {
 		case "technical":
-			// 10.00 exists in FactPack (ma5) so dimOut.check passes, but Validator price_match flags "现价 10.00 元" vs close 12.90
-			return `{"score":75,"reasons":[{"text":"现价 10.00 元处于均线附近","evidence":["F:close"]}],"risks":[]}`, nil
+			// 8% 是振幅，写成涨幅：数字有出处所以 dimOut.check 放行，Validator 按涨跌幅 1.2% 拦下
+			return `{"score":75,"reasons":[{"text":"涨幅 8%，处于均线附近","evidence":["F:close"]}],"risks":[]}`, nil
 		case "synthesis":
 			return `{"summary":"最新收盘价 12.90 元，四维整体偏多","evidence":["F:close"]}`, nil
 		case "debate_bull":
-			return `{"theses":[{"point":"现价 10.00 元具备性价比","evidence":["F:close"],"confidence":70}]}`, nil
+			return `{"theses":[{"point":"涨幅 8%，具备性价比","evidence":["F:close"],"confidence":70}]}`, nil
 		case "debate_bear":
 			return `{"premortems":[{"failure_mode":"量能衰减","trigger":"跌破均线","severity":"medium","evidence":["F:close"]}]}`, nil
 		case "debate_judge":
@@ -539,7 +544,7 @@ func TestAnalyzeStreamDeepModeFeedsVetoAndRepairsDimsAndDebate(t *testing.T) {
 			return validDim(75, evidenceFor(req.Task)), nil
 		}
 	})
-	e2.market.factors = map[string]float64{"ma5": 10.00}
+	e2.market.factors = map[string]float64{"ma5": 10.00, "pct_chg": 1.2, "amplitude": 8}
 
 	out2, err := e2.uc.AnalyzeStream(context.Background(), AnalyzeStreamInput{
 		AnalyzeInput: AnalyzeInput{Symbol: "600519.SH", RuleScore: 60, Phase: "WARM"},

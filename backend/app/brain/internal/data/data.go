@@ -4,7 +4,9 @@ package data
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"server/app/brain/internal/biz"
 	"server/conf"
@@ -16,6 +18,7 @@ import (
 	"server/pkg/llm"
 	"server/pkg/outbox"
 	"server/pkg/scheduler"
+	"server/pkg/tradecal"
 
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/google/wire"
@@ -23,7 +26,7 @@ import (
 
 var ProviderSet = wire.NewSet(
 	NewEntClient, scheduler.NewEntStore, outbox.NewDispatcher, NewBus, NewGateway,
-	NewMarketRepo, NewDecisionRepo, NewBriefingRepo, NewProgress, NewLlmCallRepo, NewReviewRepo, NewCheckpointRepo, NewKnowledgeClient,
+	NewMarketRepo, NewDecisionRepo, NewBriefingRepo, NewProgress, NewLlmCallRepo, NewReviewRepo, NewCheckpointRepo, NewKnowledgeClient, NewCalibrationRepo,
 	wire.Bind(new(biz.LLM), new(*llm.Gateway)),
 )
 
@@ -93,7 +96,26 @@ func NewGateway(c *conf.Brain, client *ent.Client) *llm.Gateway {
 	}
 	gw := llm.New(models, llm.EntRecorder{Client: client})
 	gw.SetLive(liveOverlay(appcfg.Get))
+	seedUsage(gw, client)
 	return gw
+}
+
+// seedUsage 从 llm_call_log 补上当天已用令牌。查不到就从零计，不挡启动。
+func seedUsage(gw *llm.Gateway, client *ent.Client) {
+	if client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now := time.Now().In(tradecal.Shanghai())
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, tradecal.Shanghai())
+	tiers, err := NewLlmCallRepo(client).Usage(ctx, today)
+	if err != nil {
+		return
+	}
+	for _, t := range tiers {
+		gw.SeedUsage(llm.Tier(t.Tier), t.TotalTokens)
+	}
 }
 
 // liveOverlay 每次调用前读配置页里的地址、模型名、密钥与 JSON 模式开关（M13-T06b 接线）。
@@ -118,6 +140,10 @@ func liveOverlay(get func(context.Context, string) string) func(llm.Tier) llm.Ov
 		case "false":
 			off := false
 			over.DisableJSONMode = &off
+		}
+		// 每日令牌上限，0 或空表示不限；写错的值保持启动配置。
+		if n, err := strconv.ParseInt(strings.TrimSpace(get(context.Background(), prefix+"daily_token_budget")), 10, 64); err == nil && n >= 0 {
+			over.DailyTokenBudget = &n
 		}
 		return over
 	}

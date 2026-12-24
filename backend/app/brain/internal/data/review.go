@@ -213,27 +213,48 @@ func (r *reviewRepo) SentimentOn(ctx context.Context, day time.Time) (*biz.Senti
 }
 
 func (r *reviewRepo) SentimentAmounts(ctx context.Context, day time.Time, n int) ([]float64, error) {
-	rows, err := r.db.MarketSentiment.Query().
+	if n <= 0 {
+		return nil, nil
+	}
+	// 一天有多条截面（盘中检查点 + 收盘），先数出最近 n 个交易日再取行；
+	// 直接 Limit(n) 只能拿到约 n/7 天，60 日均值永远凑不齐。
+	var days []struct {
+		TradeDate time.Time `sql:"trade_date"`
+	}
+	if err := r.db.MarketSentiment.Query().
 		Where(marketsentiment.TradeDateLTE(day)).
-		Order(marketsentiment.ByTradeDate(entsql.OrderDesc()), marketsentiment.ByAsOf(entsql.OrderDesc())).
+		Unique(true).
+		Order(marketsentiment.ByTradeDate(entsql.OrderDesc())).
 		Limit(n).
+		Select(marketsentiment.FieldTradeDate).
+		Scan(ctx, &days); err != nil {
+		return nil, err
+	}
+	if len(days) == 0 {
+		return nil, nil
+	}
+	dates := make([]time.Time, len(days))
+	for i, d := range days {
+		dates[i] = d.TradeDate
+	}
+	rows, err := r.db.MarketSentiment.Query().
+		Where(marketsentiment.TradeDateIn(dates...)).
+		Order(marketsentiment.ByTradeDate(), marketsentiment.ByAsOf()).
 		All(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// 同一天可能多条截面，取最新一条，再按日升序返回。
-	byDate := map[string]*ent.MarketSentiment{}
-	dates := make([]string, 0)
+	// 同一天取最新一条，按日升序返回。
+	amounts := make([]float64, 0, len(dates))
+	last := ""
 	for _, row := range rows {
 		key := row.TradeDate.Format("2006-01-02")
-		if _, ok := byDate[key]; !ok {
-			byDate[key] = row
-			dates = append(dates, key)
+		if key == last {
+			amounts[len(amounts)-1] = row.Amount
+			continue
 		}
-	}
-	amounts := make([]float64, 0, len(dates))
-	for i := len(dates) - 1; i >= 0; i-- {
-		amounts = append(amounts, byDate[dates[i]].Amount)
+		last = key
+		amounts = append(amounts, row.Amount)
 	}
 	return amounts, nil
 }

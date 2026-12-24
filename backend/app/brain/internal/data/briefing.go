@@ -40,8 +40,12 @@ func (r *briefingRepo) Save(ctx context.Context, b *biz.Briefing) error {
 	if err := json.Unmarshal(raw, &summary); err != nil {
 		return err
 	}
+	headline := b.Headline
+	if !b.Degraded {
+		headline += "（AI 生成）" // 事件会推到桌面和手机，界面上的标识带不过去
+	}
 	env, err := events.NewWithContext(ctx, "brain", events.SubjectBriefing, briefingEvent{
-		Date: b.Date.Format("2006-01-02"), Degraded: b.Degraded, Headline: b.Headline, DecisionID: b.DecisionID,
+		Date: b.Date.Format("2006-01-02"), Degraded: b.Degraded, Headline: headline, DecisionID: b.DecisionID,
 	})
 	if err != nil {
 		return err

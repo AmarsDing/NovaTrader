@@ -71,3 +71,22 @@ func TestFuseV2MultiFactorMetaScoreIntegration(t *testing.T) {
 		t.Fatalf("hard veto must still force FinalScore=0 despite bullish composite: %+v", rVeto)
 	}
 }
+
+// 开启「只减分」后，AI 高分不能把没过线的候选抬进来，低分仍能拦下。
+func TestAIDownOnly(t *testing.T) {
+	p := DefaultFuse()
+	snap := Snapshot{Symbol: "600001.SH", Stage: StageWarm}
+	run := func(rule, ai float64) FuseResult {
+		return p.FuseV2(FuseInput{Snapshot: snap, RuleScore: rule, AIScore: &ai})
+	}
+	if r := run(60, 90); r.BaseMetaScore != 78 {
+		t.Fatalf("默认口径不变: %v", r.BaseMetaScore)
+	}
+	p.AIDownOnly = true
+	if r := run(60, 90); r.BaseMetaScore != 60 || r.Selected {
+		t.Fatalf("AI 不能抬分: %+v", r)
+	}
+	if r := run(80, 40); r.BaseMetaScore != 56 || r.Selected {
+		t.Fatalf("AI 仍能减分: %v", r.BaseMetaScore)
+	}
+}

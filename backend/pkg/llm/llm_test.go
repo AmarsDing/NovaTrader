@@ -130,7 +130,7 @@ func TestUnconfiguredAndBreaker(t *testing.T) {
 	if _, err := g.Chat(context.Background(), Request{Task: "x", Tier: Large}); err == nil || !strings.Contains(err.Error(), "circuit open") {
 		t.Fatalf("want circuit open, got %v", err)
 	}
-	if hits.Load() != breakerThreshold {
+	if hits.Load() != 2*breakerThreshold { // 503 是瞬时故障，每次调用补一次
 		t.Fatalf("server hits = %d", hits.Load())
 	}
 	st := g.Stats(context.Background())

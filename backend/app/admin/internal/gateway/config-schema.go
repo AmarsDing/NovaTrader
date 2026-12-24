@@ -114,6 +114,9 @@ func buildConfigSchemaCatalog() []*adminv1.ConfigSchemaCategory {
 				appF("app.brain.small.url", "小模型地址", "可以和大模型是同一个服务", "", "text", "智脑"),
 				appF("app.brain.small.model", "小模型名", "技术面、资金面、异动解读", "Qwen2.5-7B-Instruct-GPTQ-Int8", "text", "智脑"),
 				appF("app.brain.small.key", "小模型密钥", "本地 vLLM 通常留空", "", "secret", "智脑"),
+				appF("app.brain.large.daily_token_budget", "大模型每日令牌上限", "0 为不限；用完后除持仓风险外退回规则分", "0", "number", "智脑"),
+				appF("app.brain.small.daily_token_budget", "小模型每日令牌上限", "0 为不限；用完后除持仓风险外退回规则分", "0", "number", "智脑"),
+				appF("app.brain.model_cutoff", "模型知识截止日", "如 2025-06-30；用来标注历史回放是否可能含事后知识", "", "text", "智脑"),
 				appF("app.intel.enabled", "情报重评", "打开后用模型修正规则分", "false", "bool", "情报"),
 				appF("app.intel.url", "情报模型地址", "小模型和大模型共用这个地址", "http://127.0.0.1:8000/v1", "text", "情报"),
 				appF("app.intel.small", "情报小模型", "先打分", "", "text", "情报"),
@@ -178,6 +181,7 @@ func buildConfigSchemaCatalog() []*adminv1.ConfigSchemaCategory {
 			Fields: []*adminv1.ConfigSchemaField{
 				numF("m06.rule_weight", "规则权重", "和模型权重一起用", "0.4", "融合"),
 				numF("m06.ai_weight", "模型权重", "模型不可用时整笔退回规则分", "0.6", "融合"),
+				intF("m06.ai_down_only", "模型只减分", "填 1 时模型分只能拉低规则分，不能把没过线的候选抬进来；校准出胜率之前建议开启", "0", "融合"),
 				numF("m06.select_score", "入选分", "综合分达到即入选", "75", "融合"),
 				numF("m06.high_score", "高价值分", "达到后界面按高分信号显示", "85", "融合"),
 				numF("m06.stage_coef.ICE", "冰点系数", "情绪阶段 ICE", "0.8", "情绪系数"),

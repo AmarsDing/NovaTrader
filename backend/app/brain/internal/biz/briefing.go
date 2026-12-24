@@ -97,7 +97,8 @@ func (uc *Usecase) GenerateBriefing(ctx context.Context, day time.Time) (result 
 	if err != nil {
 		return nil, fmt.Errorf("brain: briefing holdings: %w", err)
 	}
-	pack := FactPack{AsOf: until, Facts: holdingFacts(holdings), Intel: news}
+	pack := FactPack{AsOf: until, Facts: holdingFacts(holdings)}
+	pack.attachIntel(news)
 	b := &Briefing{Date: day, DecisionID: id, News: newsLines(news)}
 
 	known, held := map[string]bool{}, map[string]bool{}
@@ -118,7 +119,7 @@ func (uc *Usecase) GenerateBriefing(ctx context.Context, day time.Time) (result 
 	} else {
 		user := renderPack(&pack)
 		ids := pack.ids()
-		nums := newNumberSet(pack.Facts, briefingPrompt.System, user)
+		nums := packNumbers(&pack)
 		out, resp, err := callJSON(ctx, uc, callSpec{
 			task: "briefing", prompt: briefingPrompt, prio: llm.Briefing, trace: trace, decision: id, user: user,
 		}, func(o *briefOut) error { return o.check(ids, known, held) })

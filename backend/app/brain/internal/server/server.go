@@ -48,6 +48,7 @@ func NewHTTPServer(c *conf.Brain, svc *service.BrainService, logger log.Logger) 
 	for _, prefix := range []string{"/api/brain", "/v1/brain"} {
 		srv.HandleFunc(prefix+"/analyze/stream", svc.AnalyzeStreamHTTP())
 		srv.HandleFunc(prefix+"/ask/stream", svc.AskStreamHTTP())
+		srv.HandleFunc(prefix+"/calibration", svc.CalibrationHTTP())
 		srv.HandleFunc(prefix+"/checkpoints", svc.CheckpointsListHTTP())
 		srv.HandlePrefix(prefix+"/checkpoints/", svc.CheckpointActionHTTP())
 	}

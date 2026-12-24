@@ -6,6 +6,7 @@ package biz
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 )
@@ -105,7 +106,7 @@ func (uc *Usecase) VerifyPredictions(ctx context.Context, checkDay time.Time) (*
 	}
 
 	hits, relimits, sum, valid := 0, 0, 0.0, 0
-	maxPct := 0.0
+	maxPct := math.Inf(-1) // 全员下跌时最大涨幅也是负数，初值取 0 会报出不存在的 0%
 	for _, cd := range c.Candidates {
 		res := CheckResult{Symbol: cd.Symbol, Name: cd.Name, Relimit: upSet[cd.Symbol]}
 		if b, ok := bars[cd.Symbol]; ok && b.Close > 0 && b.PreClose > 0 {
@@ -156,7 +157,7 @@ func boolPtr(v bool) *bool { return &v }
 
 // ---------------------------------------------------------------------------
 // M13-T08：source=signal 的信号级明日验证。15:45 任务对 status∈(done,closed) 且
-// T+1/T+3/T+5 到期的买入信号，逐条按入场带/止损/止盈对信号日后 N 根日线检验。
+// T+1/T+3/T+5 到期的买入信号，逐条按入场带/止损/止盈对信号日当天及其后 N 根日线检验。
 // 纪律：缺行情（窗口内日线不足 N 根）一律 result=partial，Pct 不进分母，missing 记 bars；
 // 幂等 upsert（(check_date, source) 冲突覆盖，同 briefing 源）。
 // ---------------------------------------------------------------------------
@@ -208,7 +209,7 @@ func (uc *Usecase) VerifySignals(ctx context.Context, checkDay time.Time) (*Chec
 	c.CandidateCount = intPtr(len(signals))
 
 	hits, sum, valid := 0, 0.0, 0
-	maxPct := 0.0
+	maxPct := math.Inf(-1)
 	for _, s := range signals {
 		sday := signalTradeDay(s)
 		n, ok := horizonOf[sday.Format("2006-01-02")]
@@ -222,14 +223,18 @@ func (uc *Usecase) VerifySignals(ctx context.Context, checkDay time.Time) (*Chec
 
 		sid, hz, td := s.ID, n, sday.Format("2006-01-02")
 		res := CheckResult{Symbol: s.StockCode, Name: s.StockName, SignalID: &sid, Horizon: &hz, TradeDate: &td}
-		window, werr := uc.signalWindow(ctx, s.StockCode, sday, checkDay, n)
+		d0, window, werr := uc.signalWindow(ctx, s.StockCode, sday, checkDay, n)
 		if werr != nil {
 			return nil, werr
 		}
-		filled, stopIdx, tpIdx := evalWindow(window, lo, hi, s.StopLoss, s.TakeProfit)
-		res.Filled, res.StopHit, res.TpHit = &filled, boolPtr(stopIdx >= 0), boolPtr(tpIdx >= 0)
+		var filled bool
+		stopIdx, tpIdx := -1, -1
+		if d0 != nil && len(window) == n {
+			filled, stopIdx, tpIdx = evalWindow(*d0, window, lo, hi, s.StopLoss, s.TakeProfit)
+			res.Filled, res.StopHit, res.TpHit = &filled, boolPtr(stopIdx >= 0), boolPtr(tpIdx >= 0)
+		}
 		switch {
-		case len(window) < n:
+		case d0 == nil || len(window) < n:
 			// 「没取到≠0」：T+N 行情不齐，Pct 不落不进分母，只标 partial。
 			c.Partial = true
 			if !contains(c.Missing, "bars") {
@@ -240,11 +245,13 @@ func (uc *Usecase) VerifySignals(ctx context.Context, checkDay time.Time) (*Chec
 			if !contains(c.Missing, "entry_price") {
 				c.Missing = append(c.Missing, "entry_price")
 			}
+		case !filled:
+			// 没成交就没有盈亏：不出 Pct、不进命中率和均值分母，只留 filled=false。
 		default:
 			pct := r2((window[len(window)-1].Close - s.EntryPrice) / s.EntryPrice * 100)
 			res.Pct = &pct
-			// 命中 = 触及入场带 且 止盈先于止损（同根 bar 双触发按止损优先，从保守）。
-			res.Hit = filled && tpIdx >= 0 && (stopIdx < 0 || tpIdx < stopIdx)
+			// 命中 = 成交后止盈先于止损（同根 bar 双触发按止损优先，从保守）。
+			res.Hit = tpIdx >= 0 && (stopIdx < 0 || tpIdx < stopIdx)
 			if res.Hit {
 				hits++
 			}
@@ -303,33 +310,65 @@ func entryText(lo, hi, stop, tp float64) string {
 	return entry + " " + stopText + " " + tpText
 }
 
-// signalWindow 取信号日之后 n 根日线（至 checkDay 止，不含信号日）。
-// 不足 n 根时返回已有部分，调用方按 partial 处理（停牌/采集未到都算缺行情）。
-func (uc *Usecase) signalWindow(ctx context.Context, sym string, signalDay, checkDay time.Time, n int) ([]Bar, error) {
-	bars, err := uc.market.DailyBars(ctx, sym, checkDay, n+1)
+// signalWindow 取信号日当天的日线 d0 与其后 n 根日线（至 checkDay 止）。
+// 价格统一折到信号日口径：期间除权时原始价会跳空，直接比会把除权当成止损。
+// 缺信号日日线时 d0 为 nil；不足 n 根时返回已有部分。两种都按 partial 处理（停牌/采集未到都算缺行情）。
+func (uc *Usecase) signalWindow(ctx context.Context, sym string, signalDay, checkDay time.Time, n int) (*Bar, []Bar, error) {
+	bars, err := uc.market.DailyBars(ctx, sym, sealOf(checkDay), n+1)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var d0 *Bar
 	out := make([]Bar, 0, n)
-	for _, b := range bars {
-		t := shDate(b.Time)
-		if t.After(signalDay) && !t.After(checkDay) {
-			out = append(out, b)
+	for i := range bars {
+		t := shDate(bars[i].Time)
+		switch {
+		case t.Equal(signalDay):
+			b := bars[i]
+			d0 = &b
+		case t.After(signalDay) && !t.After(checkDay):
+			out = append(out, bars[i])
 		}
 	}
 	if len(out) > n {
 		out = out[:n]
 	}
-	return out, nil
+	if d0 != nil && d0.AdjFactor > 0 {
+		for i := range out {
+			if f := out[i].AdjFactor; f > 0 && f != d0.AdjFactor {
+				k := f / d0.AdjFactor
+				out[i].Open, out[i].High, out[i].Low, out[i].Close = out[i].Open*k, out[i].High*k, out[i].Low*k, out[i].Close*k
+			}
+		}
+	}
+	return d0, out, nil
 }
 
-// evalWindow 在 T+N 窗口内判定：入场带是否触及、首个止损 bar、首个止盈 bar（-1 表示未触发）。
-func evalWindow(bars []Bar, lo, hi, stop, tp float64) (filled bool, stopIdx, tpIdx int) {
+// evalWindow 判定成交与先后触发。买入信号多在信号日盘中成交，所以先看信号日 d0，
+// 没触及再看后续日线；成交当天按 T+1 不能卖，止损止盈从成交次日起算。
+// 只看后续日线会漏掉次日高开直接走强的票（最好的那批被记成未成交），
+// 也会把成交前的冲高算成止盈。返回的下标对应 after，-1 表示未触发。
+func evalWindow(d0 Bar, after []Bar, lo, hi, stop, tp float64) (filled bool, stopIdx, tpIdx int) {
 	stopIdx, tpIdx = -1, -1
-	for i, b := range bars {
-		if lo > 0 && hi > 0 && b.Low <= hi && b.High >= lo {
-			filled = true
+	if lo <= 0 || hi <= 0 {
+		return false, stopIdx, tpIdx
+	}
+	touch := func(b Bar) bool { return b.Low <= hi && b.High >= lo }
+	from := 0
+	if !touch(d0) {
+		from = -1
+		for i, b := range after {
+			if touch(b) {
+				from = i + 1
+				break
+			}
 		}
+		if from < 0 {
+			return false, stopIdx, tpIdx
+		}
+	}
+	for i := from; i < len(after); i++ {
+		b := after[i]
 		if stop > 0 && stopIdx < 0 && b.Low <= stop {
 			stopIdx = i
 		}
@@ -337,5 +376,5 @@ func evalWindow(bars []Bar, lo, hi, stop, tp float64) (filled bool, stopIdx, tpI
 			tpIdx = i
 		}
 	}
-	return filled, stopIdx, tpIdx
+	return true, stopIdx, tpIdx
 }
