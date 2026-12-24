@@ -103,6 +103,8 @@ type Point struct {
 	// 防 encoding/json 落库被 NaN 毒化）；定档为 0 或运行出错时亦为 nil。
 	// 存量旧报告无此键，判据位保未验证，不回填不伪造。
 	Segments []float64 `json:"segments,omitempty"`
+	// SegMoments 是同样切段的收益矩，PBO 用它还原拼接后的 Sharpe。空仓段不会像 Segments 那样让整个候选出局。
+	SegMoments []SegMoment `json:"seg_moments,omitempty"`
 	index    []int
 }
 
@@ -298,6 +300,7 @@ func evaluate(ctx context.Context, cfg Config, src Source, pts []Point, start, e
 					// 段链含非有限值（空仓平段/爆仓段记 NaN）→ 整条置 nil：
 					// CSCV 本就整行剔除，语义等价，但 encoding/json 不会被毒化。
 					pts[i].Segments = finiteOrNil(segmentSharpe(res.Equity, c.InitialCash, seg, c.RiskFree))
+					pts[i].SegMoments = segmentMoments(res.Equity, c.InitialCash, seg, c.RiskFree)
 				}
 				if progress != nil {
 					progress()
@@ -588,7 +591,7 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 			EmbargoDays: sc.EmbargoDays,
 		}
 		if seg >= 4 {
-			win.PBO = computeWindowPBO(pts, seg)
+			win.PBO = computeWindowPBO(pts)
 		}
 		b := best(pts)
 		if b < 0 {
@@ -690,14 +693,8 @@ func walkForwardDecayed(combined Metrics, meanISSharpe *float64) bool {
 	return false
 }
 
-func computeWindowPBO(pts []Point, seg int) *float64 {
-	matrix := make([][]float64, 0, len(pts))
-	for _, p := range pts {
-		if p.Valid && len(p.Segments) == seg {
-			matrix = append(matrix, p.Segments)
-		}
-	}
-	res, err := CSCV(matrix)
+func computeWindowPBO(pts []Point) *float64 {
+	res, err := PointsPBO(pts)
 	if err != nil {
 		return nil
 	}
