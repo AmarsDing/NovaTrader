@@ -107,6 +107,10 @@ type Aggregator struct {
 	dayOpen  float64
 	lastPx   float64
 	tradedOK bool // 当天有过成交，停牌股不补平线
+	partial  bool // 当前线从中途开始接收，量额不完整，不输出
+	// lastPartial 表示最近封口的线就是那根不完整的线，晚到成交也不能把它发出去。
+	lastPartial bool
+	partialPx   float64 // 不完整的线封口时的收盘价，等引擎取走
 }
 
 func NewAggregator(symbol string) *Aggregator {
@@ -115,6 +119,25 @@ func NewAggregator(symbol string) *Aggregator {
 
 func (a *Aggregator) reset(day time.Time) {
 	*a = Aggregator{symbol: a.symbol, day: day}
+}
+
+// StartMidSession 声明从 s 这一帧开始接收（盘中重启）。s 的累计量额发生在此之前，只作基线，
+// 否则重启后的第一根线会吞下从开盘到此刻的全部成交量和日内高低点，并覆盖库里的正确数据。
+// 起始那一分钟的数据不完整，封口时不输出。只对当天第一帧有效。
+func (a *Aggregator) StartMidSession(s Snapshot) {
+	if a.cur != nil || a.last != nil || (!a.day.IsZero() && sameDay(a.day, s.Time)) {
+		return
+	}
+	slot, ok := Slot(s.Time)
+	if !ok || s.Last <= 0 {
+		return
+	}
+	a.reset(s.Time)
+	a.baseVol, a.baseAmt = s.Volume, s.Amount
+	a.observe(s)
+	a.tradedOK = s.Volume > 0
+	a.partial = true
+	a.cur = &Bar{Symbol: a.symbol, Time: slot, Open: s.Last, High: s.Last, Low: s.Last, Close: s.Last}
 }
 
 // Current 返回尚未封口的线，供盘中预览。
@@ -145,7 +168,7 @@ func (a *Aggregator) Push(s Snapshot) []Bar {
 	switch {
 	case a.cur == nil && a.last != nil && !slot.After(a.last.Time):
 		// 已封口的线收到晚到成交：修正后再发一次，由写库 upsert 覆盖。
-		if s.Volume > a.baseVol {
+		if s.Volume > a.baseVol && !a.lastPartial {
 			fixed := *a.last
 			a.apply(&fixed, s, false)
 			fixed.Volume += s.Volume - a.baseVol
@@ -160,7 +183,7 @@ func (a *Aggregator) Push(s Snapshot) []Bar {
 		a.observe(s)
 		return nil
 	case a.cur != nil && slot.After(a.cur.Time):
-		out = append(out, a.close())
+		out = a.emit(out)
 	}
 	if a.cur == nil {
 		out = append(out, a.fillUntil(slot)...)
@@ -175,7 +198,7 @@ func (a *Aggregator) Push(s Snapshot) []Bar {
 func (a *Aggregator) Flush(now time.Time, grace time.Duration) []Bar {
 	var out []Bar
 	if a.cur != nil && (slotDue(a.cur.Time, now, grace) || !sameDay(a.cur.Time, now)) {
-		out = append(out, a.close())
+		out = a.emit(out)
 	}
 	if a.day.IsZero() || !sameDay(a.day, now) || !a.tradedOK || a.last == nil {
 		return out
@@ -238,11 +261,28 @@ func (a *Aggregator) apply(b *Bar, s Snapshot, cumulative bool) {
 	}
 }
 
+// takePartialClose 取走不完整那根线的收盘价。量额不能用，但收盘价是真的，急拉和指数 5 分钟涨跌要用它作基准。
+func (a *Aggregator) takePartialClose() (float64, bool) {
+	px := a.partialPx
+	a.partialPx = 0
+	return px, px > 0
+}
+
+func (a *Aggregator) emit(out []Bar) []Bar {
+	b, partial := a.close(), a.partial
+	a.partial = false
+	if partial {
+		a.partialPx = b.Close
+		return out
+	}
+	return append(out, b)
+}
+
 func (a *Aggregator) close() Bar {
 	b := *a.cur
 	a.baseVol += b.Volume
 	a.baseAmt += b.Amount
-	a.last = &b
+	a.last, a.lastPartial = &b, a.partial
 	a.cur = nil
 	return b
 }
@@ -264,7 +304,7 @@ func (a *Aggregator) fillUntil(slot time.Time) []Bar {
 func (a *Aggregator) flat(slot time.Time) Bar {
 	px := a.last.Close
 	b := Bar{Symbol: a.symbol, Time: slot, Open: px, High: px, Low: px, Close: px}
-	a.last = &b
+	a.last, a.lastPartial = &b, false
 	return b
 }
 

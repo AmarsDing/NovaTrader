@@ -1,6 +1,7 @@
 package market
 
 import (
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -44,6 +45,9 @@ type stockState struct {
 	auction  *Snapshot
 	values   Values
 	stale    bool
+	flagged  bool // 源自己标了 stale，与按年龄判断的过期分开
+	idle     bool // 被判过期且当日无成交：多半是停牌，不计入全市场断流比例
+	restore  []LimitBoard // 重启时从库里读回的当日涨跌停，建 tracker 时恢复
 	closed   bool // 当日日线已提交进指标状态
 	loaded   bool // Static security identity came from the successful stock-basic warmup.
 	recent   ring // 最近几根分钟线收盘，算急拉和指数 5 分钟涨跌
@@ -53,6 +57,16 @@ type stockState struct {
 // 异动类别，与 M06 订阅的 market.alert 一致。
 // staleShare：过期快照超过有行情股票的这一比例，整个情绪截面标 stale。个别股票偶发过期不影响全市场。
 const staleShare = 0.05
+
+const (
+	// staleCrossAfter：冷门股十几秒没有盘口变化很常见，按个股的过期阈值累计会让全市场长期 stale。
+	// 截面级只把超过这个交易时长没更新的股票算作断流。
+	staleCrossAfter = time.Minute
+	// staleBurstShare：超过这一比例的股票同时过期，说明是整条行情断了，不必等到 staleCrossAfter。
+	staleBurstShare = 0.5
+	// coldStartWindow：开盘后才启动的引擎，前这段时间里首次见到的股票按中途接入处理。
+	coldStartWindow = 30 * time.Second
+)
 
 const (
 	AlertLimitUp = "limit_up"
@@ -86,6 +100,15 @@ func (st *stockState) fire(kind string, t time.Time) bool {
 	return true
 }
 
+func (st *stockState) pushCloses(bars []Bar) {
+	if px, ok := st.agg.takePartialClose(); ok {
+		st.recent.push(px)
+	}
+	for _, b := range bars {
+		st.recent.push(b.Close)
+	}
+}
+
 // Update 是一轮快照的处理结果。
 type Update struct {
 	Bars    []Bar
@@ -102,6 +125,9 @@ type Engine struct {
 	cfg    EngineConfig
 	stocks map[string]*stockState
 	index  *stockState
+	// firstRound 是第一轮处理的时刻，用来识别盘中重启。
+	firstRound time.Time
+	dataTime   time.Time
 }
 
 // NewEngine 建一个交易日的引擎。
@@ -168,6 +194,47 @@ func (e *Engine) Load(info StockInfo, history []DayBar) {
 	e.mu.Unlock()
 }
 
+// RestoreBoards 载入当日已落库的涨跌停记录，供盘中重启后接着跟踪。须在第一轮 Process 之前调用。
+func (e *Engine) RestoreBoards(boards []LimitBoard) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, b := range boards {
+		if st := e.stocks[b.Symbol]; st != nil && dateOf(b.TradeDate).Equal(e.day) {
+			st.restore = append(st.restore, b)
+		}
+	}
+}
+
+// DataTime 返回已处理快照里最晚的源时间。落库的 as_of 不得早于它，否则就是把后来的数据标成更早的时刻。
+func (e *Engine) DataTime() time.Time {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dataTime
+}
+
+// midSession 判断首次见到的股票是否属于盘中重启后接入。
+func (e *Engine) midSession(now time.Time) bool {
+	open := e.day.Add(9*time.Hour + 31*time.Minute)
+	return !e.firstRound.Before(open) && now.Sub(e.firstRound) <= coldStartWindow
+}
+
+// alignAdj 在除权除息日修正今日复权因子。日线因子只到前一交易日，当天的昨收已经是除权参考价，
+// 沿用旧因子会让均线、MACD、ATR 把除权缺口当成暴跌。
+// 只有最近一根日线就是上一交易日时才能这样推断；缺日线造成的价差不是除权。
+func (e *Engine) alignAdj(st *stockState, preClose float64) {
+	last, day := st.ind.lastRC, st.ind.lastDay
+	if last <= 0 || preClose <= 0 || day.IsZero() || math.Abs(preClose-last) < 0.005 {
+		return
+	}
+	prev, err := e.cfg.Calendar.PrevOpen(e.day)
+	if err != nil || !dateOf(prev).Equal(dateOf(day)) {
+		return
+	}
+	if k := last / preClose; k > 0.2 && k < 10 {
+		st.info.Adj = st.ind.lastAdj * k
+	}
+}
+
 func (e *Engine) state(sym string) *stockState {
 	st := e.stocks[sym]
 	if st == nil {
@@ -182,6 +249,9 @@ func (e *Engine) Process(snaps []Snapshot, now time.Time) Update {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var up Update
+	if e.firstRound.IsZero() {
+		e.firstRound = now
+	}
 	for i := range snaps {
 		s := snaps[i]
 		if !sameDay(s.Time, e.day) {
@@ -196,19 +266,24 @@ func (e *Engine) Process(snaps []Snapshot, now time.Time) Update {
 		default:
 			continue
 		}
-		if s.Expired(now, e.cfg.StaleAfter) {
-			st.stale = true
+		if s.ExpiredInSession(now, e.cfg.StaleAfter) {
+			st.stale, st.flagged = true, s.Stale
+			st.idle = s.Volume == 0 && !s.Stale
 			up.Expired++
 			continue
 		}
-		st.stale = false
+		st.stale, st.flagged, st.idle = false, false, false
+		if s.Time.After(e.dataTime) {
+			e.dataTime = s.Time
+		}
 		if st.hasLast && !s.Time.After(st.last.Time) && s.Volume == st.last.Volume {
 			continue
 		}
-		closed := st.agg.Push(s)
-		for _, b := range closed {
-			st.recent.push(b.Close)
+		if !st.hasLast && e.midSession(now) {
+			st.agg.StartMidSession(s)
 		}
+		closed := st.agg.Push(s)
+		st.pushCloses(closed)
 		st.last, st.hasLast = s, true
 		if st == e.index {
 			continue
@@ -218,6 +293,11 @@ func (e *Engine) Process(snaps []Snapshot, now time.Time) Update {
 		if st.lim == nil && s.PreClose > 0 {
 			st.lim = e.newTracker(st.info, s.PreClose)
 			st.limBase = s.PreClose
+			for _, b := range st.restore {
+				st.lim.Restore(b)
+			}
+			st.restore = nil
+			e.alignAdj(st, s.PreClose)
 		}
 		// 09:15-09:24 虚拟撮合帧（竞价可撤单/试盘期）不得污染涨跌停跟踪器；
 		// 仅在 >= 09:25:00（竞价撮合落定与连续竞价）之后推送进 st.lim，杜绝假封板/假炸板污染 FirstSealAt/OpenCount/LastBreakAt。
@@ -339,8 +419,16 @@ func (e *Engine) todayBar(st *stockState) DayBar {
 	if open <= 0 {
 		open = s.Last
 	}
+	// 开盘前源里的最高、最低还是 0，直接代入会得到等于股价本身的真实波幅。
+	high, low := s.High, s.Low
+	if high <= 0 {
+		high = math.Max(open, s.Last)
+	}
+	if low <= 0 {
+		low = math.Min(open, s.Last)
+	}
 	return DayBar{
-		Symbol: st.info.Symbol, Time: e.day, Open: open, High: s.High, Low: s.Low, Close: s.Last,
+		Symbol: st.info.Symbol, Time: e.day, Open: open, High: high, Low: low, Close: s.Last,
 		PreClose: s.PreClose, Volume: s.Volume, Amount: s.Amount,
 		Adj: st.info.Adj, FloatShare: st.info.FloatShare,
 	}
@@ -413,14 +501,10 @@ func (e *Engine) Flush(now time.Time) []Bar {
 	var out []Bar
 	for _, st := range e.stocks {
 		bars := st.agg.Flush(now, e.cfg.BarGrace)
-		for _, b := range bars {
-			st.recent.push(b.Close)
-		}
+		st.pushCloses(bars)
 		out = append(out, bars...)
 	}
-	for _, b := range e.index.agg.Flush(now, e.cfg.BarGrace) {
-		e.index.recent.push(b.Close)
-	}
+	e.index.pushCloses(e.index.agg.Flush(now, e.cfg.BarGrace))
 	return out
 }
 
@@ -495,6 +579,7 @@ func (e *Engine) stockDays() []StockDay {
 		s := st.last
 		d := StockDay{
 			Symbol:     st.info.Symbol,
+			ST:         st.info.ST,
 			Amount:     s.Amount,
 			Suspended:  st.info.Suspended || s.Volume == 0,
 			PrevSealed: st.info.PrevConsecutive > 0,
@@ -531,16 +616,29 @@ func (e *Engine) Sentiment(asOf time.Time) Sentiment {
 	defer e.mu.RUnlock()
 	s := ComputeSentiment(e.stockDays())
 	s.TradeDate, s.AsOf = e.day, asOf
-	seen, stale := 0, 0
+	seen, stale, dead := 0, 0, 0
 	for _, st := range e.stocks {
-		if st.hasLast || st.stale {
-			seen++
+		if st.info.Suspended || st.idle || (!st.hasLast && !st.stale) {
+			continue
 		}
-		if st.stale {
-			stale++
+		seen++
+		if !st.stale {
+			continue
+		}
+		stale++
+		if st.flagged || !st.hasLast || sessionAge(st.last.Time, asOf) > staleCrossAfter {
+			dead++
 		}
 	}
-	s.Stale = seen == 0 || float64(stale) > staleShare*float64(seen)
+	s.Stale = seen == 0 || float64(dead) > staleShare*float64(seen) || float64(stale) > staleBurstShare*float64(seen)
+	// 开盘前一只都没成交时没有情绪可言：沿用昨日阶段并标 stale，不拿全零截面去套阈值。
+	if s.Advance+s.Decline+s.Flat == 0 {
+		s.Stale = true
+		if pr, ok := e.cfg.Rules.Phases[e.cfg.PrevPhase]; ok && e.cfg.PrevPhase != "" {
+			s.Phase, s.ScoreCoef, s.PositionScale = e.cfg.PrevPhase, pr.ScoreCoef, pr.PositionScale
+			return s
+		}
+	}
 	return e.cfg.Rules.Classify(s, e.cfg.PrevPhase)
 }
 

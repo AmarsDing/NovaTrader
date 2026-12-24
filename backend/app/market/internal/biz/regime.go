@@ -102,6 +102,8 @@ type RegimeSnapshot struct {
 	GRAIBuckets        map[string]float64 `json:"grai_buckets,omitempty"`
 	CrossAssetAlerts   []CrossAssetAlert  `json:"cross_asset_alerts"`
 	SuggestedMaxPos    *float64           `json:"suggested_max_pos"`
+	// Temperature 是市场温度（同刻滚动分位口径），读取时计算、不落库；历史不足时为 nil 或 available=false。
+	Temperature *market.TemperaturePoint `json:"temperature,omitempty"`
 }
 
 // LhbSeatProfile 对应 ent 表 lhb_seat_profiles 的业务视图。
@@ -123,6 +125,10 @@ type InnerRegimeInput struct {
 	MaxStreak        *int
 	TurnoverCrowdP90 *float64 // 0..1
 	AdvanceRatio     *float64 // 0..1
+	// CountScale 是涨跌停家数在此刻通常已走完全天的比例（0..1）。发射分布的均值是收盘口径，
+	// 09:35 的 20 只涨停直接代入会被判成冰点。0 表示不折算；SkipCounts 表示无从折算，家数不参与判断。
+	CountScale float64
+	SkipCounts bool
 }
 
 // ScissorsInput 4 大内盘结构剪刀差的原始输入。
@@ -221,15 +227,21 @@ func ComputeInnerRegime(in InnerRegimeInput, prevProbs map[string]float64) (stri
 	crowdMu := [5]float64{0.35, 0.52, 0.68, 0.85, 0.88}
 	crowdSig := [5]float64{0.20, 0.18, 0.16, 0.14, 0.14}
 
+	atClose := func(n int) float64 {
+		if in.CountScale > 0 && in.CountScale < 1 {
+			return float64(n) / in.CountScale
+		}
+		return float64(n)
+	}
 	var post [5]float64
 	var postSum float64
 	for j := 0; j < 5; j++ {
 		ll := 1.0
-		if in.LimitUpCnt != nil {
-			ll *= gaussKernel(float64(*in.LimitUpCnt), upMu[j], upSig[j])
+		if in.LimitUpCnt != nil && !in.SkipCounts {
+			ll *= gaussKernel(atClose(*in.LimitUpCnt), upMu[j], upSig[j])
 		}
-		if in.LimitDownCnt != nil {
-			ll *= gaussKernel(float64(*in.LimitDownCnt), downMu[j], downSig[j])
+		if in.LimitDownCnt != nil && !in.SkipCounts {
+			ll *= gaussKernel(atClose(*in.LimitDownCnt), downMu[j], downSig[j])
 		}
 		if in.BrokenRate != nil {
 			ll *= gaussKernel(*in.BrokenRate, brokenMu[j], brokenSig[j])
@@ -452,7 +464,14 @@ func ComputeGRAI(rawSeries map[string][]float64) GRAIResult {
 	}
 	// 1. 归一化资产代码并计算各资产原始 Z-Score（正值=该资产当日相对历史显著上升）
 	canon := make(map[string][]float64, len(rawSeries))
-	for k, seq := range rawSeries {
+	// 同类资产（NDX、SPX、SOX 都归 US_TECH）长度相同时按代码取第一个。直接遍历 map 会让同一输入时而用这个时而用那个。
+	raws := make([]string, 0, len(rawSeries))
+	for k := range rawSeries {
+		raws = append(raws, k)
+	}
+	sort.Strings(raws)
+	for _, k := range raws {
+		seq := rawSeries[k]
 		ck := canonicalOverseasCode(k)
 		if existing, ok := canon[ck]; !ok || len(seq) > len(existing) {
 			canon[ck] = seq
@@ -727,6 +746,9 @@ func ClassifySeatTag(seatName string, knownTag string) string {
 	}
 }
 
+// overseasMaxLag 是外围序列最后一个交易日允许落后的最大自然日。
+const overseasMaxLag = 10 * 24 * time.Hour
+
 /* ---------- Usecase 编排：双轴 Regime 快照与龙虎榜四维席位画像 ---------- */
 
 var (
@@ -772,6 +794,7 @@ func (u *Usecase) LatestRegime(ctx context.Context) (*RegimeSnapshot, error) {
 		return nil, err
 	}
 	if stored != nil {
+		stored.Temperature = u.LatestTemperature(ctx, time.Now())
 		return stored, nil
 	}
 	live, hasInput, err := u.buildRegimeSnapshot(ctx, time.Now())
@@ -834,8 +857,10 @@ func (u *Usecase) SyncLhbSeatProfiles(ctx context.Context, now time.Time, stats 
 func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (RegimeSnapshot, bool, error) {
 	day := market.DateOf(now)
 	var prevProbs map[string]float64
-	if prev, err := u.repo.LatestRegimeSnapshot(ctx); err == nil && prev != nil {
-		prevProbs = prev.HmmProbs
+	// 转移矩阵是按交易日标定的，先验必须取上一交易日最后一次后验。拿当天上一个检查点当先验，
+	// 等于一天推进七次、把同一份涨停数据反复当成新证据，后验会被推到接近 0 或 1。
+	if prev, err := u.repo.RegimeHistory(ctx, time.Time{}, day.Add(-time.Nanosecond), 1); err == nil && len(prev) > 0 {
+		prevProbs = prev[0].HmmProbs
 	}
 
 	var inner InnerRegimeInput
@@ -866,7 +891,7 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 			inner.MaxStreak = ptrInt(sent.MaxHeight)
 		}
 		// market.Sentiment.ProfitEffect 为百分比（如 2.5 表示 +2.5%），换算为小数比率
-		if sent.ProfitEffect != 0 {
+		if sent.ProfitEffect != 0 || sent.ProfitSample > 0 {
 			inner.PrevLimitPremium = ptrFloat(sent.ProfitEffect / 100.0)
 		}
 		if tot := sent.Advance + sent.Decline + sent.Flat; tot > 0 {
@@ -878,19 +903,29 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 	if premRows, err := u.repo.PremiumRows(ctx, day); err == nil && len(premRows) > 0 {
 		hasInput = true
 		var sum float64
-		var cnt int
+		var cnt, closed int
 		for _, r := range premRows {
+			if r.AsOf.After(now) {
+				continue // 比截面时刻更晚才算出来的行
+			}
+			r = premiumRow(r) // 旧行的负溢价没有落库，一律由价格重算
 			if r.HasClose {
 				sum += r.ClosePremium
+				closed++
 				cnt++
 			} else if r.Open > 0 && r.BaseClose > 0 {
 				sum += r.OpenPremium
 				cnt++
 			}
 		}
-		if cnt > 0 {
+		// 盘中这张表只有 09:27 的开盘溢价。已经有实时赚钱效应时不能用它覆盖，
+		// 否则高开低走的日子到 14:30 看到的仍是早盘的高溢价。
+		if cnt > 0 && (closed > 0 || inner.PrevLimitPremium == nil) {
 			inner.PrevLimitPremium = ptrFloat(sum / float64(cnt))
 		}
+	}
+	if sentOK {
+		inner.CountScale, inner.SkipCounts = u.limitCountScale(ctx, now)
 	}
 
 	// 2. 板块成交凝聚度 + 拥挤度 P90
@@ -934,7 +969,7 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 	if u.snaps != nil {
 		if snaps, serr := u.snaps.GetMany(ctx, allSyms); serr == nil {
 			for _, sp := range snaps {
-				if sameDate(sp.Time, day) && !sp.Expired(now, u.cfg.StaleAfter) {
+				if sameDate(sp.Time, day) && !sp.ExpiredInSession(now, u.cfg.StaleAfter) {
 					liveSnaps[sp.Symbol] = sp
 				}
 			}
@@ -955,6 +990,9 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 					continue
 				}
 				last := bars[len(bars)-1]
+				if !sameDate(last.Time, day) {
+					continue // 昨天的涨跌幅不能标成今天的
+				}
 				pre := last.PreClose
 				if pre <= 0 && len(bars) >= 2 {
 					pre = bars[len(bars)-2].Close
@@ -1036,6 +1074,10 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 		}
 		for code, list := range byCode {
 			sort.Slice(list, func(i, j int) bool { return list[i].TradeDate.Before(list[j].TradeDate) })
+			// 停更的标的不能拿几周前的最后一跳当今天的外围状态。10 天容得下周频的运价和各地长假。
+			if day.Sub(list[len(list)-1].TradeDate) > overseasMaxLag {
+				continue
+			}
 			var seq []float64
 			for i, q := range list {
 				if q.PctChg != nil {

@@ -117,16 +117,18 @@ func (r *ring) back(i int) float64 {
 
 // Indicators 是一只股票的日线指标状态。Push 提交一根已收盘日线；Preview 用盘中临时日线试算，不改状态。
 type Indicators struct {
-	closes ring // 后复权收盘
-	trs    ring
-	vols   ring
-	fast   ema
-	slow   ema
-	dea    ema
-	rsi    []rsiState
-	lastC  float64 // 上一根后复权收盘
-	lastRC float64 // 上一根不复权收盘
-	count  int
+	closes  ring // 后复权收盘
+	trs     ring
+	vols    ring
+	fast    ema
+	slow    ema
+	dea     ema
+	rsi     []rsiState
+	lastC   float64 // 上一根后复权收盘
+	lastRC  float64 // 上一根不复权收盘
+	lastAdj float64
+	lastDay time.Time
+	count   int
 }
 
 func NewIndicators() *Indicators {
@@ -269,7 +271,7 @@ func (ind *Indicators) step(b DayBar, minutes int, commit bool) Values {
 		ind.slow.v, ind.slow.ok = slow, true
 		ind.dea.v, ind.dea.ok = dea, true
 		ind.lastC = c
-		ind.lastRC = b.Close
+		ind.lastRC, ind.lastAdj, ind.lastDay = b.Close, adj, b.Time
 		ind.count++
 	}
 	return out

@@ -133,6 +133,15 @@ func setPos(v float64) *float64 {
 	return &v
 }
 
+// premiumPtr 只在价格缺失时落 NULL。溢价可以为负：用 setPos 会把亏钱的样本全部写成 NULL，
+// 读回来只剩赚钱的，平均溢价系统性偏高。
+func premiumPtr(price, base, v float64) *float64 {
+	if price <= 0 || base <= 0 {
+		return nil
+	}
+	return &v
+}
+
 // SavePremiums upsert limit_premium（trade_date+symbol 唯一），开盘与收盘任务共用。
 func (r *Repo) SavePremiums(ctx context.Context, rows []biz.PremiumRow) error {
 	return chunks(len(rows), func(lo, hi int) error {
@@ -143,9 +152,9 @@ func (r *Repo) SavePremiums(ctx context.Context, rows []biz.PremiumRow) error {
 				SetName(row.Name).SetConsecutive(row.Consecutive).
 				SetNillablePreClose(setPos(row.BaseClose)).
 				SetNillableOpen(setPos(row.Open)).SetNillableHigh(setPos(row.High)).SetNillableClose(setPos(row.Close)).
-				SetNillableOpenPremium(setPos(row.OpenPremium)).
-				SetNillableClosePremium(setPos(row.ClosePremium)).
-				SetNillableHighPremium(setPos(row.HighPremium)).
+				SetNillableOpenPremium(premiumPtr(row.Open, row.BaseClose, row.OpenPremium)).
+				SetNillableClosePremium(premiumPtr(row.Close, row.BaseClose, row.ClosePremium)).
+				SetNillableHighPremium(premiumPtr(row.High, row.BaseClose, row.HighPremium)).
 				SetLimitAgain(row.LimitAgain).SetSource(row.Source).SetAsOf(row.AsOf))
 		}
 		return r.db.LimitPremium.CreateBulk(bulk...).

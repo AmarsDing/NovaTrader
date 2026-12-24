@@ -23,6 +23,7 @@ type StockDay struct {
 	PctChg           float64
 	Amount           float64
 	Suspended        bool
+	ST               bool
 	NoLimit          bool   // 新股无涨跌幅限制期，不计入涨跌停
 	UpStatus         string // SEALED / BROKEN / 空
 	DownStatus       string
@@ -59,6 +60,11 @@ type Sentiment struct {
 	ScoreCoef         float64  `json:"score_coef"`
 	PositionScale     float64  `json:"position_scale"`
 	Stale             bool     `json:"stale"`
+	// ProfitSample 是 ProfitEffect 的样本数。0 表示昨日没有可统计的涨停股，此时 ProfitEffect=0 是「没取到」，不是平盘。
+	ProfitSample int `json:"profit_sample"`
+	// UpCountST 是 UpCount 里风险警示股票的家数。主板 ST 2026-07-06 起涨跌幅与普通股同为 10%，
+	// 市面上的涨停家数大多不含 ST，对照外部数据时用 UpCount − UpCountST。
+	UpCountST int `json:"up_count_st"`
 }
 
 // ComputeSentiment 统计截面指标。阶段由 Rules.Classify 另行给出。
@@ -89,6 +95,9 @@ func ComputeSentiment(stocks []StockDay) Sentiment {
 		switch {
 		case st.UpStatus == StatusSealed:
 			s.UpCount++
+			if st.ST {
+				s.UpCountST++
+			}
 			if st.Consecutive > s.MaxHeight {
 				s.MaxHeight = st.Consecutive
 			}
@@ -116,7 +125,7 @@ func ComputeSentiment(stocks []StockDay) Sentiment {
 		s.ResealSuccessRate = &rate
 	}
 	if effN > 0 {
-		s.ProfitEffect = effSum / float64(effN)
+		s.ProfitEffect, s.ProfitSample = effSum/float64(effN), effN
 	}
 	return s
 }
@@ -156,6 +165,9 @@ type Rules struct {
 	SurgePct     float64 `json:"surge_pct"`
 	SurgeMinutes int     `json:"surge_minutes"`
 }
+
+// minProfitSample 是赚钱效应能单独决定阶段所需的最少样本数。
+const minProfitSample = 5
 
 // RulesKey 是阈值在 strategy_config 里的键。
 const RulesKey = "market.sentiment.rules"
@@ -234,10 +246,13 @@ func ParseRules(raw string) (Rules, error) {
 // Classify 按 ICE → FADE → HOT → WARM → RECOVER 的顺序取第一个满足的阶段，并填入系数。
 // prev 是前一交易日收盘阶段。
 func (r Rules) Classify(s Sentiment, prev Phase) Sentiment {
+	// 昨日涨停只剩一两只可统计时，它们的平均涨幅代表不了全市场，不能单凭它判冰点或退潮。
+	// 样本数未知（库里读回的旧记录）时按原口径。
+	profitOK := s.ProfitSample == 0 || s.ProfitSample >= minProfitSample
 	switch {
-	case (s.UpCount < r.IceMaxUp && s.DownCount >= r.IceMinDown) || s.ProfitEffect <= r.IceMaxProfit:
+	case (s.UpCount < r.IceMaxUp && s.DownCount >= r.IceMinDown) || (profitOK && s.ProfitEffect <= r.IceMaxProfit):
 		s.Phase = PhaseIce
-	case s.BrokenRate >= r.FadeMinBrokenRate || ((prev == PhaseWarm || prev == PhaseHot) && s.ProfitEffect < 0):
+	case s.BrokenRate >= r.FadeMinBrokenRate || (profitOK && (prev == PhaseWarm || prev == PhaseHot) && s.ProfitEffect < 0):
 		s.Phase = PhaseFade
 	case s.UpCount >= r.HotMinUp && s.BrokenRate < r.HotMaxBrokenRate && s.MaxHeight >= r.HotMinHeight && s.ProfitEffect >= r.HotMinProfit:
 		s.Phase = PhaseHot

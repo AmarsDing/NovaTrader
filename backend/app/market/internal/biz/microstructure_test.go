@@ -320,7 +320,8 @@ func TestUsecase_SymbolMicrostructure_LiveAndDegradedAndRace(t *testing.T) {
 	if rep.OFIWOBI.OFI == nil || rep.OFIWOBI.WOBI == nil || *rep.OFIWOBI.Top5OBI >= -0.25 {
 		t.Fatalf("expected strongly negative L2 OFI/WOBI/Top5OBI, got %+v", rep.OFIWOBI)
 	}
-	if !rep.VPIN.Available || rep.VPIN.VPIN == nil || rep.VPIN.PercentileRank == nil {
+	// 只有 50 分钟样本：给出 VPIN 本身，但不足以谈历史分位。
+	if !rep.VPIN.Available || rep.VPIN.VPIN == nil || rep.VPIN.PercentileRank != nil || rep.BarCount != 49 {
 		t.Fatalf("expected valid VPIN, got %+v", rep.VPIN)
 	}
 	if !rep.BOCPD.Available || rep.BOCPD.ChangePointProb == nil {
