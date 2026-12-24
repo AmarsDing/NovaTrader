@@ -56,7 +56,7 @@ func (s *replayStoreOff) Enabled() bool { return false }
 
 // 批量重放审批：逐条后果、审计口径与单行版一致；有界、去重、部分失败如实。
 func TestDeadLetterReplayBatchBoundedPerItemAudited(t *testing.T) {
-	g0 := &Gate{Settings: Settings{Secret: "test-batch-replay-secret"}}
+	g0 := &Gate{Settings: Settings{Secret: "test-batch-replay-secret", Users: testAccounts}}
 	viewerToken, err := Issue(g0.Settings.Secret, User{Name: "viewer", Role: "viewer"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -269,7 +269,7 @@ func TestDeadLetterReplayBatchBoundedPerItemAudited(t *testing.T) {
 }
 
 func TestDeadLetterReplayOwnerOnlyAuditedAndIdempotent(t *testing.T) {
-	g0 := &Gate{Settings: Settings{Secret: "test-replay-secret"}}
+	g0 := &Gate{Settings: Settings{Secret: "test-replay-secret", Users: testAccounts}}
 	viewerToken, err := Issue(g0.Settings.Secret, User{Name: "viewer", Role: "viewer"}, time.Now())
 	if err != nil {
 		t.Fatal(err)

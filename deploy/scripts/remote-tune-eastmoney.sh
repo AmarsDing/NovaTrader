@@ -30,7 +30,7 @@ for m in pat.finditer(new):
     print(m.group(1))
     break
 PY
-echo dingsheng | sudo -S docker kill nt-app >/dev/null || true
-echo dingsheng | sudo -S docker start nt-app
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker kill nt-app >/dev/null || true
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker start nt-app
 sleep 25
 curl -sf http://127.0.0.1:22001/healthz && echo

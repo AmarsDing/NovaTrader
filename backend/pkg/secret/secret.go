@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // 配置中心写穿加密（P1）：
@@ -32,9 +33,8 @@ const (
 )
 
 var (
-	cfgOnce        sync.Once
+	cfgMu          sync.Mutex
 	cfgKey         []byte
-	cfgErr         error
 	cfgSource      string
 	cfgFingerprint string
 	decryptFails   atomic.Uint64
@@ -63,8 +63,20 @@ func ParseConfigKey(raw string) ([]byte, error) {
 	return nil, fmt.Errorf("secret: config key must be 32 raw bytes, 64 hex chars or base64 of 16/24/32 bytes")
 }
 
+func configKeyFile() string {
+	if path := strings.TrimSpace(os.Getenv(ConfigKeyFileEnv)); path != "" {
+		return path
+	}
+	return DefaultConfigKeyFile
+}
+
+// SiblingFile 返回与主密钥文件同目录的路径，供同样需要私密落盘的文件使用。
+func SiblingFile(name string) string { return filepath.Join(filepath.Dir(configKeyFile()), name) }
+
 // LoadConfigKey 先读 NT_CONFIG_KEY，再读密钥文件（不存在则生成）。返回来源 env|file。
-func LoadConfigKey() ([]byte, string, error) {
+func LoadConfigKey() ([]byte, string, error) { return loadConfigKey(LoadKey) }
+
+func loadConfigKey(load func(string) ([]byte, error)) ([]byte, string, error) {
 	if raw := strings.TrimSpace(os.Getenv(ConfigKeyEnv)); raw != "" {
 		key, err := ParseConfigKey(raw)
 		if err != nil {
@@ -72,34 +84,37 @@ func LoadConfigKey() ([]byte, string, error) {
 		}
 		return key, "env", nil
 	}
-	path := strings.TrimSpace(os.Getenv(ConfigKeyFileEnv))
-	if path == "" {
-		path = DefaultConfigKeyFile
-	}
-	key, err := LoadKey(path)
+	key, err := load(configKeyFile())
 	if err != nil {
 		return nil, "file", err
 	}
 	return key, "file", nil
 }
 
-// ConfigKey 返回进程内缓存的配置主密钥。加载失败后每次调用都返回同一错误。
-func ConfigKey() ([]byte, error) {
-	cfgOnce.Do(func() {
-		cfgKey, cfgSource, cfgErr = LoadConfigKey()
-		if cfgErr == nil {
-			cfgFingerprint = Fingerprint(cfgKey)
-		}
-	})
-	if cfgErr != nil {
-		return nil, cfgErr
+// ConfigKey 返回进程内缓存的配置主密钥，没有密钥文件时生成一份。只缓存成功结果：
+// 分容器部署时别的进程稍后才写出密钥文件，缓存失败会让本进程到重启前都解不开密文。
+func ConfigKey() ([]byte, error) { return configKey(LoadKey) }
+
+func configKey(load func(string) ([]byte, error)) ([]byte, error) {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	if cfgKey != nil {
+		return cfgKey, nil
 	}
+	key, source, err := loadConfigKey(load)
+	cfgSource = source
+	if err != nil {
+		return nil, err
+	}
+	cfgKey, cfgFingerprint = key, Fingerprint(key)
 	return cfgKey, nil
 }
 
 // ConfigKeyStatus 返回主密钥来源、指纹与是否可用（供启动日志与运维只读区）。
 func ConfigKeyStatus() (source, fingerprint string, err error) {
 	_, err = ConfigKey()
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
 	return cfgSource, cfgFingerprint, err
 }
 
@@ -131,7 +146,9 @@ func DecryptValue(value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("secret: ciphertext is not valid base64")
 	}
-	key, err := ConfigKey()
+	// 有密文而没有密钥文件，说明密钥丢了：这里不能顺手生成新钥，
+	// 否则下次保存会改用新钥，把「从备份找回旧钥」这条路也堵死。
+	key, err := configKey(readKey)
 	if err != nil {
 		decryptFails.Add(1)
 		return "", err
@@ -188,27 +205,68 @@ func Decrypt(key, sealed []byte) ([]byte, error) {
 	return plain, nil
 }
 
-// LoadKey 读取密钥文件。文件不存在时生成 32 字节并写成仅当前用户可读。
-func LoadKey(path string) ([]byte, error) {
+func readKey(path string) ([]byte, error) {
 	b, err := os.ReadFile(path)
-	if err == nil {
-		if len(b) != 16 && len(b) != 24 && len(b) != 32 {
-			return nil, fmt.Errorf("secret: key length %d", len(b))
-		}
-		return b, nil
-	}
-	if !os.IsNotExist(err) {
+	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if len(b) != 16 && len(b) != 24 && len(b) != 32 {
+		return nil, fmt.Errorf("secret: key length %d", len(b))
+	}
+	return b, nil
+}
+
+// LoadKey 读取密钥文件。文件不存在时生成 32 字节并写成仅当前用户可读。
+// 多个服务共用一个 secrets 目录且同时首启：先写临时文件再硬链接到位，只有一个能成功，
+// 其余改读胜者的密钥；直接写目标文件会各拿各的钥，重启后先前的密文就解不开了。
+func LoadKey(path string) ([]byte, error) {
+	b, err := readKey(path)
+	if err == nil || !os.IsNotExist(err) {
+		return b, err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, key, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".key-*") // CreateTemp 固定 0600
+	if err != nil {
 		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(key)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if os.IsExist(err) {
+			return readKey(path)
+		}
+		// 个别挂载卷不支持硬链接：退回独占创建。
+		f, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if os.IsExist(createErr) {
+			time.Sleep(50 * time.Millisecond)
+			return readKey(path)
+		}
+		if createErr != nil {
+			return nil, createErr
+		}
+		_, err = f.Write(key)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	return key, nil
 }

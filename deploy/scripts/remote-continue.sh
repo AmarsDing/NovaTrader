@@ -2,7 +2,7 @@
 set -euo pipefail
 cd /home/dingsheng/novatrader/src/deploy
 export SRC_DIR=/home/dingsheng/novatrader/src
-export SUDO_PASS=dingsheng
+: "${SUDO_PASS:?请先 export SUDO_PASS（部署机 sudo 口令，不写进仓库）}"; export SUDO_PASS
 source scripts/_lib.sh
 export -f docker 2>/dev/null || true
 set -a; source env/.env; set +a

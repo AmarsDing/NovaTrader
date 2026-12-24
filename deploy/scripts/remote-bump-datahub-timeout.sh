@@ -34,7 +34,7 @@ p.write_text("".join(out), encoding="utf-8")
 print("changed_lines", changed)
 PY
 sed -n '89,96p' "$CFG"
-export SUDO_PASS=dingsheng
+: "${SUDO_PASS:?请先 export SUDO_PASS（部署机 sudo 口令，不写进仓库）}"; export SUDO_PASS
 source /home/dingsheng/novatrader/src/deploy/scripts/_lib.sh
 docker kill nt-app || true
 docker start nt-app

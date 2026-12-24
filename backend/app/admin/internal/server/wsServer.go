@@ -23,7 +23,7 @@ type WebsocketServer struct {
 func NewWebsocketServer(c *conf.Admin, nats *conf.Nats, settings gateway.Settings, hub *gateway.Hub, logger log.Logger) *WebsocketServer {
 	websocket.StartWebSocket(context.TODO(), logger)
 	websocket.UpgradeCheck = func(r *http.Request) bool {
-		return gateway.AllowSocket(settings.Secret, r.URL.Query().Get("token"), time.Now())
+		return gateway.AllowSocket(settings, r.URL.Query().Get("token"), time.Now())
 	}
 	router := mux.NewRouter()
 	router.HandleFunc("/ws", websocket.WsPageByHttp)

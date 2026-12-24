@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"server/pkg/appcfg"
@@ -65,19 +68,33 @@ func (g *Gate) configPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "只有所有者能改他人口令")
 		return
 	}
-	users := g.effectiveUsers(r.Context())
+	users, err := g.effectiveUsers(r.Context())
+	if err != nil {
+		writeErr(w, 503, "参数读取失败，无法核验当前口令")
+		return
+	}
 	self := target == principal.Name
 	if self {
+		// 拿到别人令牌的人不能在这里无限试当前口令。
+		limitKey := "password|" + principal.Name
+		if !g.takeLogin(w, r, principal.Name, []limitRule{{limitKey, LoginMaxFailures}}) {
+			return
+		}
 		if _, ok := CheckPassword(users, principal.Name, req.CurrentPassword); !ok {
 			writeErr(w, 400, "当前口令不正确")
 			return
 		}
+		g.loginLimiter().Reset(limitKey)
 	} else if !knownUser(users, target) {
 		writeErr(w, 404, "账号不存在")
 		return
 	}
 	if n := len([]rune(req.NewPassword)); n < 8 || n > 128 {
 		writeErr(w, 400, "新口令需 8–128 个字符")
+		return
+	}
+	if len(req.NewPassword) > maxPasswordBytes {
+		writeErr(w, 400, fmt.Sprintf("新口令过长：最多 %d 字节（一个汉字占 3 字节）", maxPasswordBytes))
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
@@ -99,7 +116,12 @@ func (g *Gate) configPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 版本号自增：本账号所有旧令牌（含其它设备）立即失效。
-	epoch := g.pwdEpoch(r.Context(), target) + 1
+	epoch, err := g.pwdEpoch(r.Context(), target)
+	if err != nil {
+		writeErr(w, 503, "参数读取失败")
+		return
+	}
+	epoch++
 	patch := map[string]string{
 		PasswordHashKey(target): string(hash),
 		PwdEpochKey(target):     strconv.FormatInt(epoch, 10),
@@ -120,6 +142,11 @@ func (g *Gate) configPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// 口令哈希/版本号刚落库，本进程缓存必须立刻失效：否则同一窗口内用新口令登录仍按旧哈希校验。
 	appcfg.Invalidate()
+	if g.Settings.InitialPasswordFile != "" && isOwner(principal.Role) && self {
+		if err := os.Remove(g.Settings.InitialPasswordFile); err != nil && !os.IsNotExist(err) && g.Log != nil {
+			g.Log.Warnf("初始口令已作废，但文件未能删除：%v", err)
+		}
+	}
 	extra := map[string]any{"pwd_epoch": epoch}
 	// 改自己的口令后签发新令牌，避免前端立刻掉线；改他人则不代发。
 	if self {
@@ -177,13 +204,19 @@ func (g *Gate) configSecurity(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	users := []map[string]any{}
-	for _, u := range g.effectiveUsers(r.Context()) {
+	effective, usersErr := g.effectiveUsers(r.Context())
+	for _, u := range effective {
+		epoch, err := g.pwdEpoch(r.Context(), u.Name)
+		if err != nil {
+			usersErr = err
+			break
+		}
 		users = append(users, map[string]any{
 			"name":             u.Name,
 			"role":             u.Role,
 			"password_source":  g.passwordSource(r.Context(), u.Name),
 			"password_default": IsDefaultPasswordHash(u.PasswordHash),
-			"pwd_epoch":        g.pwdEpoch(r.Context(), u.Name),
+			"pwd_epoch":        epoch,
 		})
 	}
 	metricsSet := MetricsToken() != ""
@@ -227,6 +260,7 @@ func (g *Gate) configSecurity(w http.ResponseWriter, r *http.Request) {
 			"hint":              "默认首启自动生成 secrets/appcfg.key；NT_CONFIG_KEY 手工注入优先。请与 NT_AUTH_KEY 一起备份，丢失后密文不可解。",
 		},
 		"users":           users,
+		"users_error":     errText(usersErr),
 		"metrics_token":   map[string]any{"set": metricsSet, "source": metricsSource},
 		"allowed_origins": map[string]any{"values": origins, "source": originSource},
 		"ntmcp":           map[string]any{"enabled": ntmcpOn, "token_configured": strings.TrimSpace(os.Getenv(EnvNTMCPToken)) != "", "requires_rebuild": true},
@@ -295,8 +329,9 @@ func (g *Gate) configTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
+		Key        string `json:"key"`
+		Value      string `json:"value"`
+		Credential string `json:"credential"`
 	}
 	d := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	d.DisallowUnknownFields()
@@ -318,7 +353,7 @@ func (g *Gate) configTest(w http.ResponseWriter, r *http.Request) {
 		value = g.storedPlain(r.Context(), key)
 	}
 	start := time.Now()
-	res := g.runTest(r.Context(), key, value)
+	res := g.runTest(r.Context(), key, value, strings.TrimSpace(req.Credential))
 	res.LatencyMS = time.Since(start).Milliseconds()
 	res.CheckedAt = g.now().UTC().Format(time.RFC3339)
 	// 审计只记键、结果码与耗时，绝不记值。
@@ -355,7 +390,7 @@ func (g *Gate) storedPlain(ctx context.Context, key string) string {
 	return plain
 }
 
-func (g *Gate) runTest(ctx context.Context, key, value string) testResult {
+func (g *Gate) runTest(ctx context.Context, key, value, credential string) testResult {
 	switch {
 	case key == "app.ds.tushare.token":
 		return testTushare(ctx, value)
@@ -363,7 +398,24 @@ func (g *Gate) runTest(ctx context.Context, key, value string) testResult {
 		return testTavily(ctx, value)
 	case strings.HasPrefix(key, "app.brain.") && strings.HasSuffix(key, ".url"):
 		tier := strings.TrimSuffix(strings.TrimPrefix(key, "app.brain."), ".url")
-		return testModelEndpoint(ctx, value, g.storedPlain(ctx, "app.brain."+tier+".key"))
+		// 已存的密钥只发给它原本配套的地址。请求里换了地址又没一并给出密钥时不带密钥测，
+		// 否则拿到一个登录态就能把密钥骗到任意服务器（界面上从不回显的值）。
+		withheld := false
+		if credential == "" && g.storedPlain(ctx, "app.brain."+tier+".key") != "" {
+			if sameOrigin(value, g.storedPlain(ctx, "app.brain."+tier+".url")) {
+				credential = g.storedPlain(ctx, "app.brain."+tier+".key")
+			} else {
+				withheld = true
+			}
+		}
+		res := testModelEndpoint(ctx, value, credential)
+		if withheld {
+			if res.Code == "401" || res.Code == "403" {
+				res.Code = "key_required"
+			}
+			res.Message += "（地址与已保存的不同，未使用已保存的密钥；要连密钥一起测，请重新填写密钥）"
+		}
+		return res
 	case strings.HasPrefix(key, "app.brain.") && strings.HasSuffix(key, ".key"):
 		tier := strings.TrimSuffix(strings.TrimPrefix(key, "app.brain."), ".key")
 		return testModelEndpoint(ctx, g.storedPlain(ctx, "app.brain."+tier+".url"), value)
@@ -375,7 +427,49 @@ func (g *Gate) runTest(ctx context.Context, key, value string) testResult {
 	return testResult{Code: "unsupported", Message: "该键不支持在线测试"}
 }
 
-func testHTTPClient() *http.Client { return &http.Client{Timeout: 8 * time.Second} }
+// sameOrigin 比较两个地址的协议、主机与端口；默认端口与显式写出等价。
+func sameOrigin(a, b string) bool {
+	origin := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Hostname() == "" {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[strings.ToLower(u.Scheme)]
+		}
+		return strings.ToLower(u.Scheme+"://"+u.Hostname()) + ":" + port
+	}
+	x := origin(a)
+	return x != "" && x == origin(b)
+}
+
+var errBlockedAddress = errString("address not allowed")
+
+// testHTTPClient 不跟随跳转（目标可以借 302 把请求引到内网），并在解析出 IP 之后
+// 拒绝链路本地与组播地址：云主机的元数据服务就在 169.254.169.254。
+// 私网与回环要保留，模型服务本来就跑在本机或局域网。
+func testHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip := net.ParseIP(host)
+		if ip == nil || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return errBlockedAddress
+		}
+		return nil
+	}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = dialer.DialContext
+	transport.DisableKeepAlives = true
+	return &http.Client{
+		Timeout:       8 * time.Second,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
 
 func doJSON(ctx context.Context, method, raw string, headers map[string]string, body any) ([]byte, int, error) {
 	var reader io.Reader

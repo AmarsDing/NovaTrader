@@ -71,6 +71,18 @@ func TestLiveGrantRoundTrip(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("recent successful audit must be seen: ok=%v err=%v", ok, err)
 	}
+	// 网关真实写法：转发前只有「尝试」行，ok 恒为 false；它就是「先审计」的那一条。
+	attemptActor := "owner-" + uuid.NewString()
+	if _, err := c.AuditLog.Create().
+		SetActor(attemptActor).SetRole("owner").SetAction(biz.LiveGateAuditGrant).
+		SetTarget("/api/trade/admission/live/grant").SetDetail("POST").
+		SetPhase("attempt").SetOutcome("pending").SetOk(false).
+		Save(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err = repo.RecentLiveGateAudit(ctx, biz.LiveGateAuditGrant, attemptActor, 5*time.Minute); err != nil || !ok {
+		t.Fatalf("网关转发前写的尝试行必须被认可: ok=%v err=%v", ok, err)
+	}
 	ok, err = repo.RecentLiveGateAudit(ctx, biz.LiveGateAuditGrant, "other", 5*time.Minute)
 	if err != nil || ok {
 		t.Fatalf("audit of another operator must not match: ok=%v err=%v", ok, err)

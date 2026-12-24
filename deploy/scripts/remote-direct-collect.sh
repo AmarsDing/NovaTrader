@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set +e
-export SUDO_PASS=dingsheng
+: "${SUDO_PASS:?请先 export SUDO_PASS（部署机 sudo 口令，不写进仓库）}"; export SUDO_PASS
 source /home/dingsheng/novatrader/src/deploy/scripts/_lib.sh
 
 echo "== rebuild status =="

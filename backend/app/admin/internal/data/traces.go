@@ -23,22 +23,22 @@ func (s *AuditStore) ReadTrace(ctx context.Context, trace string, limit int) (*v
 	}
 	now := time.Now().UTC()
 	out := &v1.GetTraceReply{SchemaVersion: 1, Available: true, Scope: "durable_outbox_history", AsOf: now.Format(time.RFC3339Nano), Events: []*v1.TraceEvent{}, MissingParentIds: []string{}, Note: "持久事件形成/投递历史；普通行情、业务消费者处理及ACK未被此查询覆盖。缺父事件表示本次范围未观测，不推测根因。"}
-	pending, err := s.client.Outbox.Query().Where(box.PublishedAtIsNil(), box.DeadLetter(false)).Count(ctx)
+	pending, err := s.ent().Outbox.Query().Where(box.PublishedAtIsNil(), box.DeadLetter(false)).Count(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out.Pending = uint64(pending)
-	leased, err := s.client.Outbox.Query().Where(box.PublishedAtIsNil(), box.LeaseUntilGT(now)).Count(ctx)
+	leased, err := s.ent().Outbox.Query().Where(box.PublishedAtIsNil(), box.LeaseUntilGT(now)).Count(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out.Leased = uint64(leased)
-	dead, err := s.client.Outbox.Query().Where(box.DeadLetter(true)).Count(ctx)
+	dead, err := s.ent().Outbox.Query().Where(box.DeadLetter(true)).Count(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out.DeadLetters = uint64(dead)
-	old, err := s.client.Outbox.Query().Where(box.PublishedAtIsNil(), box.DeadLetter(false)).Order(box.ByCreatedAt()).First(ctx)
+	old, err := s.ent().Outbox.Query().Where(box.PublishedAtIsNil(), box.DeadLetter(false)).Order(box.ByCreatedAt()).First(ctx)
 	if err == nil {
 		out.OldestPendingAt = old.CreatedAt.UTC().Format(time.RFC3339Nano)
 	} else if !ent.IsNotFound(err) {
@@ -47,7 +47,7 @@ func (s *AuditStore) ReadTrace(ctx context.Context, trace string, limit int) (*v
 	if trace == "" {
 		return out, nil
 	}
-	rows, err := s.client.Outbox.Query().Where(box.TraceID(trace)).Order(box.ByCreatedAt(), box.ByID()).Limit(limit + 1).All(ctx)
+	rows, err := s.ent().Outbox.Query().Where(box.TraceID(trace)).Order(box.ByCreatedAt(), box.ByID()).Limit(limit + 1).All(ctx)
 	if err != nil {
 		return nil, err
 	}

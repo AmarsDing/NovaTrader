@@ -26,7 +26,7 @@ bash scripts/deploy.sh
 
 ## 注意
 
-- dingsheng **无 docker 组**：`echo dingsheng | sudo -S docker ...`
+- dingsheng **无 docker 组**：`echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker ...`
 - 不改 `/etc/docker/daemon.json`、不重启 docker
 - 网络 `nt-net` = `10.181.0.0/24`
 - 无 discovery / broker-gw / 通达信；模拟盘 + AkShare/Baostock

@@ -12,5 +12,5 @@ for sym in ("美元指数", "道琼斯", "标普500", "纳斯达克", "恒生指
     except Exception as e:
         print(sym, "ERR", type(e).__name__, e)
 PY
-echo dingsheng | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_hist2.py
-echo dingsheng | sudo -S docker exec nt-pyworker python /tmp/nt_probe_hist2.py 2>&1 | tail -n 40
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_hist2.py
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker exec nt-pyworker python /tmp/nt_probe_hist2.py 2>&1 | tail -n 40

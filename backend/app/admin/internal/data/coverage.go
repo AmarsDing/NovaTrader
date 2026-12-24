@@ -24,7 +24,7 @@ func (s *AuditStore) ReadTraceCoverage(ctx context.Context, limit int) (*gateway
 	if limit <= 0 || limit > 5000 {
 		limit = 5000
 	}
-	rows, err := s.client.Outbox.Query().
+	rows, err := s.ent().Outbox.Query().
 		Order(box.ByCreatedAt(sql.OrderDesc()), box.ByID(sql.OrderDesc())).
 		Limit(limit).
 		All(ctx)

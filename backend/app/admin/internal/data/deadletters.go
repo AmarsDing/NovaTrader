@@ -18,7 +18,7 @@ func (s *AuditStore) RequeueDeadLetter(ctx context.Context, eventID string) (boo
 	if !s.Enabled() {
 		return false, fmt.Errorf("database unavailable")
 	}
-	tx, err := s.client.Tx(ctx)
+	tx, err := s.ent().Tx(ctx)
 	if err != nil {
 		return false, err
 	}

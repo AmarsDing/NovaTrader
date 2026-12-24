@@ -63,14 +63,16 @@ func (r *Repo) ClearLiveGrant(ctx context.Context) error {
 }
 
 // RecentLiveGateAudit 核验「服务上层（admin 网关）已先写 audit_log」：
-// 只认 action+actor 完全匹配、成功的最近留痕。审计不可读/查不到一律视为未留痕，
-// 绝不静默放行（与「先写 audit_log 后生效」同口径）。
+// 只认 action+actor 完全匹配的最近留痕。网关在转发前写的是「尝试」行（phase=attempt，
+// ok=false），结果行要等本服务答复后才有——只认 ok=true 会让放行与收权永远 400。
+// 审计不可读/查不到一律视为未留痕，绝不静默放行（与「先写 audit_log 后生效」同口径）。
 func (r *Repo) RecentLiveGateAudit(ctx context.Context, action, actor string, within time.Duration) (bool, error) {
 	if within <= 0 {
 		within = 2 * time.Minute
 	}
 	return r.clientFor(ctx).AuditLog.Query().Where(
-		auditlog.ActionEQ(action), auditlog.ActorEQ(actor), auditlog.Ok(true),
+		auditlog.ActionEQ(action), auditlog.ActorEQ(actor),
+		auditlog.Or(auditlog.PhaseEQ("attempt"), auditlog.Ok(true)),
 		auditlog.CreatedAtGTE(time.Now().UTC().Add(-within)),
 	).Exist(ctx)
 }

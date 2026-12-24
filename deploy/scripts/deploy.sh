@@ -12,7 +12,7 @@ set -a; source env/.env; set +a
 source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
 # 子脚本继承 docker 包装（bash）
 export -f docker 2>/dev/null || true
-export SUDO_PASS="${SUDO_PASS:-dingsheng}"
+export SUDO_PASS="${SUDO_PASS:-}"
 
 DC="docker compose"
 COMPOSE_BASE=(-f compose/base.compose.yml --env-file env/.env)
@@ -23,7 +23,7 @@ mkdir -p "$DATA"/{postgres,redis,nats,app-logs,secrets}
 mkdir -p /mnt/exdata/novatrader/pkg 2>/dev/null || true
 # runtime 镜像用户 nt=10001；bind 挂载目录必须可写
 chown -R 10001:10001 "$DATA/app-logs" "$DATA/secrets" 2>/dev/null || \
-  echo "${SUDO_PASS:-dingsheng}" | sudo -S chown -R 10001:10001 "$DATA/app-logs" "$DATA/secrets"
+  echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S chown -R 10001:10001 "$DATA/app-logs" "$DATA/secrets"
 
 echo "== [1/6] 渲染配置 =="
 bash scripts/render_config.sh

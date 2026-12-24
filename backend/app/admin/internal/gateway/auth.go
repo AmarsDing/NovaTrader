@@ -99,10 +99,10 @@ func Parse(secret, token string, now time.Time) (Principal, error) {
 	return Principal{Name: c.User, Display: c.Display, Role: c.Role, Epoch: c.Epoch}, nil
 }
 
-// AllowSocket 决定 WebSocket 升级是否放行。只有验过的令牌、且口令版本号未过期可以连。
-func AllowSocket(secret, token string, now time.Time) bool {
-	p, err := Parse(secret, token, now)
-	return err == nil && EpochValid(context.Background(), p)
+// AllowSocket 决定 WebSocket 升级是否放行。只有验过的令牌、账号仍在且口令版本号未过期可以连。
+func AllowSocket(s Settings, token string, now time.Time) bool {
+	_, err := VerifyToken(context.Background(), s, token, now)
+	return err == nil
 }
 
 // CheckPassword 用 bcrypt 比对。账号不存在时也走一次完整 60 字节 bcrypt 比对，避免用耗时区分账号。
@@ -111,6 +111,9 @@ func CheckPassword(users []User, name, password string) (User, bool) {
 	for _, user := range users {
 		if user.Name != name {
 			continue
+		}
+		if user.PasswordHash == "" {
+			break // 尚未设口令：同样走一次假比对，不用耗时暴露账号状态
 		}
 		if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
 			return User{}, false

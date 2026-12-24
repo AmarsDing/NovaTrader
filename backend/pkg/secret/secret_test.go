@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -81,5 +84,60 @@ func TestFingerprintStableAndShort(t *testing.T) {
 	}
 	if fp != Fingerprint(key) {
 		t.Fatal("同密钥指纹应稳定")
+	}
+}
+
+// 多个服务同时首启、共用一个 secrets 目录：所有人必须拿到同一把密钥。
+func TestLoadKeyConcurrentFirstStart(t *testing.T) {
+	for round := 0; round < 20; round++ {
+		path := filepath.Join(t.TempDir(), "secrets", "appcfg.key")
+		const n = 16
+		keys := make([][]byte, n)
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				keys[i], errs[i] = LoadKey(path)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		onDisk, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range keys {
+			if errs[i] != nil || !bytes.Equal(keys[i], onDisk) {
+				t.Fatalf("第 %d 个进程拿到的密钥与落盘不一致：%v", i, errs[i])
+			}
+		}
+	}
+}
+
+// 只有密文、没有密钥文件时不能顺手生成新钥：那会让找回旧钥也救不了后来的数据。
+func TestDecryptDoesNotCreateKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "appcfg.key")
+	t.Setenv(ConfigKeyEnv, "")
+	t.Setenv(ConfigKeyFileEnv, path)
+	saved := cfgKey
+	cfgKey = nil
+	t.Cleanup(func() { cfgKey = saved })
+	sealed := CipherPrefix + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 40))
+	if _, err := DecryptValue(sealed); err == nil {
+		t.Fatal("没有密钥应解密失败")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("解密路径不应生成密钥文件")
+	}
+	// 失败不缓存：密钥文件出现后同一进程就能用。
+	if _, err := LoadKey(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigKey(); err != nil {
+		t.Fatalf("密钥就位后应可用：%v", err)
 	}
 }

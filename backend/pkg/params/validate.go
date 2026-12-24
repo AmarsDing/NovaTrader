@@ -26,6 +26,14 @@ func Secret(key string) bool {
 	return false
 }
 
+// EndpointSecrets 把「服务地址」键对到会随请求发往该地址的密钥键。
+var EndpointSecrets = map[string]string{
+	"app.brain.large.url": "app.brain.large.key",
+	"app.brain.small.url": "app.brain.small.key",
+	"app.intel.url":       "app.intel.key",
+	"app.kb.endpoint":     "app.kb.key",
+}
+
 // --- 访问与安全键族（app.auth.*，配置中心 P2） --------------------------------
 // 语义：
 //   - app.auth.metrics_token            Prometheus 抓取令牌（secret）

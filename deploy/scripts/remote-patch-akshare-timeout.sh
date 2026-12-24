@@ -16,7 +16,7 @@ awk '
 ' "$CFG" > /tmp/nt-config-patched.yaml
 mv /tmp/nt-config-patched.yaml "$CFG"
 grep -A6 'akshare:' "$CFG" | head -8
-echo dingsheng | sudo -S docker restart nt-app
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker restart nt-app
 for i in $(seq 1 15); do
   if curl -sf --max-time 3 http://127.0.0.1:22001/healthz >/dev/null; then
     echo "healthz ok"

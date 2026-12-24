@@ -263,6 +263,9 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "缺少回滚目标版本")
 		return
 	}
+	if replace {
+		values = params.RollbackValues(current.Values, values)
+	}
 	// Validate only changed registered keys; unchanged historical keys are preserved.
 	patch := map[string]string{}
 	for k, v := range values {
@@ -287,10 +290,24 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 		values = patch
 	}
 	// 口令只走 /api/config/password：那里校验当前口令并把版本号自增，旧令牌立即失效。
+	// 版本号同样不能直接写：改回旧数字，已吊销的令牌就又能用了。
 	for k := range patch {
-		if _, kind, _, ok := params.AuthKey(k); ok && kind == "password_hash" {
+		if _, kind, _, ok := params.AuthKey(k); ok && (kind == "password_hash" || kind == "pwd_epoch") {
 			writeErr(w, 400, "口令请在「访问与安全」里修改（需当前口令）")
 			return
+		}
+	}
+	// 换模型地址要一并重填密钥，否则保存后已存的密钥会被发到新地址。
+	if !replace {
+		for urlKey, secretKey := range params.EndpointSecrets {
+			next, changed := patch[urlKey]
+			if _, resupplied := patch[secretKey]; !changed || next == "" || resupplied || current.Values[secretKey] == "" {
+				continue
+			}
+			if !sameOrigin(next, current.Values[urlKey]) {
+				writeErr(w, 400, "更换服务地址（"+urlKey+"）时请同时重新填写（或清空）对应密钥，避免把原密钥发给新地址")
+				return
+			}
 		}
 	}
 	// 清除密钥单独审计（config.secret.clear），值不落审计。

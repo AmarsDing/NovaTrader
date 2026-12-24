@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd /home/dingsheng/novatrader/src/deploy
-export SUDO_PASS=dingsheng
+: "${SUDO_PASS:?请先 export SUDO_PASS（部署机 sudo 口令，不写进仓库）}"; export SUDO_PASS
 source scripts/_lib.sh
 set -a; source env/.env; set +a
 

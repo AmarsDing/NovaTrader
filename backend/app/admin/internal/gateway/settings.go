@@ -1,8 +1,12 @@
 package gateway
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
@@ -25,7 +29,13 @@ const (
 	EnvAdminPassword  = "NT_ADMIN_PASSWORD"
 	EnvViewerPassword = "NT_VIEWER_PASSWORD"
 	EnvAllowedOrigins = "NT_ALLOWED_ORIGINS"
+
+	EnvTrustedProxies       = "NT_TRUSTED_PROXIES"
+	EnvAllowDefaultPassword = "NT_ALLOW_DEFAULT_PASSWORD"
 )
+
+// maxPasswordBytes 是 bcrypt 能处理的口令长度。汉字一个占 3 字节，24 个以上就会超。
+const maxPasswordBytes = 72
 
 // FileConfig 是 config.yaml 里 admin 下、尚未写进 conf.proto 的网关配置。
 type FileConfig struct {
@@ -43,6 +53,12 @@ type Settings struct {
 	// AllowedOrigins 是浏览器跨域白名单（精确匹配 Origin，如 http://127.0.0.1:9302）。
 	// 空表示只放行回环地址与本机同源（开发/桌面形态的默认），不再回 ACAO:*。
 	AllowedOrigins []string
+	// TrustedProxies 是自己的反向代理地址；只有来自它们的请求才采信 X-Forwarded-For。
+	TrustedProxies []netip.Prefix
+	// AllowDefaultPassword 仅供本机自测：允许仍用内置默认口令的账号执行写操作。
+	AllowDefaultPassword bool
+	// InitialPasswordFile 非空表示有账号在用首启随机口令；改密后删除该文件。
+	InitialPasswordFile string
 }
 
 // DefaultUpstreams 是各服务在本机的 HTTP 地址。
@@ -89,7 +105,9 @@ func normalizeUsers(in []User) []User {
 		user.Role = strings.ToLower(strings.TrimSpace(user.Role))
 		user.DisplayName = strings.TrimSpace(user.DisplayName)
 		user.PasswordHash = strings.TrimSpace(user.PasswordHash)
-		if user.Name == "" || user.PasswordHash == "" {
+		// 没有哈希的账号保留但登不上：配置文件随仓库公开，不该带任何可用口令，
+		// 口令由 NT_*_PASSWORD、首启随机口令或界面给出。
+		if user.Name == "" {
 			continue
 		}
 		if user.Role != "owner" && user.Role != "viewer" {
@@ -137,6 +155,12 @@ func ApplyEnvOverrides(s *Settings) error {
 	if v := strings.TrimSpace(os.Getenv(EnvAllowedOrigins)); v != "" {
 		s.AllowedOrigins = splitOrigins(v)
 	}
+	proxies, err := parsePrefixes(os.Getenv(EnvTrustedProxies))
+	if err != nil {
+		return err
+	}
+	s.TrustedProxies = proxies
+	s.AllowDefaultPassword = isTruthy(os.Getenv(EnvAllowDefaultPassword))
 	// 支持多容器隔离部署时通过 NT_UPSTREAM_<SERVICE>（如 NT_UPSTREAM_DATAHUB=http://nt-market:2011）覆盖上游地址。
 	if s.Upstreams == nil {
 		s.Upstreams = DefaultUpstreams()
@@ -150,7 +174,48 @@ func ApplyEnvOverrides(s *Settings) error {
 	return nil
 }
 
+// EnsureInitialPassword 给第一个没有口令的 owner 生成随机初始口令，写进只有本用户可读的
+// 文件并返回路径（口令本身不进日志）。文件已在就沿用，重启不会换。所有 owner 都有口令时返回空。
+// 界面上改过口令的账号以库里的哈希为准，这个文件随之作废（改密成功时删除）。
+func EnsureInitialPassword(s *Settings, path string) (string, error) {
+	for i := range s.Users {
+		u := &s.Users[i]
+		if u.Role != "owner" || u.PasswordHash != "" {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		password := strings.TrimSpace(string(raw))
+		if password == "" {
+			buf := make([]byte, 15)
+			if _, err := rand.Read(buf); err != nil {
+				return "", err
+			}
+			password = base64.RawURLEncoding.EncodeToString(buf)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(path, []byte(password+"\n"), 0o600); err != nil {
+				return "", err
+			}
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return "", err
+		}
+		u.PasswordHash = string(hash)
+		s.InitialPasswordFile = path
+		return path, nil
+	}
+	return "", nil
+}
+
 func setPassword(s *Settings, name, password string) error {
+	if len(password) > maxPasswordBytes {
+		return fmt.Errorf("%s 口令超过 %d 字节（bcrypt 上限）", name, maxPasswordBytes)
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("生成 %s 口令哈希失败：%w", name, err)

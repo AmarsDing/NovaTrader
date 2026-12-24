@@ -1,27 +1,32 @@
+# 监听地址一律先绑回环：除 admin 外各服务都没有鉴权，只信网关注入的 X-User，
+# 绑到 0.0.0.0 等于让同网段任何人直接下单。容器部署由 deploy/scripts/render_config.sh 与
+# deploy/docker/entrypoint.sh 按需放开（admin 对外、分容器时的内部端口）。
 # 服务
 admin:
   http:
-    addr: 0.0.0.0:2001
+    addr: 127.0.0.1:2001
     timeout: 1s
   grpc:
-    addr: 0.0.0.0:2002
+    addr: 127.0.0.1:2002
     timeout: 1s
   websocket:
-    addr: 0.0.0.0:2003
+    addr: 127.0.0.1:2003
     timeout: 1s
   timeOut: 600 #超时时间，单位秒
   # /api/* 需要登录。回测转发到 M07。
   backtest_upstream: http://127.0.0.1:2071
-  # 本地账号。password_hash 是 bcrypt。上线前必须换掉。
+  # 本地账号。password_hash 是 bcrypt；本文件随仓库公开，这里必须留空。
+  # 口令来源（先到先用）：界面改过的 > 环境变量 NT_ADMIN_PASSWORD / NT_VIEWER_PASSWORD >
+  # 首启随机口令（写入 secrets/initial-admin-password，仅 owner）。没有口令的账号不能登录。
   users:
     - name: admin
       display_name: 管理员
       role: owner
-      password_hash: "$2a$10$2psNkvTkpR.6Via6N.Zw0uOMjpcDkdwbM6U4tWQhP8xNWcZRQrPmO"
+      password_hash: ""
     - name: viewer
       display_name: 观察
       role: viewer
-      password_hash: "$2a$10$cMEZz5.sLqpSDeLLRalDwen68h28syHR3rWGG0bt.TPZGgoMswBQO"
+      password_hash: ""
 # demo 段已移除：主配置不再携带示例服务端口（2004-2006）。app/demo 如仍需运行
 # 自带 conf 注入；conf.proto 的 Demo 消息退役（连同 app/demo 去留）另立项决策，勿在此段复刻。
 # 服务发现与注册配置
@@ -109,10 +114,10 @@ ntmcp:
 # 服务：datahub（M01 数据采集）。口径见 doc/开发文档/M01-数据采集/设计文档.md
 datahub:
   http:
-    addr: 0.0.0.0:2011
+    addr: 127.0.0.1:2011
     timeout: 30s
   grpc:
-    addr: 0.0.0.0:2012
+    addr: 127.0.0.1:2012
     timeout: 30s
   # 正式版通达信没有 PYPlugins，pyworker 的 local_* 是恒 503 的结构性死源（app.py:501-517 的 local_reason/local_*）
   allow_unofficial: true
@@ -297,10 +302,10 @@ datahub:
 # 服务：market（M02 行情与因子）。口径见 doc/开发文档/M02-行情与因子/设计文档.md
 market:
   http:
-    addr: 0.0.0.0:2021
+    addr: 127.0.0.1:2021
     timeout: 30s
   grpc:
-    addr: 0.0.0.0:2022
+    addr: 127.0.0.1:2022
     timeout: 30s
   refresh_interval: 3s
   # 快照超过这个时长没更新就标 stale，不再参与涨停、情绪统计
@@ -314,10 +319,10 @@ market:
 intel:
   # M04 知识库上传要抽文字、分块、调嵌入，5 秒不够
   http:
-    addr: 0.0.0.0:2031
+    addr: 127.0.0.1:2031
     timeout: 60s
   grpc:
-    addr: 0.0.0.0:2032
+    addr: 127.0.0.1:2032
     timeout: 60s
   link_threshold: 0.6
   alert_importance: 4
@@ -359,10 +364,10 @@ kb:
 brain:
   # 批量 30 只要等模型排队，超时放宽；单只研判另受 analyze_timeout 约束
   http:
-    addr: 0.0.0.0:2051
+    addr: 127.0.0.1:2051
     timeout: 300s
   grpc:
-    addr: 0.0.0.0:2052
+    addr: 127.0.0.1:2052
     timeout: 300s
   # DGX 上的 vLLM 地址和模型名待确认。base_url 留空时所有研判降级为规则分
   # 各档可选 api_key：支持 env:VAR（运行期读环境变量，推荐）、enc: 密文（M13 预留，未接解密器会报错）、明文。
@@ -420,10 +425,10 @@ brain:
 # M06 选股与信号。选股阈值在 strategy_config 表里，这里只放运行参数
 strategy:
   http:
-    addr: 0.0.0.0:2061
+    addr: 127.0.0.1:2061
     timeout: 10s
   grpc:
-    addr: 0.0.0.0:2062
+    addr: 127.0.0.1:2062
     timeout: 10s
   brain_addr: http://127.0.0.1:2051
   # M13-T01 四上游端口：情绪截面与日线走 market，当日利空走 intel（只读 HTTP）
@@ -439,20 +444,20 @@ strategy:
 # M08 风控。规则参数在 strategy_config 的 risk.* 键里，经 UpdateParam 热更新
 risk:
   http:
-    addr: 0.0.0.0:2081
+    addr: 127.0.0.1:2081
     timeout: 1s
   grpc:
-    addr: 0.0.0.0:2082
+    addr: 127.0.0.1:2082
     timeout: 1s
   audit_queue: 4096
 
 # M07 回测与自进化。客户端经 admin /api/backtest/* 转发。
 backtest:
   http:
-    addr: 0.0.0.0:2071
+    addr: 127.0.0.1:2071
     timeout: 30s
   grpc:
-    addr: 0.0.0.0:2072
+    addr: 127.0.0.1:2072
     timeout: 30s
   workers: 1
   search_workers: 2
@@ -483,10 +488,10 @@ backtest:
 # M09 交易执行。模拟盘在本服务撮合。实盘文件单不在这里写。
 trade:
   http:
-    addr: 0.0.0.0:2091
+    addr: 127.0.0.1:2091
     timeout: 5s
   grpc:
-    addr: 0.0.0.0:2092
+    addr: 127.0.0.1:2092
     timeout: 5s
   risk_addr: http://127.0.0.1:2081
   initial_cash: 1000000
@@ -496,10 +501,10 @@ trade:
 # M10 通知。飞书 Webhook 留空时只发桌面。机器人若要求关键词，写进 templates。
 notify:
   http:
-    addr: 0.0.0.0:2101
+    addr: 127.0.0.1:2101
     timeout: 5s
   grpc:
-    addr: 0.0.0.0:2102
+    addr: 127.0.0.1:2102
     timeout: 5s
   feishu_webhook: ""
   feishu_secret: ""

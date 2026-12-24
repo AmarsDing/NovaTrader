@@ -23,7 +23,7 @@ func (s *coverageReader) ReadTraceCoverage(_ context.Context, limit int) (*Trace
 }
 
 func TestTraceCoverageReadOnlyPrincipalGated(t *testing.T) {
-	g0 := &Gate{Settings: Settings{Secret: "test-coverage-secret"}}
+	g0 := &Gate{Settings: Settings{Secret: "test-coverage-secret", Users: testAccounts}}
 	viewerToken, err := Issue(g0.Settings.Secret, User{Name: "viewer", Role: "viewer"}, time.Now())
 	if err != nil {
 		t.Fatal(err)

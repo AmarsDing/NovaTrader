@@ -30,5 +30,5 @@ for fn_name in ("index_global_spot_em", "index_global_hist_em", "stock_us_famous
         continue
     try_call(fn_name, fn)
 PY
-echo dingsheng | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_ak_detail.py
-echo dingsheng | sudo -S docker exec nt-pyworker python /tmp/nt_probe_ak_detail.py 2>&1 | tail -n 120
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_ak_detail.py
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker exec nt-pyworker python /tmp/nt_probe_ak_detail.py 2>&1 | tail -n 120
