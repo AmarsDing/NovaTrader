@@ -393,6 +393,18 @@ func ApplyBars(t *Trip, minute, daily []Bar, now time.Time) {
 		v := lo/t.AvgEntry - 1
 		t.MAE = &v
 	}
+	if t.Direction == "reverse_t" {
+		// 反 T 先卖后买：价格下跌才是浮盈，上涨是浮亏，方向与做多相反。
+		t.MFE, t.MAE = nil, nil
+		if !math.IsInf(lo, 1) {
+			v := 1 - lo/t.AvgEntry
+			t.MFE = &v
+		}
+		if !math.IsInf(hi, -1) {
+			v := 1 - hi/t.AvgEntry
+			t.MAE = &v
+		}
+	}
 	t.Approx = approx
 	if t.PnL != nil && *t.PnL > 0 && !math.IsInf(sellHi, -1) && sellHi > t.AvgEntry {
 		best := (sellHi-t.AvgEntry)*float64(t.Qty) - t.Fees
