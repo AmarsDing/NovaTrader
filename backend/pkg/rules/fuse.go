@@ -157,16 +157,12 @@ func isPrevOneWordBoard(s Snapshot) bool {
 		return false
 	}
 	y := n - 1
-	day := s.Bars[y].Time
-	if day.IsZero() {
-		day = s.AsOf
-	}
-	up, _, err := limits(s.Symbol, s.ST, s.Bars[y-1].Close, day)
-	if err != nil || up <= 0 {
+	up, ok := barLimitUp(s.Symbol, s.ST, s.Bars, y, s.AsOf)
+	if !ok {
 		return false
 	}
 	b := s.Bars[y]
-	return b.Open >= up-eps && b.Low >= up-eps && b.Close >= up-eps
+	return b.px(b.Open) >= up-eps && b.px(b.Low) >= up-eps && b.px(b.Close) >= up-eps
 }
 
 // DefaultStrategyStageMatrix 返回内置 5 大策略 × 5 情绪阶段的适配乘数矩阵 M(Strategy, Stage)。
@@ -325,6 +321,25 @@ func (p FuseParams) AdaptationMultiplier(strategy string, stage Stage, overlay O
 	return p.StrategyStageCoef(strategy, stage) * p.OverlayCoef(overlay)
 }
 
+// EntryGate 判断某策略在给定阶段与 Overlay 下是否还可能入选。乘数为 0 是硬禁入；
+// 乘数非 0 但满分乘下来仍低于入选线（例如 RISK_OFF 0.65 × 1.15 → 最高 74.75 < 75）等价于禁入，
+// 必须显式报出来，而不是让候选以「分数不够」的名义静默落选并白白消耗模型调用。
+// 要在这些状态下继续开仓，调高 m06.overlay_coef.* / 阶段矩阵或降低 m06.select_score。
+func (p FuseParams) EntryGate(strategy string, stage Stage, overlay OverlayState) (overlayBlocked, stageBlocked bool, reason string) {
+	sc, oc := p.StrategyStageCoef(strategy, stage), p.OverlayCoef(overlay)
+	switch {
+	case oc <= 0:
+		return true, sc <= 0, fmt.Sprintf("外盘/系统性冲击状态 %s 禁止开新仓", overlay)
+	case sc <= 0:
+		return false, true, fmt.Sprintf("情绪阶段 %s 禁用策略 %s", stage, strategy)
+	case 100*sc < p.SelectScore-eps:
+		return false, true, fmt.Sprintf("情绪阶段 %s 系数 %.2f：满分也只有 %.1f，低于入选线 %.0f，本阶段不开新仓", stage, sc, 100*sc, p.SelectScore)
+	case 100*sc*oc < p.SelectScore-eps:
+		return true, false, fmt.Sprintf("外盘状态 %s 系数 %.2f：满分也只有 %.1f，低于入选线 %.0f，本状态不开新仓", overlay, oc, 100*sc*oc, p.SelectScore)
+	}
+	return false, false, ""
+}
+
 // Fuse 保持历史向后兼容签名：计算基础规则分与 AI 分加权融合。
 // ai 为 nil 或非有限数（NaN/Inf）表示模型不可用，此时降级只用规则分，degraded 为真；
 // rule 为非有限数时 fail-closed 返回 0。
@@ -381,6 +396,7 @@ type FuseResult struct {
 	VetoReasons         []VetoReason
 	OverlayBlocked      bool
 	StageBlocked        bool
+	GateReason          string // OverlayBlocked / StageBlocked 的中文说明，供日志、归因与界面直读
 	Degraded            bool
 	Selected            bool
 	HighValue           bool
@@ -497,7 +513,11 @@ func (p FuseParams) FuseV2(in FuseInput) FuseResult {
 	if isFinite(rawFinal) {
 		final = clamp(rawFinal, 0, 100)
 	}
+	overlayBlocked, stageBlocked, gateReason := p.EntryGate(in.Strategy, in.Snapshot.Stage, overlay)
 	sel, high := p.Selected(final)
+	if overlayBlocked || stageBlocked {
+		sel, high = false, false
+	}
 	if !veto.Passed || overlayCoef <= 0 || stageCoef <= 0 || !isFinite(rawFinal) {
 		final = 0
 		sel, high = false, false
@@ -516,8 +536,9 @@ func (p FuseParams) FuseV2(in FuseInput) FuseResult {
 		CombinedMult:        mult,
 		VetoPassed:          veto.Passed,
 		VetoReasons:         veto.Reasons,
-		OverlayBlocked:      overlayCoef <= 0,
-		StageBlocked:        stageCoef <= 0,
+		OverlayBlocked:      overlayBlocked,
+		StageBlocked:        stageBlocked,
+		GateReason:          gateReason,
 		Degraded:            degraded,
 		Selected:            sel,
 		HighValue:           high,

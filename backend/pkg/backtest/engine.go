@@ -306,7 +306,7 @@ func (e *engine) prepareDay(d time.Time) error {
 		bars := make([]rules.Bar, 0, sd.cur-from)
 		for _, b := range sd.bars[from:sd.cur] {
 			k := adj(b.Adj) / ref
-			bars = append(bars, rules.Bar{Time: b.Day, Open: b.Open * k, High: b.High * k, Low: b.Low * k, Close: b.Close * k, Volume: b.Volume, Amount: b.Amount})
+			bars = append(bars, rules.Bar{Time: b.Day, Open: b.Open * k, High: b.High * k, Low: b.Low * k, Close: b.Close * k, Volume: b.Volume, Amount: b.Amount, Adj: k})
 		}
 		name, st := nameOn(sd.names, d)
 		if name == "" {

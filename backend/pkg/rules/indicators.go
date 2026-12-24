@@ -49,7 +49,9 @@ func avg(bars []Bar, from, to int, f func(Bar) float64) (float64, bool) {
 }
 
 func amountOf(b Bar) float64 { return b.Amount }
-func volumeOf(b Bar) float64 { return float64(b.Volume) }
+
+// volumeOf 按复权系数折算股数，送转前后的量才可比（10 送 10 前的 1 股 = 之后的 2 股）。
+func volumeOf(b Bar) float64 { return float64(b.Volume) / b.adj() }
 
 // limits 返回 day 当天以 prev 为基准的涨停价和跌停价。幅度按当天的交易规则取，回测不会用到今天的规则。
 func limits(symbol string, st bool, prev float64, day time.Time) (up, down float64, err error) {
@@ -72,16 +74,27 @@ func dayLimit(symbol string, st bool, bars []Bar, i int, asOf time.Time) (touche
 	if i < 1 || i >= len(bars) {
 		return false, false
 	}
+	up, ok := barLimitUp(symbol, st, bars, i, asOf)
+	if !ok {
+		return false, false
+	}
+	b := bars[i]
+	return b.px(b.High) >= up-eps, b.px(b.Close) >= up-eps
+}
+
+// barLimitUp 返回 bars[i] 当天原始价口径的涨停价。前收先换到当天口径并取整到分，
+// 等同交易所的除权参考价；直接拿复权后的浮点价比较会有约一半的真涨停差一分判不出来。
+func barLimitUp(symbol string, st bool, bars []Bar, i int, asOf time.Time) (float64, bool) {
+	if i < 1 || i >= len(bars) {
+		return 0, false
+	}
 	day := bars[i].Time
 	if day.IsZero() {
 		day = asOf
 	}
-	up, _, err := limits(symbol, st, bars[i-1].Close, day)
-	if err != nil || up <= 0 {
-		return false, false
-	}
-	b := bars[i]
-	return b.High >= up-eps, b.Close >= up-eps
+	ref := roundCent(bars[i-1].Close / bars[i].adj())
+	up, _, err := limits(symbol, st, ref, day)
+	return up, err == nil && up > 0
 }
 
 // sealedCount 数 s.Bars[from:to] 里收盘涨停的根数。

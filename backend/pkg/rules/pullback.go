@@ -111,7 +111,7 @@ func (p *Pullback) setup(s Snapshot) (pdSetup, bool) {
 	if !ok || vbase <= 0 {
 		return pdSetup{}, false
 	}
-	ratio := float64(s.Bars[n-1].Volume) / vbase
+	ratio := volumeOf(s.Bars[n-1]) / vbase
 	if ratio > p.P.ShrinkMax+eps {
 		return pdSetup{}, false
 	}

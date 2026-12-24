@@ -31,7 +31,7 @@ const (
 	defaultHealthySealRatio   = 0.015 // 1.5% 封单额 / 流通市值
 	defaultSealCollapsePct    = 0.70  // 10 秒封单骤降 > 70%
 	defaultBrokenBoardMins    = 3.0   // 炸板 3 分钟无法回封
-	defaultBrokenBoardFloor   = 0.05  // 炸板破 +5% 全清
+	defaultBrokenBoardFloor   = 0.5   // 炸板后涨幅跌破涨停幅度的一半全清（10cm→+5%，20cm→+10%，30cm→+15%）
 	defaultTrailingLockProfit = 0.06  // 浮盈 >= 6% 开启移动止盈
 	defaultTrailingDrawdown   = 0.04  // 自高点回撤 >= 4% 止盈锁利
 )
@@ -170,6 +170,8 @@ type ExitContext struct {
 	ExpectedGap   *float64 // 预期竞价涨幅
 
 	// P4 移动止盈 / VWAP / 事件半衰期
+	// 事件三字段只能来自「这笔仓位因该事件买入」的事件；与买入理由无关的事件调用方必须留 nil，
+	// 否则任何挂着旧新闻的持仓次日没涨过 3% 就会被清掉。
 	VWAP                *float64 // 当日均价 VWAP
 	PeakPrice           *float64 // 持仓期最高价
 	TrailingDrawdownPct *float64 // 高点允许回撤（nil 时按 ATR 与板块涨跌幅自适应计算）
@@ -315,9 +317,14 @@ func ExitV2(s Snapshot, pos Position, ctx ExitContext, price PriceParams) ExitDe
 				"P2 炸板二封失败，全仓兑现离场",
 				1.0, OrderStyleBest5Cancel, 0, nil)
 		}
-		if prev > 0 && last/prev-1 < defaultBrokenBoardFloor-eps {
+		// 地板按板块涨停幅度折算：20cm 票从 +20% 炸到 +6% 时若仍用 10cm 的 +5% 线，等于回吐 14 个点还不走。
+		floor := defaultBrokenBoardFloor * 0.10
+		if ratio, rerr := ashare.RatioOn(s.Symbol, s.ST, s.AsOf); rerr == nil && ratio > 0 {
+			floor = defaultBrokenBoardFloor * ratio
+		}
+		if prev > 0 && last/prev-1 < floor-eps {
 			return buildSell(ExitTierP2, ExitBrokenBoardFull,
-				fmt.Sprintf("P2 炸板跌破 +5%%（现涨 %.2f%%），全仓离场", (last/prev-1)*100),
+				fmt.Sprintf("P2 炸板跌破 +%g%%（现涨 %.2f%%），全仓离场", floor*100, (last/prev-1)*100),
 				1.0, OrderStyleBest5Cancel, 0, nil)
 		}
 		// 炸板 >= 3 分钟无法回封且破 VWAP，或封单骤降 > 70%：先减半 50%
