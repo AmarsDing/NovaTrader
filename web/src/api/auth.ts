@@ -8,11 +8,34 @@ export interface LoginPayload {
   password: string
 }
 
+const DEVICE_KEY = 'nt.device.v1'
+
+function deviceOf(username: string): string | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DEVICE_KEY) || '{}')
+    return typeof saved[username] === 'string' ? saved[username] : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function rememberDevice(username: string, device: unknown): void {
+  if (typeof device !== 'string' || !device) return
+  try {
+    const saved = JSON.parse(localStorage.getItem(DEVICE_KEY) || '{}')
+    localStorage.setItem(DEVICE_KEY, JSON.stringify({ ...saved, [username]: device }))
+  } catch {
+    // 存不下只影响限流分桶，不影响登录。
+  }
+}
+
 export async function loginApi(payload: LoginPayload): Promise<LoginResult> {
+  const device = deviceOf(payload.username)
   const data = await request<LoginReply>('/api/v1/login', {
     method: 'POST',
-    json: { user_name: payload.username, password: payload.password },
+    json: { user_name: payload.username, password: payload.password, ...(device ? { device } : {}) },
   })
+  rememberDevice(payload.username, data?.device)
   const user = data?.user && typeof data.user === 'object' ? data.user : {}
   const name = pick<string>(user, 'displayName', 'display_name', 'name', 'userName', 'user_name') || payload.username
   const roleRaw = pick<string>(user, 'role', 'Role') || ''

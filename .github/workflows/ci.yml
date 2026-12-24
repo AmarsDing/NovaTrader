@@ -144,7 +144,9 @@ jobs:
         run: go vet ./...
       - name: 启动隔离 NATS（JetStream，禁 4222 生产口）
         run: |
-          curl -fsSL https://github.com/nats-io/nats-server/releases/download/v2.11.4/nats-server-v2.11.4-linux-amd64.tar.gz | tar xz
+          curl -fsSLO https://github.com/nats-io/nats-server/releases/download/v2.11.4/nats-server-v2.11.4-linux-amd64.tar.gz
+          curl -fsSL https://github.com/nats-io/nats-server/releases/download/v2.11.4/SHA256SUMS | grep " nats-server-v2.11.4-linux-amd64.tar.gz$" | sha256sum -c -
+          tar xzf nats-server-v2.11.4-linux-amd64.tar.gz
           ./nats-server-v2.11.4-linux-amd64/nats-server -js -p 14222 &
           for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/14222) 2>/dev/null && exit 0; sleep 1; done
           echo "nats did not come up" >&2; exit 1

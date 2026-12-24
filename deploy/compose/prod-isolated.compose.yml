@@ -112,6 +112,8 @@ services:
     volumes:
       - ../runtime/configs:/app/configs:ro
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets
+      # 界面触发的备份要落在容器外，否则重建容器就没了
+      - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/backups:/app/backups
     depends_on:
       nt-market: { condition: service_healthy }
     healthcheck:

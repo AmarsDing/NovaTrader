@@ -447,7 +447,8 @@ async function runTest(key: string, value: string) {
   if (auth.isViewer()) return
   error.value = ''
   try {
-    const result = await testConfigValue(key, value.trim() || undefined)
+    const credential = key.endsWith('.url') ? String(draft.value[key.replace(/\.url$/, '.key')] ?? '').trim() : ''
+    const result = await testConfigValue(key, value.trim() || undefined, credential || undefined)
     testResults.value = { ...testResults.value, [key]: result }
   } catch (err) {
     error.value = messageOf(err)

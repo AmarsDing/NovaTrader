@@ -24,6 +24,8 @@ import (
 //   - 协议级端到端——真 client 过闸 initialize + list_tools + call_tool 全通。
 // ============================================================================
 
+const testToken = "test-token-0123456789"
+
 func testConf() *Conf {
 	c := &Conf{
 		Enabled: true, Listen: ":0", Path: "/mcp",
@@ -46,10 +48,14 @@ func TestNewServer_TokenResolveFailureRejected(t *testing.T) {
 		ToolDeps{MaxPageSize: 50}, nil, kratoslog.DefaultLogger); err == nil {
 		t.Fatalf("empty token must fail startup")
 	}
+	if _, err := NewServer(testConf(), staticToken("short", nil),
+		ToolDeps{MaxPageSize: 50}, nil, kratoslog.DefaultLogger); err == nil {
+		t.Fatalf("weak token must fail startup")
+	}
 }
 
 func TestGuard_NoToken401_WrongToken401_PathOutside404(t *testing.T) {
-	srv, err := NewServer(testConf(), staticToken("secret-1", nil),
+	srv, err := NewServer(testConf(), staticToken(testToken, nil),
 		ToolDeps{MaxPageSize: 50}, nil, kratoslog.DefaultLogger)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
@@ -80,7 +86,7 @@ func TestGuard_NoToken401_WrongToken401_PathOutside404(t *testing.T) {
 		t.Errorf("wrong token => %d, want 401", code)
 	}
 	for _, p := range []string{"/", "/other", "/mcpother"} {
-		if code := post(p, "secret-1"); code != http.StatusNotFound {
+		if code := post(p, testToken); code != http.StatusNotFound {
 			t.Errorf("path %s => %d, want 404 (路由边界自把牢)", p, code)
 		}
 	}
@@ -89,7 +95,7 @@ func TestGuard_NoToken401_WrongToken401_PathOutside404(t *testing.T) {
 func TestProtocolE2E(t *testing.T) {
 	conf := testConf()
 	conf.Tools = ToolGates{MarketSnapshot: true} // gate 计数语义落到 list_tools
-	srv, err := NewServer(conf, staticToken("secret-1", nil), ToolDeps{
+	srv, err := NewServer(conf, staticToken(testToken, nil), ToolDeps{
 		Snapshots: &fakeSnapshots{allFn: func(ctx context.Context) ([]market.Snapshot, error) {
 			return []market.Snapshot{{Symbol: "600519.SH", Time: time.Now().UTC(), Last: 1520}}, nil
 		}},
@@ -102,7 +108,7 @@ func TestProtocolE2E(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	hdr := http.Header{}
-	hdr.Set("Authorization", "Bearer secret-1")
+	hdr.Set("Authorization", "Bearer "+testToken)
 	cli, err := trpcmcp.NewClient(ts.URL,
 		trpcmcp.Implementation{Name: "nt-mcp-test", Version: "0.0.1"},
 		trpcmcp.WithHTTPHeaders(hdr), trpcmcp.WithClientPath("/mcp"))

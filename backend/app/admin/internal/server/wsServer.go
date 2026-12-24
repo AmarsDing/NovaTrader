@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"server/app/admin/internal/gateway"
 	"server/conf"
+	"server/pkg/appcfg"
 	"server/utils/websocket"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -24,6 +26,14 @@ func NewWebsocketServer(c *conf.Admin, nats *conf.Nats, settings gateway.Setting
 	websocket.StartWebSocket(context.TODO(), logger)
 	websocket.UpgradeCheck = func(r *http.Request) bool {
 		return gateway.AllowSocket(settings, r.URL.Query().Get("token"), time.Now())
+	}
+	websocket.SessionCheck = func(r *http.Request) func() bool {
+		token := r.URL.Query().Get("token")
+		return func() bool {
+			_, err := gateway.VerifyToken(context.Background(), settings, token, time.Now())
+			// 库暂时读不到不等于被吊销：不断开已连上的人，恢复后下一轮再判。
+			return err == nil || errors.Is(err, appcfg.ErrUnavailable)
+		}
 	}
 	router := mux.NewRouter()
 	router.HandleFunc("/ws", websocket.WsPageByHttp)

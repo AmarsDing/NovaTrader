@@ -8,6 +8,8 @@ HOST="${NT_DEFAULT_HOST:-127.0.0.1}"
 HTTP_PORT="${NT_DEFAULT_HTTP_PORT:-2001}"
 WS_PORT="${NT_DEFAULT_WS_PORT:-2003}"
 
+# 值会原样写进页面脚本，只允许主机名与 IP 用到的字符
+case "$HOST" in *[!A-Za-z0-9.:_-]*|'') HOST=127.0.0.1 ;; esac
 case "$HTTP_PORT" in *[!0-9]*|'') HTTP_PORT=2001 ;; esac
 case "$WS_PORT" in *[!0-9]*|'') WS_PORT=2003 ;; esac
 
