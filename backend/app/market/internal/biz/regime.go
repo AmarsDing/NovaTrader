@@ -464,7 +464,14 @@ func ComputeGRAI(rawSeries map[string][]float64) GRAIResult {
 	}
 	// 1. 归一化资产代码并计算各资产原始 Z-Score（正值=该资产当日相对历史显著上升）
 	canon := make(map[string][]float64, len(rawSeries))
-	for k, seq := range rawSeries {
+	// 同类资产（NDX、SPX、SOX 都归 US_TECH）长度相同时按代码取第一个。直接遍历 map 会让同一输入时而用这个时而用那个。
+	raws := make([]string, 0, len(rawSeries))
+	for k := range rawSeries {
+		raws = append(raws, k)
+	}
+	sort.Strings(raws)
+	for _, k := range raws {
+		seq := rawSeries[k]
 		ck := canonicalOverseasCode(k)
 		if existing, ok := canon[ck]; !ok || len(seq) > len(existing) {
 			canon[ck] = seq
@@ -738,6 +745,9 @@ func ClassifySeatTag(seatName string, knownTag string) string {
 		return SeatProfileHotMoney
 	}
 }
+
+// overseasMaxLag 是外围序列最后一个交易日允许落后的最大自然日。
+const overseasMaxLag = 10 * 24 * time.Hour
 
 /* ---------- Usecase 编排：双轴 Regime 快照与龙虎榜四维席位画像 ---------- */
 
@@ -1064,6 +1074,10 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 		}
 		for code, list := range byCode {
 			sort.Slice(list, func(i, j int) bool { return list[i].TradeDate.Before(list[j].TradeDate) })
+			// 停更的标的不能拿几周前的最后一跳当今天的外围状态。10 天容得下周频的运价和各地长假。
+			if day.Sub(list[len(list)-1].TradeDate) > overseasMaxLag {
+				continue
+			}
 			var seq []float64
 			for i, q := range list {
 				if q.PctChg != nil {

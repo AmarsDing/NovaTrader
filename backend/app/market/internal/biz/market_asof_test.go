@@ -228,3 +228,33 @@ func TestChipAsOfAndSplitTurnover(t *testing.T) {
 		t.Fatalf("换手合计 %v，应为 300", rep.CumTurnoverPct)
 	}
 }
+
+// 停更三周的 VIX 不能继续参与外围判断；同类资产的选择必须确定。
+func TestRegimeOverseasFreshAndDeterministic(t *testing.T) {
+	now := cst(2026, 12, 23, 10, 30)
+	mk := func(code string, last time.Time, spike float64) []market.Quote {
+		var qs []market.Quote
+		for i := 0; i < 20; i++ {
+			p := float64(i%2)*2 - 1
+			if i == 19 {
+				p = spike
+			}
+			d := last.AddDate(0, 0, i-19)
+			qs = append(qs, market.Quote{Code: code, TradeDate: d, PctChg: &p, AsOf: d.Add(30 * time.Hour)})
+		}
+		return qs
+	}
+	repo := &historyRepo{}
+	repo.quotes = mk("VIX", now.AddDate(0, 0, -21), 5)
+	snap, _, _ := quietUsecase(repo, &fakeSnaps{}).buildRegimeSnapshot(context.Background(), now)
+	if snap.GraiZscore != nil {
+		t.Fatalf("停更标的仍给出 %v", *snap.GraiZscore)
+	}
+	series := map[string][]float64{"NDX": baselineSeries(2), "SPX": baselineSeries(-2), "SOX": baselineSeries(1)}
+	want := ComputeGRAI(series).AssetZScores["US_TECH"]
+	for i := 0; i < 50; i++ {
+		if got := ComputeGRAI(series).AssetZScores["US_TECH"]; got != want {
+			t.Fatalf("%v vs %v", got, want)
+		}
+	}
+}
