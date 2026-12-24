@@ -15,9 +15,19 @@ import (
 //
 // 交易所真实复利口径：
 //   累计偏离值(k日) = ((∏(1+r_i) - 1) - (∏(1+b_i) - 1)) × 100（百分点）
-// 连续 3 个交易日累计达到阈值即「异常波动」：
-//   主板 ±20（风险警示股 ±12）、创业板和科创板 ±30、北交所 ±40；
-// 连续 10 个交易日累计 +100 / −50，或连续 30 个交易日累计 +200 / −70 为「严重异常波动」。
+// 连续 3 个交易日「内」累计达到阈值即「异常波动」：
+//   主板 ±20（风险警示股 2026-07-06 前为 ±12，之后随涨跌幅放宽到 10% 与普通股一致）、
+//   创业板和科创板 ±30、北交所 ±40；
+// 连续 10 个交易日内累计 +100 / −50、30 个交易日内累计 +200 / −70，或 10 个交易日内多次同向异常波动
+// （主板 4 次，创业板、科创板 3 次）为「严重异常波动」。
+//
+// 「3 日内」指不超过 3 日的任一窗口：−5%、+10%、+10% 三天合计只有 15%，但后两天 21% 已经触发。
+// 每次异常波动公告后窗口从次一交易日重新起算；上市后不设涨跌幅的日子不计入。
+//
+// 核对（2026-12）：ST 阈值变化取自上市公司公告——*ST 实达 2026-07-03 按 12% 认定
+// （https://stock.stockstar.com/notice/SN2026070300038972.shtml），*ST 正平 2026-07-24 按 20% 认定
+// （https://stock.stockstar.com/notice/SN2026072500000460.shtml）。10 日、30 日与次数标准见 5.4.3 条转述
+// （https://caifuhao.eastmoney.com/news/20260708204514602754740）。交易所规则原文未能直接读取。
 // 基准按交易所口径取对应指数（上证指数、深证成指、创业板指、科创 50、北证 50）的日线；
 // 指数日线没入库的日子，用同板块全部股票的等权平均涨跌幅近似，并在结果里标明，不用 0 冒充。
 
@@ -30,6 +40,8 @@ const (
 
 // RegRiskDay 是一个交易日的偏离。
 type RegRiskDay struct {
+	// Event 是当日认定的异常波动方向：1 向上，-1 向下，0 没有。
+	Event    int
 	Day      time.Time
 	Pct      float64 // 个股涨跌幅，百分点
 	BenchPct float64
@@ -103,14 +115,28 @@ func boardKey(symbol string) string {
 	return b + "|" + idx
 }
 
-func abnormalThreshold(board string, st bool) float64 {
+// stThreshold20From：主板风险警示股票的 3 日偏离阈值由 12 改为 20 的生效日。
+var stThreshold20From = time.Date(2026, 7, 6, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+
+// severeEventCount 是 10 个交易日内同向异常波动达到几次即为严重异常波动。北交所未核实，返回 0 表示不判。
+func severeEventCount(board string) int {
+	switch board {
+	case "main":
+		return 4
+	case "chinext", "star":
+		return 3
+	}
+	return 0
+}
+
+func abnormalThreshold(board string, st bool, day time.Time) float64 {
 	switch board {
 	case "chinext", "star":
 		return 30
 	case "bse":
 		return 40
 	}
-	if st {
+	if st && day.Before(stThreshold20From) {
 		return 12
 	}
 	return 20
@@ -157,7 +183,7 @@ func (u *Usecase) RegRisk(ctx context.Context, symbol string, now time.Time) (Re
 	}
 	board, index := boardOf(symbol)
 	out := RegRisk{Symbol: symbol, Board: board, ST: base.ST, BenchmarkCode: index, Status: "unknown"}
-	out.Threshold = abnormalThreshold(board, base.ST)
+	out.Threshold = abnormalThreshold(board, base.ST, now)
 	if !base.Found {
 		return out, nil
 	}
@@ -183,6 +209,9 @@ func (u *Usecase) RegRisk(ctx context.Context, symbol string, now time.Time) (Re
 			continue
 		}
 		day := market.DateOf(b.Time)
+		if market.NoLimitFor(u.cal, symbol, base.ListDate, day) {
+			continue
+		}
 		d := RegRiskDay{Day: day, Pct: pct}
 		if ip, ok := idxPct[day.Format("2006-01-02")]; ok {
 			d.BenchPct, usedIndex = ip, true
@@ -265,20 +294,35 @@ func applyRegRisk(r *RegRisk) {
 	}
 	d3 := geometricDev(r.Days, 3)
 	r.Dev3 = &d3
-	r.NextUp = geometricNextTrigger(r.Days, 2, r.Threshold)
-	r.NextDown = geometricNextTrigger(r.Days, 2, -r.Threshold)
+	last := markAbnormalEvents(r)
+	free := r.Days[last+1:] // 上次异常波动之后的日子，窗口从这里重新起算
+	r.NextUp = windowNextTrigger(free, 2, r.Threshold)
+	r.NextDown = windowNextTrigger(free, 2, -r.Threshold)
+	hi3, lo3 := windowDev(free, 3)
+	hi10, lo10 := windowDev(r.Days, 10)
+	hi30, lo30 := windowDev(r.Days, 30)
+	upEvents, downEvents := 0, 0
+	for i := max(0, n-10); i < n; i++ {
+		switch r.Days[i].Event {
+		case 1:
+			upEvents++
+		case -1:
+			downEvents++
+		}
+	}
+	limit := severeEventCount(r.Board)
 
 	if n >= 9 {
-		r.Severe10Up = geometricNextTrigger(r.Days, 9, severe10UpThreshold)
-		r.Severe10Down = geometricNextTrigger(r.Days, 9, severe10DownThreshold)
+		r.Severe10Up = windowNextTrigger(r.Days, 9, severe10UpThreshold)
+		r.Severe10Down = windowNextTrigger(r.Days, 9, severe10DownThreshold)
 	}
 	if n >= 10 {
 		d10 := geometricDev(r.Days, 10)
 		r.Dev10 = &d10
 	}
 	if n >= 29 {
-		r.Severe30Up = geometricNextTrigger(r.Days, 29, severe30UpThreshold)
-		r.Severe30Down = geometricNextTrigger(r.Days, 29, severe30DownThreshold)
+		r.Severe30Up = windowNextTrigger(r.Days, 29, severe30UpThreshold)
+		r.Severe30Down = windowNextTrigger(r.Days, 29, severe30DownThreshold)
 	}
 	if n >= 30 {
 		d30 := geometricDev(r.Days, 30)
@@ -286,27 +330,71 @@ func applyRegRisk(r *RegRisk) {
 	}
 
 	switch {
-	case r.Dev10 != nil && *r.Dev10 >= severe10UpThreshold:
+	case hi10 >= severe10UpThreshold:
 		r.Status = "severe"
 		r.SevereTrigger = "10d_up"
-	case r.Dev10 != nil && *r.Dev10 <= severe10DownThreshold:
+	case lo10 <= severe10DownThreshold:
 		r.Status = "severe"
 		r.SevereTrigger = "10d_down"
-	case r.Dev30 != nil && *r.Dev30 >= severe30UpThreshold:
+	case hi30 >= severe30UpThreshold:
 		r.Status = "severe"
 		r.SevereTrigger = "30d_up"
-	case r.Dev30 != nil && *r.Dev30 <= severe30DownThreshold:
+	case lo30 <= severe30DownThreshold:
 		r.Status = "severe"
 		r.SevereTrigger = "30d_down"
-	case math.Abs(d3) >= r.Threshold:
+	case limit > 0 && upEvents >= limit:
+		r.Status = "severe"
+		r.SevereTrigger = "10d_count_up"
+	case limit > 0 && downEvents >= limit:
+		r.Status = "severe"
+		r.SevereTrigger = "10d_count_down"
+	case last == n-1:
 		r.Status = "abnormal"
-	case math.Abs(d3) >= 0.7*r.Threshold ||
-		(r.Dev10 != nil && (*r.Dev10 >= 0.75*severe10UpThreshold || *r.Dev10 <= 0.75*severe10DownThreshold)) ||
-		(r.Dev30 != nil && (*r.Dev30 >= 0.80*severe30UpThreshold || *r.Dev30 <= 0.80*severe30DownThreshold)):
+	case hi3 >= 0.7*r.Threshold || lo3 <= -0.7*r.Threshold ||
+		hi10 >= 0.75*severe10UpThreshold || lo10 <= 0.75*severe10DownThreshold ||
+		hi30 >= 0.80*severe30UpThreshold || lo30 <= 0.80*severe30DownThreshold ||
+		(limit > 0 && (upEvents == limit-1 || downEvents == limit-1)):
 		r.Status = "near"
 	default:
 		r.Status = "normal"
 	}
+}
+
+// windowDev 返回以最后一日为终点、长度不超过 k 的所有窗口里的最大与最小累计偏离。
+func windowDev(days []RegRiskDay, k int) (hi, lo float64) {
+	for w := 1; w <= k && w <= len(days); w++ {
+		d := geometricDev(days, w)
+		hi, lo = math.Max(hi, d), math.Min(lo, d)
+	}
+	return hi, lo
+}
+
+// windowNextTrigger 是次日触发阈值所需的最小涨幅（target<0 时为最小跌幅），在长度 1..prevK+1 的窗口里取最先触发的。
+func windowNextTrigger(days []RegRiskDay, prevK int, target float64) *float64 {
+	best := target // 只含次日一天的窗口
+	for k := 1; k <= prevK && k <= len(days); k++ {
+		if v := geometricNextTrigger(days, k, target); v != nil && (target > 0) == (*v < best) {
+			best = *v
+		}
+	}
+	return &best
+}
+
+// markAbnormalEvents 按时间顺序认定异常波动并写入 Days[i].Event，返回最近一次的下标，没有时为 -1。
+// 回看窗口之前的认定无从得知，窗口最前面几天可能多认一次。
+func markAbnormalEvents(r *RegRisk) int {
+	last := -1
+	for i := range r.Days {
+		r.Days[i].Event = 0
+		hi, lo := windowDev(r.Days[last+1:i+1], 3)
+		switch {
+		case hi >= r.Threshold:
+			r.Days[i].Event, last = 1, i
+		case lo <= -r.Threshold:
+			r.Days[i].Event, last = -1, i
+		}
+	}
+	return last
 }
 
 // dayPct 是第 i 根日线的涨跌幅（百分点）：优先用这根线自带的昨收，没有就用上一根的收盘价（同源复权折算防除权假跳空）。

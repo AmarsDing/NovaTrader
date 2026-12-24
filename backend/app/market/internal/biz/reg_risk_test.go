@@ -20,7 +20,7 @@ func TestBoardOfAndThreshold(t *testing.T) {
 		th                float64
 	}{
 		{"600000.SH", "main", "000001.SH", false, 20},
-		{"600000.SH", "main", "000001.SH", true, 12},
+		{"600000.SH", "main", "000001.SH", true, 20},
 		{"000001.SZ", "main", "399001.SZ", false, 20},
 		{"300750.SZ", "chinext", "399006.SZ", true, 30},
 		{"688981.SH", "star", "000688.SH", false, 30},
@@ -28,9 +28,13 @@ func TestBoardOfAndThreshold(t *testing.T) {
 	}
 	for _, c := range cases {
 		b, idx := boardOf(c.sym)
-		if b != c.board || idx != c.index || abnormalThreshold(b, c.st) != c.th {
-			t.Fatalf("%s: %s %s %v", c.sym, b, idx, abnormalThreshold(b, c.st))
+		day := time.Date(2026, 7, 6, 0, 0, 0, 0, tradecal.Shanghai())
+		if b != c.board || idx != c.index || abnormalThreshold(b, c.st, day) != c.th {
+			t.Fatalf("%s: %s %s %v", c.sym, b, idx, abnormalThreshold(b, c.st, day))
 		}
+	}
+	if th := abnormalThreshold("main", true, time.Date(2026, 7, 3, 0, 0, 0, 0, tradecal.Shanghai())); th != 12 {
+		t.Fatalf("2026-07-06 之前主板 ST 是 12：%v", th)
 	}
 }
 
@@ -48,12 +52,13 @@ func TestApplyRegRisk(t *testing.T) {
 	// 1. 3 日几何复利接近异常：个股 1%, 8%, 7%，基准 0%, 0%, 0%
 	// ∏(1+r)-1 = 1.01*1.08*1.07 - 1 = 16.7156% -> 16.72%
 	// 次日触发（基准平盘，前 2 日 1.08*1.07 = 1.1556）：(1.20/1.1556 - 1)*100 = +3.84%
+	// 向下：只含次日一天的窗口跌 20% 就触发，比三日窗口的 −30.77% 更早。
 	r := RegRisk{Threshold: 20, Days: regDays([2]float64{1, 0}, [2]float64{8, 0}, [2]float64{7, 0})}
 	applyRegRisk(&r)
 	if r.Dev3 == nil || *r.Dev3 != 16.72 || r.Status != "near" || r.Dev10 != nil || r.Dev30 != nil {
 		t.Fatalf("3 日复利 16.72 应为 near: %+v", r)
 	}
-	if r.NextUp == nil || *r.NextUp != 3.84 || r.NextDown == nil || *r.NextDown != -30.77 {
+	if r.NextUp == nil || *r.NextUp != 3.84 || r.NextDown == nil || *r.NextDown != -20 {
 		t.Fatalf("next trigger wrong: up=%v down=%v", r.NextUp, r.NextDown)
 	}
 	if r.Severe10Up != nil || r.Severe30Up != nil {
@@ -105,6 +110,47 @@ func TestApplyRegRisk(t *testing.T) {
 	applyRegRisk(&r)
 	if r.Status != "unknown" || r.Dev3 != nil {
 		t.Fatalf("不足 3 日应为未知: %+v", r)
+	}
+}
+
+// 「3 个交易日内」包含不足 3 日的窗口：−5%、+10%、+10% 三日合计 15%，但后两日 21% 已构成异常波动。
+func TestRegRiskShorterWindowTriggers(t *testing.T) {
+	r := RegRisk{Board: "main", Threshold: 20, Days: regDays([2]float64{-5, 0}, [2]float64{10, 0}, [2]float64{10, 0})}
+	applyRegRisk(&r)
+	if r.Status != "abnormal" || *r.Dev3 != 14.95 {
+		t.Fatalf("%+v", r)
+	}
+	// 已认定后窗口重新起算，次日要单日 20% 才会再次触发。
+	if *r.NextUp != 20 {
+		t.Fatalf("next up %v", *r.NextUp)
+	}
+	// 前一日跌、后一日涨：最先触发的是只含后一日的窗口。
+	r = RegRisk{Board: "main", Threshold: 20, Days: regDays([2]float64{0, 0}, [2]float64{-8, 0}, [2]float64{10, 0})}
+	applyRegRisk(&r)
+	if *r.NextUp != 9.09 {
+		t.Fatalf("next up %v, want 9.09", *r.NextUp)
+	}
+}
+
+// 10 日内 4 次同向异常波动（主板）构成严重异常波动，即使累计涨幅不到 100%。
+func TestRegRiskRepeatedEventsAreSevere(t *testing.T) {
+	var p [][2]float64
+	for i := 0; i < 4; i++ {
+		p = append(p, [2]float64{10, 0}, [2]float64{10, 0})
+		if i < 2 {
+			p = append(p, [2]float64{-15, 0})
+		}
+	}
+	mk := func(board string) RegRisk {
+		r := RegRisk{Board: board, Threshold: 20, Days: regDays(p...)}
+		applyRegRisk(&r)
+		return r
+	}
+	if r := mk("main"); r.Status != "severe" || r.SevereTrigger != "10d_count_up" || *r.Dev10 >= 100 {
+		t.Fatalf("%s %s dev10=%v", r.Status, r.SevereTrigger, *r.Dev10)
+	}
+	if r := mk("bse"); r.SevereTrigger != "" {
+		t.Fatalf("北交所次数标准未核实，不应判：%+v", r.SevereTrigger)
 	}
 }
 
