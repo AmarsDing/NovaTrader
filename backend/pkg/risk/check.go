@@ -83,6 +83,7 @@ func Check(in Input, p Params) Decision {
 	}
 	sym, _ := symbol.Parse(in.Order.Symbol)
 	in.Order.Symbol = sym.Tongdaxin()
+	in = withoutSelf(in, p)
 	vol := in.Order.Volume
 	d := Decision{Results: make([]Result, 0, len(chain))}
 	for _, r := range chain {
@@ -137,6 +138,51 @@ func validate(o Order) string {
 
 func isAuto(o Order) bool { return o.Source != Manual }
 
+// protective 判断是不是保护性卖单（盯盘止损，或显式标记）。它只会减少持仓。
+func protective(o Order) bool {
+	return o.Side == Sell && !o.IsCancel && (o.Source == Watch || o.ProtectiveStop)
+}
+
+// withoutSelf 把待校验委托自己从账户占用里剔掉。实盘单先过审入账为待确认，确认时用同一编号再过一次；
+// 不剔除的话，自己冻结的资金和股份会被当成别人的占用：卖单必被 R06 拒，买单被 R07 缩到剩下的额度。
+func withoutSelf(in Input, p Params) Input {
+	id := in.Order.ClientID
+	for i, r := range in.Reservations {
+		if r.ClientID == id {
+			rest := make([]Reservation, 0, len(in.Reservations)-1)
+			rest = append(rest, in.Reservations[:i]...)
+			in.Reservations = append(rest, in.Reservations[i+1:]...)
+			break
+		}
+	}
+	for i, o := range in.Account.Open {
+		if o.ClientID != id {
+			continue
+		}
+		rest := make([]OpenOrder, 0, len(in.Account.Open)-1)
+		rest = append(rest, in.Account.Open[:i]...)
+		in.Account.Open = append(rest, in.Account.Open[i+1:]...)
+		if o.Side == Buy {
+			amt := o.Price * float64(o.Volume)
+			in.Account.Available += amt + p.Fee.Cost(amt, false)
+			break
+		}
+		held := make(map[string]Holding, len(in.Account.Holdings))
+		for s, h := range in.Account.Holdings {
+			held[s] = h
+		}
+		if h, ok := held[o.Symbol]; ok {
+			if h.FrozenSell -= o.Volume; h.FrozenSell < 0 {
+				h.FrozenSell = 0
+			}
+			held[o.Symbol] = h
+		}
+		in.Account.Holdings = held
+		break
+	}
+	return in
+}
+
 func ruleAuth(in *Input, p *Params, vol int) outcome {
 	o := in.Order
 	if o.Source == Manual && strings.TrimSpace(o.Operator) == "" {
@@ -146,6 +192,12 @@ func ruleAuth(in *Input, p *Params, vol int) outcome {
 	if in.KillSwitch {
 		if manualSell {
 			return passNote(vol, "Kill Switch 已触发，人工卖出放行")
+		}
+		// 行情中断触发的急停只说明那段时间没有价格。行情恢复后（R02 仍要求新鲜）持仓还得有止损，
+		// 所以放行急停前已授权账户的保护性卖单；人工、对账、终端触发的急停照旧全拦。
+		if protective(o) && in.KillSource == KillFromMarket &&
+			(o.Account == SIM && in.KillMode >= L1 || o.Account == LIVE && in.KillMode >= L2 && p.LiveAdmitted) {
+			return passNote(vol, "行情中断急停期间，保护性卖出放行")
 		}
 		return reject("Kill Switch 已触发，只允许人工卖出")
 	}
@@ -206,6 +258,9 @@ func ruleTradable(in *Input, p *Params, vol int) outcome {
 	sym, _ := symbol.Parse(o.Symbol)
 	if p.Blacklist[sym.Tongdaxin()] {
 		return reject("在黑名单")
+	}
+	if q.RefMissing {
+		return reject("证券主数据缺失，ST、上市日期、停牌均未知，不买入")
 	}
 	if q.ST && !p.AllowSTBuy {
 		return reject("ST 股不买入")
@@ -460,9 +515,14 @@ func ruleSellable(in *Input, p *Params, vol int) outcome {
 		return pass(vol)
 	}
 	h := in.Account.Holdings[in.Order.Symbol]
-	can := h.Sellable()
+	// 已放行但还没进账户快照的卖单同样占用可卖股数，否则两笔卖单能在同一个快照周期里各卖一遍。
+	approved := pendingSells(in)
+	can := h.Sellable() - approved
+	if can < 0 {
+		can = 0
+	}
 	if vol > can {
-		return reject("可卖 %d 股（可用 %d、在途卖出 %d），申报 %d", can, h.Available, h.FrozenSell, vol)
+		return reject("可卖 %d 股（可用 %d、在途卖出 %d），申报 %d", can, h.Available, h.FrozenSell+approved, vol)
 	}
 	ok, err := ashare.CanSell(in.Order.Symbol, can, vol)
 	if err != nil {
@@ -472,6 +532,21 @@ func ruleSellable(in *Input, p *Params, vol int) outcome {
 		return reject("卖出 %d 股不符合余股规则（可卖 %d）", vol, can)
 	}
 	return pass(vol)
+}
+
+// pendingSells 是本票已放行、尚未进入快照的卖出股数。
+func pendingSells(in *Input) int {
+	seen := map[string]bool{}
+	for _, o := range in.Account.Open {
+		seen[o.ClientID] = true
+	}
+	n := 0
+	for _, r := range in.Reservations {
+		if r.Side == Sell && r.Symbol == in.Order.Symbol && !seen[r.ClientID] {
+			n += r.Volume
+		}
+	}
+	return n
 }
 
 // pending 汇总在途买单和尚未进入快照的预留。filter 为空时取全部。
@@ -634,7 +709,13 @@ func ruleCash(in *Input, p *Params, vol int) outcome {
 
 func ruleSelfTrade(in *Input, p *Params, vol int) outcome {
 	o := in.Order
-	for _, open := range in.Account.Open {
+	opens := in.Account.Open[:len(in.Account.Open):len(in.Account.Open)]
+	for _, r := range in.Reservations {
+		if r.Price > 0 && r.Side != "" { // 已放行未入快照的委托同样可能与本单对敲
+			opens = append(opens, OpenOrder{ClientID: r.ClientID, Symbol: r.Symbol, Side: r.Side, Price: r.Price, Volume: r.Volume})
+		}
+	}
+	for _, open := range opens {
 		if open.Symbol != o.Symbol || open.Side == o.Side {
 			continue
 		}
@@ -734,14 +815,21 @@ func checkCancelCompliance(in CancelInput, p *Params) outcome {
 
 func ruleRate(in *Input, p *Params, vol int) outcome {
 	c := in.Counters
-	if c.LastSecond >= p.MaxOrdersPerSec {
-		return reject("近 1 秒申报撤单 %d 笔，上限 %d", c.LastSecond, p.MaxOrdersPerSec)
+	perSec, perDay := p.MaxOrdersPerSec, p.MaxOrdersPerDay
+	// 用户配置的速度上限是内部限额，不能挡住止损和人工卖出（指数急跌时十几只持仓会同一秒触发）；
+	// 高频认定线是合规硬约束，照旧生效。
+	if sell := in.Order.Side == Sell && !in.Order.IsCancel; sell && (protective(in.Order) || in.Order.Source == Manual) {
+		perSec, perDay = HFTPerSecond-1, HFTPerDay-1
 	}
-	if c.Today >= p.MaxOrdersPerDay {
-		return reject("当日申报撤单 %d 笔，上限 %d", c.Today, p.MaxOrdersPerDay)
+	if c.LastSecond >= perSec {
+		return reject("近 1 秒申报撤单 %d 笔，上限 %d", c.LastSecond, perSec)
+	}
+	if c.Today >= perDay {
+		return reject("当日申报撤单 %d 笔，上限 %d", c.Today, perDay)
 	}
 
-	emergencyExit := (in.Order.ProtectiveStop || in.KillSwitch) && in.Order.Side == Sell
+	// 撤单率管的是「多报多撤」。一笔新卖单只增加分母、不增加撤单，拦它既降不了撤单率又堵住减仓，故豁免。
+	emergencyExit := in.Order.Side == Sell && !in.Order.IsCancel
 	exemptCancel := in.Order.ProtectiveStop || in.KillSwitch
 	exemptCancelRatio := emergencyExit || (in.Order.IsCancel && exemptCancel)
 	var notes []string
@@ -854,6 +942,13 @@ func ruleBreaker(in *Input, p *Params, vol int) outcome {
 	}
 	if why := MarketBreaker(in.Market, *p); why != "" {
 		return reject("%s，暂停开仓", why)
+	}
+	// 没有新鲜的市场状态就不知道有没有熔断，自动单不能当成「没有熔断」。竞价时段还没有当日状态，按缺失系数降仓。
+	if in.Market.Stale && in.Session.Trading {
+		if isAuto(in.Order) {
+			return reject("市场状态缺失或过期，无法判断熔断，暂停自动开仓")
+		}
+		return passNote(vol, "市场状态缺失或过期，未能检查市场熔断")
 	}
 	return pass(vol)
 }

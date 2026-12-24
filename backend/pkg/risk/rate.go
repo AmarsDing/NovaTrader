@@ -43,6 +43,22 @@ func (r *Rate) RecordOrder(t time.Time) {
 	r.ordersToday++
 }
 
+// RecordResubmit 记同一委托的二次过审（实盘确认时）：占近 1 秒速度窗口，不重复计入当日笔数。
+func (r *Rate) RecordResubmit(t time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.roll(t)
+	r.recent = append(r.recent, t)
+}
+
+// Restore 用库里的当日申报、撤单笔数恢复计数，供重启后续算。
+func (r *Rate) Restore(t time.Time, orders, cancels int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.roll(t)
+	r.today, r.ordersToday, r.cancelsToday = orders+cancels, orders, cancels
+}
+
 // RecordCancel 记一笔撤单，同时更新速度窗口与当日撤单计数（用于 R14 撤单率分子）。
 func (r *Rate) RecordCancel(t time.Time) {
 	r.mu.Lock()

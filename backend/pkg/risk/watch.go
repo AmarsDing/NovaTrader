@@ -93,6 +93,11 @@ func WatchPosition(w WatchInput, p Params) (Exit, bool) {
 	if vol <= 0 {
 		return Exit{}, false
 	}
+	// 单笔申报有上限（科创板 10 万股、创业板 30 万股）。整仓一次报会被 R05 拒掉，止损永远出不去，
+	// 所以先卖一笔上限量，余下的由下一轮盯盘继续。
+	if max, err := ashare.MaxOrderVolume(h.Symbol); err == nil && vol > max {
+		vol = max
+	}
 	w.Order = Order{Symbol: h.Symbol, Side: Sell, Account: w.Account.Type, Source: Watch}
 
 	last := q.Last
