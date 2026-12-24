@@ -249,3 +249,25 @@ func TestRebalanceWeeklyWeights_NegativeMeanCalmarMonotonic(t *testing.T) {
 		t.Fatalf("less negative Calmar must beat worse negative Calmar: best=%.4f worst=%.4f", res.Weights[0].FinalWeight, res.Weights[2].FinalWeight)
 	}
 }
+
+func TestRebalanceKeepsCashWhenEveryStrategyIsLosing(t *testing.T) {
+	mk := func(id string, layer LayerID, calmar float64) StrategyMetrics {
+		return StrategyMetrics{StrategyID: id, Layer: layer, Active: true, AnnualizedVol: fptr(0.2), Calmar60D: fptr(calmar), MeanPairwiseCorr: fptr(0.1)}
+	}
+	res, err := RebalanceWeeklyWeights(RebalanceInput{Strategies: []StrategyMetrics{
+		mk("a", LayerSatelliteShort, -2), mk("b", LayerSatelliteShort, -3), mk("c", LayerCoreMultiFactor, -4),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 0.35×0.5 + 0.35×0.25 + 0.30×0
+	if math.Abs(res.TotalAllocatedWeight-0.2625) > 1e-6 || math.Abs(res.UnallocatedCashWeight-0.7375) > 1e-6 {
+		t.Fatalf("allocated=%v cash=%v", res.TotalAllocatedWeight, res.UnallocatedCashWeight)
+	}
+	res, _ = RebalanceWeeklyWeights(RebalanceInput{Strategies: []StrategyMetrics{
+		mk("a", LayerSatelliteShort, 2), mk("b", LayerSatelliteShort, 2), mk("c", LayerCoreMultiFactor, 2),
+	}})
+	if math.Abs(res.TotalAllocatedWeight-1) > 1e-6 || len(res.LayerBandBreaches) != 1 {
+		t.Fatalf("profitable set must stay fully allocated and flag the satellite band: %+v", res)
+	}
+}

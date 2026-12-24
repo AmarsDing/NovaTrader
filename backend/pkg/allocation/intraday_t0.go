@@ -346,11 +346,17 @@ func (e *IntradayT0Engine) isNewEntryCutoff(now time.Time, cfg IntradayT0Config)
 func (e *IntradayT0Engine) stateForLocked(sym, tradeDate string) *T0SymbolState {
 	st, ok := e.states[sym]
 	if !ok || st.TradeDate != tradeDate {
-		st = &T0SymbolState{
+		next := &T0SymbolState{
 			Symbol:     sym,
 			TradeDate:  tradeDate,
 			LastSignal: T0ActionNone,
 		}
+		if ok && st.NetIntradayDelta != 0 {
+			// 昨日没能平掉的腿（跌停、停牌、断线）仍是真实敞口，换日只清次数，不能把它忘掉。
+			next.NetIntradayDelta = st.NetIntradayDelta
+			next.OpenLeg = st.OpenLeg
+		}
+		st = next
 		e.states[sym] = st
 	}
 	return st
@@ -456,6 +462,12 @@ func (e *IntradayT0Engine) Evaluate(tick T0MarketTick) T0Signal {
 			return sig
 		}
 		sig.Reason = "after_1440_flat_close_cutoff: new T+0 entries disabled"
+		return sig
+	}
+
+	// 非连续竞价时段（集合竞价、午休、夜间）的价格不可成交，不产生开平信号。
+	if s, err := tradecal.Default.SessionAt(now); err != nil || !s.Trading {
+		sig.Reason = "outside_continuous_session"
 		return sig
 	}
 
@@ -720,7 +732,7 @@ func (e *IntradayT0Engine) ForceFlatSignals(now time.Time) []T0Signal {
 	cfg := e.cfg
 	var out []T0Signal
 	for _, st := range e.states {
-		if st.TradeDate != tradeDate || st.NetIntradayDelta == 0 {
+		if st.TradeDate > tradeDate || st.NetIntradayDelta == 0 {
 			continue
 		}
 		sig := T0Signal{
@@ -759,7 +771,7 @@ func (e *IntradayT0Engine) SnapshotStates(now time.Time) []T0SymbolState {
 	defer e.mu.RUnlock()
 	out := make([]T0SymbolState, 0, len(e.states))
 	for _, st := range e.states {
-		if st.TradeDate != tradeDate {
+		if st.TradeDate != tradeDate && (st.NetIntradayDelta == 0 || st.TradeDate > tradeDate) {
 			continue
 		}
 		out = append(out, cloneT0State(*st))
