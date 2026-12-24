@@ -220,10 +220,10 @@ func distributeWeightedVolume(raw string, side brokerif.Side, totalVol, availVol
 
 	out := make([]int, len(weights))
 	if spec.step == 100 {
-		// Main/ChiNext/ETF/CB: allocate in 100-share lots via Largest Remainder Method.
+		// Main/ChiNext/ETF/CB: allocate in 100-share lots along the cumulative curve.
 		totalLots := coreVol / 100
 		if totalLots > 0 {
-			allocLots := largestRemainder(totalLots, norm)
+			allocLots := cumulativeRound(totalLots, norm)
 			for i, l := range allocLots {
 				out[i] = l * 100
 			}
@@ -253,23 +253,32 @@ func distributeWeightedVolume(raw string, side brokerif.Side, totalVol, availVol
 		maxActive = len(weights)
 	}
 
-	// Select top maxActive buckets by weight (tie-broken by earlier index) so
-	// every active bucket gets at least spec.minBuy.
+	// Select maxActive buckets so every active bucket gets at least spec.minBuy.
+	// Buckets are picked along the cumulative weight curve, not "largest weight,
+	// earliest first": with equal TWAP weights the latter packs a 30-minute order
+	// into its first few minutes.
 	type bucket struct {
 		idx int
 		w   float64
 	}
-	bs := make([]bucket, len(norm))
-	for i, w := range norm {
-		bs[i] = bucket{idx: i, w: w}
-	}
-	sort.SliceStable(bs, func(i, j int) bool {
-		if bs[i].w != bs[j].w {
-			return bs[i].w > bs[j].w
+	active := make([]bucket, 0, maxActive)
+	picked := make([]bool, len(norm))
+	for i, n := range cumulativeRound(maxActive, norm) {
+		if n > 0 {
+			picked[i] = true
+			active = append(active, bucket{idx: i, w: norm[i] + 1e-12})
 		}
-		return bs[i].idx < bs[j].idx
-	})
-	active := bs[:maxActive]
+	}
+	if len(active) < maxActive { // 高权重桶被选中多次时，用剩余最重的桶补足
+		var rest []bucket
+		for i, w := range norm {
+			if !picked[i] {
+				rest = append(rest, bucket{idx: i, w: w + 1e-12})
+			}
+		}
+		sort.SliceStable(rest, func(i, j int) bool { return rest[i].w > rest[j].w })
+		active = append(active, rest[:maxActive-len(active)]...)
+	}
 	activeWeights := make([]float64, len(active))
 	aSum := 0.0
 	for i, b := range active {
@@ -291,6 +300,32 @@ func distributeWeightedVolume(raw string, side brokerif.Side, totalVol, availVol
 		out[b.idx] = spec.minBuy + extra[i]
 	}
 	return out, nil
+}
+
+// cumulativeRound allocates total integer units so that the running sum tracks the
+// cumulative weight curve within half a unit at every bucket. Unlike the largest
+// remainder method it spreads sparse orders over the whole window: 10 lots over 30
+// equal minutes land every third minute instead of the first ten.
+func cumulativeRound(total int, weights []float64) []int {
+	out := make([]int, len(weights))
+	if total <= 0 || len(weights) == 0 {
+		return out
+	}
+	cum, used := 0.0, 0
+	last := 0
+	for i, w := range weights {
+		if w > 0 {
+			last = i
+		}
+		cum += w
+		n := min(int(math.Floor(cum*float64(total)+0.5+1e-9)), total) - used
+		if n > 0 {
+			out[i] = n
+			used += n
+		}
+	}
+	out[last] += total - used
+	return out
 }
 
 // largestRemainder distributes total integer units across weights using the

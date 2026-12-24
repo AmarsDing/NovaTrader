@@ -94,6 +94,9 @@ func NewEngine(store Store, risk Checker, set Settings, logger log.Logger) *Engi
 	}
 	e.cashRepo = NewCashRepoManager(DefaultCashRepoConfig())
 	e.algo = NewAlgoExecutor(e)
+	if as, ok := store.(AlgoStateStore); ok {
+		e.algo.store = as
+	}
 	e.algo.SetClock(func() time.Time { return e.clock() })
 	return e
 }

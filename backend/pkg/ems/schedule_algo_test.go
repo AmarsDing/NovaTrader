@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"server/pkg/brokerif"
+	"server/pkg/tradecal"
 )
 
 func TestIcebergScheduler_ReplenishOnFillAndCancel(t *testing.T) {
@@ -203,5 +204,33 @@ func TestLimitSweepScheduler_CrossSpreadAndResidualReprice(t *testing.T) {
 	}, Quote{Symbol: "600519.SH", Ask1: 100.00, LimitUp: 110.00, LimitDown: 90.00})
 	if err != nil || len(aucSlices) != 1 || aucSlices[0].PriceType != brokerif.PriceLimit {
 		t.Fatalf("call auction sweep must use PriceLimit, got %+v err=%v", aucSlices, err)
+	}
+}
+
+func TestTWAPSpreadsSparseLotsOverWholeWindow(t *testing.T) {
+	start := time.Date(2026, 12, 24, 10, 0, 0, 0, tradecal.Shanghai())
+	q := Quote{Symbol: "600519.SH", Bid1: 9.99, Ask1: 10, Last: 10, LimitUp: 11, LimitDown: 9}
+	for _, tc := range []struct {
+		sym string
+		vol int
+	}{{"600519.SH", 1000}, {"688981.SH", 1000}} {
+		q.Symbol = tc.sym
+		got, err := NewTWAPScheduler(time.Minute, 0).Plan(ParentOrder{Symbol: tc.sym, Side: brokerif.Buy, TotalVolume: tc.vol, StartTime: start, EndTime: start.Add(30 * time.Minute)}, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, half := 0, 0
+		for _, c := range got {
+			sum += c.Volume
+			if c.ScheduledAt.Before(start.Add(15 * time.Minute)) {
+				half += c.Volume
+			}
+		}
+		if sum != tc.vol || half < tc.vol*4/10 || half > tc.vol*6/10 {
+			t.Fatalf("%s: total %d, first half %d; want an even spread", tc.sym, sum, half)
+		}
+		if last := got[len(got)-1].ScheduledAt; last.Before(start.Add(24 * time.Minute)) {
+			t.Fatalf("%s: last slice at %s leaves the window tail unused", tc.sym, last.Format("15:04"))
+		}
 	}
 }

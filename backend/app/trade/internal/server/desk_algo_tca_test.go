@@ -93,6 +93,10 @@ func TestDeskAlgoAndLiveTCARoutes(t *testing.T) {
 		t.Fatalf("algo/orders POST status %d: %s", resp.StatusCode, raw)
 	}
 
+	// 界面提交的母单必须落在 Runner 驱动的同一个执行器上，否则永远不会派单。
+	if _, ok := engine.Algo().GetParent("desk-sw-1"); !ok {
+		t.Fatal("desk order did not reach the engine executor that the runner ticks")
+	}
 	listBody := getJSON(t, ts.URL+"/api/trade/algo/orders?account=SIM")
 	ordersList, _ := listBody["orders"].([]any)
 	if len(ordersList) != 1 {

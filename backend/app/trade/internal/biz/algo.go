@@ -2,6 +2,8 @@ package biz
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -13,6 +15,7 @@ import (
 	"server/pkg/brokerif"
 	"server/pkg/ems"
 	"server/pkg/symbol"
+	"server/pkg/tradecal"
 )
 
 // AlgoType 标识交易引擎支持的机构执行算法类型。
@@ -133,7 +136,27 @@ type algoRuntime struct {
 	activeChildID  string
 	childSynced    map[string]int  // childID -> 上次已同步成交量
 	childTerminals map[string]bool // childID -> 是否已按终态结清
+	openQty        int             // 在途子单未成交合计：新切片只能用 Remaining-openQty，防止超买超卖
+	staleAt        map[string]time.Time
 	lastDispatchAt time.Time
+	rejects        int       // 连续被拒/失败次数，成功派单后清零
+	retryAt        time.Time // 早于此刻不再派单
+	needPlan       bool      // 重启恢复后待用实时行情重排剩余切片
+	closing        bool      // 母单已结束但仍有在途子单要撤
+}
+
+const (
+	algoMaxRejects   = 3
+	algoRejectWait   = 30 * time.Second
+	algoCancelRetry  = 5 * time.Second
+	algoSimTail      = 70 * time.Second
+	algoMaxParentLen = 52 // 子单号 = 母单号 + "-sNNN"，需落进委托表 64 字符
+)
+
+// AlgoStateStore 持久化母单（不含可由子单推导的进度）。未实现时退化为仅内存。
+type AlgoStateStore interface {
+	SaveAlgoParent(ctx context.Context, parentID string, state []byte) error
+	ListAlgoParents(ctx context.Context) (map[string][]byte, error)
 }
 
 // AlgoExecutor 编排并驱动 TWAP / UVWAP / POV / Iceberg / Limit-Sweep 母单的实时子单拆解、
@@ -144,6 +167,7 @@ type AlgoExecutor struct {
 	now    func() time.Time
 	seq    int64
 	orders map[string]*algoRuntime
+	store  AlgoStateStore
 }
 
 // NewAlgoExecutor 创建算法执行状态机。
@@ -209,6 +233,10 @@ func validateAlgoRequest(req *AlgoPlanRequest, q *ems.Quote) error {
 	}
 	if req.Source == "" {
 		req.Source = "algo"
+	}
+	req.ParentID = strings.TrimSpace(req.ParentID)
+	if len(req.ParentID) > algoMaxParentLen {
+		return fmt.Errorf("%w: parent_id too long (max %d)", ErrInvalid, algoMaxParentLen)
 	}
 	if req.SliceIntervalSec <= 0 {
 		req.SliceIntervalSec = 60
@@ -304,7 +332,7 @@ func PlanAlgo(req AlgoPlanRequest, q ems.Quote) (AlgoPlanPreview, error) {
 }
 
 // SubmitParent 注册一笔算法母单并初始化其 pkg/ems 调度状态机。
-func (x *AlgoExecutor) SubmitParent(_ context.Context, req AlgoPlanRequest, q ems.Quote) (AlgoParentOrder, error) {
+func (x *AlgoExecutor) SubmitParent(ctx context.Context, req AlgoPlanRequest, q ems.Quote) (AlgoParentOrder, error) {
 	if err := validateAlgoRequest(&req, &q); err != nil {
 		return AlgoParentOrder{}, err
 	}
@@ -312,13 +340,21 @@ func (x *AlgoExecutor) SubmitParent(_ context.Context, req AlgoPlanRequest, q em
 	defer x.mu.Unlock()
 
 	now := x.now()
-	pid := strings.TrimSpace(req.ParentID)
+	pid := req.ParentID
 	if pid == "" {
+		// 带时间戳：序号随进程归零，重启后重号会命中旧子单，被当成「已成交」直接结单。
 		x.seq++
-		pid = fmt.Sprintf("algo-%s-%d", strings.ToLower(string(req.Algo)), x.seq)
+		pid = fmt.Sprintf("algo-%s-%s-%d", strings.ToLower(string(req.Algo)), now.In(tradecal.Shanghai()).Format("20060102150405"), x.seq)
 	}
 	if _, exists := x.orders[pid]; exists {
 		return AlgoParentOrder{}, fmt.Errorf("%w: algo parent %s already exists", ErrConflict, pid)
+	}
+	if x.placer != nil {
+		if _, err := x.placer.Get(ctx, algoChildID(pid, 0)); err == nil {
+			return AlgoParentOrder{}, fmt.Errorf("%w: algo parent %s was already used", ErrConflict, pid)
+		} else if !errors.Is(err, ErrNotFound) {
+			return AlgoParentOrder{}, err
+		}
 	}
 
 	start := req.StartTime
@@ -441,8 +477,174 @@ func (x *AlgoExecutor) SubmitParent(_ context.Context, req AlgoPlanRequest, q em
 		rt.parent.RemainingVolume = st.RemainingQty
 	}
 
+	// 先落库再生效：落不下去的母单重启后会无声消失，留下没人管的子单。
+	if err := x.persist(ctx, rt); err != nil {
+		return AlgoParentOrder{}, err
+	}
 	x.orders[pid] = rt
 	return cloneAlgoParent(rt.parent), nil
+}
+
+func algoChildID(parentID string, slice int) string {
+	return parentID + "-s" + strconv.Itoa(slice)
+}
+
+func (x *AlgoExecutor) persist(ctx context.Context, rt *algoRuntime) error {
+	if x.store == nil {
+		return nil
+	}
+	p := rt.parent
+	p.ChildOrderIDs = nil // 由确定性子单号推导
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return x.store.SaveAlgoParent(ctx, p.ParentID, raw)
+}
+
+// finish 结束母单：撤掉全部在途子单，撤不掉的由后续 Tick 重试。
+func (x *AlgoExecutor) finish(ctx context.Context, rt *algoRuntime, status AlgoStatus, reason string, now time.Time) error {
+	rt.parent.Status, rt.parent.Reason, rt.parent.UpdatedAt = status, reason, now
+	rt.closing = true
+	x.closeChildren(ctx, rt, now)
+	return x.persist(ctx, rt)
+}
+
+func (x *AlgoExecutor) closeChildren(ctx context.Context, rt *algoRuntime, now time.Time) {
+	if x.placer == nil {
+		return
+	}
+	x.syncChildrenLocked(ctx, rt)
+	open := 0
+	for _, cid := range rt.parent.ChildOrderIDs {
+		if rt.childTerminals[cid] {
+			continue
+		}
+		open++
+		x.cancelChild(ctx, rt, cid, now)
+	}
+	if open > 0 {
+		x.syncChildrenLocked(ctx, rt)
+	}
+	rt.closing = rt.openQty > 0
+}
+
+func (x *AlgoExecutor) cancelChild(ctx context.Context, rt *algoRuntime, cid string, now time.Time) {
+	if rt.staleAt == nil {
+		rt.staleAt = map[string]time.Time{}
+	}
+	if at, ok := rt.staleAt[cid]; ok && now.Before(at.Add(algoCancelRetry)) {
+		return
+	}
+	rt.staleAt[cid] = now
+	if _, err := x.placer.Cancel(ctx, cid); err != nil {
+		rt.parent.Reason = clipRunes(rt.parent.Reason+"；子单 "+cid+" 撤单失败: "+err.Error(), 180)
+	}
+}
+
+// reject 记一次派单失败：退避后再试，连续 algoMaxRejects 次即停止母单。
+// 不设上限时一张被风控拒绝的母单会每秒生成一张新子单。
+func (x *AlgoExecutor) reject(ctx context.Context, rt *algoRuntime, reason string, now time.Time) {
+	rt.rejects++
+	rt.retryAt = now.Add(algoRejectWait * time.Duration(rt.rejects))
+	rt.parent.Reason, rt.parent.UpdatedAt = reason, now
+	if rt.rejects >= algoMaxRejects {
+		_ = x.finish(ctx, rt, AlgoFailed, clipRunes(fmt.Sprintf("连续 %d 次未能派单，已停止：%s", rt.rejects, reason), 180), now)
+	}
+}
+
+// Restore 在启动时恢复未完成母单。时间切片类（TWAP/UVWAP/POV）在窗口内用剩余数量
+// 继续；冰山与扫单依赖盘口过程状态，不猜，停止并撤掉在途子单，由用户决定是否重下。
+func (x *AlgoExecutor) Restore(ctx context.Context) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.store == nil || x.placer == nil {
+		return nil
+	}
+	rows, err := x.store.ListAlgoParents(ctx)
+	if err != nil {
+		return err
+	}
+	now := x.now()
+	for pid, raw := range rows {
+		if _, exists := x.orders[pid]; exists {
+			continue
+		}
+		var p AlgoParentOrder
+		if err := json.Unmarshal(raw, &p); err != nil || p.ParentID != pid {
+			return fmt.Errorf("algo parent %s state unreadable: %v", pid, err)
+		}
+		// 进度一律由子单重算，持久化的只是申报参数与终态。
+		p.FilledVolume, p.DispatchedVolume, p.NextSliceIndex, p.ChildOrderIDs = 0, 0, 0, nil
+		p.RemainingVolume = p.TotalVolume
+		rt := &algoRuntime{parent: p, childSynced: map[string]int{}, childTerminals: map[string]bool{}}
+		for i := 0; ; i++ {
+			o, err := x.placer.Get(ctx, algoChildID(pid, i))
+			if errors.Is(err, ErrNotFound) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			rt.parent.ChildOrderIDs = append(rt.parent.ChildOrderIDs, o.ClientOrderID)
+			rt.parent.NextSliceIndex = i + 1
+			rt.parent.DispatchedVolume += o.Volume
+			rt.lastDispatchAt = o.CreatedAt
+		}
+		x.syncChildrenLocked(ctx, rt)
+		x.orders[pid] = rt
+		if p.Status != AlgoActive {
+			rt.closing = rt.openQty > 0
+			continue
+		}
+		switch p.Algo {
+		case AlgoTWAP, AlgoUVWAP:
+			rt.needPlan, rt.carryOverQty = true, 0
+		case AlgoPOV:
+			maxCap := p.ParticipationCap
+			if maxCap <= 0 {
+				maxCap = ems.DefaultPOVMax
+			}
+			if rt.pov, err = ems.NewPOVScheduler(0, 0, maxCap, p.AggressionTicks); err != nil {
+				return err
+			}
+		default:
+			if rt.parent.RemainingVolume > 0 {
+				if err := x.finish(ctx, rt, AlgoFailed, "服务重启中断，剩余数量未继续执行，请核对后重新提交", now); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// replan 用恢复后的剩余数量在 [now, EndTime) 内重排切片。
+func (x *AlgoExecutor) replan(rt *algoRuntime, q ems.Quote, now time.Time) error {
+	left := rt.parent.RemainingVolume - rt.openQty
+	rt.schedule, rt.schedCursor = nil, 0
+	if left > 0 {
+		spec := ems.ParentOrder{
+			ID: rt.parent.ParentID, Symbol: rt.parent.Symbol, Side: brokerif.Side(rt.parent.Side),
+			TotalVolume: left, LimitPrice: rt.parent.LimitPrice, Urgency: rt.parent.Urgency,
+			StartTime: now, EndTime: rt.parent.EndTime,
+		}
+		if rt.parent.StartTime.After(now) {
+			spec.StartTime = rt.parent.StartTime
+		}
+		interval := time.Duration(rt.parent.SliceIntervalSec) * time.Second
+		var err error
+		if rt.parent.Algo == AlgoUVWAP {
+			rt.schedule, err = ems.NewUVWAPScheduler(interval, nil, rt.parent.AggressionTicks).Plan(spec, q)
+		} else {
+			rt.schedule, err = ems.NewTWAPScheduler(interval, rt.parent.AggressionTicks).Plan(spec, q)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	rt.needPlan = false
+	return nil
 }
 
 // Tick 推进全部活跃算法母单：同步子单成交/终态 → 补充冰山/重报价/顺延未成交 → 获取 L1 行情并派发合规子单。
@@ -458,7 +660,7 @@ func (x *AlgoExecutor) Tick(ctx context.Context, now time.Time, quoteFn func(con
 
 	ids := make([]string, 0, len(x.orders))
 	for id, rt := range x.orders {
-		if rt.parent.Status == AlgoActive {
+		if rt.parent.Status == AlgoActive || rt.closing {
 			ids = append(ids, id)
 		}
 	}
@@ -467,16 +669,30 @@ func (x *AlgoExecutor) Tick(ctx context.Context, now time.Time, quoteFn func(con
 	var dispatched []Order
 	for _, id := range ids {
 		rt := x.orders[id]
-		if err := x.syncChildrenLocked(ctx, rt); err != nil {
+		if rt.closing {
+			x.closeChildren(ctx, rt, now)
 			continue
 		}
+		rejected := x.syncChildrenLocked(ctx, rt)
 		if rt.parent.RemainingVolume <= 0 {
-			rt.parent.Status = AlgoCompleted
-			rt.parent.Reason = "全部成交完成"
-			rt.parent.UpdatedAt = now
+			_ = x.finish(ctx, rt, AlgoCompleted, "全部成交完成", now)
 			continue
 		}
-		if quoteFn == nil {
+		if !rt.parent.EndTime.IsZero() && !now.Before(rt.parent.EndTime) {
+			// 执行窗口是用户给的硬边界：到点撤掉在途子单，未完成的量如实报告，不再追。
+			// 模拟盘按收完的分钟线撮合，末片要等窗口后约一分钟才看得到结果，先等它。
+			if rt.openQty > 0 && !strings.EqualFold(rt.parent.Account, "LIVE") && now.Before(rt.parent.EndTime.Add(algoSimTail)) {
+				continue
+			}
+			_ = x.finish(ctx, rt, AlgoCompleted, fmt.Sprintf("执行窗口结束，已成交 %d 股，剩余 %d 股未执行", rt.parent.FilledVolume, rt.parent.RemainingVolume), now)
+			continue
+		}
+		if rejected != "" {
+			x.reject(ctx, rt, "子单被拒: "+rejected, now)
+			continue
+		}
+		x.cancelStaleSlices(ctx, rt, now)
+		if quoteFn == nil || now.Before(rt.retryAt) {
 			continue
 		}
 		q, err := quoteFn(ctx, rt.parent.Symbol)
@@ -488,6 +704,12 @@ func (x *AlgoExecutor) Tick(ctx context.Context, now time.Time, quoteFn func(con
 		}
 		if q.At.IsZero() {
 			q.At = now
+		}
+		if rt.needPlan {
+			if err := x.replan(rt, q, now); err != nil {
+				rt.parent.Reason, rt.parent.UpdatedAt = "重启后重排切片失败: "+err.Error(), now
+				continue
+			}
 		}
 
 		child, cancelActive, reason, err := x.nextSliceLocked(rt, q, now)
@@ -507,16 +729,31 @@ func (x *AlgoExecutor) Tick(ctx context.Context, now time.Time, quoteFn func(con
 		}
 		if child == nil {
 			if reason == "completed" {
-				rt.parent.Status = AlgoCompleted
-				rt.parent.UpdatedAt = now
+				_ = x.finish(ctx, rt, AlgoCompleted, "切片执行完毕", now)
 			}
 			continue
+		}
+		if room := rt.parent.RemainingVolume - rt.openQty; child.Volume > room {
+			child.Volume = room
+			if rt.parent.Side == "buy" {
+				child.Volume, _ = ashare.RoundBuy(rt.parent.Symbol, room)
+			}
+			if child.Volume <= 0 {
+				continue
+			}
 		}
 
 		order, perr := x.dispatchChildLocked(ctx, rt, *child, q, now)
 		if perr != nil {
-			rt.parent.Reason = "子单下单失败: " + perr.Error()
-			rt.parent.UpdatedAt = now
+			if errors.Is(perr, ErrUncertain) || errors.Is(perr, ErrExecutionInterrupted) {
+				// 结局未知的子单不能换号重发，也不能装作没发生：停下等人核对。
+				_ = x.finish(ctx, rt, AlgoFailed, clipRunes("子单结局未知，已停止并等待核对: "+perr.Error(), 180), now)
+				continue
+			}
+			if rt.parent.Algo == AlgoTWAP || rt.parent.Algo == AlgoUVWAP {
+				rt.carryOverQty += child.Volume
+			}
+			x.reject(ctx, rt, "子单下单失败: "+perr.Error(), now)
 			continue
 		}
 		dispatched = append(dispatched, order)
@@ -524,13 +761,41 @@ func (x *AlgoExecutor) Tick(ctx context.Context, now time.Time, quoteFn func(con
 	return dispatched, nil
 }
 
-func (x *AlgoExecutor) syncChildrenLocked(ctx context.Context, rt *algoRuntime) error {
+// cancelStaleSlices 撤掉超过一个切片周期仍未成交的旧切片，其剩余量终态后并入后续切片。
+// 不撤会让多张旧价位子单同时挂着，顺延逻辑也永远等不到触发。
+func (x *AlgoExecutor) cancelStaleSlices(ctx context.Context, rt *algoRuntime, now time.Time) {
+	if rt.parent.Algo != AlgoTWAP && rt.parent.Algo != AlgoUVWAP && rt.parent.Algo != AlgoPOV {
+		return
+	}
+	interval := time.Duration(rt.parent.SliceIntervalSec) * time.Second
+	stale := false
+	for _, cid := range rt.parent.ChildOrderIDs {
+		if rt.childTerminals[cid] {
+			continue
+		}
+		o, err := x.placer.Get(ctx, cid)
+		if err != nil || o.Status == StatusCancelling || o.CreatedAt.IsZero() || now.Before(workingDeadline(o, interval)) {
+			continue
+		}
+		x.cancelChild(ctx, rt, cid, now)
+		stale = true
+	}
+	if stale {
+		x.syncChildrenLocked(ctx, rt)
+	}
+}
+
+// syncChildrenLocked 把子单成交与终态并入母单，返回本次新发现的拒单原因（无则为空）。
+func (x *AlgoExecutor) syncChildrenLocked(ctx context.Context, rt *algoRuntime) (rejected string) {
+	rt.openQty = 0
 	for _, cid := range rt.parent.ChildOrderIDs {
 		if rt.childTerminals[cid] {
 			continue
 		}
 		o, err := x.placer.Get(ctx, cid)
 		if err != nil {
+			// 读不到的子单按全额在途占用，宁可少派不可超派。
+			rt.openQty = rt.parent.RemainingVolume
 			continue
 		}
 		prevFilled := rt.childSynced[cid]
@@ -546,6 +811,12 @@ func (x *AlgoExecutor) syncChildrenLocked(ctx context.Context, rt *algoRuntime) 
 		if o.Status == StatusFilled || o.Status == StatusCancelled || o.Status == StatusRejected {
 			rt.childTerminals[cid] = true
 			unfilled := o.Volume - o.Filled
+			if o.Status == StatusRejected {
+				rejected = o.Reason
+				if rejected == "" {
+					rejected = "未知原因"
+				}
+			}
 			if rt.activeChildID == cid {
 				rt.activeChildID = ""
 			}
@@ -563,9 +834,11 @@ func (x *AlgoExecutor) syncChildrenLocked(ctx context.Context, rt *algoRuntime) 
 					rt.sweep.OnChildTerminal(rt.sweepState, o.Filled)
 				}
 			}
+			continue
 		}
+		rt.openQty += o.Volume - o.Filled
 	}
-	return nil
+	return rejected
 }
 
 func (x *AlgoExecutor) nextSliceLocked(rt *algoRuntime, q ems.Quote, now time.Time) (child *ems.ChildOrder, cancelActive bool, reason string, err error) {
@@ -599,7 +872,7 @@ func (x *AlgoExecutor) nextSliceLocked(rt *algoRuntime, q ems.Quote, now time.Ti
 					Volume: vol, PriceType: brokerif.PriceLimit, Algo: string(rt.parent.Algo),
 				}, q, rt.parent.AggressionTicks)
 			}
-			if rt.activeChildID == "" {
+			if rt.openQty == 0 {
 				return nil, false, "completed", nil
 			}
 			return nil, false, "waiting_children", nil
@@ -618,6 +891,7 @@ func (x *AlgoExecutor) nextSliceLocked(rt *algoRuntime, q ems.Quote, now time.Ti
 			vol, _ = ashare.RoundBuy(rt.parent.Symbol, vol)
 		}
 		if vol <= 0 {
+			rt.carryOverQty = slot.Volume // 不足一手，留给下一片合并
 			return nil, false, "below_min_lot", nil
 		}
 		slot.Volume = vol
@@ -629,7 +903,7 @@ func (x *AlgoExecutor) nextSliceLocked(rt *algoRuntime, q ems.Quote, now time.Ti
 		if !rt.lastDispatchAt.IsZero() && now.Sub(rt.lastDispatchAt) < time.Duration(rt.parent.SliceIntervalSec)*time.Second {
 			return nil, false, "interval_cooldown", nil
 		}
-		c, skip, serr := rt.pov.NextSlice(parentSpec, rt.parent.RemainingVolume, q.MinuteVol, q, rt.parent.NextSliceIndex)
+		c, skip, serr := rt.pov.NextSlice(parentSpec, max(0, rt.parent.RemainingVolume-rt.openQty), q.MinuteVol, q, rt.parent.NextSliceIndex)
 		return c, false, skip, serr
 
 	case AlgoIceberg:
@@ -692,7 +966,7 @@ func clampPlannedSlice(parent ems.ParentOrder, child ems.ChildOrder, q ems.Quote
 
 func (x *AlgoExecutor) dispatchChildLocked(ctx context.Context, rt *algoRuntime, child ems.ChildOrder, q ems.Quote, now time.Time) (Order, error) {
 	sliceIdx := rt.parent.NextSliceIndex
-	cid := rt.parent.ParentID + "-s" + strconv.Itoa(sliceIdx)
+	cid := algoChildID(rt.parent.ParentID, sliceIdx)
 	arrival := rt.parent.ArrivalPrice
 	if arrival <= 0 {
 		arrival = ems.SelectCageBenchmark(child.Side, q)
@@ -702,6 +976,8 @@ func (x *AlgoExecutor) dispatchChildLocked(ctx context.Context, rt *algoRuntime,
 		decision = arrival
 	}
 	order, err := x.placer.Place(ctx, PlaceRequest{
+		// 每张子单一个业务键：默认键取自 SignalID，同一信号的第二张子单会被判成冲突。
+		BusinessKey:       "algo:" + cid,
 		ClientOrderID:     cid,
 		Account:           rt.parent.Account,
 		Symbol:            child.Symbol,
@@ -729,7 +1005,15 @@ func (x *AlgoExecutor) dispatchChildLocked(ctx context.Context, rt *algoRuntime,
 	}
 	rt.parent.NextSliceIndex++
 	rt.parent.ChildOrderIDs = append(rt.parent.ChildOrderIDs, order.ClientOrderID)
-	rt.parent.DispatchedVolume += child.Volume
+	rt.parent.DispatchedVolume += order.Volume
+	if order.Status == StatusRejected {
+		rt.parent.UpdatedAt = now
+		return order, nil // 计数与退避由下一拍 sync 统一处理
+	}
+	rt.rejects = 0
+	if rt.parent.Algo == AlgoTWAP || rt.parent.Algo == AlgoUVWAP {
+		rt.carryOverQty += max(0, child.Volume-order.Volume) // 风控缩量部分顺延
+	}
 	rt.activeChildID = order.ClientOrderID
 	rt.lastDispatchAt = now
 	rt.parent.UpdatedAt = now
@@ -744,13 +1028,15 @@ func (x *AlgoExecutor) CancelParent(ctx context.Context, parentID string) (AlgoP
 	if !ok {
 		return AlgoParentOrder{}, ErrNotFound
 	}
-	if rt.activeChildID != "" && x.placer != nil {
-		_, _ = x.placer.Cancel(ctx, rt.activeChildID)
-		rt.activeChildID = ""
+	if rt.parent.Status == AlgoActive || rt.closing {
+		status := AlgoCancelled
+		if rt.parent.Status != AlgoActive {
+			status = rt.parent.Status
+		}
+		if err := x.finish(ctx, rt, status, "母单已撤", x.now()); err != nil {
+			return cloneAlgoParent(rt.parent), err
+		}
 	}
-	rt.parent.Status = AlgoCancelled
-	rt.parent.Reason = "母单已撤"
-	rt.parent.UpdatedAt = x.now()
 	return cloneAlgoParent(rt.parent), nil
 }
 
