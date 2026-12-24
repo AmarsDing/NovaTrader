@@ -41,7 +41,7 @@ func TestLimitTrackerSealBreakReseal(t *testing.T) {
 		b.FirstSealAt.Format("15:04") != "09:41" || b.LastSealAt.Format("15:04") != "10:30" || b.SealAmount != 55000 {
 		t.Fatalf("%+v", b)
 	}
-	tr.Push(limitSnap("14:59:00", 10.8, 11, [][2]float64{{10.8, 1}}, [][2]float64{{10.81, 1}}))
+	tr.Push(limitSnap("14:56:00", 10.8, 11, [][2]float64{{10.8, 1}}, [][2]float64{{10.81, 1}}))
 	b = tr.Boards()[0]
 	if b.Status != StatusBroken || b.Consecutive != 0 || b.OpenCount != 2 {
 		t.Fatalf("%+v", b)
@@ -60,9 +60,9 @@ func TestLimitTrackerLastBreakAt(t *testing.T) {
 		t.Fatalf("first break not recorded: %+v", b)
 	}
 	tr.Push(limitSnap("10:30:00", 11, 11, [][2]float64{{11, 5000}}, nil))
-	tr.Push(limitSnap("14:59:00", 10.8, 11, [][2]float64{{10.8, 1}}, [][2]float64{{10.81, 1}}))
+	tr.Push(limitSnap("14:56:00", 10.8, 11, [][2]float64{{10.8, 1}}, [][2]float64{{10.81, 1}}))
 	b := tr.Boards()[0]
-	if b.Status != StatusBroken || b.OpenCount != 2 || b.LastBreakAt.Format("15:04") != "14:59" {
+	if b.Status != StatusBroken || b.OpenCount != 2 || b.LastBreakAt.Format("15:04") != "14:56" {
 		t.Fatalf("last break should be the newest break event: %+v", b)
 	}
 }

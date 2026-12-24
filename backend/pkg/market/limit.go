@@ -102,9 +102,20 @@ func (t *LimitTracker) Push(s Snapshot) []LimitEvent {
 	if !t.enabled || s.Last <= 0 {
 		return nil
 	}
+	// 集合竞价帧两边都挂着虚拟匹配量，按「卖一为空」判断会让封死的板在 14:57 集体炸板、15:00 再集体回封。
+	// 竞价期间没有成交，封板状态保持不变，由 15:00 的收盘价定论。
+	if _, auction := ParseAuctionBook(s); auction || inClosingAuction(s.Time) {
+		return nil
+	}
 	var out []LimitEvent
 	bidPx, bidVol := s.Bid1()
 	askPx, askVol := s.Ask1()
+	// 两边都没有盘口说明源没给五档，不等于卖一为空：只记触板，封没封住沿用上一次的判断。
+	if !hasValidBook(s) {
+		t.up.observeOnly(s, t.up.price > 0 && s.High >= t.up.price-priceEps)
+		t.down.observeOnly(s, s.Low > 0 && s.Low <= t.down.price+priceEps)
+		return nil
+	}
 
 	upSealed := s.Last >= t.up.price-priceEps && askVol == 0
 	upAmount := 0.0
@@ -126,6 +137,27 @@ func (t *LimitTracker) Push(s Snapshot) []LimitEvent {
 		out = append(out, e)
 	}
 	return out
+}
+
+func (sd *side) observeOnly(s Snapshot, touched bool) {
+	sd.asOf = s.Time
+	sd.touched = sd.touched || touched
+}
+
+// Restore 用当日已落库的记录恢复跟踪状态。盘中重启不恢复的话，09:40 就封死的板会被记成
+// 重启时刻才首封、从未开板，并覆盖库里的真实时刻。
+func (t *LimitTracker) Restore(b LimitBoard) {
+	if !t.enabled || !dateOf(b.TradeDate).Equal(t.Day) {
+		return
+	}
+	sd := &t.up
+	if b.Direction == DirDown {
+		sd = &t.down
+	}
+	sd.touched = true
+	sd.sealed = b.Status == StatusSealed
+	sd.first, sd.last, sd.lastBreak = b.FirstSealAt, b.LastSealAt, b.LastBreakAt
+	sd.opens, sd.amount, sd.asOf = b.OpenCount, b.SealAmount, b.AsOf
 }
 
 func (sd *side) update(symbol string, s Snapshot, sealed, touched bool, amount float64) (LimitEvent, bool) {
