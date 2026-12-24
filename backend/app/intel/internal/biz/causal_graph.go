@@ -685,6 +685,7 @@ type HoldingShockItem struct {
 	ShockLabel    string               `json:"shock_label"` // bullish / bearish / neutral / unexposed
 	RiskFlags     []string             `json:"risk_flags,omitempty"`
 	Drivers       []HoldingShockDriver `json:"drivers"`
+	Impact        *HoldingImpact       `json:"impact,omitempty"` // 收益率口径的合并结论与建议动作
 }
 
 type HoldingShockReport struct {
@@ -698,16 +699,6 @@ type HoldingShockReport struct {
 
 // ── CausalGraphStore & HoldingShockStore Ports ───────────────────────────────
 
-// SimilarEventQuery 查历史同类事件的真实收益样本。AsOf 是硬上限：事件与它的收益窗口都必须在 AsOf 之前结束。
-type SimilarEventQuery struct {
-	TaxonomyCode     string
-	Embedding        pgext.Vector
-	TargetNodeID     int
-	ExcludeProfileID int
-	AsOf             time.Time
-	Limit            int
-}
-
 type CausalGraphStore interface {
 	UpsertSeedCausalGraph(ctx context.Context, nodes []SeedNode, edges []SeedEdge) (SeedGraphResult, error)
 	ListCausalNodesPIT(ctx context.Context, asOf time.Time, nodeType, search string, limit int) ([]CausalNode, error)
@@ -717,7 +708,6 @@ type CausalGraphStore interface {
 	OverrideCausalEdge(ctx context.Context, edgeID int, in EdgeOverrideInput, now time.Time) (*CausalEdge, error)
 	SavePropagationHits(ctx context.Context, profileID int, hits []PropagationHit) error
 	ListPropagationHits(ctx context.Context, profileID int) ([]PropagationHit, error)
-	QuerySimilarEventSamples(ctx context.Context, q SimilarEventQuery) ([]EventStudySample, error)
 }
 
 type HoldingShockStore interface {
@@ -835,31 +825,46 @@ func (u *Usecase) OverrideCausalEdge(ctx context.Context, edgeID int, in EdgeOve
 	return store.OverrideCausalEdge(ctx, edgeID, in, u.Now())
 }
 
-// QueryEventStudy 汇总历史同类事件的超额收益。样本必须来自真实行情，且全部发生在 AsOf 之前。
+// SimilarEventQuery 查历史同类事件的真实收益样本。AsOf 是硬上限：事件与它的收益窗口都必须在 AsOf 之前结束。
+type SimilarEventQuery struct {
+	TaxonomyCode     string
+	ExcludeProfileID int
+	AsOf             time.Time
+}
+
+// minSignificantSamples 以下只给分位数，不宣称显著：同日事件彼此相关，小样本的 t 检验误报率远高于 5%。
+const minSignificantSamples = 30
+
+// QueryEventStudy 汇总历史同类事件的超额收益。样本来自 market_data 的真实日线，且全部发生在 AsOf 之前。
 // 旧实现把 event_propagation_hit.hist_car_* 当样本，而那一列又是由它自己的中位数写回的，从来没有接触过行情。
-func (u *Usecase) QueryEventStudy(ctx context.Context, q SimilarEventQuery) (EventStudyStats, error) {
-	store, err := u.causalGraphStore()
-	if err != nil {
-		return EventStudyStats{}, err
-	}
-	if q.Limit <= 0 {
-		q.Limit = 20
-	}
+func (u *Usecase) QueryEventStudy(_ context.Context, q SimilarEventQuery) (EventStudyStats, error) {
 	if q.AsOf.IsZero() {
 		q.AsOf = u.Now()
 	}
-	samples, err := store.QuerySimilarEventSamples(ctx, q)
-	if err != nil {
-		return EventStudyStats{}, err
+	var kept []EventStudySample
+	category := ""
+	if tax, ok := LookupTaxonomy(q.TaxonomyCode); ok {
+		category = tax.Category
 	}
-	kept := samples[:0:0]
-	for _, s := range samples {
-		if s.EventAt.IsZero() || !s.EventAt.Before(q.AsOf) || q.ExcludeProfileID > 0 && s.ProfileID == q.ExcludeProfileID {
-			continue
+	snap, pending := u.impactFor(category, q.AsOf)
+	if snap != nil {
+		for _, s := range snap.samples {
+			if snap.taxOf[s.ProfileID] != q.TaxonomyCode || s.EventAt.IsZero() || !s.EventAt.Before(q.AsOf) || q.ExcludeProfileID > 0 && s.ProfileID == q.ExcludeProfileID {
+				continue
+			}
+			kept = append(kept, s)
 		}
-		kept = append(kept, s)
 	}
-	return AggregateEventStudy(kept), nil
+	out := AggregateEventStudy(kept)
+	if pending {
+		out.Note = "历史样本正在后台计算，稍后刷新"
+	}
+	for _, h := range []*HorizonCARStats{&out.T1, &out.T5, &out.T20} {
+		if h.SampleN < minSignificantSamples {
+			h.Significant = false
+		}
+	}
+	return out, nil
 }
 
 func (u *Usecase) propagateForProfile(
@@ -1024,6 +1029,13 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 		}
 	}
 
+	eventTypes := map[int]string{}
+	if h := u.historyStore(); h != nil {
+		if m, terr := h.ClusterEventTypes(ctx, clusterIDs); terr == nil {
+			eventTypes = m
+		}
+	}
+
 	items := make([]HoldingShockItem, 0, len(positions))
 	exposed := 0
 	var weightedSum, weightDenom float64
@@ -1044,6 +1056,7 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 		}
 
 		var drivers []HoldingShockDriver
+		var direct []*EventImpactProfile
 		riskFlagsMap := map[string]bool{}
 
 		for i := range profiles {
@@ -1067,6 +1080,7 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 					continue
 				}
 				eff := prof.CurrentDecay.EffectiveImpact
+				direct = append(direct, &profiles[i])
 				dir := int8(1)
 				if eff < 0 {
 					dir = -1
@@ -1169,6 +1183,11 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 			hasWeighted = true
 		}
 
+		var held *HoldingImpact
+		if len(direct) > 0 {
+			held = u.assessHolding(ctx, pos.Symbol, direct, eventTypes, directLinks, drivers, asOf)
+		}
+
 		var flags []string
 		for f := range riskFlagsMap {
 			flags = append(flags, f)
@@ -1185,6 +1204,7 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 			ShockLabel:    label,
 			RiskFlags:     flags,
 			Drivers:       drivers,
+			Impact:        held,
 		})
 	}
 

@@ -361,6 +361,9 @@ func TestFitDecay(t *testing.T) {
 	if f := FitDecay(pts, 100); !f.Reversal || f.B <= 0 {
 		t.Errorf("reversal missed: %+v", f)
 	}
+	if f := FitDecay(pts, 100); f.RemainingShare(0, 20) != 1 || f.RemainingShare(3, 20) >= 0 {
+		t.Errorf("remaining before = %.2f, after the spike = %.2f", f.RemainingShare(0, 20), f.RemainingShare(3, 20))
+	}
 	if f := FitDecay(pts, 30); f.Reversal {
 		t.Error("reversal term must stay off with few dates")
 	}

@@ -548,12 +548,6 @@ func (r *repo) ListPropagationHitsFor(ctx context.Context, profileIDs []int) (ma
 	return out, nil
 }
 
-// QuerySimilarEventSamples 返回历史同类事件的实测超额收益。目前没有可用的实测来源时返回空，
-// 不再读 event_propagation_hit.hist_car_*：那一列的样本就是它自己，没有任何代码用行情写过它。
-func (r *repo) QuerySimilarEventSamples(ctx context.Context, q biz.SimilarEventQuery) ([]biz.EventStudySample, error) {
-	return nil, nil
-}
-
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 func (r *repo) enrichEdgeNodes(ctx context.Context, rows []*ent.CausalGraphEdge) ([]biz.CausalEdge, error) {

@@ -87,6 +87,7 @@ type Usecase struct {
 	dict   atomic.Pointer[Dictionary]
 	admit  sync.Mutex
 	log    *log.Helper
+	impact impactCache
 	Now    func() time.Time
 }
 

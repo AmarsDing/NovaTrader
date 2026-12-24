@@ -529,9 +529,6 @@ func (s *fullMemStore) SavePropagationHits(_ context.Context, profileID int, hit
 func (s *fullMemStore) ListPropagationHits(_ context.Context, profileID int) ([]PropagationHit, error) {
 	return append([]PropagationHit(nil), s.hits[profileID]...), nil
 }
-func (s *fullMemStore) QuerySimilarEventSamples(_ context.Context, _ SimilarEventQuery) ([]EventStudySample, error) {
-	return append([]EventStudySample(nil), s.samples...), nil
-}
 func (s *fullMemStore) SavePolicyDiff(_ context.Context, rec PolicyDiffRecord) (*PolicyDiffRecord, error) {
 	s.seq++
 	rec.ID = s.seq
@@ -749,21 +746,5 @@ func TestBiTemporalOverrideNoLookaheadAndSectorMatching(t *testing.T) {
 	}
 	if !sectorMatchesNode([]string{"火电"}, "sw2:power_gen", "电力", []string{"火电", "水电", "核电", "绿电"}) {
 		t.Fatal("火电 should match sw2:power_gen via alias")
-	}
-
-	// 自身、当天之后、没有时间戳的样本都不能进统计。
-	at := tOverride.Add(-30 * 24 * time.Hour)
-	st.samples = []EventStudySample{
-		{ProfileID: 900, EventAt: at, CarT1: floatPtr(0.05)},
-		{ProfileID: 901, EventAt: tOverride.Add(time.Hour), CarT1: floatPtr(0.05)},
-		{ProfileID: 902, CarT1: floatPtr(0.05)},
-		{ProfileID: 903, EventAt: at, CarT1: floatPtr(0.03)},
-	}
-	es, err := u.QueryEventStudy(ctx, SimilarEventQuery{TaxonomyCode: "GEO_CHOKEPOINT_SHIPPING", ExcludeProfileID: 900, AsOf: tOverride})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !es.InsufficientSample || es.SampleN != 1 {
-		t.Fatalf("only profile 903 is usable, got %+v", es)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"server/pkg/impact"
 	"server/pkg/pgext"
 )
 
@@ -925,6 +926,9 @@ type EventImpactProfile struct {
 	Narrative    *NarrativeThread   `json:"narrative,omitempty"`
 	Propagations []PropagationHit   `json:"propagations,omitempty"`
 	EventStudy   *EventStudyStats   `json:"event_study,omitempty"`
+	// Impact 是收益率口径的影响结论（范围、机制、幅度 bp、区间、半衰期、证据等级、建议动作）。
+	// 没有实测样本时其中的幅度为 null，证据等级为 D。
+	Impact *impact.Assessment `json:"impact,omitempty"`
 }
 
 // EventAnalyzeInput carries raw/cluster metadata to build a 9D profile.
@@ -1428,11 +1432,32 @@ func (u *Usecase) GetEventImpactRef(ctx context.Context, ref EventRef, asOf time
 		if hits, herr := cgStore.ListPropagationHits(ctx, prof.ID); herr == nil {
 			prof.Propagations = hits
 		}
-		if es, eerr := u.QueryEventStudy(ctx, SimilarEventQuery{TaxonomyCode: prof.TaxonomyCode, Embedding: prof.Embedding, ExcludeProfileID: prof.ID, AsOf: asOf, Limit: 60}); eerr == nil {
+		if es, eerr := u.QueryEventStudy(ctx, SimilarEventQuery{TaxonomyCode: prof.TaxonomyCode, ExcludeProfileID: prof.ID, AsOf: asOf}); eerr == nil {
 			prof.EventStudy = &es
 		}
 	}
+	u.attachImpact(ctx, prof, asOf)
 	return prof, nil
+}
+
+// attachImpact 补上收益率口径的结论。事件类型和关联股票取不到时按空处理。
+func (u *Usecase) attachImpact(ctx context.Context, prof *EventImpactProfile, asOf time.Time) {
+	eventType := ""
+	if h := u.historyStore(); h != nil {
+		if m, err := h.ClusterEventTypes(ctx, []int{prof.ClusterID}); err == nil {
+			eventType = m[prof.ClusterID]
+		}
+	}
+	if eventType == "" && prof.Title != "" {
+		eventType = RuleScore(&Item{Title: prof.Title}).EventType
+	}
+	var links []string
+	if s, ok := u.repo.(HoldingShockStore); ok {
+		if m, err := s.ListDirectClusterLinks(ctx, []int{prof.ClusterID}); err == nil {
+			links = m[prof.ClusterID]
+		}
+	}
+	prof.Impact = u.assessProfile(ctx, prof, eventType, links, false, nil, asOf)
 }
 
 // CalibrateEventImpact applies human calibration to an EventImpactProfile and marks human_verified=true.

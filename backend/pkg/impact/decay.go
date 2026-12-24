@@ -145,11 +145,12 @@ func (f DecayFit) RemainingShare(elapsed, horizon float64) float64 {
 	if f.Reversal {
 		total := f.A*(1-math.Exp2(-horizon / *f.HalfLife)) - f.B*(1-math.Exp2(-horizon/f.H2))
 		done := f.A*(1-math.Exp2(-elapsed / *f.HalfLife)) - f.B*(1-math.Exp2(-elapsed/f.H2))
-		if total == 0 {
-			return 0
+		// 冲高和回吐几乎抵消时比值没有意义，退回按时间线性递减。
+		if math.Abs(total) < 0.1*math.Abs(f.A) {
+			return linearRemaining(elapsed, horizon)
 		}
 		// 可以为负：已经冲过头，剩下的是回吐。
-		return clamp((total-done)/math.Abs(total)*sign(total)*sign(f.A), -2, 2)
+		return clamp((total-done)/total, -2, 2)
 	}
 	return RemainingShare(elapsed, *f.HalfLife, horizon)
 }

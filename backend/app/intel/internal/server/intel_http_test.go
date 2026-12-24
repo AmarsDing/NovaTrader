@@ -286,9 +286,6 @@ func (s *stubStore) SavePropagationHits(_ context.Context, pid int, hits []biz.P
 func (s *stubStore) ListPropagationHits(_ context.Context, pid int) ([]biz.PropagationHit, error) {
 	return append([]biz.PropagationHit(nil), s.hits[pid]...), nil
 }
-func (s *stubStore) QuerySimilarEventSamples(_ context.Context, _ biz.SimilarEventQuery) ([]biz.EventStudySample, error) {
-	return nil, nil
-}
 
 // PolicyDiffStore
 func (s *stubStore) SavePolicyDiff(_ context.Context, rec biz.PolicyDiffRecord) (*biz.PolicyDiffRecord, error) {
