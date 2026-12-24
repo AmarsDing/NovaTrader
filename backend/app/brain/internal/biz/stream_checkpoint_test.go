@@ -119,15 +119,21 @@ func TestAnalyzeStreamContextCancellationAbortsDownstreamLLM(t *testing.T) {
 	<-blk.started
 	cancel()
 	out := <-done
-	if out == nil || out.Status != StatusAborted {
-		t.Fatalf("expected StatusAborted, got %+v", out)
+	// 断线不是用户中止：下游模型调用要停，检查点留在 paused，前端重连才能接着跑。
+	if out == nil || out.Status != StatusPaused {
+		t.Fatalf("expected StatusPaused, got %+v", out)
 	}
-	if !hasEvent(evs, "aborted") {
-		t.Fatalf("expected aborted SSE event, got %+v", evs)
+	if !hasEvent(evs, "paused") {
+		t.Fatalf("expected paused SSE event, got %+v", evs)
 	}
 	cp, err := e.uc.GetCheckpoint(context.Background(), "thr-abort-test")
-	if err != nil || cp.Status != StatusAborted {
-		t.Fatalf("expected persisted aborted checkpoint, got cp=%+v err=%v", cp, err)
+	if err != nil || cp.Status != StatusPaused {
+		t.Fatalf("expected persisted paused checkpoint, got cp=%+v err=%v", cp, err)
+	}
+	e.uc.llm = &fakeLLM{reply: fullModeReply}
+	resumed, err := e.uc.ResumeCheckpoint(context.Background(), "thr-abort-test", nil)
+	if err != nil || resumed.Status != StatusDone || resumed.Analysis == nil {
+		t.Fatalf("断线后应能续跑: %+v %v", resumed, err)
 	}
 }
 

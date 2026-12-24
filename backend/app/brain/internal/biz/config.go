@@ -8,6 +8,7 @@ import (
 
 	"server/conf"
 	"server/pkg/llm"
+	"server/pkg/tradecal"
 )
 
 const (
@@ -45,6 +46,9 @@ type Settings struct {
 	BriefingCron   string
 	// KBEnabled：事实包是否接 M04 知识库案例检索（M13-T09），默认 true，appcfg 键 app.brain.kb.enabled 可关。
 	KBEnabled bool
+	// ModelCutoff：模型训练语料的截止日，appcfg 键 app.brain.model_cutoff（YYYY-MM-DD）。
+	// 只用来判断历史回放的事后知识风险；零值表示没配置，回放一律标 unknown。
+	ModelCutoff time.Time
 }
 
 // NewSettings 用配置覆盖默认值。权重和不为 1 时按比例归一。
@@ -132,6 +136,9 @@ func ApplyApp(s Settings, rows map[string]string) Settings {
 		s.KBEnabled = true
 	case "false":
 		s.KBEnabled = false
+	}
+	if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(rows["app.brain.model_cutoff"]), tradecal.Shanghai()); err == nil {
+		s.ModelCutoff = t
 	}
 	return s
 }

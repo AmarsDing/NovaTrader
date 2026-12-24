@@ -23,7 +23,7 @@ import (
 
 var ProviderSet = wire.NewSet(
 	NewEntClient, scheduler.NewEntStore, outbox.NewDispatcher, NewBus, NewGateway,
-	NewMarketRepo, NewDecisionRepo, NewBriefingRepo, NewProgress, NewLlmCallRepo, NewReviewRepo, NewCheckpointRepo, NewKnowledgeClient,
+	NewMarketRepo, NewDecisionRepo, NewBriefingRepo, NewProgress, NewLlmCallRepo, NewReviewRepo, NewCheckpointRepo, NewKnowledgeClient, NewCalibrationRepo,
 	wire.Bind(new(biz.LLM), new(*llm.Gateway)),
 )
 

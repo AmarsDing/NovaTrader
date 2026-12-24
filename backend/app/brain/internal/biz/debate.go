@@ -99,6 +99,14 @@ type DebateResult struct {
 	Committee           []CommitteeOpinion `json:"committee,omitempty"`
 	VoteTally           map[string]int     `json:"vote_tally,omitempty"`
 	RiskVetoTriggered   bool               `json:"risk_veto_triggered,omitempty"`
+	// RiskReviewMissing：空头证伪官两轮都没跑成。没审过不等于没风险，按否决同一上限封顶。
+	RiskReviewMissing bool `json:"risk_review_missing,omitempty"`
+	// SingleModel：多空和裁决出自同一个模型，是同一判断的不同角度，不是几份独立意见。
+	SingleModel bool `json:"single_model,omitempty"`
+	// CommitteeDerived：四角色票由四维分和空头结论换算得来，没有单独投票。
+	CommitteeDerived bool `json:"committee_derived,omitempty"`
+	// Round2Novelty 是第二轮论点相对第一轮的新内容占比（0–1）；nil 表示有一轮没跑成。
+	Round2Novelty *float64 `json:"round2_novelty,omitempty"`
 	RiskVetoReasons     []string           `json:"risk_veto_reasons,omitempty"`
 	RiskDiscountCoef    float64            `json:"risk_discount_coef,omitempty"`
 	CompositeCap        *float64           `json:"composite_cap,omitempty"`
@@ -593,11 +601,14 @@ func (uc *Usecase) RunDebate(ctx context.Context, pack *FactPack, analysis *Anal
 		emitStep("debate_judge", "debate_judge", "llm.debate_judge", "degraded", jElapsed, jErr.Error())
 	}
 
+	res.RiskReviewMissing = len(res.BearPreMortem) == 0
+	res.Round2Novelty = roundNovelty(r1Bull, r2Bull, r1Bear, r2Bear)
 	// 将两轮对抗与四维评估结构化映射为四角色投委会投票、风险否决与论断引用锚点。
+	res.CommitteeDerived = true
 	res.Committee = synthesizeCommitteeFromDebate(pack, analysis, res.BullThesis, res.BearPreMortem)
+	res.Models = models
 	finalizeCommitteeMetrics(res)
 
-	res.Models = models
 	if len(degraded) > 0 {
 		res.Degraded = true
 		res.Reason = strings.Join(degraded, "；")
@@ -781,6 +792,11 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 		return nil, err
 	}
 
+	for _, op := range opinions {
+		if op.Role == RoleRiskPreMortemOfficer && op.Degraded {
+			res.RiskReviewMissing = true
+		}
+	}
 	detScore := computeCommitteeDisagreementScore(analysis, res.Committee, res.BullThesis, res.BearPreMortem)
 	if jErr == nil {
 		recordModel(jResp.Model)
@@ -805,14 +821,17 @@ func (uc *Usecase) RunInvestmentCommittee(ctx context.Context, pack *FactPack, a
 		emitStep("debate_judge", "debate_judge", "llm.debate_judge", "degraded", jElapsed, jErr.Error())
 	}
 
-	finalizeCommitteeMetrics(res)
 	res.Models = models
+	finalizeCommitteeMetrics(res)
 	if len(degraded) > 0 {
 		res.Degraded = true
 		res.Reason = strings.Join(degraded, "；")
 	}
 	return res, nil
 }
+
+// riskCap 是风控否决或没做风险审查时的综合分上限，低于预填买入卡的门槛。
+const riskCap = 55.0
 
 // ApplyDebateRiskAdjustment 将裁决官分歧度（DisagreementScore）与首席风控官（RiskPreMortemOfficer）
 // 高危一票否决（risk_veto / high-severity premortem）回传至 Analysis.Composite（风控折价与上限封顶）。
@@ -847,8 +866,12 @@ func ApplyDebateRiskAdjustment(analysis *Analysis, debate *DebateResult) {
 		if debate.DisagreementScore >= 70 {
 			setCap(45.0)
 		} else {
-			setCap(55.0)
+			setCap(riskCap)
 		}
+	}
+
+	if debate.RiskReviewMissing {
+		setCap(riskCap)
 	}
 
 	debate.RiskDiscountCoef = round(discount, 4)
@@ -856,6 +879,12 @@ func ApplyDebateRiskAdjustment(analysis *Analysis, debate *DebateResult) {
 
 	if analysis == nil || analysis.Discarded {
 		return
+	}
+	if debate.RiskReviewMissing {
+		note := "空头证伪官不可用，本次没有完成风险审查，综合分已封顶"
+		if !strings.Contains(analysis.Reason, note) {
+			analysis.Reason = strings.TrimPrefix(analysis.Reason+"；"+note, "；")
+		}
 	}
 	if discount < 1.0 || capPtr != nil {
 		adjusted := round(analysis.Composite*discount, 2)
@@ -898,8 +927,9 @@ func finalizeCommitteeMetrics(res *DebateResult) {
 		}
 	}
 
+	res.SingleModel = len(res.Models) == 1
 	for _, op := range res.Committee {
-		if v, ok := normalizeVote(op.Vote); ok {
+		if v, ok := normalizeVote(op.Vote); ok && !op.Degraded { // 没跑成的角色不算一张中性票
 			tally[v]++
 		}
 		if op.RiskVeto || (op.Role == RoleRiskPreMortemOfficer && strings.ToLower(op.Severity) == "high") {
@@ -1052,9 +1082,10 @@ func synthesizeCommitteeFromDebate(pack *FactPack, analysis *Analysis, bulls []D
 		Role:       RoleRiskPreMortemOfficer,
 		Vote:       "neutral",
 		Conviction: 50,
-		Thesis:     "暂未发现致命事前验尸硬伤",
+		Thesis:     "空头证伪官不可用，本次没有完成风险审查",
 		Evidence:   fallbackEv,
 		Round:      2,
+		Degraded:   true,
 	}
 	if len(bears) > 0 {
 		chosen := bears[0]
@@ -1199,6 +1230,46 @@ func computeDisagreementScore(analysis *Analysis, bulls []DebateThesis, bears []
 		score = 100
 	}
 	return round(score, 2)
+}
+
+// roundNovelty 用二字切片重合度衡量第二轮有多少新内容。同一个模型自问自答时，
+// 第二轮常常是第一轮换个说法，比例很低说明多跑的这一轮没有带来信息。
+func roundNovelty(b1, b2 []DebateThesis, r1, r2 []BearPreMortem) *float64 {
+	var first, second strings.Builder
+	for _, x := range b1 {
+		first.WriteString(x.Point + "\n")
+	}
+	for _, x := range r1 {
+		first.WriteString(x.FailureMode + x.Trigger + "\n")
+	}
+	for _, x := range b2 {
+		second.WriteString(x.Point + "\n")
+	}
+	for _, x := range r2 {
+		second.WriteString(x.FailureMode + x.Trigger + "\n")
+	}
+	grams := func(s string) map[string]bool {
+		out := map[string]bool{}
+		for _, line := range strings.Split(s, "\n") {
+			r := []rune(line)
+			for i := 0; i+1 < len(r); i++ {
+				out[string(r[i:i+2])] = true
+			}
+		}
+		return out
+	}
+	a, b := grams(first.String()), grams(second.String())
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	fresh := 0
+	for g := range b {
+		if !a[g] {
+			fresh++
+		}
+	}
+	v := round(float64(fresh)/float64(len(b)), 2)
+	return &v
 }
 
 func fallbackRedline(bears []BearPreMortem, analysis *Analysis) string {

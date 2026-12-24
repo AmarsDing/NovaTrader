@@ -115,8 +115,12 @@ func BuildMarketSnapshot(pack *FactPack, bars []Bar) MarketSnapshot {
 		v := f.Value
 		switch f.ID {
 		case "F:close":
+			if snap.LastPrice == nil {
+				snap.LastPrice = f64Ptr(round(v, 2))
+			}
+		case "F:m06_last": // 盘中现价优先于上一根日线收盘
 			snap.LastPrice = f64Ptr(round(v, 2))
-		case "F:prev_close":
+		case "F:prev_close", "F:m06_prev_close":
 			snap.PrevClose = f64Ptr(round(v, 2))
 		case "F:pct_chg":
 			snap.PctChg = f64Ptr(round(v, 2))
@@ -553,12 +557,24 @@ func (v *DeterministicValidator) ValidateAndRepair(
 	return second
 }
 
+// buyCardMinScore 是预填「买入」的最低综合分。50 是中性分，不能当成买入依据。
+const buyCardMinScore = 60
+
+// buyable 判断预填卡能不能带买入方向：要有未降级的研判、分数过线、风险审查做过且没有否决。
+// 追问（没有研判）和证据不足时一律给「观察」，由用户自己改方向。
+func buyable(a *Analysis, d *DebateResult) bool {
+	if a == nil || a.Degraded || a.Discarded || a.Composite < buyCardMinScore {
+		return false
+	}
+	return d == nil || (!d.RiskVetoTriggered && !d.RiskReviewMissing)
+}
+
 // BuildInlineCards 纯确定性 Go 规则构造动态内联卡片（严格只读/预填，AutoExecute 恒为 false）。
 func BuildInlineCards(pack *FactPack, snap MarketSnapshot, analysis *Analysis, debate *DebateResult) []InlineCard {
 	var cards []InlineCard
 
 	// 1. prefill_order_trial：仅当存在权威现价且非丢弃态时由确定性规则计算参考试算价位（绝不用 LLM 编造价）
-	if snap.LastPrice != nil && *snap.LastPrice > 0 && (analysis == nil || !analysis.Discarded) {
+	if snap.LastPrice != nil && *snap.LastPrice > 0 && (analysis == nil || (!analysis.Discarded && !analysis.Replay)) {
 		entry := *snap.LastPrice
 		if snap.LimitDown != nil && entry < *snap.LimitDown {
 			entry = *snap.LimitDown
@@ -583,9 +599,9 @@ func BuildInlineCards(pack *FactPack, snap MarketSnapshot, analysis *Analysis, d
 		if takeProfit <= entry {
 			takeProfit = round(entry*1.06, 2)
 		}
-		side := "buy"
-		if analysis != nil && analysis.Composite < 50 {
-			side = "watch"
+		side := "watch"
+		if buyable(analysis, debate) {
+			side = "buy"
 		}
 		payload := map[string]any{
 			"action":              "prefill_order_trial",

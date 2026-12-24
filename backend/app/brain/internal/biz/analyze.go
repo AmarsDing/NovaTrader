@@ -77,6 +77,7 @@ func (uc *Usecase) loadPack(ctx context.Context, sym string, asOf time.Time, in 
 	if err != nil {
 		return buildPack(sym, asOf, nil, nil, factors, nil, in), fmt.Errorf("stock_basic: %w", err)
 	}
+	info = pointInTime(info, isReplay(asOf, uc.now()))
 	n := barsForPack
 	if len(factors) > 0 {
 		n = 1
@@ -128,6 +129,7 @@ func (uc *Usecase) Analyze(ctx context.Context, in AnalyzeInput) (result *Analys
 		DecisionID: id, TraceID: trace, Symbol: sym, RuleScore: in.RuleScore,
 		Phase: strings.ToUpper(strings.TrimSpace(in.Phase)),
 	}
+	uc.markReplay(res, asOf)
 	pack, perr := uc.loadPack(ctx, sym, asOf, in)
 	if res.Phase == "" {
 		res.Phase = pack.Phase
@@ -163,11 +165,14 @@ func (uc *Usecase) Analyze(ctx context.Context, in AnalyzeInput) (result *Analys
 
 	pctx, pcancel := persistCtx(ctx)
 	defer pcancel()
-	confidence := res.Composite
+	kind, confidence := decisionScore(res)
+	if confidence != nil {
+		res.Calibration = uc.calibrate(strings.Join(models, ","), strings.Join(prompts, ","), res.Composite)
+	}
 	rec := DecisionRecord{
-		Kind: "analyze", Symbol: sym, TraceID: trace,
+		Kind: kind, Symbol: sym, TraceID: trace,
 		Content:       toMap(map[string]any{"pack": pack, "result": res}),
-		Confidence:    &confidence,
+		Confidence:    confidence,
 		PromptVersion: strings.Join(prompts, ","), Model: strings.Join(models, ","),
 		Degraded: res.Degraded, Discarded: res.Discarded, LatencyMS: int(res.LatencyMS),
 	}

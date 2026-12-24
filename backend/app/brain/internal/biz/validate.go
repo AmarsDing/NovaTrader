@@ -119,22 +119,16 @@ func ValidateEvidenceIDs(pack *FactPack, analysis *Analysis, debate *DebateResul
 	return checks
 }
 
-// PruneInvalidEvidenceIDs 确定性剔除 summary / dims.* / debate.* 中不在权威事实包内的无效证据编号与锚定引用，
-// 若某条论据剔除后为空则用事实包首个权威编号兜底，返回修复条目数。
+// PruneInvalidEvidenceIDs 剔除 summary / dims.* / debate.* 中不在权威事实包内的证据编号与锚定引用，返回剔除条数。
+// 剔空后留空：拿事实包第一条顶上去，等于替模型伪造出处。
 func PruneInvalidEvidenceIDs(pack *FactPack, analysis *Analysis, debate *DebateResult) int {
 	if pack == nil {
 		return 0
 	}
 	ids := pack.ids()
-	fallbackID := ""
-	if len(pack.Facts) > 0 {
-		fallbackID = pack.Facts[0].ID
-	} else if len(pack.Intel) > 0 {
-		fallbackID = pack.Intel[0].ID
-	}
 
 	fixed := 0
-	filterIDs := func(evs []string, allowFallback bool) []string {
+	filterIDs := func(evs []string) []string {
 		if len(evs) == 0 {
 			return evs
 		}
@@ -149,9 +143,6 @@ func PruneInvalidEvidenceIDs(pack *FactPack, analysis *Analysis, debate *DebateR
 			} else {
 				fixed++
 			}
-		}
-		if len(out) == 0 && allowFallback && fallbackID != "" {
-			out = append(out, fallbackID)
 		}
 		return out
 	}
@@ -171,27 +162,27 @@ func PruneInvalidEvidenceIDs(pack *FactPack, analysis *Analysis, debate *DebateR
 	}
 
 	if analysis != nil {
-		analysis.SummaryEvidence = filterIDs(analysis.SummaryEvidence, true)
+		analysis.SummaryEvidence = filterIDs(analysis.SummaryEvidence)
 		for di := range analysis.Dims {
 			for ri := range analysis.Dims[di].Reasons {
-				analysis.Dims[di].Reasons[ri].Evidence = filterIDs(analysis.Dims[di].Reasons[ri].Evidence, true)
+				analysis.Dims[di].Reasons[ri].Evidence = filterIDs(analysis.Dims[di].Reasons[ri].Evidence)
 			}
 		}
 	}
 	if debate != nil {
 		for i := range debate.BullThesis {
-			debate.BullThesis[i].Evidence = filterIDs(debate.BullThesis[i].Evidence, true)
+			debate.BullThesis[i].Evidence = filterIDs(debate.BullThesis[i].Evidence)
 			debate.BullThesis[i].Citations = filterCits(debate.BullThesis[i].Citations)
 		}
 		for i := range debate.BearPreMortem {
-			debate.BearPreMortem[i].Evidence = filterIDs(debate.BearPreMortem[i].Evidence, true)
+			debate.BearPreMortem[i].Evidence = filterIDs(debate.BearPreMortem[i].Evidence)
 			debate.BearPreMortem[i].Citations = filterCits(debate.BearPreMortem[i].Citations)
 		}
 		for i := range debate.Committee {
-			debate.Committee[i].Evidence = filterIDs(debate.Committee[i].Evidence, true)
+			debate.Committee[i].Evidence = filterIDs(debate.Committee[i].Evidence)
 			debate.Committee[i].Citations = filterCits(debate.Committee[i].Citations)
 		}
-		debate.JudgeEvidence = filterIDs(debate.JudgeEvidence, true)
+		debate.JudgeEvidence = filterIDs(debate.JudgeEvidence)
 		debate.Citations = filterCits(debate.Citations)
 	}
 	return fixed

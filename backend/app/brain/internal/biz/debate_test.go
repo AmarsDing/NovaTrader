@@ -359,7 +359,8 @@ func TestValidateAndPruneEvidenceIDsAcrossDimsAndDebate(t *testing.T) {
 	if len(after) != 0 {
 		t.Fatalf("expected 0 invalid evidence IDs after prune, got %+v", after)
 	}
-	if len(analysis.Dims[0].Reasons[0].Evidence) != 1 || analysis.Dims[0].Reasons[0].Evidence[0] != "F:close" {
-		t.Fatalf("expected fallback valid evidence ID after pruning empty dim slice, got %v", analysis.Dims[0].Reasons[0].Evidence)
+	// 剔空就留空，不能塞一条无关的事实冒充出处。
+	if len(analysis.Dims[0].Reasons[0].Evidence) != 0 {
+		t.Fatalf("pruned evidence must stay empty, got %v", analysis.Dims[0].Reasons[0].Evidence)
 	}
 }

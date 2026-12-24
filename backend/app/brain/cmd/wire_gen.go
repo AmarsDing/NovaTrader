@@ -50,9 +50,10 @@ func wireApp(brain *conf.Brain, postgres *conf.Postgres, nats *conf.Nats, logger
 	brainService := service.NewBrainService(usecase)
 	httpServer := server.NewHTTPServer(brain, brainService, logger)
 	grpcServer := server.NewGRPCServer(brain, brainService, logger)
+	calibrationRepo := data.NewCalibrationRepo(client)
 	store := scheduler.NewEntStore(client)
 	dispatcher := outbox.NewDispatcher(client, bus)
-	runner := core.NewRunner(usecase, store, dispatcher, logger)
+	runner := core.NewRunner(usecase, calibrationRepo, store, dispatcher, logger)
 	app := newApp(logger, httpServer, grpcServer, runner)
 	return app, func() {
 		cleanup3()
