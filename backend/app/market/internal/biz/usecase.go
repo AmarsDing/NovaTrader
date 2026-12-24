@@ -141,6 +141,21 @@ func (u *Usecase) Warmup(ctx context.Context, now time.Time) error {
 			adj[info.Symbol] = 1
 		}
 	}
+	// 开盘后才建引擎说明是盘中重启：把当日已记录的封板时刻、开板次数接回来。
+	// 只认本服务自己写的、as_of 不晚于现在的行。读失败不挡预热。
+	if now.Sub(day) > 9*time.Hour+30*time.Minute {
+		if boards, err := u.repo.Boards(ctx, day, "", ""); err != nil {
+			u.log.Warnf("warmup: today boards: %v", err)
+		} else {
+			keep := boards[:0:0]
+			for _, b := range boards {
+				if !b.AsOf.After(now) && !b.AsOf.IsZero() {
+					keep = append(keep, b)
+				}
+			}
+			eng.RestoreBoards(keep)
+		}
+	}
 	u.mu.Lock()
 	u.engine, u.adj, u.members, u.names, u.weights = eng, adj, members, names, weights
 	u.heat, u.prevHeat, u.prev2Heat, u.heatAt = nil, nil, nil, time.Time{}
@@ -258,7 +273,7 @@ func (u *Usecase) Refresh(ctx context.Context, now time.Time) error {
 	}
 	bars := append(up.Bars, eng.Flush(now)...)
 	if len(bars) > 0 {
-		if err := u.repo.SaveMinuteBars(ctx, bars, u.adjMap()); err != nil {
+		if err := u.repo.SaveMinuteBars(ctx, bars, u.adjFor(eng, bars)); err != nil {
 			mErrors.Inc()
 			u.log.Errorf("save 1m bars: %v", err)
 		} else {
@@ -283,10 +298,22 @@ func (u *Usecase) Refresh(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (u *Usecase) adjMap() map[string]float64 {
+// adjFor 取这批分钟线的今日复权因子。以引擎为准：除权日引擎会按交易所昨收把因子推到当天。
+func (u *Usecase) adjFor(eng *market.Engine, bars []market.Bar) map[string]float64 {
 	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.adj
+	base := u.adj
+	u.mu.RUnlock()
+	out := make(map[string]float64, len(bars))
+	for _, b := range bars {
+		if _, ok := out[b.Symbol]; ok {
+			continue
+		}
+		out[b.Symbol] = base[b.Symbol]
+		if info, ok := eng.StockInfoOf(b.Symbol); ok && info.Adj > 0 {
+			out[b.Symbol] = info.Adj
+		}
+	}
+	return out
 }
 
 // recordLiveMicroSnapshots 在每轮 Refresh 时自动为微结构环形缓存写入实时帧：
@@ -461,6 +488,10 @@ func (u *Usecase) Checkpoint(ctx context.Context, asOf time.Time) error {
 	eng, err := u.ensureEngine(ctx, asOf)
 	if err != nil || eng == nil {
 		return err
+	}
+	// as_of 是回测判断「当时能不能看到」的唯一依据，不得早于截面里最晚的一条行情。
+	if t := eng.DataTime(); t.After(asOf) {
+		asOf = t
 	}
 	return u.persistCross(ctx, eng, KindIntraday, asOf, eng.Cross(nil))
 }
