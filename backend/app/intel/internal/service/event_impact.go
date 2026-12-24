@@ -18,8 +18,8 @@ func (s *IntelService) ListNarratives(ctx context.Context, f biz.NarrativeFilter
 
 // GetEventImpact returns the 9D impact profile, real-time decay, narrative thread,
 // 1-3 hop causal propagation hits, and historical Event Study CAR stats.
-func (s *IntelService) GetEventImpact(ctx context.Context, id int, asOf time.Time) (*biz.EventImpactProfile, error) {
-	prof, err := s.uc.GetEventImpact(ctx, id, asOf)
+func (s *IntelService) GetEventImpact(ctx context.Context, ref biz.EventRef, asOf time.Time) (*biz.EventImpactProfile, error) {
+	prof, err := s.uc.GetEventImpactRef(ctx, ref, asOf)
 	if err != nil {
 		return nil, mapErr(err)
 	}

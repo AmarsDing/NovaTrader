@@ -18,6 +18,7 @@ import {
   analyzeEventImpact,
   calibrateEventImpact,
   getEventImpact,
+  type EventIdType,
   getHoldingShock,
   listNarratives,
   listPolicyDiffs,
@@ -924,32 +925,32 @@ async function loadHoldingMinefields(force = false) {
  * 覆盖不在当前持仓中的头部可见叙事，同时严禁拿 NarrativeThread.id 去查 /events/{id}/impact。
  */
 async function hydrateProfiles(shock: HoldingShockReport | null, graph?: CausalGraphResponse | null) {
-  const ids = new Set<number>()
-  for (const item of shock?.items ?? []) {
-    for (const d of item.drivers) {
-      if (d.profileId != null && d.profileId > 0) ids.add(d.profileId)
-    }
+  // 画像号和簇号是两个序列，数值会撞，必须带着种类去查。
+  const refs = new Map<string, { id: number; idType: EventIdType }>()
+  const add = (id: unknown, idType: EventIdType) => {
+    if (typeof id === 'number' && id > 0) refs.set(`${idType}:${id}`, { id, idType })
   }
   for (const item of shock?.items ?? []) {
+    for (const d of item.drivers) add(d.profileId, 'profile')
+  }
+  for (const item of shock?.items ?? []) {
     for (const d of item.drivers) {
-      if (d.profileId == null && d.clusterId != null && d.clusterId > 0) ids.add(d.clusterId)
+      if (d.profileId == null) add(d.clusterId, 'cluster')
     }
   }
-  for (const hit of graph?.propagations ?? []) {
-    if (hit.profileId != null && hit.profileId > 0) ids.add(hit.profileId)
-  }
+  for (const hit of graph?.propagations ?? []) add(hit.profileId, 'profile')
   // 头部可见叙事若后端在扩展字段直接携带 profileId/clusterId，一并水合（绝不使用 thread.id）
   for (const t of narratives.value.slice(0, 12)) {
     const ext = t as unknown as { profileId?: unknown; clusterId?: unknown }
-    if (typeof ext.profileId === 'number' && ext.profileId > 0) ids.add(ext.profileId)
-    else if (typeof ext.clusterId === 'number' && ext.clusterId > 0) ids.add(ext.clusterId)
+    if (typeof ext.profileId === 'number' && ext.profileId > 0) add(ext.profileId, 'profile')
+    else add(ext.clusterId, 'cluster')
   }
 
-  const targetIds = [...ids].slice(0, 16)
-  if (!targetIds.length) return
+  const targets = [...refs.values()].slice(0, 16)
+  if (!targets.length) return
   const results = await Promise.all(
-    targetIds.map((id) =>
-      reachability.settle((signal) => getEventImpact(id, { asOf: activeAsOfIso.value, signal }), {
+    targets.map(({ id, idType }) =>
+      reachability.settle((signal) => getEventImpact(id, { asOf: activeAsOfIso.value, idType, signal }), {
         timeoutMs: 2500,
         fastFailIfOffline: true,
         signal: unmountCtrl.signal,
@@ -1209,8 +1210,9 @@ async function onSelectRadarItem(item: NarrativeRadarItem) {
   selectedGraphPath.value = null
   selectedCarHorizon.value = null
   const targetId = item.profileId ?? item.clusterId
+  const idType: EventIdType = item.profileId != null ? 'profile' : 'cluster'
   if (!item.profile && targetId != null && targetId > 0) {
-    const res = await reachability.settle((signal) => getEventImpact(targetId, { asOf: activeAsOfIso.value, signal }), {
+    const res = await reachability.settle((signal) => getEventImpact(targetId, { asOf: activeAsOfIso.value, idType, signal }), {
       timeoutMs: 2500,
       fastFailIfOffline: true,
       signal: unmountCtrl.signal,
@@ -1277,6 +1279,7 @@ async function onCalibrateNarrative(payload: { item: NarrativeRadarItem; preset:
   const { item, preset } = payload
   const presetSpec = CALIBRATION_PRESETS[preset]
   let targetId = item.profileId != null && item.profileId > 0 ? item.profileId : null
+  let idType: EventIdType = 'profile'
   const validClusterId = item.clusterId != null && item.clusterId > 0 ? item.clusterId : null
   if (targetId === null && validClusterId === null) {
     toast.warn('当前叙事尚无事件画像编号', '仅已入库事件簇（含画像/事件编号）支持人工校准。')
@@ -1292,8 +1295,9 @@ async function onCalibrateNarrative(payload: { item: NarrativeRadarItem; preset:
       })
       indexProfile(created, profileBelongsToItem(created, item) ? item.key : undefined)
       targetId = created.id ?? created.clusterId ?? validClusterId
+      if (created.id == null) idType = 'cluster'
     }
-    const updated = await calibrateEventImpact(targetId!, presetSpec.buildRequest(auth.operatorName))
+    const updated = await calibrateEventImpact(targetId!, presetSpec.buildRequest(auth.operatorName), { idType })
     indexProfile(updated, profileBelongsToItem(updated, item) ? item.key : undefined)
     toast.success(`已校准：${presetSpec.shortLabel}`, item.title)
     void loadHoldingShock()
@@ -1389,7 +1393,7 @@ async function onSelectShockDriver(driver: HoldingShockDriver) {
   if (match) {
     await onSelectRadarItem(match)
   } else if (driver.profileId != null && driver.profileId > 0) {
-    const res = await reachability.settle(() => getEventImpact(driver.profileId!, { asOf: activeAsOfIso.value }), {
+    const res = await reachability.settle(() => getEventImpact(driver.profileId!, { asOf: activeAsOfIso.value, idType: 'profile' }), {
       timeoutMs: 2500,
       fastFailIfOffline: true,
     })

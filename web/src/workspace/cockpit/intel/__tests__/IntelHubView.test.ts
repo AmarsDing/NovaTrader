@@ -645,6 +645,7 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
         actor: 'trader1',
         reason_code: 'human_mark_priced_in',
       }),
+      { idType: 'profile' },
     )
     expect(m.analyzeEventImpact).not.toHaveBeenCalled()
     expect(w.text()).toContain('已校准')

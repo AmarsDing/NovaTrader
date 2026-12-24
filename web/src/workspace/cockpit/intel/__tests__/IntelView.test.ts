@@ -125,6 +125,7 @@ describe('IntelView 虚拟滚动表格与右键上下文菜单', () => {
         initial_magnitude: 90,
         actor: 'trader1',
       }),
+      { idType: 'news' },
     )
 
     // 双击行打开 K 线面板

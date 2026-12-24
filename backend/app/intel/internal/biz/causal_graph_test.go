@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"server/conf"
-	"server/pkg/pgext"
 
 	"github.com/go-kratos/kratos/v2/log"
 )
@@ -244,6 +243,7 @@ func TestHistoricalEventStudyAggregator(t *testing.T) {
 // ── Full In-Memory Store Test for Usecase Integration & Holding Shock ────────
 
 type fullMemStore struct {
+	samples []EventStudySample
 	*memRepo
 	threads   map[int]*NarrativeThread
 	profiles  map[int]*EventImpactProfile
@@ -347,10 +347,17 @@ func (s *fullMemStore) GetEventImpactByClusterOrID(_ context.Context, id int) (*
 	}
 	return nil, ErrNotFound
 }
-func (s *fullMemStore) ListRecentEventProfiles(_ context.Context, since time.Time, _ int) ([]EventImpactProfile, error) {
+func (s *fullMemStore) GetEventImpactByProfileID(_ context.Context, id int) (*EventImpactProfile, error) {
+	if p, ok := s.profiles[id]; ok {
+		cp := *p
+		return &cp, nil
+	}
+	return nil, ErrNotFound
+}
+func (s *fullMemStore) ListRecentEventProfiles(_ context.Context, w ProfileWindow) ([]EventImpactProfile, error) {
 	var out []EventImpactProfile
 	for _, p := range s.profiles {
-		if !p.CreatedAt.Before(since) {
+		if w.Contains(*p) {
 			out = append(out, *p)
 		}
 	}
@@ -522,33 +529,8 @@ func (s *fullMemStore) SavePropagationHits(_ context.Context, profileID int, hit
 func (s *fullMemStore) ListPropagationHits(_ context.Context, profileID int) ([]PropagationHit, error) {
 	return append([]PropagationHit(nil), s.hits[profileID]...), nil
 }
-func (s *fullMemStore) QuerySimilarEventSamples(_ context.Context, taxonomyCode string, _ pgext.Vector, targetNodeID, excludeProfileID, _ int) ([]EventStudySample, error) {
-	var out []EventStudySample
-	for pid, hits := range s.hits {
-		if excludeProfileID > 0 && pid == excludeProfileID {
-			continue
-		}
-		prof := s.profiles[pid]
-		if prof == nil || (taxonomyCode != "" && prof.TaxonomyCode != taxonomyCode) {
-			continue
-		}
-		for _, h := range hits {
-			if targetNodeID > 0 && h.TargetNodeID != targetNodeID {
-				continue
-			}
-			if h.HistCarT1 == nil && h.HistCarT5 == nil && h.HistCarT20 == nil {
-				continue
-			}
-			out = append(out, EventStudySample{
-				ProfileID: pid,
-				CarT1:     h.HistCarT1,
-				CarT5:     h.HistCarT5,
-				CarT20:    h.HistCarT20,
-				Direction: h.Direction,
-			})
-		}
-	}
-	return out, nil
+func (s *fullMemStore) QuerySimilarEventSamples(_ context.Context, _ SimilarEventQuery) ([]EventStudySample, error) {
+	return append([]EventStudySample(nil), s.samples...), nil
 }
 func (s *fullMemStore) SavePolicyDiff(_ context.Context, rec PolicyDiffRecord) (*PolicyDiffRecord, error) {
 	s.seq++
@@ -769,18 +751,19 @@ func TestBiTemporalOverrideNoLookaheadAndSectorMatching(t *testing.T) {
 		t.Fatal("火电 should match sw2:power_gen via alias")
 	}
 
-	// Event Study self-contamination check: profile's own hit must be excluded.
-	st.profiles[900] = &EventImpactProfile{ID: 900, ClusterID: 900, TaxonomyCode: "GEO_CHOKEPOINT_SHIPPING"}
-	st.hits[900] = []PropagationHit{
-		{ProfileID: 900, TargetNodeID: 55, Direction: +1, HistCarT1: floatPtr(0.05), HistCarT5: floatPtr(0.10), HistCarT20: floatPtr(0.15)},
-		{ProfileID: 900, TargetNodeID: 55, Direction: +1, HistCarT1: floatPtr(0.04), HistCarT5: floatPtr(0.08), HistCarT20: floatPtr(0.12)},
-		{ProfileID: 900, TargetNodeID: 55, Direction: +1, HistCarT1: floatPtr(0.03), HistCarT5: floatPtr(0.06), HistCarT20: floatPtr(0.10)},
+	// 自身、当天之后、没有时间戳的样本都不能进统计。
+	at := tOverride.Add(-30 * 24 * time.Hour)
+	st.samples = []EventStudySample{
+		{ProfileID: 900, EventAt: at, CarT1: floatPtr(0.05)},
+		{ProfileID: 901, EventAt: tOverride.Add(time.Hour), CarT1: floatPtr(0.05)},
+		{ProfileID: 902, CarT1: floatPtr(0.05)},
+		{ProfileID: 903, EventAt: at, CarT1: floatPtr(0.03)},
 	}
-	es, err := u.QueryEventStudy(ctx, "GEO_CHOKEPOINT_SHIPPING", nil, 55, 900, 20)
+	es, err := u.QueryEventStudy(ctx, SimilarEventQuery{TaxonomyCode: "GEO_CHOKEPOINT_SHIPPING", ExcludeProfileID: 900, AsOf: tOverride})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !es.InsufficientSample || es.SampleN != 0 {
-		t.Fatalf("self-contamination failed: profile 900's own hits must be excluded, got %+v", es)
+	if !es.InsufficientSample || es.SampleN != 1 {
+		t.Fatalf("only profile 903 is usable, got %+v", es)
 	}
 }

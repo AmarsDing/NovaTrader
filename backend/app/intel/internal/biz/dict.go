@@ -272,7 +272,21 @@ func (d *Dictionary) LinkItem(it *Item, threshold float64) []Link {
 	}
 	text := it.Title + "\n" + it.Content
 	titleLen := utf8.RuneCountInString(it.Title)
-	for _, m := range append(d.match(text), d.matchCodes(text)...) {
+	runes := []rune(text)
+	codeHits := d.matchCodes(text)
+	// 正文里写了代码，或来源已经标了代码，同名的普通词就可以认作这只股票。
+	confirmed := map[string]bool{}
+	for _, c := range it.Codes {
+		confirmed[c] = true
+	}
+	for _, m := range codeHits {
+		confirmed[m.target] = true
+	}
+	for _, m := range append(d.match(text), codeHits...) {
+		if m.targetType == TargetStock && (m.method == MethodName || m.method == MethodAlias) &&
+			!mentionValid(runes, m.text, m.pos, titleLen, it.Kind, confirmed[m.target]) {
+			continue
+		}
 		put(m.targetType, m.target, m.method, m.text, m.confidence, m.pos < titleLen)
 	}
 	out := make([]Link, 0, len(order))

@@ -48,7 +48,7 @@ func mountIntelUpgradeRoutes(srv *khttp.Server, svc *service.IntelService) {
 		})
 	})
 
-	// 2. 9D Event Impact Profile (by cluster_id or profile_id)
+	// 2. 9D Event Impact Profile；id_type=cluster|profile|news 指明编号种类，不传按旧约定先簇后画像
 	r.GET("/api/intel/events/{id}/impact", func(ctx khttp.Context) error {
 		id, err := parsePathID(ctx.Vars().Get("id"))
 		if err != nil {
@@ -58,7 +58,7 @@ func mountIntelUpgradeRoutes(srv *khttp.Server, svc *service.IntelService) {
 		if err != nil {
 			return err
 		}
-		prof, err := svc.GetEventImpact(ctx, id, asOf)
+		prof, err := svc.GetEventImpact(ctx, biz.EventRef{ID: id, Type: ctx.Query().Get("id_type")}, asOf)
 		if err != nil {
 			return err
 		}
@@ -123,6 +123,9 @@ func mountIntelUpgradeRoutes(srv *khttp.Server, svc *service.IntelService) {
 		var in biz.EventCalibrationInput
 		if err := decodeJSONBody(ctx, &in); err != nil {
 			return err
+		}
+		if q := ctx.Query().Get("id_type"); in.IDType == "" {
+			in.IDType = q
 		}
 		prof, err := svc.CalibrateEvent(ctx, id, in)
 		if err != nil {

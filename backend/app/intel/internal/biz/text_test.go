@@ -186,7 +186,8 @@ func TestRuleScore(t *testing.T) {
 }
 
 func TestDecay(t *testing.T) {
-	t0 := time.Date(2026, 10, 8, 9, 0, 0, 0, time.UTC)
+	// 上海时间 10:00，盘中。原来写的 17:00 已收盘：收盘后的消息要到下一次开盘才开始衰减。
+	t0 := time.Date(2026, 10, 8, 2, 0, 0, 0, time.UTC)
 	if got := Effective(0.8, 60, t0, t0.Add(time.Hour)); got < 0.3999 || got > 0.4001 {
 		t.Fatalf("one half-life = %v", got)
 	}

@@ -331,6 +331,7 @@ const HOTWORD_LABEL: Record<string, string> = {
   buyback: '股份回购',
   holding_increase: '股东增持',
   holding_decrease: '股东减持',
+  risk_relief: '风险解除',
   dividend: '分红派息',
   contract: '重大合同 / 中标',
   policy: '政策催化',

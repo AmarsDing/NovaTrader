@@ -305,15 +305,44 @@ func runeBigrams(s string) map[string]bool {
 	return out
 }
 
+// negatedStanceFactor：「不会降准降息」不只是没有宽松信号，还打消了预期，记反方向的一半。
+const negatedStanceFactor = -0.5
+
+// scorePolicyStance 给措辞打鹰鸽分。重叠的词只算最长的一个（「择机降准降息」不再同时计入「降准」「降息」），
+// 被否定的措辞反向计半分；英文按词边界匹配。
 func scorePolicyStance(text string) float64 {
-	low := strings.ToLower(text)
-	total := 0.0
-	for _, term := range policyStanceLexicon {
-		cnt := strings.Count(low, strings.ToLower(term.Phrase))
-		if cnt > 0 {
-			// Dampen repeated mentions with sqrt so verbosity doesn't dominate stance.
-			total += term.Weight * math.Sqrt(float64(cnt))
+	rs := maskFalseFriends(text)
+	type span struct{ at, end, term int }
+	var spans []span
+	for i, term := range policyStanceLexicon {
+		n := len([]rune(term.Phrase))
+		for _, at := range findTerm(rs, term.Phrase) {
+			spans = append(spans, span{at, at + n, i})
 		}
+	}
+	said := make([]int, len(policyStanceLexicon))
+	denied := make([]int, len(policyStanceLexicon))
+	for i, s := range spans {
+		covered := false
+		for j, o := range spans {
+			if i != j && o.at <= s.at && s.end <= o.end && (o.end-o.at > s.end-s.at || j < i) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		if stanceAt(rs, s.at, s.end-s.at) == StanceAffirmed {
+			said[s.term]++
+		} else {
+			denied[s.term]++
+		}
+	}
+	total := 0.0
+	for i, term := range policyStanceLexicon {
+		// Dampen repeated mentions with sqrt so verbosity doesn't dominate stance.
+		total += term.Weight * (math.Sqrt(float64(said[i])) + negatedStanceFactor*math.Sqrt(float64(denied[i])))
 	}
 	return round4(total)
 }
