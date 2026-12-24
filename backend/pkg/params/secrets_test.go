@@ -127,3 +127,13 @@ func TestValidateAuthKeyValues(t *testing.T) {
 		}
 	}
 }
+
+func TestValidatePatchRejectsUnreadableBlacklist(t *testing.T) {
+	if _, err := ValidatePatch(nil, map[string]string{"risk.blacklist": "600519，平安银行"}); err == nil {
+		t.Fatal("an unreadable code would silently never match")
+	}
+	out, err := ValidatePatch(nil, map[string]string{"risk.blacklist": "600519，sz000001"})
+	if err != nil || out["risk.blacklist"] == "" {
+		t.Fatal(out, err)
+	}
+}
