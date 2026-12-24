@@ -42,6 +42,7 @@ const (
 	historyMaxEvents = 1200
 	historyTTL       = 6 * time.Hour
 	historyTimeout   = 3 * time.Minute
+	historyRetry     = 5 * time.Minute
 	barChunk         = 60
 	// 估计窗 250 个交易日约合 380 个自然日。
 	estLookback = 380 * 24 * time.Hour
@@ -69,7 +70,8 @@ type impactCache struct {
 	mu      sync.Mutex
 	items   map[string]*impactSnapshot
 	running map[string]bool
-	sync    bool // 测试用：在请求里同步计算
+	failed  map[string]time.Time // 上次失败的时间，避免每个请求都重试
+	sync    bool                 // 测试用：在请求里同步计算
 }
 
 func (u *Usecase) historyStore() EventHistoryStore {
@@ -89,11 +91,12 @@ func (u *Usecase) impactFor(category string, asOf time.Time) (snap *impactSnapsh
 	c := &u.impact
 	c.mu.Lock()
 	if c.items == nil {
-		c.items, c.running = map[string]*impactSnapshot{}, map[string]bool{}
+		c.items, c.running, c.failed = map[string]*impactSnapshot{}, map[string]bool{}, map[string]time.Time{}
 	}
 	snap = c.items[key]
 	fresh := snap != nil && u.Now().Sub(snap.builtAt) < historyTTL
-	if fresh || c.running[key] {
+	backoff := u.Now().Sub(c.failed[key]) < historyRetry
+	if fresh || c.running[key] || backoff {
 		c.mu.Unlock()
 		return snap, snap == nil
 	}
@@ -110,6 +113,7 @@ func (u *Usecase) impactFor(category string, asOf time.Time) (snap *impactSnapsh
 		defer c.mu.Unlock()
 		delete(c.running, key)
 		if err != nil {
+			c.failed[key] = u.Now()
 			u.log.Warnf("impact coefficients not refreshed: category=%s as_of=%s err=%v", category, until.Format("2006-01-02"), err)
 			return
 		}
