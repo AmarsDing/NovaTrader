@@ -229,9 +229,7 @@ func (u *Usecase) replayLimitPremium(ctx context.Context, day time.Time, out *Re
 		}
 		if bar, ok := bars[b.Symbol]; ok {
 			row.Open, row.High, row.Close = bar.Open, bar.High, bar.Close
-			if row.BaseClose <= 0 {
-				row.BaseClose = bar.PreClose
-			}
+			row.BaseClose = premiumBase(row.BaseClose, bar.PreClose)
 		}
 		if _, ok := sealed[b.Symbol]; ok {
 			row.LimitAgain = true

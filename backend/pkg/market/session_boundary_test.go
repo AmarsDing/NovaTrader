@@ -220,3 +220,25 @@ func TestThinProfitSampleDoesNotSetPhase(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// 国庆长假：9-30 之后外盘走了 4 天，开盘冲击要按累计计，不能只取最后一天。
+func TestImpulseCompoundsLongHoliday(t *testing.T) {
+	d := func(m time.Month, day int) time.Time {
+		return time.Date(2026, m, day, 0, 0, 0, 0, engineDay().Location())
+	}
+	var qs []Quote
+	for i, p := range []float64{3, 2.5, 2, -0.5} {
+		qs = append(qs, Quote{Code: "SOX", TradeDate: d(10, 2+i*2), PctChg: pctPtr(p), AsOf: d(10, 3+i*2)})
+	}
+	m := []Mapping{{Asset: "SOX", Sector: "S", Weight: 1}}
+	got := Impulse(qs, m, d(9, 30), d(10, 9).Add(9*time.Hour))["S"]
+	want := (1.03*1.025*1.02*0.995 - 1) * 100
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	// 中间一天没取到，整个标的缺失。
+	qs[1].PctChg = nil
+	if v, ok := Impulse(qs, m, d(9, 30), d(10, 9).Add(9*time.Hour))["S"]; ok {
+		t.Fatalf("缺一天仍给出 %v", v)
+	}
+}

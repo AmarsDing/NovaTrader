@@ -898,6 +898,7 @@ func (u *Usecase) buildRegimeSnapshot(ctx context.Context, now time.Time) (Regim
 			if r.AsOf.After(now) {
 				continue // 比截面时刻更晚才算出来的行
 			}
+			r = premiumRow(r) // 旧行的负溢价没有落库，一律由价格重算
 			if r.HasClose {
 				sum += r.ClosePremium
 				closed++

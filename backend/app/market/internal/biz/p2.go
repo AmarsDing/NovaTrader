@@ -238,6 +238,15 @@ type PremiumReport struct {
 	AsOf    time.Time
 }
 
+// premiumBase 取溢价的分母。今天的昨收优先：除权除息日它是除权参考价，拿昨日涨停价当分母，
+// 10 送 10 的票会凭空出现 −50% 的溢价。没有昨收时才用昨日涨停价。
+func premiumBase(limitPrice, preClose float64) float64 {
+	if preClose > 0 {
+		return preClose
+	}
+	return limitPrice
+}
+
 // premiumRow 把一行溢价记录算齐：开盘/收盘/最高溢价，分母 base_close。
 func premiumRow(rec PremiumRow) PremiumRow {
 	rec.HasClose = rec.Close > 0 && rec.BaseClose > 0
@@ -418,9 +427,7 @@ func (u *Usecase) premiumLive(ctx context.Context, day, base time.Time) ([]Premi
 		}
 		if bar, ok := bars[b.Symbol]; ok {
 			row.Open, row.High, row.Close = bar.Open, bar.High, bar.Close
-			if row.BaseClose <= 0 {
-				row.BaseClose = bar.PreClose
-			}
+			row.BaseClose = premiumBase(row.BaseClose, bar.PreClose)
 			row.Source = SourceLiveBar
 		}
 		if _, ok := todaySealed[b.Symbol]; ok {
@@ -449,7 +456,7 @@ func (u *Usecase) PremiumOpen(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	opens := map[string]float64{}
+	opens, pres := map[string]float64{}, map[string]float64{}
 	if u.snaps != nil {
 		snaps, err := u.snaps.All(ctx)
 		if err != nil {
@@ -457,7 +464,7 @@ func (u *Usecase) PremiumOpen(ctx context.Context, now time.Time) error {
 		} else {
 			for _, s := range snaps {
 				if s.Open > 0 && !s.Time.IsZero() && market.DateOf(s.Time) == day {
-					opens[s.Symbol] = s.Open
+					opens[s.Symbol], pres[s.Symbol] = s.Open, s.PreClose
 				}
 			}
 		}
@@ -472,7 +479,8 @@ func (u *Usecase) PremiumOpen(ctx context.Context, now time.Time) error {
 		if op, ok := opens[b.Symbol]; ok {
 			row.Open = op
 		}
-		rows = append(rows, row)
+		row.BaseClose = premiumBase(row.BaseClose, pres[b.Symbol])
+		rows = append(rows, premiumRow(row))
 	}
 	return u.repo.SavePremiums(ctx, rows)
 }
@@ -512,9 +520,7 @@ func (u *Usecase) PremiumClose(ctx context.Context, now time.Time) error {
 		}
 		if bar, ok := bars[b.Symbol]; ok {
 			row.Open, row.High, row.Close = bar.Open, bar.High, bar.Close
-			if row.BaseClose <= 0 {
-				row.BaseClose = bar.PreClose
-			}
+			row.BaseClose = premiumBase(row.BaseClose, bar.PreClose)
 		}
 		if _, ok := todaySealed[b.Symbol]; ok {
 			row.LimitAgain = true

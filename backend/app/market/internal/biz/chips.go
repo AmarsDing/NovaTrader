@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"server/pkg/market"
@@ -89,7 +90,9 @@ func (u *Usecase) ChipDistribution(ctx context.Context, symbol string, asOf time
 	if basic.FloatShare <= 0 {
 		return &ChipReport{Symbol: symbol, Status: market.ChipNotMeaningful, Reason: "float_share 缺失，无法计算换手率"}, nil
 	}
-	rows, err := u.repo.Bars(ctx, symbol, "1d", time.Time{}, asOf.AddDate(0, 0, 1), days)
+	// 只取到 asOf 当天为止。加一整天会把次日零点的日线也带进来，历史查询就看到了未来。
+	end := market.DateOf(asOf).AddDate(0, 0, 1).Add(-time.Nanosecond)
+	rows, err := u.repo.Bars(ctx, symbol, "1d", time.Time{}, end, days)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +115,9 @@ func (u *Usecase) ChipDistribution(ctx context.Context, symbol string, asOf time
 			High:  r.High * k,
 			Low:   r.Low * k,
 			Close: r.Close * k,
-			Turn:  float64(r.Volume) / float64(basic.FloatShare) * 100,
+			// 流通股本只有今天的值。送转前的股本更少，按 k 折回去，否则 10 送 10 之前的换手率只算出一半，
+			// 旧筹码迟迟换不走。现金分红也会让 k 略小于 1，由此高估几个百分点，远小于不折算的误差。
+			Turn: math.Min(100, float64(r.Volume)/(float64(basic.FloatShare)*k)*100),
 		})
 	}
 	res := market.ChipDistribution(bars, market.ChipOptions{GridSize: gridSize})
