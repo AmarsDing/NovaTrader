@@ -56,9 +56,11 @@ func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger
 	// 双轴市场状态机与海外 GRAI、龙虎榜四维席位画像（同时注册 /v1/market/* 供网关反代与 /api/market/* 供直连）。
 	srv.HandleFunc("/v1/market/regime/latest", svc.RegimeLatestHTTP())
 	srv.HandleFunc("/v1/market/regime/history", svc.RegimeHistoryHTTP())
+	srv.HandleFunc("/v1/market/regime/temperature", svc.TemperatureHTTP())
 	srv.HandleFunc("/v1/market/lhb/seats", svc.LhbSeatsHTTP())
 	srv.HandleFunc("/api/market/regime/latest", svc.RegimeLatestHTTP())
 	srv.HandleFunc("/api/market/regime/history", svc.RegimeHistoryHTTP())
+	srv.HandleFunc("/api/market/regime/temperature", svc.TemperatureHTTP())
 	srv.HandleFunc("/api/market/lhb/seats", svc.LhbSeatsHTTP())
 	// V2 高频微结构、集合竞价博弈看板与板块四角色层级（双挂 /v1/market/* 与 /api/market/*）。
 	mountMicrostructureHTTP(srv, svc)

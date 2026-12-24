@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"server/app/market/internal/biz"
+	"server/pkg/market"
 )
 
 // RegimeLatestHTTP 返回最新双轴市场状态快照：
@@ -103,6 +104,49 @@ func (s *MarketService) RegimeHistoryHTTP() http.HandlerFunc {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"count": len(items),
 			"items": items,
+		})
+	}
+}
+
+// TemperatureHTTP 返回市场温度序列：
+// GET /v1/market/regime/temperature 与 GET /api/market/regime/temperature。
+// 参数 days（自然日，默认 30，上限 300）。latest 为最新时点；历史不足时 available=false 并给出 reason。
+func (s *MarketService) TemperatureHTTP() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			writeJSONErr(w, http.StatusMethodNotAllowed, "只支持 GET")
+			return
+		}
+		days := 30
+		if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 || n > 300 {
+				writeJSONErr(w, http.StatusBadRequest, "days 必须在 1..300 之间")
+				return
+			}
+			days = n
+		}
+		now := time.Now()
+		pts, err := s.uc.TemperatureSeries(r.Context(), now)
+		if err != nil {
+			writeJSONErr(w, http.StatusServiceUnavailable, "计算市场温度失败："+err.Error())
+			return
+		}
+		from := now.AddDate(0, 0, -days)
+		items := []market.TemperaturePoint{}
+		for _, p := range pts {
+			if !p.AsOf.Before(from) {
+				items = append(items, p)
+			}
+		}
+		var latest *market.TemperaturePoint
+		if n := len(items); n > 0 {
+			latest = &items[n-1]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"found": latest != nil, "latest": latest, "count": len(items), "items": items,
 		})
 	}
 }

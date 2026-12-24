@@ -350,9 +350,19 @@ func (r *Repo) SentimentTrail(ctx context.Context, day time.Time) ([]market.Sent
 		Where(marketsentiment.TradeDateEQ(pgDay(day))).
 		Order(marketsentiment.ByAsOf(entsql.OrderAsc())).
 		All(ctx)
-	if err != nil {
-		return nil, err
-	}
+	return sentimentsFromEnt(rows), err
+}
+
+// SentimentHistory 返回 as_of 在 [from, to] 内的情绪截面（升序），温度算法的历史窗口。
+func (r *Repo) SentimentHistory(ctx context.Context, from, to time.Time) ([]market.Sentiment, error) {
+	rows, err := r.db.MarketSentiment.Query().
+		Where(marketsentiment.AsOfGTE(from), marketsentiment.AsOfLTE(to)).
+		Order(marketsentiment.ByAsOf(entsql.OrderAsc())).
+		All(ctx)
+	return sentimentsFromEnt(rows), err
+}
+
+func sentimentsFromEnt(rows []*ent.MarketSentiment) []market.Sentiment {
 	out := make([]market.Sentiment, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, market.Sentiment{
@@ -364,7 +374,7 @@ func (r *Repo) SentimentTrail(ctx context.Context, day time.Time) ([]market.Sent
 			Stale: row.Stale,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // SaveIntradayAlerts 落盘中异动流水。幂等键 (symbol,kind,fired_at) 冲突静默忽略（DoNothing），

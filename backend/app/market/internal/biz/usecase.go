@@ -51,6 +51,10 @@ type Usecase struct {
 	prevHeat  []market.SectorHeat
 	prev2Heat []market.SectorHeat
 	heatAt    time.Time
+
+	tempMu sync.Mutex
+	temp   []market.TemperaturePoint
+	tempAt time.Time
 }
 
 func NewUsecase(repo Repo, snaps SnapshotSource, pub Publisher, cfg Config, logger log.Logger) *Usecase {
