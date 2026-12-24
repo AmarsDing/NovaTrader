@@ -404,7 +404,14 @@ func (e *engine) prepareDay(d time.Time) error {
 			e.last[sym] = prev.Close
 		}
 		if today != nil {
-			if f0, f1 := adj(prev.Adj), adj(today.Adj); math.Abs(f1-f0) > 1e-9*f0 {
+			f0, f1 := adj(prev.Adj), adj(today.Adj)
+			if math.Abs(f1/f0-1) > 0.01 && today.PreClose > 0 && math.Abs(today.PreClose-prev.Close) < ashare.Tick/2 {
+				// 交易所前收等于昨收，说明今天没有除权，因子变化是数据问题（常见于因子未补采、停在默认值 1）。
+				// 照单全收会凭空产生几倍的“除权入账”。
+				e.warnOnce(sym + " " + dayKey(d) + " 复权因子跳变但交易所前收未变，按没有除权处理")
+				f1 = f0
+			}
+			if math.Abs(f1-f0) > 1e-9*f0 {
 				if h := e.hold[sym]; h != nil {
 					e.exRights(sym, h, prev, f0/f1, d)
 				}

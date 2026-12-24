@@ -27,6 +27,13 @@ func (s *Source) FreezeDataset(ctx context.Context, cfg backtest.Config, cutoff 
 		return nil, err
 	}
 	from := start.AddDate(0, 0, -(cfg.HistoryBars*3/2 + 10))
+	if cfg.DataMode != backtest.DataModeStrict {
+		m, err := s.freezePanel(ctx, cfg, from, start, end, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		return m, s.saveManifest(ctx, m)
+	}
 	if err = s.backfillLegacyBars(ctx, from, end); err != nil {
 		return nil, err
 	}
@@ -62,16 +69,23 @@ func (s *Source) FreezeDataset(ctx context.Context, cfg backtest.Config, cutoff 
 	if err = m.WithReplayExclusions(excluded); err != nil {
 		return nil, err
 	}
+	if len(m.Records) == 0 {
+		return nil, fmt.Errorf("dataset: strict 模式下 %d 条记录全部没有可用的发布时间证据；改用 data_mode=panel", len(m.Excluded))
+	}
+	return m, s.saveManifest(ctx, m)
+}
+
+func (s *Source) saveManifest(ctx context.Context, m *dataset.Manifest) error {
 	p, err := json.Marshal(m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	err = s.client.DatasetManifest.Create().SetManifestID(m.ManifestID).SetHash(m.Hash).SetSchemaVersion(m.SchemaVersion).SetCutoff(m.Cutoff).SetContent(p).
 		OnConflictColumns(datasetmanifest.FieldManifestID).DoNothing().Exec(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	return m, err
+	return err
 }
 
 func recordOf(r *ent.DatasetRecord) dataset.Record {
@@ -145,6 +159,12 @@ func (s *Source) OpenDataset(ctx context.Context, id string) (backtest.Source, *
 // sourceFromManifest is deliberately conservative: a raw bar's first-complete vintage and
 // pre-open security/factor evidence are required. Late revisions cannot leak into earlier decisions.
 func sourceFromManifest(m *dataset.Manifest) (*backtest.Memory, error) {
+	if m.PanelHash != "" {
+		if len(m.Panel) == 0 {
+			return nil, fmt.Errorf("dataset: manifest panel is missing")
+		}
+		return backtest.DecodePanel(m.Panel)
+	}
 	out, _, err := buildReplaySource(m)
 	return out, err
 }

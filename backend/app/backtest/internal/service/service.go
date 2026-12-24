@@ -45,11 +45,19 @@ func (s *BacktestService) GetDataset(ctx context.Context, req *v1.GetDatasetRequ
 }
 
 func datasetReply(m *dataset.Manifest) (*v1.DatasetReply, error) {
-	p, err := json.Marshal(m)
+	// 面板可能有几十 MB，只返回摘要和哈希。
+	p, err := json.Marshal(m.WithoutPanel())
 	if err != nil {
 		return nil, err
 	}
-	return &v1.DatasetReply{ManifestId: m.ManifestID, Hash: m.Hash, ManifestJson: string(p), RecordCount: int32(len(m.Records)), ExcludedCount: int32(len(m.Excluded) + len(m.ReplayExcluded))}, nil
+	records, excluded := len(m.Records), len(m.Excluded)+len(m.ReplayExcluded)
+	if i := m.PanelInfo; i != nil {
+		records += i.DayBars + i.MinuteBars
+		for _, n := range i.Dropped {
+			excluded += n
+		}
+	}
+	return &v1.DatasetReply{ManifestId: m.ManifestID, Hash: m.Hash, ManifestJson: string(p), RecordCount: int32(records), ExcludedCount: int32(excluded)}, nil
 }
 
 func mapErr(err error) error {

@@ -135,7 +135,7 @@ func (e *ResearchExecutor) Execute(ctx context.Context, job *biz.ResearchJob, m 
 	if err = os.Mkdir(work, 0700); err != nil {
 		return researchFailure("immutable_run_directory_exists_or_unavailable")
 	}
-	manifestJSON, err := json.Marshal(m)
+	manifestJSON, err := json.Marshal(m.WithoutPanel())
 	if err != nil {
 		return researchFailure("manifest_encoding_failed")
 	}

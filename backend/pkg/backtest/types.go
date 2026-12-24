@@ -88,6 +88,13 @@ type NoteSource interface {
 }
 
 const (
+	// DataModePanel 冻结当前入库版本的全市场快照，可得时间按规则推断（日线收盘后、复权因子和名称当日盘前），口径写入报告警告。
+	DataModePanel = "panel"
+	// DataModeStrict 只用带上游发布时间证据的逐条记录，没有证据的一律剔除。历史回填数据通常没有证据，会得到空数据集。
+	DataModeStrict = "strict"
+)
+
+const (
 	// SideDelist 是摘牌结清，不是场内成交。
 	SideDelist = "delist"
 	// ReasonDelisted 是摘牌结清的离场原因。
@@ -128,6 +135,8 @@ type Config struct {
 	RiskFree       float64               `json:"risk_free"`
 	Seed           int64                 `json:"seed"`
 	LookaheadCheck bool                  `json:"lookahead_check"`
+	// DataMode 决定冻结数据的方式，见 DataModePanel、DataModeStrict。空值为 panel。
+	DataMode string `json:"data_mode,omitempty"`
 	// DelistRecovery 是持仓股票摘牌时按最后收盘价收回的比例，默认 0（全额损失，最保守）。
 	DelistRecovery float64 `json:"delist_recovery,omitempty"`
 }
@@ -196,6 +205,9 @@ func (c *Config) Normalize() (start, end time.Time, err error) {
 	}
 	if c.HistoryBars < 30 {
 		c.HistoryBars = d.HistoryBars
+	}
+	if c.DataMode != "" && c.DataMode != DataModePanel && c.DataMode != DataModeStrict {
+		return start, end, fmt.Errorf("backtest: data_mode must be panel or strict")
 	}
 	if c.DelistRecovery < 0 || c.DelistRecovery > 1 {
 		return start, end, fmt.Errorf("backtest: delist_recovery must be in [0, 1]")

@@ -366,3 +366,22 @@ func TestIntradayCutPerturbsAfternoonAndDailyClose(t *testing.T) {
 		t.Fatalf("误报: %+v err=%v", la, err)
 	}
 }
+
+// 复权因子漏采（停在默认值 1）而交易所前收等于昨收：不能当成除权入账。
+func TestBogusFactorJumpIsNotExRight(t *testing.T) {
+	days := weekdays("2026-04-13", 8)
+	bars := flatBars(days, 20)
+	for i := range bars {
+		if bars[i].Adj = 5.3; i >= 5 {
+			bars[i].Adj = 1
+		}
+	}
+	plan = &planned{on: map[string]string{sym: dayKey(days[1])}, shares: 1000, stop: 19}
+	r := mustRun(t, plannedCfg(days), &Memory{Days: days, Daily: map[string][]DayBar{sym: bars}})
+	if len(r.Open) != 1 || len(r.Trades) != 1 || math.Abs(r.Equity[7].Equity-1e6) > 20 {
+		t.Fatalf("trades=%+v equity=%v", r.Trades, r.Equity[7].Equity)
+	}
+	if !strings.Contains(strings.Join(r.Warnings, "\n"), "复权因子跳变") {
+		t.Fatalf("warnings = %v", r.Warnings)
+	}
+}

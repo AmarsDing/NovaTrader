@@ -76,6 +76,7 @@ func TestPostgresFreezeQueueReplayImmutable(t *testing.T) {
 	cfg.Start = days[30].Format("2006-01-02")
 	cfg.End = days[59].Format("2006-01-02")
 	cfg.HistoryBars = 30
+	cfg.DataMode = backtest.DataModeStrict
 	cfg.LookaheadCheck = true
 	raw, _ := json.Marshal(cfg)
 	task, e := uc.CreateTask(ctx, biz.CreateRequest{Config: raw, CreatedBy: "PIT integration fixture"})
@@ -137,5 +138,85 @@ func TestPostgresFreezeQueueReplayImmutable(t *testing.T) {
 	}
 	if rep.DatasetManifestHash != m.Hash || rep.Reproduce == nil || rep.Reproduce.Verdict != "复现一致" {
 		t.Fatalf("report lost reproduction provenance: %+v", rep.Reproduce)
+	}
+}
+
+// 生产库的行情来自历史回填，没有发布时间证据。默认口径下从建任务到出报告必须跑通，任务建好后再改行情不影响结果。
+func TestPostgresPanelFreezeRunsLegacyBars(t *testing.T) { panelFreezeCase(t, datasetClient(t)) }
+
+func panelFreezeCase(t *testing.T, client *ent.Client) {
+	ctx := context.Background()
+	fixture, days := pitFixture(t)
+	mem, e := sourceFromManifest(fixture)
+	if e != nil {
+		t.Fatal(e)
+	}
+	const symbol = "600001.SH"
+	var ids []int
+	var manifests []string
+	t.Cleanup(func() {
+		_, _ = client.MarketData.Delete().Where(marketdata.SymbolEQ(symbol)).Exec(ctx)
+		_, _ = client.BacktestTrade.Delete().Where(backtesttrade.TaskIDIn(ids...)).Exec(ctx)
+		_, _ = client.BacktestReport.Delete().Where(backtestreport.TaskIDIn(ids...)).Exec(ctx)
+		_, _ = client.BacktestTask.Delete().Where(backtesttask.IDIn(ids...)).Exec(ctx)
+		_, _ = client.DatasetManifest.Delete().Where(datasetmanifest.ManifestIDIn(manifests...)).Exec(ctx)
+	})
+	for _, b := range mem.Daily[symbol] {
+		if e = client.MarketData.Create().SetSymbol(symbol).SetBarTime(b.Day).SetFreq("1d").SetOpen(b.Open).SetHigh(b.High).SetLow(b.Low).SetClose(b.Close).
+			SetVolume(b.Volume).SetAmount(b.Amount).SetAdjFactor(1).SetSource("legacy").Exec(ctx); e != nil {
+			t.Fatal(e)
+		}
+	}
+	settings := biz.NewSettings(&conf.Backtest{})
+	settings.MonteCarloRuns = 10
+	uc := biz.NewUsecase(NewRepo(client), NewSource(client), nil, settings, nil, log.NewStdLogger(io.Discard))
+	cfg := backtest.DefaultConfig()
+	cfg.Strategy, cfg.Freq, cfg.HistoryBars, cfg.LookaheadCheck = "breakout_ref", "1d", 30, true
+	cfg.Start, cfg.End = days[30].Format("2006-01-02"), days[59].Format("2006-01-02")
+	raw, _ := json.Marshal(cfg)
+	task, e := uc.CreateTask(ctx, biz.CreateRequest{Config: raw, CreatedBy: "panel fixture"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ids, manifests = append(ids, task.ID), append(manifests, task.Spec.ManifestID)
+	if _, e = client.MarketData.Update().Where(marketdata.SymbolEQ(symbol)).SetClose(1).SetLow(1).Save(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = uc.RunNext(ctx); e != nil {
+		t.Fatal(e)
+	}
+	done, e := uc.GetTask(ctx, task.ID)
+	if e != nil || done.Status != biz.StatusSucceeded {
+		t.Fatalf("task=%+v err=%v", done, e)
+	}
+	rerun, e := uc.RerunTask(ctx, task.ID, "panel fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ids = append(ids, rerun.ID)
+	if _, e = uc.RunNext(ctx); e != nil {
+		t.Fatal(e)
+	}
+	body, e := uc.Report(ctx, rerun.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var rep backtest.Report
+	if e = json.Unmarshal(body, &rep); e != nil {
+		t.Fatal(e)
+	}
+	if rep.Reproduce == nil || rep.Reproduce.Verdict != "复现一致" || rep.Lookahead == nil || !rep.Lookahead.Pass {
+		t.Fatalf("reproduce=%+v lookahead=%+v", rep.Reproduce, rep.Lookahead)
+	}
+	if done.Summary.FillsHash != rep.FillsHash || rep.Metrics.Days == 0 || rep.DatasetManifestID != task.Spec.ManifestID {
+		t.Fatalf("report = %+v", rep.Metrics)
+	}
+	src, _, e := NewSource(client).OpenDataset(ctx, task.Spec.ManifestID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	bars, e := src.DailyBars(ctx, days[0], days[59])
+	if e != nil || len(bars[symbol]) == 0 || bars[symbol][0].Close != mem.Daily[symbol][0].Close {
+		t.Fatalf("冻结后的行情被改动: %+v err=%v", bars[symbol][:1], e)
 	}
 }
