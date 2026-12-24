@@ -7,7 +7,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"server/pkg/ashare"
 	"server/pkg/symbol"
 )
 
@@ -79,28 +81,22 @@ type InlineCard struct {
 	Payload         map[string]any `json:"payload"`
 }
 
-// AShareLimitPct 按 A 股板块与 ST 状态返回当日涨跌停幅度（0.05/0.10/0.20/0.30）。
-func AShareLimitPct(sym, name string) float64 {
-	parsed, err := symbol.ParseAShare(sym)
-	code := ""
-	market := ""
-	if err == nil {
-		code = parsed.Code
-		market = parsed.Market
-	} else {
-		code = strings.TrimSpace(sym)
+// AShareLimitPct 返回某交易日的涨跌停幅度（0.05/0.10/0.20/0.30）。规则唯一出处是 pkg/ashare：
+// 自己维护代码前缀曾漏掉 302 创业板（按 10% 算），也没跟上主板 ST 2026-07-06 起放宽到 10%。
+func AShareLimitPct(sym, name string, day time.Time) float64 {
+	raw := strings.TrimSpace(sym)
+	if p, err := symbol.ParseAShare(raw); err == nil {
+		raw = p.Tongdaxin()
 	}
-	if market == "BJ" || strings.HasPrefix(code, "8") || strings.HasPrefix(code, "4") || strings.HasPrefix(code, "92") {
-		return 0.30
+	if day.IsZero() {
+		day = time.Now()
 	}
-	if strings.HasPrefix(code, "300") || strings.HasPrefix(code, "301") || strings.HasPrefix(code, "688") || strings.HasPrefix(code, "689") {
-		return 0.20
+	st := strings.Contains(strings.ToUpper(name), "ST")
+	pct, err := ashare.RatioOn(raw, st, day)
+	if err != nil {
+		return 0.10
 	}
-	upperName := strings.ToUpper(strings.TrimSpace(name))
-	if strings.Contains(upperName, "ST") {
-		return 0.05
-	}
-	return 0.10
+	return pct
 }
 
 // BuildMarketSnapshot 从事实包与原始日线组装权威行情快照；缺失项严格保持 nil。
@@ -108,7 +104,7 @@ func BuildMarketSnapshot(pack *FactPack, bars []Bar) MarketSnapshot {
 	snap := MarketSnapshot{
 		Symbol:   pack.Symbol,
 		Name:     pack.Name,
-		LimitPct: AShareLimitPct(pack.Symbol, pack.Name),
+		LimitPct: AShareLimitPct(pack.Symbol, pack.Name, pack.AsOf),
 	}
 	for _, f := range pack.Facts {
 		if f.Text != "" {
@@ -147,8 +143,7 @@ func BuildMarketSnapshot(pack *FactPack, bars []Bar) MarketSnapshot {
 		}
 	}
 	if snap.PrevClose != nil && *snap.PrevClose > 0 {
-		up := round(*snap.PrevClose*(1.0+snap.LimitPct), 2)
-		dn := round(*snap.PrevClose*(1.0-snap.LimitPct), 2)
+		up, dn := ashare.Limit(*snap.PrevClose, snap.LimitPct)
 		snap.LimitUp = &up
 		snap.LimitDown = &dn
 	}

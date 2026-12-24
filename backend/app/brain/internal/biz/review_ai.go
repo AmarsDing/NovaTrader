@@ -168,13 +168,14 @@ func (uc *Usecase) segCapitalFacts(ctx context.Context, day time.Time) (facts []
 		Fact{ID: "F:review.capital.decline", Label: "下跌家数", Value: float64(senti.Decline), Unit: "家", Dim: Capital},
 	)
 	if amounts, err := uc.reviews.SentimentAmounts(ctx, day, 61); err == nil {
-		if avg := meanOf(amounts[:min(len(amounts), 20)]); avg > 0 {
+		// amounts 按日升序，近 N 日取尾部；不足 N 日记缺失，不拿短样本冒充 N 日均值。
+		if avg := meanOf(lastN(amounts, 20)); avg > 0 {
 			facts = append(facts, Fact{ID: "F:review.capital.amount_r20", Label: "成交额/20日均值", Value: r2(senti.Amount / avg), Dim: Capital})
+		} else {
+			missing = append(missing, "amount_avg20")
 		}
-		if len(amounts) >= 60 {
-			if avg := meanOf(amounts[:60]); avg > 0 {
-				facts = append(facts, Fact{ID: "F:review.capital.amount_r60", Label: "成交额/60日均值", Value: r2(senti.Amount / avg), Dim: Capital})
-			}
+		if avg := meanOf(lastN(amounts, 60)); avg > 0 {
+			facts = append(facts, Fact{ID: "F:review.capital.amount_r60", Label: "成交额/60日均值", Value: r2(senti.Amount / avg), Dim: Capital})
 		}
 	} else {
 		missing = append(missing, "amount_avg")

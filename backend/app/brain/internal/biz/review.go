@@ -129,12 +129,11 @@ func (uc *Usecase) WriteProgramReview(ctx context.Context, day time.Time) error 
 		wr("## 涨跌家数\n没取到（market_sentiment 无当日记录）")
 		missingSet["market_sentiment"] = true
 	}
-	// 格 2：成交额 20/60 日均比
-	if len(amounts) >= 20 && senti != nil {
-		avg20 := mean(amounts[:20])
+	// 格 2：成交额 20/60 日均比。amounts 按日升序，近 N 日是尾部 N 个。
+	if avg20 := mean(lastN(amounts, 20)); avg20 > 0 && senti != nil {
 		stats["amount_avg20_ratio"] = r2(senti.Amount / avg20)
-		if len(amounts) >= 60 {
-			stats["amount_avg60_ratio"] = r2(senti.Amount / mean(amounts[:60]))
+		if avg60 := mean(lastN(amounts, 60)); avg60 > 0 {
+			stats["amount_avg60_ratio"] = r2(senti.Amount / avg60)
 			wr("成交额为 20 日均值的 %.2f 倍、60 日均值的 %.2f 倍。", stats["amount_avg20_ratio"], stats["amount_avg60_ratio"])
 		} else {
 			wr("成交额为 20 日均值的 %.2f 倍（60 日均值样本不足）。", stats["amount_avg20_ratio"])
@@ -218,7 +217,7 @@ func (uc *Usecase) WriteProgramReview(ctx context.Context, day time.Time) error 
 	above := map[int]int{}
 	total := 0
 	for _, ix := range indexSymbols {
-		bars, err2 := uc.market.DailyBars(ctx, ix.Symbol, day, 255)
+		bars, err2 := uc.market.DailyBars(ctx, ix.Symbol, sealOf(day), 255)
 		if err2 != nil {
 			return err2
 		}
@@ -302,6 +301,14 @@ func (uc *Usecase) RunPredictionCheck(ctx context.Context, day time.Time) (*Chec
 func shDate(t time.Time) time.Time {
 	t = t.In(tradecal.Shanghai())
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, tradecal.Shanghai())
+}
+
+// lastN 取升序序列的最近 n 个；不足 n 个返回 nil（样本不足不出均值）。
+func lastN(xs []float64, n int) []float64 {
+	if n <= 0 || len(xs) < n {
+		return nil
+	}
+	return xs[len(xs)-n:]
 }
 
 func mean(xs []float64) float64 {

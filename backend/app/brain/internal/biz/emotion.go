@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"server/pkg/tradecal"
 )
 
 // PoolRow 是 limit_pool 某天某只的一行（M01 数据源池）。Pool 取 up/down/broken。
@@ -265,7 +267,7 @@ func buildSealQuality(ups []PoolRow) *SealQuality {
 		} else {
 			q.Resealed++
 		}
-		if r.FirstSealAt != nil && r.FirstSealAt.Hour() < 10 {
+		if r.FirstSealAt != nil && r.FirstSealAt.In(tradecal.Shanghai()).Hour() < 10 {
 			q.EarlySeal++
 		}
 	}
@@ -360,7 +362,7 @@ func computePrevTier(f *Frozen, ydayUps []PoolRow, bars map[string]TierBar, toda
 		}
 	}
 	f.TierAvg = f64Ptr(r2(sum / float64(len(pcts))))
-	f.TierMedian = f64Ptr(pcts[len(pcts)/2])
+	f.TierMedian = f64Ptr(r2(median(pcts)))
 	f.TierRedRate = f64Ptr(r2(float64(red) / float64(len(pcts)) * 100))
 	re := 0
 	for _, it := range items {
@@ -373,9 +375,19 @@ func computePrevTier(f *Frozen, ydayUps []PoolRow, bars map[string]TierBar, toda
 	f.PrevTier = items
 }
 
+// median 取升序序列的中位数；偶数个取中间两数均值，取上位数会系统性高估昨日梯队表现。
+func median(sorted []float64) float64 {
+	n := len(sorted)
+	if n%2 == 1 {
+		return sorted[n/2]
+	}
+	return (sorted[n/2-1] + sorted[n/2]) / 2
+}
+
 func fmtHM(t *time.Time) string {
 	if t == nil {
 		return ""
 	}
-	return t.Format("15:04")
+	// 库里取回的是 UTC 或本机时区，天梯排序和「10 点前首封」都按上海时间。
+	return t.In(tradecal.Shanghai()).Format("15:04")
 }

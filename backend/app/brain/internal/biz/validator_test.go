@@ -45,18 +45,23 @@ func TestAShareLimitPct(t *testing.T) {
 	}{
 		{"600519.SH", "贵州茅台", 0.10},
 		{"000001.SZ", "平安银行", 0.10},
-		{"600123.SH", "*ST样例", 0.05},
-		{"000999.SZ", "ST主板", 0.05},
+		// 主板 ST 自 2026-07-06 起由 5% 放宽到 10%，按交易日取当时的制度。
+		{"600123.SH", "*ST样例", 0.10},
+		{"302132.SZ", "中航成飞", 0.20},
+		{"302132", "中航成飞", 0.20},
 		{"300750.SZ", "宁德时代", 0.20},
 		{"688981.SH", "中芯国际", 0.20},
 		{"688001.SH", "*ST科创", 0.20},
 		{"830001.BJ", "北交测试", 0.30},
 	}
 	for _, tc := range cases {
-		got := AShareLimitPct(tc.sym, tc.name)
+		got := AShareLimitPct(tc.sym, tc.name, time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC))
 		if got != tc.want {
 			t.Errorf("AShareLimitPct(%q, %q) = %.2f, want %.2f", tc.sym, tc.name, got, tc.want)
 		}
+	}
+	if got := AShareLimitPct("600123.SH", "*ST样例", time.Date(2026, 3, 3, 10, 0, 0, 0, time.UTC)); got != 0.05 {
+		t.Errorf("2026-07-06 之前主板 ST 应为 5%%，得到 %.2f", got)
 	}
 }
 
