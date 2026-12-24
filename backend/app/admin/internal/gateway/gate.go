@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"server/pkg/appcfg"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2/log"
 )
@@ -496,6 +497,7 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 	r.Header.Set("X-User-Role", principal.Role)
 	// 登录令牌只给网关自己用；上游不校验它，带过去只会多一个泄漏点。
 	r.Header.Del("Authorization")
+	internalhttp.StripBrowserHeaders(r.Header)
 	// D-10：HEAD 统一降级为 GET 转发。上游 kratos 只注册了 GET，HEAD 会落到 404；
 	// 降级后由 net/http 负责丢弃响应体，客户端仍只拿到头与内容长度。
 	if r.Method == http.MethodHead {

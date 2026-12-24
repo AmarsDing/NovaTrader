@@ -7,6 +7,7 @@ import (
 	v1 "server/api/market/v1"
 	"server/app/market/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp"
 	"server/pkg/metrics"
 	"server/pkg/observe"
 
@@ -27,7 +28,8 @@ const maxMsgBytes = 64 << 20
 func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Address(":2021"),
+		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Address("127.0.0.1:2021"),
 	}
 	if h := c.GetHttp(); h != nil {
 		if h.Network != "" {
@@ -69,7 +71,7 @@ func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger
 func NewGRPCServer(c *conf.Market, svc *service.MarketService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
-		grpc.Address(":2022"),
+		grpc.Address("127.0.0.1:2022"),
 		grpc.Options(ggrpc.MaxSendMsgSize(maxMsgBytes)),
 	}
 	if g := c.GetGrpc(); g != nil {

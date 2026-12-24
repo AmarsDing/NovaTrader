@@ -7,6 +7,7 @@ import (
 	v1 "server/api/brain/v1"
 	"server/app/brain/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp"
 	"server/pkg/metrics"
 	"server/pkg/observe"
 
@@ -21,7 +22,7 @@ import (
 var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 
 func NewHTTPServer(c *conf.Brain, svc *service.BrainService, logger log.Logger) *khttp.Server {
-	opts := []khttp.ServerOption{khttp.Middleware(recovery.Recovery(), logging.Server(logger))}
+	opts := []khttp.ServerOption{khttp.Middleware(recovery.Recovery(), logging.Server(logger)), khttp.Filter(internalhttp.RejectBrowser)}
 	if h := c.GetHttp(); h != nil {
 		if h.GetNetwork() != "" {
 			opts = append(opts, khttp.Network(h.GetNetwork()))
