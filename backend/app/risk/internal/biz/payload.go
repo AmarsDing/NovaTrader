@@ -12,11 +12,15 @@ import (
 // AccountPayload 是 trade.account：trade 每 10 秒推一次账户快照。
 type AccountPayload = accountstate.Snapshot
 
-// OrderActionPayload 是 trade.order 里风控关心的部分。action=cancel 计入速度上限。
+// OrderActionPayload 是 trade.order 里风控关心的部分。trade 实际发的是 book 和 status，
+// 没有 action、account_type；只认后者会让撤单率分子永远是 0。
 type OrderActionPayload struct {
 	ClientID    string           `json:"client_order_id"`
 	AccountType risk.AccountType `json:"account_type"`
 	Action      string           `json:"action"`
+	Book        string           `json:"book"`
+	Status      string           `json:"status"`
+	Reason      string           `json:"reason"`
 }
 
 // SnapshotMetaPayload 是 market.snapshot（M01 每轮快照写完后发）。全市场心跳，持仓停牌时也能证明行情还在。

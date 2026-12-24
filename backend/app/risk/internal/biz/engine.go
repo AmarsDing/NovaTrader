@@ -23,11 +23,13 @@ import (
 )
 
 const (
-	reservationTTL   = 60 * time.Second
-	exitCooldown     = 60 * time.Second
-	quoteCacheTTL    = time.Second
-	refRefresh       = 10 * time.Minute
-	blacklistRefresh = 30 * time.Second
+	reservationTTL = 60 * time.Second
+	// reservationAbandon：放行后这么久形成的完整快照仍没有该委托，视为从未入账。
+	reservationAbandon = 5 * time.Minute
+	exitCooldown       = 60 * time.Second
+	quoteCacheTTL      = time.Second
+	refRefresh         = 10 * time.Minute
+	blacklistRefresh   = 30 * time.Second
 )
 
 // ErrInvalid 是参数错误，service 层转成 400。
@@ -60,6 +62,7 @@ type Engine struct {
 	cal     *tradecal.Calendar
 
 	ready          atomic.Bool
+	restored       atomic.Bool // 启动恢复完成过。配置临时读不到时只停买入，减仓沿用上一次的有效参数。
 	checkMu        sync.Mutex
 	killMu         sync.Mutex
 	mu             sync.RWMutex
@@ -70,6 +73,7 @@ type Engine struct {
 	mode          risk.Mode
 	kill          risk.KillState
 	killUnsaved   bool
+	preKill       risk.Mode // 急停前的模式
 	accounts      map[risk.AccountType]risk.Account
 	accountStates map[risk.AccountType]accountstate.Snapshot
 	cache         map[string]cachedQuote
@@ -88,7 +92,14 @@ type Engine struct {
 	rates        map[risk.AccountType]*risk.Rate
 	breakers     map[risk.AccountType]string
 	marketBrk    string
-	highs        map[string]float64
+	highs        map[string]highMark
+	anchors      map[string]holdingAnchor
+	anchorsAt    time.Time
+	approved     map[string]approval
+	cancelled    map[string]bool          // 当日已计入撤单率的委托
+	cancelPassed map[risk.AccountType]int // CheckCancel 已计数、还没等到回报的撤单
+	noticed      map[string]time.Time
+	notices      []string
 	news         map[string]string
 	exits        map[string]time.Time
 	checks       []risk.CheckMark
@@ -121,7 +132,12 @@ func NewEngine(repo Repo, quotes QuoteSource, audit Auditor, pub Publisher, logg
 		buys:          map[risk.AccountType]int{},
 		rates:         map[risk.AccountType]*risk.Rate{risk.SIM: {}, risk.LIVE: {}},
 		breakers:      map[risk.AccountType]string{},
-		highs:         map[string]float64{},
+		highs:         map[string]highMark{},
+		anchors:       map[string]holdingAnchor{},
+		approved:      map[string]approval{},
+		cancelled:     map[string]bool{},
+		cancelPassed:  map[risk.AccountType]int{},
+		noticed:       map[string]time.Time{},
 		news:          map[string]string{},
 		exits:         map[string]time.Time{},
 		protections:   newProtections(),
@@ -184,6 +200,22 @@ func (e *Engine) Start(ctx context.Context) error {
 	for a, n := range day.Buys {
 		e.buys[a] = n
 	}
+	if kill.Active {
+		// 急停前的模式没有单独落库。重启后只敢让模拟盘的保护性卖单继续，实盘等人工恢复。
+		e.preKill = risk.L1
+	}
+	orders := map[risk.AccountType]int{}
+	for _, o := range day.Orders {
+		o.Order.Symbol = strings.ToUpper(o.Order.Symbol)
+		if _, dup := e.approved[o.Order.ClientID]; !dup {
+			orders[o.Order.Account]++
+		}
+		// 预留跟着恢复：崩溃前放行、还没进快照的委托仍占资金和可卖数量，下面装载快照时会清掉已入账的。
+		e.approve(o.Order, o.Volume, o.At)
+	}
+	for a, r := range e.rates {
+		r.Restore(now, orders[a], day.Cancels[a])
+	}
 	e.mu.Unlock()
 	e.refreshRef(ctx)
 	e.refreshBlacklist(ctx)
@@ -196,10 +228,12 @@ func (e *Engine) Start(ctx context.Context) error {
 			return fmt.Errorf("risk: restore account: %w", err)
 		}
 	}
+	e.refreshAnchors(ctx)
 	if err := e.ReloadConfig(ctx); err != nil {
 		return err
 	}
 	e.ready.Store(true)
+	e.restored.Store(true)
 	e.log.Infof("risk started: mode=%s kill_switch=%v", mode, kill.Active)
 	return nil
 }
@@ -232,23 +266,21 @@ func (e *Engine) Check(ctx context.Context, o risk.Order) (risk.Decision, time.D
 	if o.ExpectedConfigRevision != nil && *o.ExpectedConfigRevision != in.ConfigRevision {
 		d = risk.Reject(risk.RuleInvalid, "风控尚未加载计划绑定的配置版本")
 	}
+	e.mu.RLock()
+	prior, again := e.approved[o.ClientID]
+	why := ""
 	if d.Approved {
-		e.mu.RLock()
-		state, known := e.accountStates[o.Account]
-		unresolved := false
-		for _, r := range e.reservations {
-			if r.account == o.Account && now.Sub(r.At) > reservationTTL {
-				unresolved = true
-			}
-		}
-		e.mu.RUnlock()
-		if !known || !state.Ready(now, p.AccountMaxAge) {
-			d = risk.Reject(risk.RuleInvalid, "账户完整快照缺失、过期、日初权益未知或对账未就绪")
-		} else if o.Side == risk.Buy && unresolved {
-			d = risk.Reject(risk.RuleInvalid, "已批准委托仍未进入账户账本，请核对原委托")
-		}
+		why = e.gate(o, now, p)
 	}
-	if !e.ready.Load() {
+	e.mu.RUnlock()
+	switch {
+	case why != "":
+		d = risk.Reject(risk.RuleInvalid, why)
+	case again && !o.IsCancel && !prior.same(o):
+		// 同一编号只能代表同一笔委托，否则第二笔会顶掉第一笔的预留。
+		d = risk.Reject(risk.RuleInvalid, "client_order_id 已用于另一笔委托")
+	}
+	if !e.usable(o) {
 		d = risk.Reject(risk.RuleInvalid, "风控尚未从库里恢复状态")
 	}
 	if ctx.Err() != nil {
@@ -263,7 +295,20 @@ func (e *Engine) Check(ctx context.Context, o risk.Order) (risk.Decision, time.D
 		e.commit(in, d, now)
 	}
 	e.noteCheck(now, d.Approved)
+	if !d.Approved && o.Side == risk.Sell && o.Source == risk.Watch {
+		// 止损被拒必须让人知道，不能只留在审计表里。
+		e.mu.Lock()
+		e.notice("stop|"+string(o.Account)+"|"+o.Symbol, fmt.Sprintf("%s %s 保护性卖单 %d 股被拒，请人工处理：%s",
+			o.Account, o.Symbol, o.Volume, d.Reason), 5*time.Minute)
+		e.mu.Unlock()
+	}
 	return d, lat
+}
+
+// usable 判断风控状态能否用于这笔委托。启动恢复没完成时一律不放行；
+// 运行中配置暂时读不到（ready 被置 false）只停买入，数据库抖动不能让止损失效。
+func (e *Engine) usable(o risk.Order) bool {
+	return e.ready.Load() || o.Side == risk.Sell && e.restored.Load()
 }
 
 func (e *Engine) noteCheck(at time.Time, approved bool) {
@@ -295,7 +340,9 @@ func (e *Engine) input(o risk.Order, now time.Time, snap Snapshot, haveSnap bool
 		Breaker:        e.breakers[o.Account],
 		Order:          o,
 		Account:        acct,
-		Market:         e.marketView(),
+		Market:         e.marketView(now),
+		KillSource:     e.kill.Source,
+		KillMode:       e.preKill,
 	}
 	if haveSnap {
 		q := e.toQuote(snap, now)
@@ -309,6 +356,15 @@ func (e *Engine) input(o risk.Order, now time.Time, snap Snapshot, haveSnap bool
 		}
 	}
 	in.Counters.BuysToday = e.buys[o.Account]
+	if prior, ok := e.approved[o.ClientID]; ok && !o.IsCancel { // 二次过审：自己已经计过数，不算在已用额度里
+		if prior.side == risk.Buy && in.Counters.BuysToday > 0 {
+			in.Counters.BuysToday--
+		}
+		if in.Counters.SymbolMinuteVolume >= prior.volume && now.Sub(prior.at) < time.Minute {
+			in.Counters.SymbolMinuteVolume -= prior.volume
+			in.Counters.SymbolMinuteAmount = math.Max(0, in.Counters.SymbolMinuteAmount-prior.price*float64(prior.volume))
+		}
+	}
 	if e.crisis != nil {
 		st := e.crisis.State()
 		in.Crisis = &st
@@ -330,6 +386,9 @@ func (e *Engine) input(o risk.Order, now time.Time, snap Snapshot, haveSnap bool
 		}
 	}
 	for _, r := range e.reservations {
+		if o.Side == risk.Sell && now.Sub(r.At) > reservationTTL {
+			continue // 可能已经丢失的预留不能一直挡住减仓；真在途的委托早已进快照
+		}
 		if r.account == o.Account {
 			in.Reservations = append(in.Reservations, r.Reservation)
 		}
@@ -359,9 +418,21 @@ func (e *Engine) paramsWithBlacklist() risk.Params {
 	return p
 }
 
-// marketView 把人工风险度下限叠加到 M02 的风险度上。调用方持有读锁。
-func (e *Engine) marketView() risk.Market {
+// marketView 把人工风险度下限叠加到 M02 的风险度上，并处理过期。调用方持有读锁。
+// 隔夜的状态整份作废；当日过期的保留指数和炸板率（熔断不因断流解除），但 5 分钟跌幅清零，
+// 不能拿旧跌幅清仓，情绪系数取原值和缺失值中较低的一个。
+func (e *Engine) marketView(now time.Time) risk.Market {
 	m := e.market
+	switch max := e.params.MarketMaxAge; {
+	case m.Time.IsZero() || e.dayKey(m.Time) != e.dayKey(now):
+		m = risk.Market{Stale: true}
+	case max > 0 && marketAge(m.Time, now) > max:
+		m.PositionScale = math.Min(e.params.EmotionScale(m), e.params.EmotionScale(risk.Market{}))
+		if m.PositionScale <= 0 { // 0 表示没有系数，不能让它回落到阶段表
+			m.RiskLevel = 3
+		}
+		m.Phase, m.Index5mChange, m.Stale = "", 0, true
+	}
 	if e.params.RiskLevel > m.RiskLevel {
 		m.RiskLevel = e.params.RiskLevel
 	}
@@ -369,12 +440,12 @@ func (e *Engine) marketView() risk.Market {
 }
 
 func (e *Engine) toQuote(s Snapshot, now time.Time) risk.Quote {
-	ref := e.ref[s.Symbol]
+	ref, haveRef := e.ref[s.Symbol]
 	q := risk.Quote{
 		Symbol: s.Symbol, Last: s.Last, PrevClose: s.PreClose, Bid1: s.Bid1, Ask1: s.Ask1,
 		Amount: s.Amount, PrevAmount: ref.PrevAmount, ST: ref.ST, Suspended: ref.Suspended,
-		ListedDays: e.listedDays(ref.ListDate, now),
-		Time:       (market.Snapshot{Time: s.Time, AsOf: s.AsOf}).FreshnessTime(),
+		ListedDays: e.listedDays(ref.ListDate, now), RefMissing: !haveRef,
+		Time: (market.Snapshot{Time: s.Time, AsOf: s.AsOf}).FreshnessTime(),
 	}
 	if low, ok := e.resolveLow10DLocked(s.Symbol, s.Last); ok {
 		q.Low10D = &low
@@ -434,9 +505,13 @@ func (e *Engine) commit(in risk.Input, d risk.Decision, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	o := in.Order
+	_, again := e.approved[o.ClientID]
 	if r := e.rates[o.Account]; r != nil {
 		if o.IsCancel {
 			r.RecordCancel(now)
+			e.cancelPassed[o.Account]++
+		} else if again {
+			r.RecordResubmit(now)
 		} else {
 			r.RecordOrder(now)
 			if d.Volume > 0 {
@@ -444,17 +519,32 @@ func (e *Engine) commit(in risk.Input, d risk.Decision, now time.Time) {
 			}
 		}
 	}
-	if o.Side != risk.Buy || o.IsCancel {
+	if o.IsCancel {
 		return
 	}
-	e.buys[o.Account]++
-	e.reservations[o.ClientID] = reservation{
-		Reservation: risk.Reservation{
-			ClientID: o.ClientID, Symbol: o.Symbol, Sector: o.Sector,
-			Amount: o.Price * float64(d.Volume), At: now,
-		},
-		account: o.Account,
+	if o.Side == risk.Buy && !again {
+		e.buys[o.Account]++
 	}
+	e.approve(o, d.Volume, now)
+}
+
+// approve 记下放行的委托并占住预留。买单占资金，卖单占可卖股数。调用方持有写锁。
+func (e *Engine) approve(o risk.Order, volume int, at time.Time) {
+	a := approval{account: o.Account, symbol: o.Symbol, side: o.Side, price: o.Price, asked: o.Volume, volume: volume, at: at}
+	if old, ok := e.approved[o.ClientID]; ok {
+		a.asked, a.at = old.asked, old.at
+	}
+	e.approved[o.ClientID] = a
+	for _, id := range e.accountStates[o.Account].ObservedOrders {
+		if id == o.ClientID { // 已在账本里，由账本计占用
+			return
+		}
+	}
+	r := risk.Reservation{ClientID: o.ClientID, Symbol: o.Symbol, Sector: o.Sector, At: at, Side: o.Side, Price: o.Price, Volume: volume}
+	if o.Side == risk.Buy {
+		r.Amount = o.Price * float64(volume)
+	}
+	e.reservations[o.ClientID] = reservation{Reservation: r, account: o.Account}
 }
 
 // quote 取一只股票的快照：内存里 1 秒内的直接用，否则读 Redis。
@@ -491,7 +581,8 @@ func (e *Engine) storeQuotes(m map[string]Snapshot) {
 	}
 }
 
-// rollDay 在换日时清掉当日计数、熔断锁存、利空标记、高点水位线和盯盘冷却。
+// rollDay 在换日时清掉当日计数、熔断锁存、利空标记、盯盘冷却和当日委托的预留（A 股委托当日有效）。
+// 高点水位线不清：移动止盈看的是持仓以来的最高价，清掉就等于隔夜持仓从今天开盘重新起算。
 func (e *Engine) rollDay(now time.Time) {
 	key := e.dayKey(now)
 	e.mu.Lock()
@@ -502,7 +593,11 @@ func (e *Engine) rollDay(now time.Time) {
 	e.day = key
 	e.buys = map[risk.AccountType]int{}
 	e.breakers = map[risk.AccountType]string{}
-	e.highs = map[string]float64{}
+	e.approved = map[string]approval{}
+	e.reservations = map[string]reservation{}
+	e.cancelled = map[string]bool{}
+	e.cancelPassed = map[risk.AccountType]int{}
+	e.noticed = map[string]time.Time{}
 	e.news = map[string]string{}
 	e.exits = map[string]time.Time{}
 }
@@ -536,6 +631,9 @@ func (e *Engine) installAccount(ctx context.Context, p AccountPayload, restore b
 	e.mu.RUnlock()
 	if !restore && !p.Fresh(now, maxAge) {
 		return fmt.Errorf("account snapshot: stale")
+	}
+	if risk.DailyLossHit(risk.Account{Equity: p.Equity, DayStartEquity: p.DayStartEquity}, e.riskParams()) {
+		e.prefetch(ctx, p.Holdings) // 锁存熔断前先拿到今天的前收盘，分清亏损和除权
 	}
 	e.checkMu.Lock()
 	defer e.checkMu.Unlock()
@@ -572,6 +670,10 @@ func (e *Engine) installAccount(ctx context.Context, p AccountPayload, restore b
 			acct.Open[i].Sector = e.ref[o.Symbol].Industry
 		}
 	}
+	if drop := e.exRightsDrop(acct, now); drop > 0 && acct.DayStartEquity > drop {
+		// 除权日前收盘下调，而账本股数和现金还没变，这部分市值差不是当日亏损。
+		acct.DayStartEquity -= drop
+	}
 	e.accounts[p.AccountType] = acct
 	e.accountStates[p.AccountType] = p
 	// 清理该账本已清仓（Quantity == 0 或已不在持仓表）的标的旧高点水位线，避免再次买入后继承陈旧峰值误触发移动止盈。
@@ -583,6 +685,11 @@ func (e *Engine) installAccount(ctx context.Context, p AccountPayload, restore b
 		sym := strings.TrimPrefix(k, highPrefix)
 		if h, ok := acct.Holdings[sym]; !ok || h.Quantity <= 0 {
 			delete(e.highs, k)
+		}
+	}
+	for k := range e.anchors {
+		if sym, ok := strings.CutPrefix(k, highPrefix); ok && acct.Holdings[sym].Quantity <= 0 {
+			delete(e.anchors, k)
 		}
 	}
 	observed := make(map[string]bool, len(p.ObservedOrders))
@@ -611,15 +718,26 @@ func (e *Engine) installAccount(ctx context.Context, p AccountPayload, restore b
 
 // OnOrderAction 把撤单计入速度上限与当日撤单计数（R14 2025.07 撤单率分子）。申报在 Check 放行时已经计过。
 func (e *Engine) OnOrderAction(p OrderActionPayload) {
-	if p.Action != "cancel" {
+	if !p.cancelled() {
 		return
 	}
-	e.mu.RLock()
-	r := e.rates[p.AccountType]
-	e.mu.RUnlock()
-	if r != nil {
-		r.RecordCancel(e.now())
+	now := e.now()
+	e.rollDay(now)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	account := p.accountType()
+	r := e.rates[account]
+	if r == nil || p.ClientID != "" && e.cancelled[p.ClientID] {
+		return
 	}
+	if p.ClientID != "" {
+		e.cancelled[p.ClientID] = true
+	}
+	if e.cancelPassed[account] > 0 { // 这笔撤单在 CheckCancel 放行时已经计过
+		e.cancelPassed[account]--
+		return
+	}
+	r.RecordCancel(now)
 }
 
 // CheckCancel 执行独立撤单合规校验（R14 2025.07：速度上限 + 撤单率 ≤40% + 最小挂单留存 ≥3s）。
@@ -659,12 +777,12 @@ func (e *Engine) CheckCancel(ctx context.Context, account risk.AccountType, plac
 		Counters:       counters,
 	}, p)
 	if d.Approved {
-		e.mu.RLock()
-		r := e.rates[account]
-		e.mu.RUnlock()
-		if r != nil {
+		e.mu.Lock()
+		if r := e.rates[account]; r != nil {
 			r.RecordCancel(now)
+			e.cancelPassed[account]++
 		}
+		e.mu.Unlock()
 	}
 	return d, time.Since(start)
 }
@@ -877,11 +995,15 @@ func (e *Engine) OnMarketState(ctx context.Context, p StatePayload) {
 		return
 	}
 	e.mu.Lock()
+	if !p.AsOf.IsZero() && p.AsOf.Before(e.market.Time) {
+		e.mu.Unlock()
+		return // 乱序到达的旧状态
+	}
 	e.market = risk.Market{
 		Phase: strings.ToUpper(p.Phase), PositionScale: p.Position, RiskLevel: p.RiskLevel,
 		IndexChange: p.IndexPct / 100, Index5mChange: p.Index5m / 100, BurstRate: p.BrokenRate, Time: p.AsOf,
 	}
-	why := risk.MarketBreaker(e.marketView(), e.params)
+	why := risk.MarketBreaker(e.marketView(e.now()), e.params)
 	changed := why != e.marketBrk
 	e.marketBrk = why
 	e.mu.Unlock()
@@ -922,7 +1044,7 @@ func (e *Engine) OnSnapshot(ctx context.Context, meta SnapshotMetaPayload) {
 	e.mu.RLock()
 	set := map[string]struct{}{}
 	for _, a := range e.accounts {
-		if !e.accountStates[a.Type].Ready(now, e.params.AccountMaxAge) {
+		if !e.watchable(a.Type, now) {
 			continue
 		}
 		for sym, h := range a.Holdings {
@@ -954,8 +1076,9 @@ func (e *Engine) watch(ctx context.Context, snaps map[string]Snapshot) {
 	var out []ExitPayload
 	e.mu.Lock()
 	sess := e.session(now)
+	view := e.marketView(now)
 	for _, a := range e.accounts {
-		if !e.accountStates[a.Type].Ready(now, e.params.AccountMaxAge) {
+		if !e.watchable(a.Type, now) {
 			continue
 		}
 		for sym, h := range a.Holdings {
@@ -967,14 +1090,17 @@ func (e *Engine) watch(ctx context.Context, snaps map[string]Snapshot) {
 				continue
 			}
 			key := string(a.Type) + "|" + sym
-			if s.Last > e.highs[key] {
-				e.highs[key] = s.Last
+			today := e.todayRatio(sym, s.PreClose, now)
+			high := e.raiseHigh(key, s.Last, today, e.dayKey(now))
+			if f := e.holdingFactor(key, h, today); f < 1 {
+				h = restate(h, f)
+				e.notice("ex|"+key, fmt.Sprintf("%s %s 已除权但账本成本未调整，止损止盈按系数 %.4f 折算，请核对持仓股数与现金", a.Type, sym, f), 24*time.Hour)
 			}
 			q := e.toQuote(s, now)
 			w := risk.WatchInput{
-				Input:        risk.Input{Now: now, Session: sess, Account: a, Quote: &q, Market: e.marketView()},
+				Input:        risk.Input{Now: now, Session: sess, Account: a, Quote: &q, Market: view},
 				Holding:      h,
-				High:         e.highs[key],
+				High:         high,
 				NegativeNews: e.news[sym] != "",
 			}
 			ex, hit := risk.WatchPosition(w, e.params)
@@ -997,6 +1123,38 @@ func (e *Engine) watch(ctx context.Context, snaps map[string]Snapshot) {
 	}
 }
 
+// watchable 判断账户快照够不够盯盘：数量要新鲜且已对账。日初权益未知只影响亏损熔断，不该停掉止损。
+// 调用方持有锁。
+func (e *Engine) watchable(t risk.AccountType, now time.Time) bool {
+	s := e.accountStates[t]
+	return s.Fresh(now, e.params.AccountMaxAge) && s.Reconciliation.Status == "matched"
+}
+
+func (e *Engine) riskParams() risk.Params {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.params
+}
+
+// prefetch 把持仓行情读进缓存，失败不影响后续。
+func (e *Engine) prefetch(ctx context.Context, hs []risk.Holding) {
+	syms := make([]string, 0, len(hs))
+	for _, h := range hs {
+		if s, ok := normSymbol(h.Symbol); ok {
+			syms = append(syms, s)
+		}
+	}
+	if len(syms) == 0 {
+		return
+	}
+	got, err := e.quotes.Quotes(ctx, syms)
+	if err != nil {
+		e.log.Warnf("read held quotes: %v", err)
+		return
+	}
+	e.storeQuotes(got)
+}
+
 // Tick 每秒调用：换日、过期预留、刷新个股信息、检查行情中断。
 func (e *Engine) Tick(ctx context.Context) {
 	now := e.now()
@@ -1004,7 +1162,8 @@ func (e *Engine) Tick(ctx context.Context) {
 	sess := e.session(now)
 	e.mu.Lock()
 	// An elapsed TTL is not proof an order was rejected. Keep unresolved
-	// reservations and block new buys until a full ledger observes the order ID.
+	// reservations and block new buys until a full ledger settles the order ID.
+	e.settleReservations(now)
 	refDue := now.Sub(e.refAt) > refRefresh
 	blacklistDue := now.Sub(e.blacklistAt) > blacklistRefresh
 	down := false
@@ -1023,6 +1182,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		down = !e.kill.Active && since > time.Duration(e.params.MarketDownSec)*time.Second && e.hasPositions()
 	}
 	unsaved := e.killUnsaved
+	anchorDue := now.Sub(e.anchorsAt) > time.Minute && e.missingAnchor()
 	_, _, rejectAlert := risk.RejectAlert(e.checks, now, e.params, e.rejectAlert)
 	e.mu.Unlock()
 	if unsaved {
@@ -1033,7 +1193,11 @@ func (e *Engine) Tick(ctx context.Context) {
 	}
 	if refDue {
 		e.refreshRef(ctx)
+		e.refreshAnchors(ctx)
+	} else if anchorDue {
+		e.refreshAnchors(ctx)
 	}
+	e.flushNotices(ctx)
 	if blacklistDue {
 		e.refreshBlacklist(ctx)
 	}
@@ -1059,6 +1223,18 @@ func (e *Engine) fireRejectAlert(ctx context.Context, now time.Time) {
 	e.mu.Lock()
 	e.rejectAlert = now
 	e.mu.Unlock()
+}
+
+// missingAnchor 判断有没有新持仓还没还原成本参照。调用方持有锁。
+func (e *Engine) missingAnchor() bool {
+	for t, a := range e.accounts {
+		for sym, h := range a.Holdings {
+			if _, ok := e.anchors[string(t)+"|"+sym]; !ok && h.Quantity > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hasPositions 调用方持有锁。
@@ -1117,6 +1293,7 @@ func (e *Engine) TriggerKill(ctx context.Context, source, reason, operator strin
 	e.mu.Lock()
 	next, changed := e.kill.Trigger(source, reason, operator, e.now())
 	if changed {
+		e.preKill = e.mode
 		e.kill, e.mode = next, risk.L0
 	}
 	pending := changed || e.killUnsaved
@@ -1211,6 +1388,11 @@ func (e *Engine) UpdateParam(ctx context.Context, key, value, operator string) (
 	e.mu.RLock()
 	next := e.params.Clone()
 	e.mu.RUnlock()
+	if key == "blacklist" {
+		if bad := risk.InvalidBlacklist(value); len(bad) > 0 {
+			return State{}, invalid("黑名单里有认不出的代码：%s", strings.Join(bad, "、"))
+		}
+	}
 	old, _ := next.Get(key)
 	if err := next.Set(key, value); err != nil {
 		return State{}, invalid("%v", err)

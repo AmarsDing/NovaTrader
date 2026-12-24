@@ -162,7 +162,9 @@ func TestRecoveryBeforeReadyAndStaleRecoveryFailsClosed(t *testing.T) {
 	}
 }
 
-func TestMissingBaselineBlockedReconciliationAndExpiredAccountRejectOrders(t *testing.T) {
+// 账本不完整时停的是新增风险。日初权益未知与卖出无关；对账不平只停自动单，人工仍须能减仓；
+// 快照过期时持仓数量未知，买卖都不放。
+func TestUnreadyAccountStopsBuysButKeepsRiskReducingSells(t *testing.T) {
 	for _, name := range []string{"baseline", "reconciliation", "expiry", "next-day"} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, nil)
@@ -170,6 +172,7 @@ func TestMissingBaselineBlockedReconciliationAndExpiredAccountRejectOrders(t *te
 			r.clock = state.AsOf
 			state.OpenOrders = []risk.OpenOrder{}
 			state.Holdings[0].FrozenSell = 0
+			state.Holdings[0].StopPrice = 9.45 // 现价 9.40 已破止损，盯盘是否出单只取决于账本状态
 			if name == "baseline" {
 				state.DayStartKnown = false
 				state.DayStartEquity = 0
@@ -193,12 +196,23 @@ func TestMissingBaselineBlockedReconciliationAndExpiredAccountRejectOrders(t *te
 			sell.Source = risk.Manual
 			sell.Operator = "test"
 			sell.Price = 9.41
-			if d, _ := r.e.Check(context.Background(), sell); d.Approved || d.Rule != risk.RuleInvalid {
-				t.Fatal("unready account allowed order", d)
+			fresh := name == "baseline" || name == "reconciliation"
+			if d, _ := r.e.Check(context.Background(), sell); d.Approved != fresh || !fresh && d.Rule != risk.RuleInvalid {
+				t.Fatal("manual sell", d)
+			}
+			open := buy("guard-buy", 100)
+			open.Price = 9.4
+			if d, _ := r.e.Check(context.Background(), open); d.Approved {
+				t.Fatal("unready account allowed buy", d)
+			}
+			auto := sell
+			auto.ClientID, auto.Source = "guard-auto", risk.Watch
+			if d, _ := r.e.Check(context.Background(), auto); d.Approved != (name == "baseline") {
+				t.Fatal("automatic sell", d)
 			}
 			r.e.OnSnapshot(context.Background(), SnapshotMetaPayload{})
-			if len(r.pub.msgs) != 0 {
-				t.Fatal("unready account emitted protective automatic exit")
+			if (len(r.pub.msgs) != 0) != (name == "baseline") {
+				t.Fatal("protective exits emitted", len(r.pub.msgs))
 			}
 		})
 	}

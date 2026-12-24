@@ -183,3 +183,18 @@ func TestWatchP1LimitUpLockExemption(t *testing.T) {
 	wMisprice.High = 10.65 // 回撤 > 3% → 仍正常触发 ExitTrailing
 	wantExit(t, wMisprice, ExitTrailing)
 }
+
+// 科创板限价单上限 10 万股：25 万股整仓申报会被 R05 拒，止损要按上限分笔。
+func TestWatchSplitsOversizedExit(t *testing.T) {
+	in := base()
+	in.Quote = quote("688981.SH", 10)
+	in.Quote.Last, in.Quote.Bid1, in.Quote.Ask1 = 9.4, 9.39, 9.4
+	h := Holding{Symbol: "688981.SH", Quantity: 250_000, Available: 250_000, AvgCost: 10, MarketValue: 2_350_000}
+	in.Account.Holdings = map[string]Holding{h.Symbol: h}
+	ex, ok := WatchPosition(WatchInput{Input: in, Holding: h, High: 10}, Defaults())
+	if !ok || ex.Volume != 100_000 {
+		t.Fatalf("%+v", ex)
+	}
+	in.Order = Order{ClientID: "x", Account: SIM, Symbol: ex.Symbol, Side: Sell, Price: ex.Price, Volume: ex.Volume, Source: Watch}
+	check(t, in, Defaults(), "")
+}

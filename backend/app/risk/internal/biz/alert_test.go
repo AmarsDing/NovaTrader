@@ -242,8 +242,8 @@ func TestAlertTickFiresAndKeepsBaselines(t *testing.T) {
 	bRule := seedRule(t, "alr-b", "000001.SZ", alert.Crosses, 10)
 	store := newFakeAlertStore(aRule, bRule)
 	quotes := &fakeQuotes{m: map[string]Snapshot{
-		"600519.SH": {Symbol: "600519.SH", Last: 10.5},
-		"000001.SZ": {Symbol: "000001.SZ", Last: 9.9},
+		"600519.SH": {Symbol: "600519.SH", Time: t0, AsOf: t0, Last: 10.5},
+		"000001.SZ": {Symbol: "000001.SZ", Time: t0, AsOf: t0, Last: 9.9},
 	}}
 	now := t0
 	a := newAlertCenter(store, quotes, &now)
@@ -271,7 +271,7 @@ func TestAlertTickFiresAndKeepsBaselines(t *testing.T) {
 
 	// 上穿触发 crosses；先撤掉 600519.SH 的快照，确认缺行情只跳过该代码。
 	delete(quotes.m, "600519.SH")
-	quotes.m["000001.SZ"] = Snapshot{Symbol: "000001.SZ", Last: 10.2}
+	quotes.m["000001.SZ"] = Snapshot{Symbol: "000001.SZ", Time: now, AsOf: now, Last: 10.2}
 	now = now.Add(3 * time.Second)
 	a.Tick(context.Background())
 	if len(store.fires) != 2 || store.fires[1].Rule.ID != "alr-b" {
@@ -294,7 +294,7 @@ func TestAlertTickThrottlesAndSkips(t *testing.T) {
 	rule := seedRule(t, "alr-a", "600519.SH", alert.Above, 10)
 	store := newFakeAlertStore(rule)
 	now := t0
-	a := newAlertCenter(store, &fakeQuotes{m: map[string]Snapshot{"600519.SH": {Symbol: "600519.SH", Last: 9}}}, &now)
+	a := newAlertCenter(store, &fakeQuotes{m: map[string]Snapshot{"600519.SH": {Symbol: "600519.SH", Time: now, AsOf: now, Last: 9}}}, &now)
 
 	a.Tick(context.Background())
 	a.Tick(context.Background())
@@ -317,8 +317,8 @@ func TestAlertTickSingleBadRuleDoesNotBlockOthers(t *testing.T) {
 	store := newFakeAlertStore(aRule, bRule)
 	store.applyErr = nil
 	quotes := &fakeQuotes{m: map[string]Snapshot{
-		"600519.SH": {Symbol: "600519.SH", Last: 10.5},
-		"000001.SZ": {Symbol: "000001.SZ", Last: 9.5},
+		"600519.SH": {Symbol: "600519.SH", Time: t0, AsOf: t0, Last: 10.5},
+		"000001.SZ": {Symbol: "000001.SZ", Time: t0, AsOf: t0, Last: 9.5},
 	}}
 	now := t0
 	a := newAlertCenter(store, quotes, &now)
@@ -366,7 +366,7 @@ func (s *rearmBetweenStore) ApplyAlertStep(ctx context.Context, next alert.Rule,
 func TestAlertTickStaleFireDiscardedAfterConcurrentRearm(t *testing.T) {
 	rule := seedRule(t, "alr-a", "600519.SH", alert.Above, 10)
 	store := &rearmBetweenStore{fakeAlertStore: newFakeAlertStore(rule), rearmID: "alr-a"}
-	quotes := &fakeQuotes{m: map[string]Snapshot{"600519.SH": {Symbol: "600519.SH", Last: 10.5}}}
+	quotes := &fakeQuotes{m: map[string]Snapshot{"600519.SH": {Symbol: "600519.SH", Time: t0, AsOf: t0, Last: 10.5}}}
 	now := t0
 	a := newAlertCenter(store, quotes, &now)
 

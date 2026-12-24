@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"server/pkg/alert"
+	"server/pkg/market"
 
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/google/uuid"
@@ -22,6 +23,9 @@ const noteMaxLen = 200
 
 // evalThrottle 评估节拍的最小间隔：快照消息和 3 秒兜底节拍都会调 Tick，规则评估不必更密。
 const evalThrottle = 2 * time.Second
+
+// alertQuoteMaxAge 比下单的 10 秒宽：冷门股几分钟没有成交时源时间不动，但价格仍然有效。
+const alertQuoteMaxAge = 5 * time.Minute
 
 // AlertFire 是一次规则触发：同一步的规则落库与通知 outbox 必须原子（见 AlertStore.ApplyAlertStep）。
 type AlertFire struct {
@@ -180,6 +184,10 @@ func (a *AlertCenter) Tick(ctx context.Context) {
 	for _, r := range rules {
 		snap, ok := snaps[r.Symbol]
 		if !ok || snap.Last <= 0 {
+			continue
+		}
+		// 停更的价格不能触发预警：周末或断流时会把几天前的价当成现价通知出去。
+		if (market.Snapshot{Time: snap.Time, AsOf: snap.AsOf, Stale: snap.Stale}).Expired(now, alertQuoteMaxAge) {
 			continue
 		}
 		next, fired := alert.Step(r, snap.Last, now)

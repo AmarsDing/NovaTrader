@@ -74,7 +74,7 @@ func (e *Engine) Limits(accountType string) []LimitItem {
 
 func (e *Engine) limitsForBookLocked(book risk.AccountType) []LimitItem {
 	p := e.params
-	scale := p.Scale(e.market)
+	scale := p.Scale(e.marketView(e.now()))
 	now := e.now()
 
 	a, ok := e.accounts[book]

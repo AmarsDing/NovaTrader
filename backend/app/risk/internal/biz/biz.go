@@ -39,6 +39,8 @@ type Repo interface {
 	RejectRecords(ctx context.Context, f RejectRecordFilter) (*RejectRecords, error)
 	// RestoreDay 读 from 以来已锁存的账户熔断和已放行的买单数，重启后当日状态不丢。
 	RestoreDay(ctx context.Context, from time.Time) (DayState, error)
+	// HoldingHistory 读这些持仓的全部成交，以及首笔成交以来的不复权日线。
+	HoldingHistory(ctx context.Context, account risk.AccountType, symbols []string) (map[string]HoldingHistory, error)
 	// RefData 读 stock_basic 和 day 那天的日线成交额。
 	RefData(ctx context.Context, day time.Time) (map[string]RefInfo, error)
 	// Blacklist 读 stock_blacklist 在 now 仍有效的代码（expires_at 为空为永久），
@@ -50,6 +52,16 @@ type Repo interface {
 type DayState struct {
 	Breakers map[risk.AccountType]string
 	Buys     map[risk.AccountType]int
+	// Orders 是当日放行过的委托，按时间升序；Cancels 是当日主动撤单数。
+	Orders  []ApprovedOrder
+	Cancels map[risk.AccountType]int
+}
+
+// ApprovedOrder 是审计里一笔放行的委托。Order.Volume 是申报数量，Volume 是放行数量。
+type ApprovedOrder struct {
+	Order  risk.Order
+	Volume int
+	At     time.Time
 }
 
 // RefInfo 是盘中不变的个股信息。Industry 在信号和持仓没带板块时补上。
@@ -59,6 +71,9 @@ type RefInfo struct {
 	Suspended  bool
 	ListDate   time.Time
 	PrevAmount float64
+	// PrevClose 是 PrevDay 那根日线的不复权收盘价，和今天的交易所前收盘不同即为除权。
+	PrevClose float64
+	PrevDay   time.Time
 }
 
 // Snapshot 是 Redis snap:latest 里的一条快照（M01 写入），只取风控用到的字段。

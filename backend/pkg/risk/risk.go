@@ -208,11 +208,11 @@ type ProtectionView struct {
 
 // Input 是一次校验看到的全部数据，原样写进审计。
 type Input struct {
-	ConfigRevision  int                  `json:"config_revision"`
-	Now             time.Time            `json:"now"`
-	Session         tradecal.Session     `json:"session"`
-	Mode            Mode                 `json:"mode"`
-	KillSwitch      bool                 `json:"kill_switch"`
+	ConfigRevision int              `json:"config_revision"`
+	Now            time.Time        `json:"now"`
+	Session        tradecal.Session `json:"session"`
+	Mode           Mode             `json:"mode"`
+	KillSwitch     bool             `json:"kill_switch"`
 	// KillSource、KillMode 是急停来源和急停前的模式，只用来判断行情中断恢复后保护性卖单能否继续。
 	KillSource      string               `json:"kill_source,omitempty"`
 	KillMode        Mode                 `json:"kill_mode,omitempty"`

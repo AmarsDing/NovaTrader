@@ -21,6 +21,9 @@ type stubRepo struct {
 func (s *stubRepo) LoadAccountSnapshots(context.Context) ([]accountstate.Snapshot, error) {
 	return nil, nil
 }
+func (s *stubRepo) HoldingHistory(context.Context, risk.AccountType, []string) (map[string]biz.HoldingHistory, error) {
+	return nil, nil
+}
 func (s *stubRepo) LoadParams(context.Context) (map[string]string, error) {
 	return map[string]string{"risk.live_admitted": "true"}, nil
 }

@@ -39,6 +39,7 @@ type fakeRepo struct {
 	recordsErr   error
 	recordsFilter RejectRecordFilter
 	protections   []string
+	history       map[string]HoldingHistory
 }
 
 func (f *fakeRepo) LoadAccountSnapshots(context.Context) ([]accountstate.Snapshot, error) {
@@ -109,6 +110,9 @@ func (f *fakeRepo) RestoreDay(context.Context, time.Time) (DayState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.day, nil
+}
+func (f *fakeRepo) HoldingHistory(context.Context, risk.AccountType, []string) (map[string]HoldingHistory, error) {
+	return f.history, nil
 }
 func (f *fakeRepo) RefData(context.Context, time.Time) (map[string]RefInfo, error) {
 	return map[string]RefInfo{"000001.SZ": {PrevAmount: 3e8, ListDate: time.Date(1991, 4, 3, 0, 0, 0, 0, time.UTC)}}, nil
@@ -360,6 +364,7 @@ func TestDailyLossLatches(t *testing.T) {
 	r.clock = time.Date(2026, 10, 12, 10, 0, 0, 0, tradecal.Shanghai())
 	r.q.m["000001.SZ"] = r.snap(10)
 	r.account(1_000_000, 500_000)
+	r.e.OnMarketState(ctx, StatePayload{Phase: "HOT", Position: 1, AsOf: r.clock})
 	if d, _ := r.e.Check(ctx, buy("c", 100)); !d.Approved {
 		t.Fatal(d.Reason)
 	}
@@ -653,14 +658,18 @@ func TestEngineWiresR14RateComplianceAndCheckCancel(t *testing.T) {
 		t.Fatalf("protective stop cancel must be exempt: %+v", d)
 	}
 
-	// 通过 OnOrderAction 再累计 8 笔撤单（共 9 笔，9/20 = 45% > 40%）。
-	for i := 0; i < 8; i++ {
+	// 回报 9 笔撤单，其中第一笔就是上面 CheckCancel 已计过的那笔，不重复计（共 9 笔，9/20 = 45% > 40%）。
+	for i := 0; i < 9; i++ {
 		r.e.OnOrderAction(OrderActionPayload{ClientID: fmt.Sprintf("c%d", i), AccountType: risk.SIM, Action: "cancel"})
 	}
 	// 下一笔正常委托必须因真实 OrdersToday=20, CancelsToday=9（45% > 40%）被 R14 拦截！
 	r.clock = r.clock.Add(2 * time.Second)
 	r.q.m["000001.SZ"] = r.snap(10)
-	r.account(1_000_000, 900_000)
+	observed := make([]string, 20) // 卖单都已入账，免得先撞上 R13 自成交
+	for i := range observed {
+		observed[i] = fmt.Sprintf("s%d", i)
+	}
+	r.accountWithOrders(1_000_000, 900_000, observed)
 	if d, _ := r.e.Check(ctx, buy("after-cancel-storm", 100)); d.Approved || d.Rule != "R14" {
 		t.Fatalf("45%% cancel ratio must be enforced live by R14, got %+v", d)
 	}
@@ -717,7 +726,7 @@ func TestEngineWiresCorpActionLow10DCrisisAndSevereAnomaly(t *testing.T) {
 	if d, _ := r.e.Check(ctx, buy("crisis-block", 100)); d.Approved || d.Rule != "R17" {
 		t.Fatalf("Lv3 crisis must block equity buy at R17: %+v", d)
 	}
-	r.account(1_000_000, 500_000, risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10})
+	r.accountWithOrders(1_000_000, 500_000, []string{"ca-ok"}, risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10})
 	sell := buy("crisis-sell", 500)
 	sell.Side = risk.Sell
 	if d, _ := r.e.Check(ctx, sell); !d.Approved {
@@ -725,7 +734,7 @@ func TestEngineWiresCorpActionLow10DCrisisAndSevereAnomaly(t *testing.T) {
 	}
 }
 
-func TestEngineHighsWatermarkClearedOnCloseAndRollDay(t *testing.T) {
+func TestEngineHighsWatermarkClearedOnCloseAndKeptOverNight(t *testing.T) {
 	r := newRig(t, nil)
 	ctx := context.Background()
 
@@ -736,7 +745,7 @@ func TestEngineHighsWatermarkClearedOnCloseAndRollDay(t *testing.T) {
 		risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10.00})
 	r.q.m["000001.SZ"] = Snapshot{Symbol: "000001.SZ", Time: r.clock, AsOf: r.clock, PreClose: 11.50, Last: 12.00, Bid1: 11.99, Ask1: 12.00, Amount: 3e8}
 	r.e.OnSnapshot(ctx, SnapshotMetaPayload{})
-	if r.e.highs["SIM|000001.SZ"] != 12.00 || r.e.highs["LIVE|000001.SZ"] != 12.00 {
+	if r.e.highs["SIM|000001.SZ"].price != 12.00 || r.e.highs["LIVE|000001.SZ"].price != 12.00 {
 		t.Fatalf("expected both watermarks at 12.00, got %+v", r.e.highs)
 	}
 
@@ -745,7 +754,7 @@ func TestEngineHighsWatermarkClearedOnCloseAndRollDay(t *testing.T) {
 	if _, exists := r.e.highs["SIM|000001.SZ"]; exists {
 		t.Fatalf("closed position watermark must be pruned on installAccount: %+v", r.e.highs)
 	}
-	if r.e.highs["LIVE|000001.SZ"] != 12.00 {
+	if r.e.highs["LIVE|000001.SZ"].price != 12.00 {
 		t.Fatalf("other account watermark must stay intact: %+v", r.e.highs)
 	}
 
@@ -762,10 +771,10 @@ func TestEngineHighsWatermarkClearedOnCloseAndRollDay(t *testing.T) {
 		}
 	}
 
-	// 4. 换日 rollDay 清空全部水位线（含 LIVE）。
+	// 4. 换日保留仍持有标的的水位线：移动止盈看持仓以来最高价，隔夜清空会漏掉次日回撤。
 	r.clock = time.Date(2026, 10, 12, 10, 0, 0, 0, tradecal.Shanghai())
 	r.e.rollDay(r.clock)
-	if len(r.e.highs) != 0 {
-		t.Fatalf("rollDay must clear all highs watermarks, got %+v", r.e.highs)
+	if r.e.highs["LIVE|000001.SZ"].price != 12.00 {
+		t.Fatalf("held position watermark must survive the night, got %+v", r.e.highs)
 	}
 }
