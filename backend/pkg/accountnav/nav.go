@@ -140,7 +140,7 @@ func Normalize(req Request, now time.Time, cal *tradecal.Calendar) (Query, error
 		return Query{}, fmt.Errorf("%w: start_date", ErrInvalid)
 	}
 	to, err := date(req.EndDate)
-	if err != nil || to.Before(from) || to.Sub(from) > 366*24*time.Hour {
+	if err != nil || to.Before(from) || from.After(now) || to.Sub(from) > 366*24*time.Hour {
 		return Query{}, fmt.Errorf("%w: end_date/range", ErrInvalid)
 	}
 	if req.AsOf.IsZero() {

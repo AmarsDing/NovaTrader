@@ -215,7 +215,7 @@ func TestClosedDayAnchorCalendarAndFinalization(t *testing.T) {
 			t.Fatal("unfinished day must remain running")
 		}
 	}
-	if _, err := Evaluate(tradecal.Default, localTime(t, "2027-01-05 16:00:00"), nil, 20, 21); err == nil {
+	if _, err := Evaluate(tradecal.Default, localTime(t, "2028-01-05 16:00:00"), nil, 20, 21); err == nil {
 		t.Fatal("unknown future holiday calendar must fail closed")
 	}
 }

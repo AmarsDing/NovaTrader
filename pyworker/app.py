@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import struct
 import threading
 from datetime import datetime, timedelta, timezone
@@ -32,6 +34,25 @@ def json_bytes(obj) -> bytes:
 
 def unavailable(reason: str):
     return 503, {"error": "unavailable", "reason": reason}
+
+
+def ymd_or_none(value) -> str | None:
+    """解析日期，解析不出返回 None。用于日期本身就是数据的字段。"""
+    if value is None or value != value:  # NaT / NaN
+        return None
+    if hasattr(value, "strftime"):
+        try:
+            return value.strftime("%Y-%m-%d")
+        except ValueError:
+            return None
+    s = str(value).strip().replace("/", "-")
+    m = re.match(r"^(\d{4})-?(\d{1,2})-?(\d{1,2})(?!\d)", s)
+    if not m:
+        return None
+    try:
+        return datetime(int(m[1]), int(m[2]), int(m[3])).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
 
 
 def ymd_str(value) -> str:
@@ -77,6 +98,52 @@ def code_to_file(symbol: str) -> tuple[str, str] | None:
     return mkt, f"{mkt}{code}"
 
 
+def is_a_share(symbol: str) -> bool:
+    """只认沪深京 A 股代码段。vipdoc 和 7709 的列表里还有基金、债券、回购和上千只指数。"""
+    code, _, mkt = symbol.upper().partition(".")
+    if len(code) != 6 or not code.isdigit():
+        return False
+    if mkt == "SH":
+        return code[:2] in ("60", "68")
+    if mkt == "SZ":
+        return code[:2] in ("00", "30")
+    if mkt == "BJ":
+        return code[0] in "48" or code[:2] == "92"
+    return False
+
+
+# 大盘风控、板块基准和回测基准要用的指数，与 datahub coreIndexes 一致。
+CORE_INDEXES = (
+    "000001.SH", "000300.SH", "000905.SH", "000852.SH", "000688.SH", "399001.SZ", "399006.SZ",
+)
+
+
+def volume_shares(raw, amount, low, high, lots: bool) -> int:
+    """把源头成交量换成股。lots 是该源的默认单位（True 为手）。
+
+    通达信不同周期、不同板块的单位并不统一，用成交额反推均价校验：均价应落在当日最低、最高价附近，
+    默认单位对不上而另一种对得上时用另一种；两种都对不上（停牌、指数、缺成交额）按默认单位。
+    """
+    v = float(raw or 0)
+    if v <= 0:
+        return 0
+    first, second = (100, 1) if lots else (1, 100)
+    amt, lo, hi = float(amount or 0), float(low or 0), float(high or 0)
+    if amt > 0 and lo > 0 and hi >= lo:
+        for m in (first, second):
+            if lo * 0.8 <= amt / (v * m) <= hi * 1.2:
+                return int(round(v * m))
+    return int(round(v * first))
+
+
+BAR_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "60m": 60}
+
+
+def bar_start(end: datetime, freq: str) -> datetime:
+    """源头分钟线标的是结束时刻，本系统统一存开始时刻。"""
+    return end - timedelta(minutes=BAR_MINUTES[freq])
+
+
 # --- vipdoc -----------------------------------------------------------------
 
 DAY_STRUCT = struct.Struct("<IIIIIfII")
@@ -108,27 +175,29 @@ def read_day_file(path: Path, start: str, end: str) -> list[dict]:
                 "high": h / 100.0,
                 "low": l / 100.0,
                 "close": c / 100.0,
-                "volume": int(vol) * 100,
+                # .day 的成交量单位就是股（pytdx 日线读取器对 A 股乘 0.01 才得到手）。
+                "volume": volume_shares(vol, amount, l / 100.0, h / 100.0, lots=False),
                 "amount": float(amount),
             }
         )
     return out
 
 
-LC_STRUCT = struct.Struct("<HHffffI")
+# 日期、分钟、开、高、低、收、成交额（元）、成交量（股）、保留。与 pytdx TdxLCMinBarReader 一致。
+LC_STRUCT = struct.Struct("<HHfffffII")
 
 
 def unpack_lc_date(zip_day: int, minutes: int) -> datetime | None:
+    """还原分钟线的结束时刻。"""
     month = int((zip_day % 2048) / 100)
     year = (zip_day >> 11) + 2004
     day = (zip_day % 2048) % 100
     hour = minutes // 60
     minute = minutes % 60
     try:
-        end = datetime(year, month, day, hour, minute, tzinfo=SHANGHAI)
+        return datetime(year, month, day, hour, minute, tzinfo=SHANGHAI)
     except ValueError:
         return None
-    return end - timedelta(minutes=1)
 
 
 def read_lc_file(path: Path, freq: str, start: str, end: str) -> list[dict]:
@@ -139,13 +208,13 @@ def read_lc_file(path: Path, freq: str, start: str, end: str) -> list[dict]:
         return out
     start_d = start.replace("-", "")
     end_d = end.replace("-", "")
-    rec = 32
+    rec = LC_STRUCT.size
     for i in range(0, len(data) - rec + 1, rec):
-        zip_day, minutes, o, h, l, c = struct.unpack_from("<HHffff", data, i)
-        vol = struct.unpack_from("<I", data, i + 24)[0]
+        zip_day, minutes, o, h, l, c, amount, vol, _ = LC_STRUCT.unpack_from(data, i)
         t = unpack_lc_date(zip_day, minutes)
         if t is None:
             continue
+        t = bar_start(t, freq)
         ymd = t.strftime("%Y%m%d")
         if start_d and ymd < start_d:
             continue
@@ -160,20 +229,22 @@ def read_lc_file(path: Path, freq: str, start: str, end: str) -> list[dict]:
                 "high": float(h),
                 "low": float(l),
                 "close": float(c),
-                "volume": int(vol) * 100,
-                "amount": 0.0,
+                "volume": volume_shares(vol, amount, l, h, lots=False),
+                "amount": float(amount),
             }
         )
     return out
 
 
 def vipdoc_last_date() -> str:
+    """本机盘后数据的最后日期。优先看指数文件：个股可能停牌、退市，任取一只会误判成「没下载」。"""
     latest = ""
-    for mkt in MARKETS:
+    for mkt, probes in (("sh", ("sh000001", "sh000300")), ("sz", ("sz399001", "sz399006")), ("bj", ("bj899050",))):
         folder = TDX_DIR / "vipdoc" / mkt / "lday"
         if not folder.is_dir():
             continue
-        for p in folder.glob("*.day"):
+        named = [folder / f"{x}.day" for x in probes if (folder / f"{x}.day").exists()]
+        for p in named or list(folder.glob("*.day"))[:50]:
             try:
                 size = p.stat().st_size
             except OSError:
@@ -186,7 +257,6 @@ def vipdoc_last_date() -> str:
             ymd = f"{date:08d}"
             if ymd > latest:
                 latest = ymd
-            break
     if not latest:
         return ""
     return f"{latest[:4]}-{latest[4:6]}-{latest[6:8]}"
@@ -222,6 +292,11 @@ def file_bars(body: dict):
         for p in files:
             if want is not None and p.stem.lower() not in want:
                 continue
+            # 不点名时只给 A 股和核心指数：基金、债券价格是三位小数，按 /100 会放大十倍。
+            if want is None:
+                sym = parse_symbol_file(p.name)
+                if not sym or not (is_a_share(sym) or sym in CORE_INDEXES):
+                    continue
             bars.extend(read_day_file(p, start, end))
     else:
         suffix = "lc5" if freq == "5m" else "lc1"
@@ -338,13 +413,11 @@ def tcp_quote_time(row, now: datetime) -> datetime | None:
 
 def tcp_snapshots(symbols: list[str]):
     client = tcp_client()
-    codes = []
-    if symbols:
-        codes = [s.split(".")[0] for s in symbols if "." in s]
-    else:
-        # 全市场走证券列表再分批。
-        secs = tcp_securities_items()
-        codes = [x["symbol"].split(".")[0] for x in secs]
+    if not symbols:
+        # datahub 会带上名单；直接调用时才现取列表。
+        symbols = [x["symbol"] for x in tcp_securities_items()]
+    # 按代码段推断市场会把 000001.SH（上证指数）当成平安银行，指数不走这里，由新浪、腾讯补。
+    codes = [s.split(".")[0] for s in symbols if is_a_share(s)]
     items = []
     for i in range(0, len(codes), 80):
         df = client.quotes(symbol=codes[i : i + 80])
@@ -357,7 +430,9 @@ def tcp_snapshots(symbols: list[str]):
             if last <= 0:
                 continue
             t = tcp_quote_time(row, datetime.now(SHANGHAI))
-            vol = int(float(row.get("vol", 0) or 0)) * 100
+            vol = volume_shares(
+                row.get("vol", 0), row.get("amount", 0), row.get("low", 0), row.get("high", 0), lots=True
+            )
             items.append(
                 {
                     "symbol": to_symbol(code, market),
@@ -437,6 +512,9 @@ def tcp_securities_items() -> list[dict]:
             continue
         for _, row in df.iterrows():
             code = str(row.get("code", "")).zfill(6)
+            # 7709 列表含基金、债券、指数，共两万多条；混进 stock_basic 会让覆盖率分母翻几倍，日线全部判失败。
+            if not is_a_share(f"{code}.{suffix}"):
+                continue
             name = str(row.get("name", "") or row.get("code", ""))
             items.append({"symbol": f"{code}.{suffix}", "name": name, "market": suffix})
     items.extend(_tcp_bj_items(client))
@@ -465,7 +543,10 @@ def tcp_bars(body: dict):
     symbols = body.get("symbols") or []
     if not symbols:
         symbols = [x["symbol"] for x in tcp_securities_items()]
-    frequency = 9 if freq == "1d" else (0 if freq == "1m" else 1)
+    # 协议里 0 是 5 分钟、1 是 15 分钟、8 是 1 分钟、9 是日线（pytdx params.py）。
+    frequency = {"1d": 9, "1m": 8, "5m": 0}.get(freq)
+    if frequency is None:
+        return 400, {"error": "tdx_tcp 不支持该频率", "freq": freq}
     bars = []
     for s in symbols:
         code = s.split(".")[0]
@@ -481,7 +562,7 @@ def tcp_bars(body: dict):
             if t.tzinfo is None:
                 t = t.replace(tzinfo=SHANGHAI)
             if freq != "1d":
-                t = t - timedelta(minutes=1)
+                t = bar_start(t, freq)
             ymd = t.strftime("%Y-%m-%d")
             if start and ymd < start:
                 continue
@@ -496,7 +577,9 @@ def tcp_bars(body: dict):
                     "high": float(row.get("high", 0) or 0),
                     "low": float(row.get("low", 0) or 0),
                     "close": float(row.get("close", 0) or 0),
-                    "volume": int(float(row.get("vol", 0) or 0)) * 100,
+                    "volume": volume_shares(
+                        row.get("vol", 0), row.get("amount", 0), row.get("low", 0), row.get("high", 0), lots=True
+                    ),
                     "amount": float(row.get("amount", 0) or 0),
                 }
             )
@@ -505,27 +588,79 @@ def tcp_bars(body: dict):
     return 200, {"bars": bars, "last_date": last, "stale": bool(expect) and last < expect}
 
 
+def _xdxr_date(row) -> str:
+    y, m, d = _f(row.get("year")), _f(row.get("month")), _f(row.get("day"))
+    if y and m and d:
+        return f"{int(y):04d}-{int(m):02d}-{int(d):02d}"
+    return str(row.get("date", row.get("datetime", "")) or "")[:10]
+
+
+def ex_right_price(prev_close: float, row) -> float | None:
+    """除权除息参考价 = (前收 − 每股现金红利 + 配股价 × 每股配股) / (1 + 每股送转 + 每股配股)。源头按每 10 股给出。"""
+    cash = (_f(row.get("fenhong")) or 0) / 10.0
+    bonus = (_f(row.get("songzhuangu")) or 0) / 10.0
+    rights = (_f(row.get("peigu")) or 0) / 10.0
+    rights_price = _f(row.get("peigujia")) or 0
+    if cash == bonus == rights == 0:
+        return None
+    ref = (prev_close - cash + rights_price * rights) / (1 + bonus + rights)
+    return ref if ref > 0 else None
+
+
 def tcp_adj(body: dict):
+    """当日除权比例：前收 / 除权参考价，没有除权的股票为 1。
+
+    只给比例不给累计值：7709 的累计因子起点与 Tushare 不同，两源互换时直接写入会让后复权价凭空跳变。
+    累计由 datahub 接着上一交易日的因子乘出来。取不到前收的股票进 skipped，不猜。
+    """
     client = tcp_client()
-    day = body.get("date") or ""
-    symbols = body.get("symbols") or []
-    items = []
-    for s in symbols:
+    day = str(body.get("date") or "")[:10]
+    if not day:
+        return 400, {"error": "adj_factor 需要 date"}
+    items, skipped = [], []
+    for s in body.get("symbols") or []:
+        if not is_a_share(s):
+            continue
         code = s.split(".")[0]
         df = client.xdxr(symbol=code)
-        if df is None or getattr(df, "empty", True):
+        if df is None:
+            skipped.append(s)
             continue
-        factor = 1.0
-        for _, row in df.iterrows():
-            dt = str(row.get("date", row.get("datetime", "")))[:10]
-            if day and dt > day:
-                break
-            peigu = float(row.get("peigu", 0) or 0)
-            songgu = float(row.get("songzhuangu", 0) or row.get("songgu", 0) or 0)
-            if peigu or songgu:
-                factor *= (10 + songgu + peigu) / 10.0
-        items.append({"symbol": s, "date": day, "factor": factor})
-    return 200, {"items": items}
+        # category 1 才是除权除息，其余是股本变动、权证等，不影响价格。
+        events = [
+            row
+            for _, row in df.iterrows()
+            if _xdxr_date(row) == day and int(_f(row.get("category")) or 1) == 1
+        ]
+        ratio = 1.0
+        if events:
+            prev = _prev_close(client, code, day)
+            for row in events:
+                ref = ex_right_price(prev, row) if prev else None
+                if ref is None:
+                    if prev is None:
+                        ratio = None
+                        break
+                    continue
+                ratio *= prev / ref
+                prev = ref
+        if ratio is None:
+            skipped.append(s)
+            continue
+        items.append({"symbol": s, "date": day, "ratio": ratio})
+    return 200, {"items": items, "skipped": skipped}
+
+
+def _prev_close(client, code: str, day: str) -> float | None:
+    df = client.bars(symbol=code, frequency=9, offset=800)
+    if df is None or getattr(df, "empty", True):
+        return None
+    prev = None
+    for _, row in df.iterrows():
+        if str(row.get("datetime") or row.get("date") or "")[:10] >= day:
+            break
+        prev = _f(row.get("close"))
+    return prev if prev and prev > 0 else None
 
 
 # --- 官方本地接口 -----------------------------------------------------------
@@ -579,27 +714,50 @@ def usdcny_pct_chg(ak) -> float | None:
         return None
 
 
-def ak_global():
-    """外围行情：东财全球指数 hist（中文名）+ 汇率/SOX。
+def ak_fn(ak, *names):
+    """按顺序取第一个存在的接口。akshare 会改名、移除接口（1.20.42 移除了 *_yearly 宏观序列）。"""
+    for name in names:
+        fn = getattr(ak, name, None)
+        if fn is not None:
+            return fn
+    raise AttributeError("akshare 没有接口：" + " / ".join(names))
 
-    44 实测：spot/美股/外盘期货易 EOF；index_global_hist_em('道琼斯') 等可用，
-    但需限速；取满 3 条即停（对齐 datahub CollectOverseas 门槛）。
-    """
+
+# 名称须是 akshare index_global_em_symbol_map 的键；右侧是本系统代码，两者都不要随意改。
+GLOBAL_INDEXES = (
+    ("道琼斯", "DJI"),
+    ("标普500", "SPX"),
+    ("纳斯达克", "IXIC"),
+    ("恒生指数", "HSI"),
+    ("国企指数", "HSCEI"),
+    ("日经225", "N225"),
+    ("韩国KOSPI", "KS11"),
+    ("德国DAX30", "GDAXI"),
+    ("英国富时100", "FTSE"),
+    ("美元指数", "UDI"),
+    ("路透CRB商品指数", "CRB"),
+)
+GLOBAL_DAYS = 5
+GLOBAL_GAP = 1.5  # 秒，东财 hist 接口连续请求的间隔
+
+
+def ak_global():
+    """外围行情：东财全球指数 hist（中文名）+ 汇率 + 费城半导体。单项失败只缺这一项。"""
     import time
     import akshare as ak
 
     items = []
 
     def add(code: str, name: str, trade_date, close, pct) -> None:
-        if any(x["code"] == code for x in items):
-            return
         try:
             c = float(close or 0)
         except (TypeError, ValueError):
             return
-        if c == 0:
+        # 日期取不到就丢：填今天会把旧收盘冒充成最新一日。
+        day = ymd_or_none(trade_date)
+        if not c > 0 or day is None or any(x["code"] == code and x["trade_date"] == day for x in items):
             return
-        item = {"code": code, "name": name, "trade_date": ymd_str(trade_date), "close": c}
+        item = {"code": code, "name": name, "trade_date": day, "close": c}
         if pct not in (None, ""):
             try:
                 v = float(pct)
@@ -612,41 +770,32 @@ def ak_global():
     def pct_from_closes(closes: list) -> float | None:
         return pct_chg_from_closes(closes)
 
-    # 1) 东财全球指数历史末行（中文 symbol；限速 + 重试）
-    hist_symbols = (
-        ("美元指数", "UDI"),
-        ("道琼斯", "DJI"),
-        ("标普500", "SPX"),
-        ("纳斯达克", "IXIC"),
-        ("恒生指数", "HSI"),
-    )
-    for sym_name, code in hist_symbols:
-        if len(items) >= 3:
-            break
+    # 1) 东财全球指数历史末行（中文 symbol；限速 + 重试）。全部都要：恒生、日经、A50 直接影响次日开盘，
+    # 旧版凑满 3 个就停，港股和亚太永远采不到。
+    for sym_name, code in GLOBAL_INDEXES:
         ok = False
-        for attempt in range(3):
+        for attempt in range(2):
             try:
-                if attempt or items:
-                    time.sleep(1.5 + attempt)
+                time.sleep(GLOBAL_GAP * (1 + attempt * 2))
                 df = ak.index_global_hist_em(symbol=sym_name)
                 if df is None or getattr(df, "empty", True):
                     break
-                row = df.iloc[-1]
-                closes = []
-                if "最新价" in df.columns:
-                    closes = [float(x) for x in df["最新价"].dropna().tolist()[-3:]]
-                pct = pct_from_closes(closes) if len(closes) >= 2 else None
-                add(code, str(row.get("名称", sym_name)), row.get("日期", datetime.now(SHANGHAI).date()), row.get("最新价"), pct)
-                ok = True
+                # 回写最近几天：早上 8 点多取数时日韩已开盘，当天那行只是盘中价，靠次日重取改成收盘价。
+                df = df.dropna(subset=["日期", "最新价"])
+                closes = [float(x) for x in df["最新价"].tolist()]
+                for i in range(max(0, len(df) - GLOBAL_DAYS), len(df)):
+                    pct = pct_from_closes(closes[max(0, i - 1) : i + 1])
+                    row = df.iloc[i]
+                    add(code, str(row.get("名称", sym_name)), row["日期"], closes[i], pct)
+                ok = any(x["code"] == code for x in items)
                 break
             except Exception as e:
                 logger.warning("ak_global hist %s attempt=%d: %s", sym_name, attempt + 1, e)
-                time.sleep(3.0 * (attempt + 1))
         if not ok:
             logger.warning("ak_global hist %s gave up", sym_name)
 
     # 2) 快照兜底（偶发可用，失败忽略）
-    if len(items) < 3:
+    if len({x["code"] for x in items}) < 3:
         try:
             df = ak.index_global_spot_em()
             if df is not None and not df.empty:
@@ -654,20 +803,18 @@ def ak_global():
                 for _, row in df.iterrows():
                     name = str(row.get("名称", ""))
                     for key, code in want.items():
-                        if key in name:
-                            add(code, name, row.get("最新行情时间", datetime.now(SHANGHAI)), row.get("最新价"), row.get("涨跌幅"))
-                    if len(items) >= 5:
-                        break
+                        if key in name and not any(x["code"] == code for x in items):
+                            add(code, name, row.get("最新行情时间"), row.get("最新价"), row.get("涨跌幅"))
         except Exception as e:
             logger.warning("ak_global index_global_spot_em: %s", e)
 
-    # 3) 美元兑人民币（仅不足 3 条时补；中行序列若过旧则丢弃）
-    if len(items) < 3 and not any(x["code"] == "USDCNH" for x in items):
+    # 3) 美元兑人民币（中行序列若过旧则丢弃）
+    if not any(x["code"] == "USDCNH" for x in items):
         try:
             try:
-                df = ak.currency_boc_sina(symbol="美元")
+                df = ak_fn(ak, "fx_boc_rate_sina", "currency_boc_sina")(symbol="美元")
             except TypeError:
-                df = ak.currency_boc_sina()
+                df = ak_fn(ak, "fx_boc_rate_sina", "currency_boc_sina")()
             if df is not None and not df.empty:
                 row = df.iloc[-1]
                 mid = row.get("央行中间价", row.get("中行折算价"))
@@ -676,7 +823,7 @@ def ak_global():
                     close = mid_f / 100.0 if mid_f > 20 else mid_f
                 except (TypeError, ValueError):
                     close = None
-                day = ymd_str(row.get("日期", datetime.now(SHANGHAI).date()))
+                day = ymd_or_none(row.get("日期")) or ""
                 # 丢弃明显陈旧的中间价（44 上无参序列曾停在 2023）
                 if day >= (datetime.now(SHANGHAI) - timedelta(days=14)).strftime("%Y-%m-%d"):
                     pct = usdcny_pct_chg(ak)
@@ -688,13 +835,13 @@ def ak_global():
         except Exception as e:
             logger.warning("ak_global USDCNH: %s", e)
 
-    # 4) SOX 补齐（重；仅不足 3 条时）
-    if len(items) < 3:
+    # 4) 费城半导体：A 股芯片链的隔夜映射
+    if not any(x["code"] == "SOX" for x in items):
         try:
-            df = ak.macro_global_sox_index()
+            df = ak_fn(ak, "index_us_sox_em", "macro_global_sox_index")()
             if df is not None and not df.empty:
                 row = df.iloc[-1]
-                add("SOX", "费城半导体指数", row.get("日期", datetime.now(SHANGHAI).date()), row.get("最新值"), row.get("涨跌幅"))
+                add("SOX", "费城半导体指数", row.get("日期"), row.get("最新值"), row.get("涨跌幅"))
         except Exception as e:
             logger.warning("ak_global SOX: %s", e)
 
@@ -703,46 +850,58 @@ def ak_global():
     return 200, {"items": items}
 
 
+# 代码、中文名、单位、接口、取值列。列名固定写死：按「最后一列、最后一行」取会拿到前值或最早一期。
+MACRO_SERIES = (
+    ("CPI_YOY", "CPI同比", "%", "macro_china_cpi", "全国-同比增长"),
+    ("PPI_YOY", "PPI同比", "%", "macro_china_ppi", "当月同比增长"),
+    ("PMI_MFG", "制造业PMI", "", "macro_china_pmi", "制造业-指数"),
+    ("PMI_SVC", "非制造业PMI", "", "macro_china_pmi", "非制造业-指数"),
+)
+MACRO_MONTHS = 24
+
+
+def month_or_none(value) -> str | None:
+    """「2026年11月份」→ 2026-11-01。"""
+    m = re.match(r"^\s*(\d{4})\D{0,2}(\d{1,2})\s*月", str(value or ""))
+    if not m or not 1 <= int(m[2]) <= 12:
+        return None
+    return f"{m[1]}-{int(m[2]):02d}-01"
+
+
 def ak_macro():
+    """宏观月度序列，返回最近两年。date 是统计月份首日，不是公布日；公布日源头没有给出。"""
     import akshare as ak
 
     items = []
-    fetchers = {
-        "CPI_YOY": lambda: ak.macro_china_cpi_yearly(),
-        "PPI_YOY": lambda: ak.macro_china_ppi_yearly(),
-        "PMI_MFG": lambda: ak.macro_china_pmi(),
-    }
-    names = {"CPI_YOY": "CPI同比", "PPI_YOY": "PPI同比", "PMI_MFG": "制造业PMI"}
-    units = {"CPI_YOY": "%", "PPI_YOY": "%", "PMI_MFG": ""}
-    for code, fn in fetchers.items():
+    for code, name, unit, api, col in MACRO_SERIES:
         try:
-            df = fn()
+            df = ak_fn(ak, api)()
         except Exception as e:
             logger.warning("ak_macro %s: %s", code, e)
             continue
-        if df is None or getattr(df, "empty", True):
-            logger.warning("ak_macro %s: empty", code)
+        if df is None or getattr(df, "empty", True) or "月份" not in df.columns or col not in df.columns:
+            logger.warning("ak_macro %s: 空表或缺少列 %s", code, col)
             continue
-        row = df.iloc[-1]
-        date_col = df.columns[0]
-        val_col = df.columns[-1]
-        try:
-            value = float(row[val_col] or 0)
-        except (TypeError, ValueError):
-            logger.warning("ak_macro %s: bad value %r", code, row[val_col])
-            continue
-        items.append(
-            {
-                "code": code,
-                "name": names[code],
-                "date": ymd_str(row[date_col]),
-                "value": value,
-                "unit": units[code],
-            }
-        )
+        rows = []
+        for _, row in df.iterrows():
+            day, value = month_or_none(row["月份"]), _f(row[col])
+            if day and value is not None:
+                rows.append({"code": code, "name": name, "date": day, "value": value, "unit": unit})
+        items.extend(sorted(rows, key=lambda x: x["date"])[-MACRO_MONTHS:])
     if not items:
         return unavailable("AkShare 宏观接口不可用")
     return 200, {"items": items}
+
+
+def seal_time(ymd: str, value) -> str:
+    """「092503」这类时分秒转带时区时间；空或 0 返回空串。"""
+    text = str(value or "").split(".")[0].zfill(6)
+    if not text.isdigit() or int(text) == 0:
+        return ""
+    try:
+        return iso(datetime.strptime(ymd + text, "%Y%m%d%H%M%S"))
+    except ValueError:
+        return ""
 
 
 def ak_limit_pool(qs: dict):
@@ -759,8 +918,6 @@ def ak_limit_pool(qs: dict):
         return 400, {"error": "unknown pool"}
     try:
         df = fn(date=date)
-    except TypeError:
-        df = fn()
     except Exception as e:
         return unavailable(str(e))
     items = []
@@ -778,8 +935,12 @@ def ak_limit_pool(qs: dict):
                 "close": _f(row.get("最新价")),
                 "pct_chg": _f(row.get("涨跌幅")),
                 "amount": _f(row.get("成交额")),
-                "open_count": int(float(row.get("炸板次数", 0) or 0)),
-                "consecutive": int(float(row.get("连板数", row.get("连续涨停天数", 0)) or 0)),
+                # 三个池列名不同：涨停池「封板资金/连板数/炸板次数」，跌停池「封单资金/连续跌停/开板次数」。
+                "seal_amount": _f(row.get("封板资金", row.get("封单资金"))) or 0.0,
+                "first_seal_at": seal_time(date, row.get("首次封板时间")),
+                "last_seal_at": seal_time(date, row.get("最后封板时间")),
+                "open_count": int(_f(row.get("炸板次数", row.get("开板次数"))) or 0),
+                "consecutive": int(_f(row.get("连板数", row.get("连续跌停"))) or 0),
                 "reason": str(row.get("涨停原因类别", row.get("所属行业", "")) or ""),
             }
         )
@@ -803,7 +964,9 @@ def ak_minute(qs: dict):
     if df is None or getattr(df, "empty", True):
         return 200, {"bars": []}
     for _, row in df.iterrows():
-        t = datetime.fromisoformat(str(row.iloc[0])[:19]).replace(tzinfo=SHANGHAI)
+        # 东财分钟时间是结束时刻。1 分钟表开头多一行 09:30（集合竞价成交），并进 09:30 开始的那一根，与通达信一致。
+        end_at = datetime.fromisoformat(str(row.iloc[0])[:19]).replace(tzinfo=SHANGHAI)
+        t = end_at if (end_at.hour, end_at.minute) == (9, 30) else bar_start(end_at, freq)
         bars.append(
             {
                 "symbol": symbol,
@@ -817,6 +980,12 @@ def ak_minute(qs: dict):
                 "amount": float(row.get("成交额", 0) or 0),
             }
         )
+    if len(bars) > 1 and bars[0]["time"] == bars[1]["time"]:
+        auction, first = bars.pop(0), bars[0]
+        first["open"] = auction["open"] or first["open"]
+        first["high"], first["low"] = max(auction["high"], first["high"]), min(auction["low"], first["low"])
+        first["volume"] += auction["volume"]
+        first["amount"] += auction["amount"]
     return 200, {"bars": bars}
 
 
@@ -824,9 +993,16 @@ def _f(v):
     try:
         if v is None:
             return None
-        return float(v)
+        f = float(v)
+        # NaN / 无穷大序列化后不是合法 JSON，Go 端会整包解码失败。
+        return f if math.isfinite(f) else None
     except (TypeError, ValueError):
         return None
+
+
+def _pct(v):
+    f = _f(v)
+    return None if f is None else f * 100.0
 
 
 # --- Baostock -----------------------------------------------------------------
@@ -932,7 +1108,7 @@ def bs_bars(body: dict):
             if code.startswith(("sh.", "sz.")):
                 num = code.split(".", 1)[1]
                 symbols.append(f"{num}.{code[:2].upper()}")
-    fields = "date,code,open,high,low,close,preclose,volume,amount"
+    fields = "date,code,open,high,low,close,preclose,volume,amount,tradestatus"
     if freq in ("5", "15", "30", "60"):
         fields = "date,time,code,open,high,low,close,volume,amount"
     bars: list[dict] = []
@@ -956,11 +1132,15 @@ def bs_bars(body: dict):
             date_s = str(row.get("date", ""))[:10]
             if not date_s:
                 continue
+            # 停牌日 baostock 也返回一行（价格沿用前收、无成交），其他源没有这一行；入库会变成假 K 线。
+            if str(row.get("tradestatus", "1")).strip() == "0":
+                continue
             if freq in ("5", "15", "30", "60"):
-                # baostock 分钟 time 形如 20261016093500000（毫秒尾），取 bar 起始。
+                # baostock 分钟 time 形如 20261016093500000（毫秒尾）。
                 t_raw = str(row.get("time", ""))
                 try:
-                    t = datetime.strptime(t_raw[:14], "%Y%m%d%H%M%S").replace(tzinfo=SHANGHAI)
+                    # time 是结束时刻，统一换成开始时刻。
+                    t = bar_start(datetime.strptime(t_raw[:14], "%Y%m%d%H%M%S").replace(tzinfo=SHANGHAI), freq_in)
                 except ValueError:
                     continue
             else:
@@ -1076,8 +1256,9 @@ def bs_finance(body: dict):
                     "kind": "indicator",
                     # 金额单位元（baostock 原始口径），坏值 → null。
                     "net_profit": _f(p.get("netProfit")),
-                    "net_profit_yoy": _f(g.get("YOYPNI")),
-                    "roe": _f(p.get("roeAvg")),
+                    # baostock 的比率是小数（0.12 即 12%），本系统同比、ROE 一律用百分数。
+                    "net_profit_yoy": _pct(g.get("YOYPNI")),
+                    "roe": _pct(p.get("roeAvg")),
                     "eps": _f(p.get("epsTTM")),
                     "data": {k: (v or {}) for k, v in merged.items()},
                 }

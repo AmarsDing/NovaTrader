@@ -104,13 +104,22 @@ const snapMetaKey = "snap:meta"
 
 // snapMeta 对应 datahub 写入 Redis snap:meta 的 O(1) 批次陈旧标记。
 type snapMeta struct {
+	AsOf            time.Time  `json:"as_of"`
 	Stale           bool       `json:"stale"`
 	StaleSince      *time.Time `json:"stale_since,omitempty"`
 	GenerationEpoch int64      `json:"generation_epoch,omitempty"`
 }
 
 func applyMetaStale(snap *market.Snapshot, meta snapMeta) {
-	if snap == nil || snap.Stale || !meta.Stale {
+	if snap == nil || snap.Stale {
+		return
+	}
+	// 与 datahub IsSnapshotStale 同口径：批次已往前走而这只没再更新（停牌、退市、换源后不覆盖），旧价即过期。
+	if !snap.AsOf.IsZero() && meta.AsOf.Sub(snap.AsOf) > time.Minute {
+		snap.Stale = true
+		return
+	}
+	if !meta.Stale {
 		return
 	}
 	if meta.StaleSince == nil || meta.StaleSince.IsZero() || snap.AsOf.IsZero() || !snap.AsOf.After(*meta.StaleSince) {

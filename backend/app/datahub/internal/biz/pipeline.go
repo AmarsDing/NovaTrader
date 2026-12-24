@@ -277,8 +277,9 @@ func DomainOf(ctx context.Context) string {
 type RunOptions struct {
 	Only    string
 	Timeout time.Duration
-	// Budget 覆盖源默认超时（可放宽），只给「一次 fetch 要打几百个分页/成分请求」的整包域用
-	// （如 sector 逐板块抓成分）。Timeout 只能收紧不能放宽，否则这类域永远撞在源的
+	// Budget 覆盖源默认超时（可放宽），给「一次 fetch 要打多个分页、逐日或逐股请求」的域用：
+	// 单个 HTTP 请求仍受源超时约束。逐日财务、逐股对账、复权因子若只设 Timeout，会被单请求的 8–15 秒截断。
+	// Timeout 只能收紧不能放宽，否则这类域永远撞在源的
 	// 默认超时（东财 60s）上：D-05 实测 board BK1605 context deadline exceeded。
 	Budget time.Duration
 }

@@ -32,6 +32,13 @@ func (s EntStore) SucceededOn(ctx context.Context, name string, day time.Time) (
 }
 
 func (s EntStore) Start(ctx context.Context, name string, slot time.Time, attempt int) error {
+	// 进程在任务执行中退出会留下 running 行。不收尾的话，重启后同一时刻同一次序出现两行 running，
+	// Finish 认不出该更新哪一行，成功记不上，任务每 20 秒重跑一遍直到过了补跑窗口。
+	if err := s.Client.TaskRun.Update().Where(
+		taskrun.TaskNameEQ(name), taskrun.SlotEQ(slot), taskrun.StatusEQ("running"),
+	).SetStatus("failed").SetError("interrupted").SetFinishedAt(time.Now()).Exec(ctx); err != nil {
+		return err
+	}
 	return s.Client.TaskRun.Create().
 		SetTaskName(name).
 		SetSlot(slot).

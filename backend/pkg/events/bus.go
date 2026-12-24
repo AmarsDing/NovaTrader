@@ -25,7 +25,7 @@ func Dial(url string) (*Bus, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
-	nc, err := nats.Connect(url, nats.Timeout(2*time.Second), nats.Name("novatrader-events"))
+	nc, err := nats.Connect(url, connectOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("events: connect: %w", err)
 	}
@@ -39,6 +39,26 @@ func Dial(url string) (*Bus, error) {
 		return nil, err
 	}
 	return &Bus{nc: nc, js: js}, nil
+}
+
+// connectOptions 不限重连次数。客户端默认重连 60 次、每次 2 秒，NATS 停两分钟连接就永久关闭，
+// 之后服务看着正常，事件却再也发不出去、订阅也不再收到，只能重启进程。
+func connectOptions() []nats.Option {
+	return []nats.Option{
+		nats.Name("novatrader-events"),
+		nats.Timeout(2 * time.Second),
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(2 * time.Second),
+	}
+}
+
+// ErrDisconnected 表示 NATS 正在重连。立即返回，不把消息压进重连缓冲区：
+// 行情类消息晚到没有意义，持久化消息由 outbox 保留并重投。
+var ErrDisconnected = errors.New("events: nats disconnected")
+
+// Permanent 判断发布失败是否与这条消息本身有关，重试也不会成功。连接、超时、流不可用都不算。
+func Permanent(err error) bool {
+	return errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrBadSubject)
 }
 
 func (b *Bus) Close() {
@@ -112,6 +132,9 @@ func (b *Bus) Publish(ctx context.Context, env Envelope) error {
 	body, err := env.Marshal()
 	if err != nil {
 		return err
+	}
+	if !b.nc.IsConnected() {
+		return fmt.Errorf("events: publish %s: %w", env.Subject, ErrDisconnected)
 	}
 	if !Persistent(env.Subject) {
 		if err := b.nc.Publish(env.Subject, body); err != nil {

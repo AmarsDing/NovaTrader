@@ -82,6 +82,16 @@ func newHTTPC(source string, opt HTTPOptions, headers map[string]string) *httpc 
 	}
 }
 
+// fits 判断 ctx 剩余时间够不够按限速发出 n 次请求。没有期限或不限速时总是够。
+func (c *httpc) fits(ctx context.Context, n int) (time.Duration, bool) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0, true
+	}
+	left := time.Until(deadline)
+	return left, time.Duration(n)*c.limit.Gap() <= left
+}
+
 func (c *httpc) get(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {

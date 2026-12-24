@@ -87,6 +87,16 @@ type FinanceSource interface {
 	Finance(ctx context.Context, since time.Time) ([]FinanceItem, error)
 }
 
+// NameHistorySource 能按公告日区间取证券更名记录。
+type NameHistorySource interface {
+	NameChanges(ctx context.Context, from, to time.Time) ([]NameChange, error)
+}
+
+// FinanceRangeSource 能按公告日区间取历史财务公告，补历史时使用。
+type FinanceRangeSource interface {
+	FinanceRange(ctx context.Context, from, to time.Time) ([]FinanceItem, error)
+}
+
 // IntelSource 按类别拉增量情报：flash、news、announcement、report。
 type IntelSource interface {
 	Intel(ctx context.Context, kind string, q IntelQuery) ([]Intel, error)

@@ -3,9 +3,11 @@ package biz
 import (
 	"fmt"
 	"math"
+	"sort"
 	"time"
 
 	"server/library/dataformat"
+	"server/pkg/ashare"
 	"server/pkg/symbol"
 )
 
@@ -136,6 +138,27 @@ func CheckBars(domain string, bars []Bar, q BarQuery, maxPct float64) ([]Bar, []
 		out = append(out, b)
 	}
 	return out, issues
+}
+
+// CheckUnits 用「成交额 / 成交量 = 均价，均价应与收盘价同量级」核对单位。
+// 各源的手与股、元与千元混用时，均价会偏 100 或 1000 倍；整批中位数越界就判这个源失败，
+// 让流水线换下一个源，避免错单位的成交量覆盖库里的正确值。指数的成交量没有均价含义，不参与。
+func CheckUnits(bars []Bar) error {
+	ratios := make([]float64, 0, len(bars))
+	for _, b := range bars {
+		if b.Volume <= 0 || b.Amount <= 0 || b.Close <= 0 || !ashare.IsAStock(b.Symbol) {
+			continue
+		}
+		ratios = append(ratios, b.Amount/float64(b.Volume)/b.Close)
+	}
+	if len(ratios) == 0 {
+		return nil
+	}
+	sort.Float64s(ratios)
+	if m := ratios[len(ratios)/2]; m < 0.5 || m > 2 {
+		return fmt.Errorf("成交量或成交额单位异常：成交均价是收盘价的 %.4g 倍", m)
+	}
+	return nil
 }
 
 // Completeness 计算覆盖率：got 里出现的代码占 expect 的比例，以及缺了哪些。

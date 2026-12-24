@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"errors"
+	"math"
 	"io"
 	"net/http"
 	"strings"
@@ -41,10 +42,10 @@ func newRouteEastmoney(routes map[string]string) *Eastmoney {
 func TestEastmoneyBlockTrades(t *testing.T) {
 	em := newRouteEastmoney(map[string]string{
 		"reportName=RPT_DATA_BLOCKTRADE": `{"success":true,"result":{"pages":1,"data":[
-			{"TRADE_DATE":"2026-10-17","SECUCODE":"600519.SH","TRADE_PRICE":1680.5,"VOLUME":12.3,"TURNOVER":20670.15,"BUYER_NAME":"机构专用","SELLER_NAME":"某某营业部","PREMIUM_RATIO":-2.35,"CLOSE_PRICE":1721.0},
-			{"TRADE_DATE":"2026-10-17","SECUCODE":"","TRADE_PRICE":1.0},
-			{"TRADE_DATE":"bad-date","SECUCODE":"000001.SZ","TRADE_PRICE":2.0},
-			{"TRADE_DATE":"2026-10-17","SECUCODE":"000001.SZ","TRADE_PRICE":10.2,"VOLUME":5,"TURNOVER":51}
+			{"TRADE_DATE":"2026-10-17","SECUCODE":"600519.SH","DEAL_PRICE":1680.5,"DEAL_VOLUME":123000,"DEAL_AMT":206701500,"BUYER_NAME":"机构专用","SELLER_NAME":"某某营业部","PREMIUM_RATIO":-0.0235,"CLOSE_PRICE":1721.0},
+			{"TRADE_DATE":"2026-10-17","SECUCODE":"","DEAL_PRICE":1.0},
+			{"TRADE_DATE":"bad-date","SECUCODE":"000001.SZ","DEAL_PRICE":2.0},
+			{"TRADE_DATE":"2026-10-17","SECUCODE":"000001.SZ","DEAL_PRICE":10.2,"DEAL_VOLUME":50000,"DEAL_AMT":510000}
 		]}}`,
 	})
 	items, err := em.BlockTrades(context.Background(), time.Date(2026, 10, 17, 0, 0, 0, 0, time.Local))
@@ -59,9 +60,9 @@ func TestEastmoneyBlockTrades(t *testing.T) {
 		t.Fatalf("row0 基础字段不对: %+v", a)
 	}
 	if a.Amount != 20670.15*1e4 {
-		t.Fatalf("TURNOVER 万元应 ×1e4 归一为元: %v", a.Amount)
+		t.Fatalf("DEAL_AMT 源头即元: %v", a.Amount)
 	}
-	if a.PremiumRatio == nil || *a.PremiumRatio != -2.35 || a.ClosePrice == nil {
+	if a.PremiumRatio == nil || math.Abs(*a.PremiumRatio+2.353) > 0.001 || a.ClosePrice == nil {
 		t.Fatalf("溢价率/收盘价不应缺失: %+v", a)
 	}
 	b := items[1]

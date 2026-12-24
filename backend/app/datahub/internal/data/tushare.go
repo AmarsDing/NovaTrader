@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -107,25 +108,124 @@ func tsSymbol(v any) string {
 	return s.Tongdaxin()
 }
 
+// Securities 取在市、暂停上市和已退市的全部股票。退市股必须入库：回测和历史覆盖率要靠它们去掉幸存者偏差，
+// 退市日也只有这里有。停牌状态另查 suspend_d，取不到时（积分不足）按未停牌处理。
 func (t *Tushare) Securities(ctx context.Context) ([]biz.Security, error) {
-	rows, err := t.query(ctx, "stock_basic", map[string]any{"list_status": "L"}, "ts_code,name,industry,list_date,delist_date")
+	var items []biz.Security
+	for _, status := range []string{"L", "P", "D"} {
+		rows, err := t.query(ctx, "stock_basic", map[string]any{"list_status": status}, "ts_code,name,industry,list_date,delist_date")
+		if err != nil {
+			return nil, fmt.Errorf("list_status=%s: %w", status, err)
+		}
+		for _, r := range rows {
+			sym := tsSymbol(r["ts_code"])
+			if sym == "" {
+				continue
+			}
+			s := biz.Security{Symbol: sym, Name: anyStr(r["name"]), Market: sym[len(sym)-2:], Industry: anyStr(r["industry"]),
+				ST: isST(anyStr(r["name"])), Suspended: status == "P"}
+			if d, ok := tsParseDate(r["list_date"]); ok {
+				s.ListDate = &d
+			}
+			if d, ok := tsParseDate(r["delist_date"]); ok {
+				s.DelistDate = &d
+			}
+			if status == "D" && s.DelistDate == nil {
+				continue // 没有退市日就入库，会被当成仍在市
+			}
+			items = append(items, s)
+		}
+	}
+	if rows, err := t.query(ctx, "suspend_d", map[string]any{"trade_date": tsDate(time.Now()), "suspend_type": "S"}, "ts_code,suspend_timing"); err == nil {
+		full := map[string]bool{}
+		for _, r := range rows {
+			if anyStr(r["suspend_timing"]) == "" { // 有时段的是盘中临停，不算全天停牌
+				full[tsSymbol(r["ts_code"])] = true
+			}
+		}
+		for i := range items {
+			items[i].Suspended = items[i].Suspended || full[items[i].Symbol]
+		}
+	}
+	t.fillBasics(ctx, items)
+	return items, nil
+}
+
+// fillBasics 用 daily_basic 补股本、市值和估值。stock_basic 接口没有这些列，而本源排在证券域首位，
+// 不补的话流通股本永远为空，换手率、封板强度、市值分层全部算不出。取不到就留空，不覆盖库里已有值。
+func (t *Tushare) fillBasics(ctx context.Context, items []biz.Security) {
+	const wan = 10000
+	for back := 0; back <= 10; back++ { // 盘前只有上一交易日的数据，长假最多往回找十天
+		rows, err := t.query(ctx, "daily_basic", map[string]any{"trade_date": tsDate(time.Now().AddDate(0, 0, -back))},
+			"ts_code,pe_ttm,pb,total_share,float_share,free_share,total_mv,circ_mv")
+		if err != nil {
+			return
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		by := make(map[string]map[string]any, len(rows))
+		for _, r := range rows {
+			by[tsSymbol(r["ts_code"])] = r
+		}
+		shares := func(v any) *int64 {
+			f, ok := anyNum(v)
+			if !ok || f <= 0 {
+				return nil
+			}
+			n := int64(math.Round(f * wan))
+			return &n
+		}
+		money := func(v any) *float64 {
+			f, ok := anyNum(v)
+			if !ok || f <= 0 {
+				return nil
+			}
+			f *= wan
+			return &f
+		}
+		for i := range items {
+			r, ok := by[items[i].Symbol]
+			if !ok {
+				continue
+			}
+			items[i].TotalShare, items[i].FloatShare, items[i].FreeShare = shares(r["total_share"]), shares(r["float_share"]), shares(r["free_share"])
+			items[i].TotalMv, items[i].CircMv = money(r["total_mv"]), money(r["circ_mv"])
+			items[i].PeTtm, items[i].Pb = anyPtr(r["pe_ttm"]), anyPtr(r["pb"]) // 亏损股 pe_ttm 源头为空，保持空
+		}
+		return
+	}
+}
+
+// nameChangeCap 是单次返回行数的保守上限；到顶说明可能被截断，对半拆区间重取。
+const nameChangeCap = 3000
+
+func (t *Tushare) NameChanges(ctx context.Context, from, to time.Time) ([]biz.NameChange, error) {
+	rows, err := t.query(ctx, "namechange", map[string]any{"start_date": tsDate(from), "end_date": tsDate(to)}, "ts_code,name,start_date,end_date")
 	if err != nil {
 		return nil, err
 	}
-	items := make([]biz.Security, 0, len(rows))
+	if span := to.Sub(from); len(rows) >= nameChangeCap && span >= 48*time.Hour {
+		mid := day(from.Add(span / 2))
+		left, err := t.NameChanges(ctx, from, mid)
+		if err != nil {
+			return nil, err
+		}
+		right, err := t.NameChanges(ctx, mid.AddDate(0, 0, 1), to)
+		return append(left, right...), err
+	}
+	items := make([]biz.NameChange, 0, len(rows))
 	for _, r := range rows {
-		sym := tsSymbol(r["ts_code"])
-		if sym == "" {
+		sym, name := tsSymbol(r["ts_code"]), anyStr(r["name"])
+		start, ok := tsParseDate(r["start_date"])
+		if sym == "" || name == "" || !ok {
 			continue
 		}
-		s := biz.Security{Symbol: sym, Name: anyStr(r["name"]), Market: sym[len(sym)-2:], Industry: anyStr(r["industry"]), ST: isST(anyStr(r["name"]))}
-		if d, ok := tsParseDate(r["list_date"]); ok {
-			s.ListDate = &d
+		it := biz.NameChange{Symbol: sym, Name: name, Start: start}
+		if end, ok := tsParseDate(r["end_date"]); ok {
+			it.End = &end
 		}
-		if d, ok := tsParseDate(r["delist_date"]); ok {
-			s.DelistDate = &d
-		}
-		items = append(items, s)
+		items = append(items, it)
 	}
 	return items, nil
 }
@@ -150,6 +250,21 @@ func (t *Tushare) DailyBars(ctx context.Context, q biz.BarQuery) (biz.BarBatch, 
 				return biz.BarBatch{}, err
 			}
 			rows = append(rows, r...)
+		}
+	}
+	if len(q.Symbols) == 0 {
+		// 大盘风控、板块基准和回测基准都读库里的指数日线，daily 接口不含指数。
+		// 指数取不到不影响个股入库：缺的是基准，由覆盖检查单独提示。
+		for _, idx := range coreIndexes {
+			r, err := t.query(ctx, "index_daily", map[string]any{"ts_code": idx, "start_date": tsDate(q.Start), "end_date": tsDate(q.End)}, fields)
+			if err != nil {
+				break
+			}
+			for _, x := range r {
+				if anyStr(x["ts_code"]) == idx {
+					rows = append(rows, x)
+				}
+			}
 		}
 	}
 	bars := make([]biz.Bar, 0, len(rows))
@@ -220,21 +335,47 @@ func (t *Tushare) MoneyFlows(ctx context.Context, d time.Time) ([]biz.MoneyFlow,
 	return items, nil
 }
 
+// mergeLhbSides 合并买、卖两张榜。同一席位两榜都上时金额完全相同，只能算一次；
+// 「机构专用」这类同名席位在同一张榜里可以有多行不同金额，每行都是一家机构，必须全部保留。
+// 所以按 (股票, 原因, 席位, 买, 卖) 取两榜出现次数的较大值，而不是按席位名去重或相加。
+func mergeLhbSides(buy, sell []biz.LhbSeat) []biz.LhbSeat {
+	inBuy := map[biz.LhbSeat]int{}
+	out := make([]biz.LhbSeat, 0, len(buy)+len(sell))
+	for _, it := range buy {
+		inBuy[it]++
+		out = append(out, it)
+	}
+	for _, it := range sell {
+		if inBuy[it] > 0 {
+			inBuy[it]--
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func (t *Tushare) LhbSeats(ctx context.Context, d time.Time) ([]biz.LhbSeat, error) {
-	rows, err := t.query(ctx, "top_inst", map[string]any{"trade_date": tsDate(d)}, "ts_code,exalter,buy,sell,reason")
+	rows, err := t.query(ctx, "top_inst", map[string]any{"trade_date": tsDate(d)}, "ts_code,exalter,side,buy,sell,reason")
 	if err != nil {
 		return nil, err
 	}
-	items := make([]biz.LhbSeat, 0, len(rows))
+	// side：0 为买入前五榜，1 为卖出前五榜。同一席位会在两张榜各出现一次。
+	var buySide, sellSide []biz.LhbSeat
 	for _, r := range rows {
 		sym := tsSymbol(r["ts_code"])
 		seat := anyStr(r["exalter"])
 		if sym == "" || seat == "" {
 			continue
 		}
-		items = append(items, biz.LhbSeat{Symbol: sym, Reason: anyStr(r["reason"]), SeatName: seat, BuyAmount: anyF(r["buy"]), SellAmount: anyF(r["sell"])})
+		it := biz.LhbSeat{Symbol: sym, Reason: anyStr(r["reason"]), SeatName: seat, BuyAmount: anyF(r["buy"]), SellAmount: anyF(r["sell"])}
+		if anyStr(r["side"]) == "1" {
+			sellSide = append(sellSide, it)
+		} else {
+			buySide = append(buySide, it)
+		}
 	}
-	return items, nil
+	return mergeLhbSides(buySide, sellSide), nil
 }
 
 func (t *Tushare) Margins(ctx context.Context, d time.Time) ([]biz.Margin, error) {
@@ -292,9 +433,39 @@ func (t *Tushare) HsgtTop10(ctx context.Context, d time.Time) ([]biz.HsgtTop, er
 			ch = "SZ"
 		}
 		items = append(items, biz.HsgtTop{Symbol: sym, Channel: ch, Rank: int(anyF(r["rank"])), Name: anyStr(r["name"]),
-			Close: anyPtr(r["close"]), PctChg: anyPtr(r["change"]), Amount: anyF(r["amount"]), NetAmount: anyPtr(r["net_amount"])})
+			Close: anyPtr(r["close"]), PctChg: pctFromChange(r["close"], r["change"]), Amount: anyF(r["amount"]), NetAmount: anyPtr(r["net_amount"])})
 	}
 	return items, nil
+}
+
+// pctFromChange 由收盘价和涨跌额算涨跌幅（%）。hsgt_top10 的 change 是涨跌额（元），不是涨跌幅。
+func pctFromChange(close, change any) *float64 {
+	c, ok1 := anyNum(close)
+	d, ok2 := anyNum(change)
+	if !ok1 || !ok2 || c-d <= 0 {
+		return nil
+	}
+	v := d / (c - d) * 100
+	return &v
+}
+
+// expressYoY 取快报归母净利同比（%）。yoy_net_profit 名字像增速，实际是「去年同期修正后净利润」（元），不能用；
+// 增速是 yoy_dedu_np，缺失时用本期与去年同期净利润现算，去年为 0 时没有意义，留空。
+func expressYoY(r map[string]any) *float64 {
+	if v := anyPtr(r["yoy_dedu_np"]); v != nil {
+		return v
+	}
+	cur, ok := anyNum(r["n_income"])
+	if !ok {
+		return nil
+	}
+	for _, k := range []string{"yoy_net_profit", "np_last_year"} {
+		if last, ok := anyNum(r[k]); ok && last != 0 {
+			v := (cur - last) / math.Abs(last) * 100
+			return &v
+		}
+	}
+	return nil
 }
 
 // Finance 按公告日逐日拉预告和快报，since 到今天，最多 31 天。
@@ -304,8 +475,13 @@ func (t *Tushare) Finance(ctx context.Context, since time.Time) ([]biz.FinanceIt
 	if today.Sub(start) > 31*24*time.Hour {
 		start = today.AddDate(0, 0, -31)
 	}
+	return t.FinanceRange(ctx, start, today)
+}
+
+// FinanceRange 取公告日在 [from, to] 的预告和快报。接口只支持单日查询，每天两次请求。
+func (t *Tushare) FinanceRange(ctx context.Context, from, to time.Time) ([]biz.FinanceItem, error) {
 	var items []biz.FinanceItem
-	for d := start; !d.After(today); d = d.AddDate(0, 0, 1) {
+	for d := day(from); !d.After(day(to)); d = d.AddDate(0, 0, 1) {
 		rows, err := t.query(ctx, "forecast", map[string]any{"ann_date": tsDate(d)},
 			"ts_code,ann_date,end_date,type,p_change_min,p_change_max,net_profit_min,net_profit_max,summary,change_reason")
 		if err != nil {
@@ -328,7 +504,7 @@ func (t *Tushare) Finance(ctx context.Context, since time.Time) ([]biz.FinanceIt
 			items = append(items, it)
 		}
 		rows, err = t.query(ctx, "express", map[string]any{"ann_date": tsDate(d)},
-			"ts_code,ann_date,end_date,revenue,n_income,yoy_net_profit,diluted_eps,diluted_roe")
+			"ts_code,ann_date,end_date,revenue,n_income,yoy_net_profit,yoy_dedu_np,np_last_year,diluted_eps,diluted_roe")
 		if err != nil {
 			return nil, err
 		}
@@ -340,7 +516,7 @@ func (t *Tushare) Finance(ctx context.Context, since time.Time) ([]biz.FinanceIt
 				continue
 			}
 			items = append(items, biz.FinanceItem{Symbol: sym, EndDate: end, Kind: biz.FinanceExpress, AnnDate: ann,
-				NetProfit: anyPtr(r["n_income"]), NetProfitYoY: anyPtr(r["yoy_net_profit"]),
+				NetProfit: anyPtr(r["n_income"]), NetProfitYoY: expressYoY(r),
 				Data: map[string]any{"revenue": r["revenue"], "eps": r["diluted_eps"], "roe": r["diluted_roe"]}})
 		}
 	}

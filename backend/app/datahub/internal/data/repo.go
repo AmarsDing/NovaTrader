@@ -33,6 +33,7 @@ import (
 	"server/ent/sectormember"
 	"server/ent/sourcehealth"
 	"server/ent/stockbasic"
+	"server/ent/stocknamehistory"
 	"server/ent/tradesignal"
 	"server/pkg/dataset"
 	"server/pkg/events"
@@ -68,7 +69,7 @@ func (r *Repo) withReady(ctx context.Context, rd biz.Ready, fn func(tx *ent.Tx) 
 		return 0, err
 	}
 	if rd.Domain != "" {
-		rd.Count = n
+		rd.Count = n + rd.Prior
 		env, err := events.NewWithContext(ctx, "datahub", events.SubjectMDReady(rd.Domain), rd)
 		if err != nil {
 			_ = tx.Rollback()
@@ -130,6 +131,7 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 					SetNillableDelistDate(s.DelistDate).
 					SetNillableTotalShare(s.TotalShare).
 					SetNillableFloatShare(s.FloatShare).
+					SetNillableFreeShare(s.FreeShare).
 					SetNillablePeTtm(s.PeTtm).
 					SetNillablePb(s.Pb).
 					SetNillableCircMv(s.CircMv).
@@ -172,6 +174,10 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 				upd.SetFloatShare(*s.FloatShare)
 				n++
 			}
+			if s.FreeShare != nil {
+				upd.SetFreeShare(*s.FreeShare)
+				n++
+			}
 			if s.PeTtm != nil {
 				upd.SetPeTtm(*s.PeTtm)
 				n++
@@ -203,12 +209,59 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 	})
 }
 
+func (r *Repo) UpsertNameChanges(ctx context.Context, items []biz.NameChange, source string) (int, error) {
+	type key struct{ sym, start string }
+	uniq := map[key]biz.NameChange{} // 源头同一次更名可能重复给行，同键两次会让整条 upsert 报错
+	syms := map[string]bool{}
+	for _, it := range items {
+		uniq[key{it.Symbol, day(it.Start).Format("2006-01-02")}] = it
+		syms[it.Symbol] = true
+	}
+	return r.withReady(ctx, biz.Ready{}, func(tx *ent.Tx) (int, error) {
+		bulk := make([]*ent.StockNameHistoryCreate, 0, len(uniq))
+		for _, it := range uniq {
+			c := tx.StockNameHistory.Create().SetSymbol(it.Symbol).SetName(truncate(it.Name, 32)).SetStartDate(day(it.Start)).SetSource(source)
+			if it.End != nil {
+				c.SetEndDate(day(*it.End))
+			}
+			bulk = append(bulk, c)
+		}
+		if err := chunks(bulk, func(part []*ent.StockNameHistoryCreate) error {
+			return tx.StockNameHistory.CreateBulk(part...).
+				OnConflictColumns(stocknamehistory.FieldSymbol, stocknamehistory.FieldStartDate).
+				UpdateNewValues().Exec(ctx)
+		}); err != nil {
+			return 0, fmt.Errorf("upsert stock_name_history: %w", err)
+		}
+		// 增量只拿到新的一段，旧的一段仍是「至今」，两段会同时生效；接上截止日。
+		for sym := range syms {
+			rows, err := tx.StockNameHistory.Query().Where(stocknamehistory.SymbolEQ(sym)).Order(stocknamehistory.ByStartDate()).All(ctx)
+			if err != nil {
+				return 0, err
+			}
+			for i := 0; i+1 < len(rows); i++ {
+				end := day(rows[i+1].StartDate).AddDate(0, 0, -1)
+				if rows[i].EndDate != nil && !day(*rows[i].EndDate).After(end) {
+					continue
+				}
+				if err := tx.StockNameHistory.UpdateOne(rows[i]).SetEndDate(end).Exec(ctx); err != nil {
+					return 0, err
+				}
+			}
+		}
+		return len(uniq), nil
+	})
+}
+
 func (r *Repo) UpsertBars(ctx context.Context, bars []biz.Bar, source string, rd biz.Ready) (int, error) {
 	if source == biz.SourceTdxArchive {
 		return r.upsertSupplementBars(ctx, bars, source, rd)
 	}
 	return r.withReady(ctx, rd, func(tx *ent.Tx) (int, error) {
 		for _, b := range bars {
+			if rd.SkipVintage {
+				break
+			}
 			key := b.Symbol + "/" + b.Freq + "/" + b.Time.UTC().Format(time.RFC3339Nano)
 			if err := captureDataset(ctx, tx, "bar", key, source, b.Time, b.Availability, dataset.Bar{Symbol: b.Symbol, Time: b.Time, Freq: b.Freq, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, PreClose: b.PreClose, Volume: b.Volume, Amount: b.Amount}); err != nil {
 				return 0, err
@@ -282,6 +335,17 @@ func (r *Repo) UpdateAdjFactors(ctx context.Context, items []biz.AdjFactor, rd b
 func (r *Repo) UpsertLimitPool(ctx context.Context, d time.Time, items []biz.LimitEntry, source string, rd biz.Ready) (int, error) {
 	now := time.Now()
 	return r.withReady(ctx, rd, func(tx *ent.Tx) (int, error) {
+		// 池子是当前名单，不是流水：上午涨停、午后开板的股票会从涨停池转到炸板池，
+		// 旧行不清就会两边各算一次，收盘涨停家数和炸板率都虚高。只清本批给出的池，缺席的池可能是源丢块。
+		inPool := map[string][]string{}
+		for _, e := range items {
+			inPool[e.Pool] = append(inPool[e.Pool], e.Symbol)
+		}
+		for pool, syms := range inPool {
+			if _, err := tx.LimitPool.Delete().Where(limitpool.TradeDateEQ(day(d)), limitpool.PoolEQ(pool), limitpool.SymbolNotIn(syms...)).Exec(ctx); err != nil {
+				return 0, err
+			}
+		}
 		bulk := make([]*ent.LimitPoolCreate, 0, len(items))
 		for _, e := range items {
 			bulk = append(bulk, tx.LimitPool.Create().
@@ -692,7 +756,22 @@ func (r *Repo) UpsertMacro(ctx context.Context, items []biz.MacroPoint, source s
 				OnConflictColumns(macroseries.FieldCode, macroseries.FieldObsDate).
 				UpdateNewValues().Exec(ctx)
 		})
-		return len(items), err
+		if err != nil {
+			return 0, err
+		}
+		// 旧版把采集日当成统计日期写过错值，排在真实最新一期之后会一直被当成最新，随采随清。
+		newest := map[string]time.Time{}
+		for _, m := range items {
+			if o := day(m.Date); o.After(newest[m.Code]) {
+				newest[m.Code] = o
+			}
+		}
+		for code, o := range newest {
+			if _, err := tx.MacroSeries.Delete().Where(macroseries.CodeEQ(code), macroseries.SourceEQ(source), macroseries.ObsDateGT(o)).Exec(ctx); err != nil {
+				return 0, err
+			}
+		}
+		return len(items), nil
 	})
 }
 
@@ -775,6 +854,43 @@ func (r *Repo) DailyBars(ctx context.Context, d time.Time, symbols []string) (ma
 		src[m.Symbol] = m.Source
 	}
 	return bars, src, nil
+}
+
+// prevAdjWindow 覆盖长假；停牌更久的股票再逐只查。
+const prevAdjWindow = 30 * 24 * time.Hour
+
+func (r *Repo) PrevAdjBases(ctx context.Context, d time.Time, symbols []string) (map[string]biz.AdjBase, error) {
+	end := day(d)
+	fields := []string{marketdata.FieldSymbol, marketdata.FieldClose, marketdata.FieldAdjFactor}
+	out := make(map[string]biz.AdjBase, len(symbols))
+	for i := 0; i < len(symbols); i += batchSize {
+		part := symbols[i:min(i+batchSize, len(symbols))]
+		rows, err := r.client.MarketData.Query().
+			Where(marketdata.FreqEQ("1d"), marketdata.SymbolIn(part...), marketdata.BarTimeLT(end), marketdata.BarTimeGTE(end.Add(-prevAdjWindow))).
+			Order(marketdata.ByBarTime()).Select(fields...).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range rows { // 升序，后写的就是最近一根
+			out[m.Symbol] = biz.AdjBase{Factor: m.AdjFactor, Close: deref(m.Close)}
+		}
+	}
+	for _, sym := range symbols {
+		if _, ok := out[sym]; ok {
+			continue
+		}
+		m, err := r.client.MarketData.Query().
+			Where(marketdata.FreqEQ("1d"), marketdata.SymbolEQ(sym), marketdata.BarTimeLT(end)).
+			Order(marketdata.ByBarTime(entsql.OrderDesc())).Select(fields...).First(ctx)
+		if ent.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[sym] = biz.AdjBase{Factor: m.AdjFactor, Close: deref(m.Close)}
+	}
+	return out, nil
 }
 
 func (r *Repo) BarSymbols(ctx context.Context, d time.Time, freq string) ([]string, error) {

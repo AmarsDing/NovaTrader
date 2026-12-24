@@ -77,9 +77,16 @@ func (c *Collector) CollectIntel(ctx context.Context, domain string) (CollectSum
 			since = t
 		}
 	}
+	floor := since.Add(-intelOverlap)
+	if domain == DomainAnnouncement {
+		// 巨潮公告只有日期，当天晚上披露的也标当天零点，按时刻比较会被当成旧闻；整天重取，靠编号去重。
+		if d := dateOf(since); d.Before(floor) {
+			floor = d
+		}
+	}
 	items, src, err := Run(ctx, c.p, domain, RunOptions{Timeout: 30 * time.Second},
 		func(ctx context.Context, s Source) ([]Intel, error) {
-			return s.(IntelSource).Intel(ctx, kind, IntelQuery{Since: since.Add(-intelOverlap), Limit: 200})
+			return s.(IntelSource).Intel(ctx, kind, IntelQuery{Since: floor, Limit: 200})
 		}, nil)
 	if err != nil {
 		return CollectSummary{Domain: domain}, err
@@ -96,7 +103,8 @@ func (c *Collector) CollectIntel(ctx context.Context, domain string) (CollectSum
 	}
 	type timed struct {
 		Intel
-		at time.Time
+		at     time.Time
+		future bool
 	}
 	list := make([]timed, 0, len(items))
 	for _, it := range items {
@@ -105,14 +113,21 @@ func (c *Collector) CollectIntel(ctx context.Context, domain string) (CollectSum
 			at = c.now()
 			it.PublishTime = ""
 		}
-		list = append(list, timed{Intel: it, at: at})
+		// 公告常标成次日零点（前一晚披露）。水位跟着跳到未来，之后到次日零点前的公告会全部被当成旧闻丢掉；
+		// 而且它此刻已经公开，发布时间按当前时刻算才不会让下游以为还没发生。
+		future := false
+		if now := c.now(); at.After(now) {
+			at, future = now, true
+			it.PublishTime = now.In(shanghai()).Format(time.RFC3339)
+		}
+		list = append(list, timed{Intel: it, at: at, future: future})
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].at.Before(list[j].at) })
 	newest := since
 	sent := 0
 	var pubErr error
 	for _, it := range list {
-		if it.at.Before(since.Add(-intelOverlap)) || it.SourceID == "" || it.Title == "" {
+		if it.at.Before(floor) || it.SourceID == "" || it.Title == "" {
 			continue
 		}
 		key := domain + "|" + it.Source + "|" + it.SourceID
@@ -131,7 +146,7 @@ func (c *Collector) CollectIntel(ctx context.Context, domain string) (CollectSum
 		}
 		intelSeen.add(key, c.now())
 		sent++
-		if it.at.After(newest) {
+		if !it.future && it.at.After(newest) {
 			newest = it.at
 		}
 	}

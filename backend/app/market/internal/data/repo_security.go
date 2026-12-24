@@ -9,10 +9,10 @@ import (
 	"server/ent/stockbasic"
 )
 
-// securityBasicsLimit 是名称字典单次查询的行数上限（全量 A 股约 5400 只）。
-const securityBasicsLimit = 6000
+// securityBasicsLimit 是名称字典单次查询的行数上限（在市约 5400 只，另有数百只已退市）。
+const securityBasicsLimit = 8000
 
-// SecurityBasics 读 stock_basic 名称字典：codes 为空返回全量，非空按代码过滤，单次上限 6000 行。
+// SecurityBasics 读 stock_basic 名称字典：codes 为空返回全量，非空按代码过滤，单次上限 8000 行。
 // 返回行（按 stock_code 升序）与结果内最大 update_time；无结果时 maxUpdate 为零值，不是错误。
 // 缺字段按零值透传（无行业/概念为空、估值为 0），前端判 hasName，后端不伪造。
 func (r *Repo) SecurityBasics(ctx context.Context, codes []string) ([]biz.SecurityBasicRow, time.Time, error) {

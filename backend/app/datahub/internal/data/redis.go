@@ -94,10 +94,17 @@ func (s *SnapshotStore) MarkStale(ctx context.Context, meta biz.SnapshotMeta) er
 	return s.rdb.Set(ctx, keyMeta, mb, 0).Err()
 }
 
+// snapMissedAfter 容许几轮个别缺失（每轮 3 秒），再久就不是抖动。
+const snapMissedAfter = time.Minute
+
 // IsSnapshotStale 结合单条快照自身标记与 snap:meta（O(1) stale_since）判定是否陈旧。
 // 若单条快照自身已 stale，返回 true；若 meta.Stale 为真且快照写入时间不晚于 stale_since，返回 true。
 func IsSnapshotStale(snap biz.Snapshot, meta biz.SnapshotMeta) bool {
 	if snap.Stale {
+		return true
+	}
+	// 本轮没有再出现的代码（停牌、退市、换源后不覆盖）还留着旧价，写入时刻明显早于批次即为过期。
+	if !snap.AsOf.IsZero() && meta.AsOf.Sub(snap.AsOf) > snapMissedAfter {
 		return true
 	}
 	if !meta.Stale {

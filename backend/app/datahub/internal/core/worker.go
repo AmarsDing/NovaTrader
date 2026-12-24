@@ -91,6 +91,9 @@ func (w *Worker) jobs() []scheduler.Job {
 		// 大宗交易为盘后披露（东财 RPT_DATA_BLOCKTRADE 收盘后陆续出齐），排在龙虎榜之后入库。
 		{Name: "datahub.block_trade", Spec: "40 17 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: w.blockTradeDaily},
 		{Name: "datahub.reconcile", Spec: "0 18 * * *", TradingDayOnly: true, DependsOn: []string{"datahub.daily_bar"}, Timeout: 10 * time.Minute, Retry: 1, Run: w.reconcile},
+		// 07:30 补前一晚的漏，18:30 收当天的；调度按「当天成功过一次」判重，同名双时刻只会跑一次，所以拆成两项。
+		{Name: "datahub.gap_scan_am", Spec: "30 7 * * *", Timeout: 5 * time.Minute, Retry: 1, Run: w.scanGaps},
+		{Name: "datahub.gap_scan_pm", Spec: "30 18 * * *", Timeout: 5 * time.Minute, Retry: 1, Run: w.scanGaps},
 		{Name: "datahub.purge_raw", Spec: "0 3 * * *", Timeout: time.Minute, Retry: 1, Run: w.purgeRaw},
 	}
 }
@@ -190,6 +193,14 @@ func (w *Worker) probeReports(ctx context.Context) error {
 	_, err := w.col.ProbeReports(ctx)
 	if err != nil && ctx.Err() == nil {
 		w.log.Errorf("probe_reports: %v", err)
+	}
+	return err
+}
+
+func (w *Worker) scanGaps(ctx context.Context) error {
+	r, err := w.col.ScanGaps(biz.OpenRunTrace(ctx))
+	if r.Rows > 0 {
+		w.log.Infof("gap scan: %s", r.Message)
 	}
 	return err
 }
@@ -299,31 +310,45 @@ func (w *Worker) snapshotLoop(ctx context.Context) {
 
 func (w *Worker) intradayLoop(ctx context.Context) {
 	defer w.wg.Done()
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	last := map[string]time.Time{}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			sess, err := w.cal.SessionAt(time.Now())
-			if err != nil || !sess.Trading {
-				continue
+	// 三个域各自一条协程：全市场资金流要翻 55 页、近半分钟，串行会把涨停池的 10 秒节奏拖到 40 秒。
+	jobs := map[string]struct {
+		every time.Duration
+		run   func(context.Context) error
+	}{
+		biz.DomainLimitPool: {10 * time.Second, func(ctx context.Context) error {
+			_, err := w.col.CollectLimitPool(ctx, time.Now(), "")
+			return err
+		}},
+		biz.DomainSectorQuote: {10 * time.Second, func(ctx context.Context) error {
+			_, err := w.col.CollectSectorQuotes(ctx)
+			return err
+		}},
+		biz.DomainMoneyFlow: {time.Minute, func(ctx context.Context) error {
+			_, err := w.col.CollectIntradayFlow(ctx)
+			return err
+		}},
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for domain, job := range jobs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			last := map[string]time.Time{}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if sess, err := w.cal.SessionAt(time.Now()); err != nil || !sess.Trading {
+						continue
+					}
+					w.maybe(ctx, domain, job.every, last, job.run)
+				}
 			}
-			w.maybe(ctx, biz.DomainLimitPool, 10*time.Second, last, func(ctx context.Context) error {
-				_, err := w.col.CollectLimitPool(ctx, time.Now(), "")
-				return err
-			})
-			w.maybe(ctx, biz.DomainSectorQuote, 10*time.Second, last, func(ctx context.Context) error {
-				_, err := w.col.CollectSectorQuotes(ctx)
-				return err
-			})
-			w.maybe(ctx, biz.DomainMoneyFlow, 10*time.Second, last, func(ctx context.Context) error {
-				_, err := w.col.CollectIntradayFlow(ctx)
-				return err
-			})
-		}
+		}()
 	}
 }
 
