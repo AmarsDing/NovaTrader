@@ -21,9 +21,28 @@ func captureDataset(ctx context.Context, tx *ent.Tx, domain, key, source string,
 	if a.ObservedAt != nil {
 		observed = *a.ObservedAt
 	}
+	inferred := false
+	if a.AvailableAt == nil && a.Evidence == "" && a.Provenance == nil {
+		if at, evidence, ok := ruleAvailability(event, observed, payload); ok {
+			a.AvailableAt, a.Evidence, inferred = &at, evidence, true
+		}
+	}
 	r, err := dataset.NewRecord(domain, key, source, event, observed, a, payload)
 	if err != nil {
 		return err
+	}
+	if inferred {
+		later, err := tx.DatasetRecord.Query().Where(datasetrecord.DomainEQ(domain), datasetrecord.BusinessKeyEQ(key),
+			datasetrecord.EventTimeEQ(r.EventTime), datasetrecord.AvailableAtEQ(*r.AvailableAt), datasetrecord.RevisionHashNEQ(r.RevisionHash)).Exist(ctx)
+		if err != nil {
+			return err
+		}
+		if later {
+			a.AvailableAt, a.Evidence = nil, evidenceCorrection
+			if r, err = dataset.NewRecord(domain, key, source, event, observed, a, payload); err != nil {
+				return err
+			}
+		}
 	}
 	err = tx.DatasetRecord.Create().SetDomain(r.Domain).SetBusinessKey(r.BusinessKey).SetSource(r.Source).
 		SetEventTime(r.EventTime).SetNillableAvailableAt(r.AvailableAt).SetAvailability(r.Availability).

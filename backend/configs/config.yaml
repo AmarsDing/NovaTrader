@@ -151,7 +151,7 @@ datahub:
       enabled: true
       official: false
       url: http://127.0.0.1:18080
-      timeout: 8s
+      timeout: 30s      # 逐股请求每批 40 只；快照另受 snapshot.timeout 约束
       concurrency: 2
     akshare:
       enabled: true
@@ -222,7 +222,8 @@ datahub:
     snapshot:
       enabled: true
       # tdx_local 死源已移出链首（避免每拍先失败再降级）
-      sources: [tdx_tcp, eastmoney, sina, tencent]
+      # 东财放最后：全市场 55 页按 qps 2 要 28 秒，赶不上 3 秒一轮，排在前面只会每轮白等并增加封禁风险
+      sources: [tdx_tcp, sina, tencent, eastmoney]
     limit_pool:
       enabled: true
       sources: [eastmoney, akshare]
@@ -230,7 +231,7 @@ datahub:
     money_flow:
       enabled: true
       sources: [tushare, eastmoney]
-      interval: 10s
+      interval: 60s     # 翻完全市场约 28 秒，再短也只是占住东财配额
     lhb:
       enabled: true
       sources: [tushare, eastmoney]

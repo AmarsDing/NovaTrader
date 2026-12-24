@@ -228,8 +228,12 @@ func (c *Collector) CollectAdjFactors(ctx context.Context, day time.Time, symbol
 			}
 			return nil
 		})
-	if err != nil {
-		return CollectSummary{Domain: DomainAdjFactor}, err
+	srcErr := err
+	if srcErr != nil {
+		if ctx.Err() != nil {
+			return CollectSummary{Domain: DomainAdjFactor}, srcErr
+		}
+		items, src = nil, sourcePreClose // 所有源都失败时仍按前收接续，不让当天因子停在默认值 1
 	}
 	today, _, err := c.repo.DailyBars(ctx, day, symbols)
 	if err != nil {
@@ -243,9 +247,15 @@ func (c *Collector) CollectAdjFactors(ctx context.Context, day time.Time, symbol
 	if err != nil {
 		return CollectSummary{Domain: DomainAdjFactor, Source: src}, err
 	}
-	resolved, issues := resolveAdjFactors(day, items, prev, today)
+	resolved, issues, unresolved := resolveAdjFactors(day, items, prev, today)
+	if srcErr != nil && len(resolved) == 0 {
+		return CollectSummary{Domain: DomainAdjFactor}, srcErr
+	}
 	n, err := c.repo.UpdateAdjFactors(ctx, resolved, ready(DomainAdjFactor, day, len(resolved), src, false))
 	c.saveIssues(ctx, DomainAdjFactor, src, day, issues)
+	if err == nil && srcErr != nil && len(unresolved) > 0 {
+		err = srcErr // 有股票连前收都没有，留给重试
+	}
 	return CollectSummary{Domain: DomainAdjFactor, Source: src, Rows: n}, err
 }
 

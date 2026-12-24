@@ -21,16 +21,17 @@ func impliedRatio(prev AdjBase, today Bar) (float64, bool) {
 // ratioTolerance 是前收四舍五入到分带来的误差，低价股更大。
 func ratioTolerance(preClose float64) float64 { return math.Max(0.01, 0.011/preClose) }
 
+// sourcePreClose 是由交易所前收推算因子时记的来源名。
+const sourcePreClose = "pre_close"
+
 // resolveAdjFactors 把一日的源头因子整理成可以直接入库的累计因子：
 //   - 比例源：接上一根日线的因子相乘；
 //   - 当日有日线而源头没给：由前收推算并接续。留着库里的默认值 1 会让后复权价凭空跌掉几成；
 //   - 累计源：原样采用，但和前收推出的比例对不上时记问题，不静默放过。
-func resolveAdjFactors(day time.Time, items []AdjFactor, prev map[string]AdjBase, today map[string]Bar) ([]AdjFactor, []Issue) {
-	var issues []Issue
-	out := make([]AdjFactor, 0, len(today))
+func resolveAdjFactors(day time.Time, items []AdjFactor, prev map[string]AdjBase, today map[string]Bar) (out []AdjFactor, issues []Issue, unresolved []string) {
+	out = make([]AdjFactor, 0, len(today))
 	given := make(map[string]bool, len(items))
 	filled := 0
-	var unresolved []string
 	for _, it := range items {
 		base, hasBase := prev[it.Symbol]
 		bar, hasBar := today[it.Symbol]
@@ -84,5 +85,5 @@ func resolveAdjFactors(day time.Time, items []AdjFactor, prev map[string]AdjBase
 			Message: fmt.Sprintf("%d 只股票既没有因子也没有前收，暂按无除权接续，请补数", len(unresolved)),
 			Detail:  map[string]any{"symbols": head(unresolved, 50)}})
 	}
-	return out, issues
+	return out, issues, unresolved
 }
