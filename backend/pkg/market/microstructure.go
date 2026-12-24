@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"server/pkg/ashare"
 	"server/pkg/tradecal"
 )
 
@@ -1401,6 +1402,10 @@ func shanghaiSecOfDay(t time.Time) int {
 }
 
 func snapshotPrice(s Snapshot) float64 {
+	// 竞价帧以虚拟参考价为准，此时的 Last 可能还是昨收。
+	if b, ok := ParseAuctionBook(s); ok {
+		return b.Price
+	}
 	if s.Open > 0 {
 		return s.Open
 	}
@@ -1505,9 +1510,23 @@ func AnalyzeCallAuction(in CallAuctionMicroInput) CallAuctionAnalysis {
 	var lastPreMatch *Snapshot
 	var latestSnap *Snapshot
 
+	// 今天的昨收以行情为准：调用方给的常是昨日收盘价，除权除息日两者不同，10 送 10 会算出 −47% 的缺口。
 	preClose := in.PreClose
-	if preClose <= 0 && in.OpenSnapshot != nil && in.OpenSnapshot.PreClose > 0 {
+	if in.OpenSnapshot != nil && in.OpenSnapshot.PreClose > 0 {
 		preClose = in.OpenSnapshot.PreClose
+	} else {
+		for i := len(snaps) - 1; i >= 0; i-- {
+			if snaps[i].PreClose > 0 {
+				preClose = snaps[i].PreClose
+				break
+			}
+		}
+	}
+	if preClose > 0 && in.PreClose > 0 && in.UpLimit > 0 && math.Abs(preClose-in.PreClose) >= 0.005 {
+		// 涨停价随昨收一起重算；取不到幅度时不判涨停。
+		if r := resolveCallAuctionLimitRatio(in.LimitRatio, in.PreClose, in.UpLimit); r > 0 {
+			in.UpLimit, _ = ashare.Limit(preClose, r)
+		}
 	}
 	for i := range snaps {
 		s := snaps[i]
@@ -1596,6 +1615,18 @@ func AnalyzeCallAuction(in CallAuctionMicroInput) CallAuctionAnalysis {
 		ratio := clamp((peakAsk1-retAsk)/peakAsk1, 0, 1)
 		out.AskWithdrawRatio = floatPtr(ratio, 4)
 	}
+	// 标准竞价盘口（买一价 = 卖一价）有明确的匹配量与未匹配量，用需求/供给曲线口径替换上面的买一量口径。
+	if retainedSnap != nil {
+		var before []Snapshot
+		for _, s := range snaps {
+			if sec := shanghaiSecOfDay(s.Time); sec >= sec091500 && sec < sec092000 {
+				before = append(before, s)
+			}
+		}
+		if bid, ask := auctionWithdrawal(before, *retainedSnap); bid != nil {
+			out.WithdrawTrapRatio, out.BidDepthWithdrawRatio, out.AskWithdrawRatio = bid, nil, ask
+		}
+	}
 	if hasPre920Pct && retainedSnap != nil && preClose > 0 {
 		if retPx := snapshotPrice(*retainedSnap); retPx > 0 {
 			retPct := (retPx - preClose) / preClose * 100.0
@@ -1657,10 +1688,8 @@ func AnalyzeCallAuction(in CallAuctionMicroInput) CallAuctionAnalysis {
 		out.AuctionAmount = floatPtr(*in.AuctionAmount, 2)
 	}
 	if out.AuctionUnmatched == nil && lastPreMatch != nil {
-		_, bv := lastPreMatch.Bid1()
-		_, av := lastPreMatch.Ask1()
-		if bv > 0 || av > 0 {
-			out.AuctionUnmatched = floatPtr(float64(bv-av), 0)
+		if v, ok := unmatchedVolume(*lastPreMatch); ok {
+			out.AuctionUnmatched = floatPtr(v, 0)
 		}
 	}
 
