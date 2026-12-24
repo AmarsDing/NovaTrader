@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -220,21 +221,47 @@ func (t *Tushare) MoneyFlows(ctx context.Context, d time.Time) ([]biz.MoneyFlow,
 	return items, nil
 }
 
+// mergeLhbSides 合并买、卖两张榜。同一席位两榜都上时金额完全相同，只能算一次；
+// 「机构专用」这类同名席位在同一张榜里可以有多行不同金额，每行都是一家机构，必须全部保留。
+// 所以按 (股票, 原因, 席位, 买, 卖) 取两榜出现次数的较大值，而不是按席位名去重或相加。
+func mergeLhbSides(buy, sell []biz.LhbSeat) []biz.LhbSeat {
+	inBuy := map[biz.LhbSeat]int{}
+	out := make([]biz.LhbSeat, 0, len(buy)+len(sell))
+	for _, it := range buy {
+		inBuy[it]++
+		out = append(out, it)
+	}
+	for _, it := range sell {
+		if inBuy[it] > 0 {
+			inBuy[it]--
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func (t *Tushare) LhbSeats(ctx context.Context, d time.Time) ([]biz.LhbSeat, error) {
-	rows, err := t.query(ctx, "top_inst", map[string]any{"trade_date": tsDate(d)}, "ts_code,exalter,buy,sell,reason")
+	rows, err := t.query(ctx, "top_inst", map[string]any{"trade_date": tsDate(d)}, "ts_code,exalter,side,buy,sell,reason")
 	if err != nil {
 		return nil, err
 	}
-	items := make([]biz.LhbSeat, 0, len(rows))
+	// side：0 为买入前五榜，1 为卖出前五榜。同一席位会在两张榜各出现一次。
+	var buySide, sellSide []biz.LhbSeat
 	for _, r := range rows {
 		sym := tsSymbol(r["ts_code"])
 		seat := anyStr(r["exalter"])
 		if sym == "" || seat == "" {
 			continue
 		}
-		items = append(items, biz.LhbSeat{Symbol: sym, Reason: anyStr(r["reason"]), SeatName: seat, BuyAmount: anyF(r["buy"]), SellAmount: anyF(r["sell"])})
+		it := biz.LhbSeat{Symbol: sym, Reason: anyStr(r["reason"]), SeatName: seat, BuyAmount: anyF(r["buy"]), SellAmount: anyF(r["sell"])}
+		if anyStr(r["side"]) == "1" {
+			sellSide = append(sellSide, it)
+		} else {
+			buySide = append(buySide, it)
+		}
 	}
-	return items, nil
+	return mergeLhbSides(buySide, sellSide), nil
 }
 
 func (t *Tushare) Margins(ctx context.Context, d time.Time) ([]biz.Margin, error) {
@@ -292,9 +319,39 @@ func (t *Tushare) HsgtTop10(ctx context.Context, d time.Time) ([]biz.HsgtTop, er
 			ch = "SZ"
 		}
 		items = append(items, biz.HsgtTop{Symbol: sym, Channel: ch, Rank: int(anyF(r["rank"])), Name: anyStr(r["name"]),
-			Close: anyPtr(r["close"]), PctChg: anyPtr(r["change"]), Amount: anyF(r["amount"]), NetAmount: anyPtr(r["net_amount"])})
+			Close: anyPtr(r["close"]), PctChg: pctFromChange(r["close"], r["change"]), Amount: anyF(r["amount"]), NetAmount: anyPtr(r["net_amount"])})
 	}
 	return items, nil
+}
+
+// pctFromChange 由收盘价和涨跌额算涨跌幅（%）。hsgt_top10 的 change 是涨跌额（元），不是涨跌幅。
+func pctFromChange(close, change any) *float64 {
+	c, ok1 := anyNum(close)
+	d, ok2 := anyNum(change)
+	if !ok1 || !ok2 || c-d <= 0 {
+		return nil
+	}
+	v := d / (c - d) * 100
+	return &v
+}
+
+// expressYoY 取快报归母净利同比（%）。yoy_net_profit 名字像增速，实际是「去年同期修正后净利润」（元），不能用；
+// 增速是 yoy_dedu_np，缺失时用本期与去年同期净利润现算，去年为 0 时没有意义，留空。
+func expressYoY(r map[string]any) *float64 {
+	if v := anyPtr(r["yoy_dedu_np"]); v != nil {
+		return v
+	}
+	cur, ok := anyNum(r["n_income"])
+	if !ok {
+		return nil
+	}
+	for _, k := range []string{"yoy_net_profit", "np_last_year"} {
+		if last, ok := anyNum(r[k]); ok && last != 0 {
+			v := (cur - last) / math.Abs(last) * 100
+			return &v
+		}
+	}
+	return nil
 }
 
 // Finance 按公告日逐日拉预告和快报，since 到今天，最多 31 天。
@@ -328,7 +385,7 @@ func (t *Tushare) Finance(ctx context.Context, since time.Time) ([]biz.FinanceIt
 			items = append(items, it)
 		}
 		rows, err = t.query(ctx, "express", map[string]any{"ann_date": tsDate(d)},
-			"ts_code,ann_date,end_date,revenue,n_income,yoy_net_profit,diluted_eps,diluted_roe")
+			"ts_code,ann_date,end_date,revenue,n_income,yoy_net_profit,yoy_dedu_np,np_last_year,diluted_eps,diluted_roe")
 		if err != nil {
 			return nil, err
 		}
@@ -340,7 +397,7 @@ func (t *Tushare) Finance(ctx context.Context, since time.Time) ([]biz.FinanceIt
 				continue
 			}
 			items = append(items, biz.FinanceItem{Symbol: sym, EndDate: end, Kind: biz.FinanceExpress, AnnDate: ann,
-				NetProfit: anyPtr(r["n_income"]), NetProfitYoY: anyPtr(r["yoy_net_profit"]),
+				NetProfit: anyPtr(r["n_income"]), NetProfitYoY: expressYoY(r),
 				Data: map[string]any{"revenue": r["revenue"], "eps": r["diluted_eps"], "roe": r["diluted_roe"]}})
 		}
 	}

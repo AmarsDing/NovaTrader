@@ -445,7 +445,8 @@ func (e *Eastmoney) LimitPool(ctx context.Context, d time.Time) ([]biz.LimitEntr
 				e.Close = &px
 			}
 			if p.pool == biz.PoolDown {
-				e.SealAmount = row.f("fba")
+				// 跌停池同样是 fund=封单资金；fba 是「板上成交额」，两者常差一个量级。
+				e.SealAmount = row.f("fund")
 				e.OpenCount = int(row.f("oc"))
 				e.Consecutive = int(row.f("days"))
 			}
@@ -594,8 +595,8 @@ func dcDate(v any) (time.Time, bool) {
 
 func (e *Eastmoney) LhbSeats(ctx context.Context, d time.Time) ([]biz.LhbSeat, error) {
 	filter := fmt.Sprintf("(TRADE_DATE='%s')", ymd(d))
-	var items []biz.LhbSeat
-	for _, rpt := range []string{"RPT_BILLBOARD_DAILYDETAILSBUY", "RPT_BILLBOARD_DAILYDETAILSSELL"} {
+	var sides [2][]biz.LhbSeat
+	for i, rpt := range []string{"RPT_BILLBOARD_DAILYDETAILSBUY", "RPT_BILLBOARD_DAILYDETAILSSELL"} {
 		rows, err := e.dc(ctx, rpt, filter, "")
 		if err != nil {
 			return nil, err
@@ -606,23 +607,11 @@ func (e *Eastmoney) LhbSeats(ctx context.Context, d time.Time) ([]biz.LhbSeat, e
 			if sym == "" || seat == "" {
 				continue
 			}
-			items = append(items, biz.LhbSeat{Symbol: sym, Reason: anyStr(r["EXPLANATION"]), SeatName: seat,
+			sides[i] = append(sides[i], biz.LhbSeat{Symbol: sym, Reason: anyStr(r["EXPLANATION"]), SeatName: seat,
 				BuyAmount: anyF(r["BUY"]), SellAmount: anyF(r["SELL"])})
 		}
 	}
-	// 买榜和卖榜会重复列出同一席位，金额相同，只保留一份。
-	type key struct{ sym, reason, seat string }
-	seen := map[key]bool{}
-	out := items[:0]
-	for _, it := range items {
-		k := key{it.Symbol, it.Reason, it.SeatName}
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		out = append(out, it)
-	}
-	return out, nil
+	return mergeLhbSides(sides[0], sides[1]), nil
 }
 
 func (e *Eastmoney) UnlockPlans(ctx context.Context, from, to time.Time) ([]biz.UnlockPlan, error) {
@@ -1123,30 +1112,47 @@ func (e *Eastmoney) reports(ctx context.Context, q biz.IntelQuery) ([]biz.Intel,
 
 // BlockTrades 拉某个交易日的大宗交易明细（RPT_DATA_BLOCKTRADE，盘后披露）。
 // 当日一笔都没有是合法结果；解析哨兵沿用 secu/dcDate/anyF/anyPtr 公约，
-// 缺列留 nil——没取到≠0。实际列名以首日 columns=ALL 实测为准，字段漂移照哨兵留 nil。
+// 列名与 AkShare stock_dzjy_mrmx 使用的一致：DEAL_PRICE（元）、DEAL_VOLUME（股）、DEAL_AMT（元）。
 func (e *Eastmoney) BlockTrades(ctx context.Context, day time.Time) ([]biz.BlockTrade, error) {
 	rows, err := e.dc(ctx, "RPT_DATA_BLOCKTRADE", fmt.Sprintf("(TRADE_DATE='%s')", ymd(day)), "TRADE_DATE")
 	if err != nil {
 		return nil, err
 	}
 	items := make([]biz.BlockTrade, 0, len(rows))
+	gone := 0
 	for _, r := range rows {
 		sym := secu(r["SECUCODE"])
 		tradeDate, ok := dcDate(r["TRADE_DATE"])
 		if sym == "" || !ok {
 			continue // 证券代码空行、交易日解析失败行 skip
 		}
+		price, okPrice := anyNum(r["DEAL_PRICE"])
+		vol, okVol := anyNum(r["DEAL_VOLUME"])
+		if !okPrice || !okVol || price <= 0 || vol <= 0 {
+			gone++
+			continue
+		}
+		// 溢价率自己算：源头 PREMIUM_RATIO 是小数还是百分数没有公开说明，由成交价和收盘价推出的口径唯一。
+		var premium *float64
+		if c, ok := anyNum(r["CLOSE_PRICE"]); ok && c > 0 {
+			v := (price/c - 1) * 100
+			premium = &v
+		}
 		items = append(items, biz.BlockTrade{
 			Symbol:       sym,
 			TradeDate:    tradeDate,
-			TradePrice:   anyF(r["TRADE_PRICE"]),
-			Volume:       anyF(r["VOLUME"]),         // 万股，与源头一致
-			Amount:       anyF(r["TURNOVER"]) * 1e4, // 源头万元 ×1e4 归一为元
+			TradePrice:   price,
+			Volume:       vol / 1e4, // 源头股，归一为万股
+			Amount:       anyF(r["DEAL_AMT"]), // 源头即元
 			Buyer:        truncate(anyStr(r["BUYER_NAME"]), 128),
 			Seller:       truncate(anyStr(r["SELLER_NAME"]), 128),
-			PremiumRatio: anyPtr(r["PREMIUM_RATIO"]),
+			PremiumRatio: premium,
 			ClosePrice:   anyPtr(r["CLOSE_PRICE"]),
 		})
+	}
+	// 有行却没有一行带价量，说明源头换了列名：报错让健康面板可见，不能当成「当日零成交」。
+	if len(items) == 0 && gone > 0 {
+		return nil, fmt.Errorf("eastmoney RPT_DATA_BLOCKTRADE: %d 行都没有成交价量，列名可能已变更", gone)
 	}
 	return items, nil
 }
