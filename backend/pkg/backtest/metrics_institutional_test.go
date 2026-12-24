@@ -670,3 +670,13 @@ func TestComputeBrinsonAttributionExactIdentityAndMissingGuard(t *testing.T) {
 		t.Fatal("NaN benchmark sector return must return nil")
 	}
 }
+
+func TestICHalfLifeRejectsSignFlip(t *testing.T) {
+	if got := EstimateICHalfLife([]HorizonIC{{1, 0.05}, {5, -0.03}}); got != nil {
+		t.Fatalf("IC 由正转负不是衰减，得到半衰期 %v", *got)
+	}
+	// 反转因子全程为负，按绝对值衰减：|IC| 5 日减半。
+	if got := EstimateICHalfLife([]HorizonIC{{1, -0.08}, {6, -0.04}, {11, -0.02}}); got == nil || !near(*got, 5) {
+		t.Fatalf("half life = %v", got)
+	}
+}

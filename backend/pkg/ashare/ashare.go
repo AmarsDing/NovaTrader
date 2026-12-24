@@ -11,47 +11,9 @@ import (
 
 const Tick = 0.01
 
-// NoLimitDays 是新股上市后不设涨跌幅限制的交易日数（全面注册制后各板块一致）。
-const NoLimitDays = 5
-
-// mainBoardST10From 起沪深主板风险警示股票涨跌幅由 5% 调为 10%（沪深交易规则 2026 年修订）。
-var mainBoardST10From = time.Date(2026, 7, 6, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
-
 // Ratio 按今天的规则返回涨跌停幅度。回测请用 RatioOn。
 func Ratio(raw string, st bool) (float64, error) {
 	return RatioOn(raw, st, time.Now())
-}
-
-// RatioOn 返回某个交易日的涨跌停幅度。
-// 科创板、创业板 20%（含 ST），北交所 30%（含 ST），主板 10%；主板 ST 在 2026-07-06 之前为 5%。
-func RatioOn(raw string, st bool, day time.Time) (float64, error) {
-	sym, err := symbol.Parse(raw)
-	if err != nil {
-		return 0, err
-	}
-	code := sym.Code
-	switch {
-	case sym.Market == "BJ":
-		return 0.30, nil
-	case isSTAR(code):
-		return 0.20, nil
-	case len(code) >= 2 && code[:2] == "30":
-		return 0.20, nil
-	case st && day.Before(mainBoardST10From):
-		return 0.05, nil
-	default:
-		return 0.10, nil
-	}
-}
-
-// Limit 按前收盘计算涨停价和跌停价，四舍五入到分。
-// 用整数分计算：浮点乘法会把 1.15×1.1=1.265 算成 1.2649…，涨停价少一分。
-func Limit(prev float64, ratio float64) (up, down float64) {
-	cents := int64(math.Round(prev * 100))
-	bp := int64(math.Round(ratio * 10000))
-	upCents := (cents*(10000+bp) + 5000) / 10000
-	downCents := (cents*(10000-bp) + 5000) / 10000
-	return float64(upCents) / 100, float64(downCents) / 100
 }
 
 // Clamp 把价格限制在涨跌停之间，并取整到最小价位。

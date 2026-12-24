@@ -177,6 +177,22 @@ func (s *Source) ListDates(ctx context.Context) (map[string]time.Time, error) {
 	return out, nil
 }
 
+var _ backtest.DelistSource = (*Source)(nil)
+
+// DelistDates 返回已知的摘牌日。
+func (s *Source) DelistDates(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := s.client.StockBasic.Query().Where(stockbasic.DelistDateNotNil()).
+		Select(stockbasic.FieldStockCode, stockbasic.FieldDelistDate).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(rows))
+	for _, r := range rows {
+		out[r.StockCode] = backtest.Day(*r.DelistDate)
+	}
+	return out, nil
+}
+
 func (s *Source) Phases(ctx context.Context, from, to time.Time) ([]backtest.PhasePoint, error) {
 	rows, err := s.client.MarketSentiment.Query().
 		Where(marketsentiment.AsOfGTE(from), marketsentiment.AsOfLTE(to), marketsentiment.Stale(false)).

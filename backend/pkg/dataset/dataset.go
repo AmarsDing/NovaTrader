@@ -153,6 +153,45 @@ type Manifest struct {
 	ReplayExcluded []Exclusion `json:"replay_excluded"`
 	// Normalized payloads are hashed; HTTP raw bytes are not claimed to be retained.
 	RawHashKind string `json:"raw_hash_kind"`
+	// Panel is a columnar snapshot of the whole market (pkg/backtest EncodePanel), used instead of Records
+	// when availability is inferred by rule. Identity covers PanelHash, never the bytes themselves,
+	// so readers that only need provenance can work on a copy without Panel.
+	Panel     []byte     `json:"panel,omitempty"`
+	PanelHash string     `json:"panel_hash,omitempty"`
+	PanelInfo *PanelInfo `json:"panel_info,omitempty"`
+}
+
+// PanelInfo summarizes a panel for display without decoding it.
+type PanelInfo struct {
+	Symbols     int            `json:"symbols"`
+	DayBars     int            `json:"day_bars"`
+	MinuteBars  int            `json:"minute_bars"`
+	Dropped     map[string]int `json:"dropped"`
+	Assumptions []string       `json:"assumptions"`
+}
+
+// FreezePanel builds a manifest around a panel. Records stay empty: a panel has no per-row vintage evidence.
+func FreezePanel(req Request, calendar []time.Time, panel []byte, info PanelInfo) (*Manifest, error) {
+	if len(panel) == 0 {
+		return nil, fmt.Errorf("dataset: empty panel")
+	}
+	m, err := Freeze(req, calendar, nil)
+	if err != nil {
+		return nil, err
+	}
+	m.Panel, m.PanelHash, m.PanelInfo = panel, hash(panel), &info
+	h, err := m.fingerprint()
+	if err != nil {
+		return nil, err
+	}
+	m.Hash, m.ManifestID = h, "sha256:"+h
+	return m, nil
+}
+
+// WithoutPanel returns a copy for export. Hash and ManifestID are unchanged.
+func (m Manifest) WithoutPanel() *Manifest {
+	m.Panel = nil
+	return &m
 }
 
 func Freeze(req Request, calendar []time.Time, input []Record) (*Manifest, error) {
@@ -221,6 +260,7 @@ func Freeze(req Request, calendar []time.Time, input []Record) (*Manifest, error
 func (m Manifest) fingerprint() (string, error) {
 	m.Hash = ""
 	m.ManifestID = ""
+	m.Panel = nil
 	p, err := json.Marshal(m)
 	if err != nil {
 		return "", err
@@ -256,6 +296,9 @@ func (m Manifest) Verify() error {
 	}
 	if m.From.IsZero() || m.To.Before(m.From) || m.Cutoff.IsZero() || (m.Freq != "1d" && m.Freq != "1m") {
 		return fmt.Errorf("dataset: invalid frozen request")
+	}
+	if m.Panel != nil && hash(m.Panel) != m.PanelHash {
+		return fmt.Errorf("dataset: panel hash mismatch")
 	}
 	for _, r := range m.Records {
 		if err := r.Verify(); err != nil {

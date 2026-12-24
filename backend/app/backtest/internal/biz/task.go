@@ -391,6 +391,11 @@ func (uc *Usecase) execute(ctx context.Context, t *Task) error {
 	rep.DatasetManifestID = manifest.ManifestID
 	rep.DatasetManifestHash = manifest.Hash
 	rep.DatasetExcludedCount = len(manifest.Excluded) + len(manifest.ReplayExcluded)
+	if manifest.PanelInfo != nil {
+		for _, n := range manifest.PanelInfo.Dropped {
+			rep.DatasetExcludedCount += n
+		}
+	}
 	return uc.repo.SaveResult(ctx, t.ID, rep, trades, summarize(rep))
 }
 

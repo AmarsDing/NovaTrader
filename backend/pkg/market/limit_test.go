@@ -114,6 +114,10 @@ func TestNoLimitFirstFiveTradingDays(t *testing.T) {
 	if NoLimit(nil, time.Time{}, list) {
 		t.Fatal("unknown list date")
 	}
+	next := list.AddDate(0, 0, 1)
+	if !NoLimitFor(nil, "920001.BJ", list, list) || NoLimitFor(nil, "920001.BJ", list, next) || !NoLimitFor(nil, "301001.SZ", list, next) {
+		t.Fatal("北交所只有上市首日不设涨跌幅")
+	}
 }
 
 func TestLimitTrackerTouchedOnlyVsEverSealedBrokenVsResealed(t *testing.T) {

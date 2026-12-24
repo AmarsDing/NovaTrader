@@ -148,3 +148,62 @@ func TestHistoricalUniverseSuspensionDelistingAndFactor(t *testing.T) {
 		}
 	}
 }
+
+// 历史回填的行情没有发布时间证据。strict 口径全部剔除，panel 口径必须能跑出结果并披露偏差。
+func TestPanelManifestReplays(t *testing.T) {
+	m, days := pitFixture(t)
+	mem, e := sourceFromManifest(m)
+	if e != nil {
+		t.Fatal(e)
+	}
+	mem.Delists = map[string]time.Time{"600001.SH": days[58]}
+	mem.Daily["600001.SH"][3].High = 1 // 最高价低于开盘价
+	dropped := map[string]int{}
+	cleanDaily(mem, days[59].Add(10*time.Hour), dropped)
+	if dropped["invalid_bar"] != 1 || dropped["delisted"] != 1 || dropped["bar_not_completed"] != 1 || len(mem.Daily["600001.SH"]) != 57 {
+		t.Fatalf("dropped = %v kept = %d", dropped, len(mem.Daily["600001.SH"]))
+	}
+	mem.Remarks = panelAssumptions(mem, dropped)
+	p, e := backtest.EncodePanel(mem)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pm, e := dataset.FreezePanel(m.Request, m.Calendar, p, dataset.PanelInfo{DayBars: 57, Dropped: dropped})
+	if e != nil {
+		t.Fatal(e)
+	}
+	// 经过 JSON 存取后身份不变；去掉面板的导出副本仍能校验；内容被改则校验失败。
+	raw, _ := json.Marshal(pm)
+	var back dataset.Manifest
+	if e = json.Unmarshal(raw, &back); e != nil || back.Verify() != nil || back.Hash != pm.Hash {
+		t.Fatalf("round trip: %v %v", e, back.Verify())
+	}
+	if out := back.WithoutPanel(); out.Panel != nil || out.Verify() != nil || back.Panel == nil {
+		t.Fatal("导出副本身份应保持不变")
+	}
+	if _, e = sourceFromManifest(back.WithoutPanel()); e == nil {
+		t.Fatal("没有面板内容不能回放")
+	}
+	src, e := sourceFromManifest(&back)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg := backtest.DefaultConfig()
+	cfg.Strategy, cfg.Freq, cfg.HistoryBars = "breakout_ref", "1d", 30
+	cfg.Start, cfg.End = days[30].Format("2006-01-02"), days[59].Format("2006-01-02")
+	r, e := backtest.Run(context.Background(), cfg, src, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	found := false
+	for _, w := range r.Warnings {
+		found = found || w == mem.Remarks[0]
+	}
+	if !found {
+		t.Fatalf("口径没有写进警告: %v", r.Warnings)
+	}
+	back.Panel[len(back.Panel)-1] ^= 1
+	if back.Verify() == nil {
+		t.Fatal("面板被改动必须校验失败")
+	}
+}

@@ -115,7 +115,7 @@ func computeTrustBar(t *Task, rep *backtest.Report, cfg Settings) TrustBar {
 // cscvVerified 用候选×段时间绩效矩阵走 CSCV（W8c.b 引擎）判 PBO 是否过线。
 // 判据池 = 有效候选（best() 只在有效点里选——PBO 问的是「这次实际选择靠不靠运气」，
 // 无效点不在选择集内，也就不进矩阵）；段缺失/长度不齐的行剔除（存量旧报告未带段
-// 指标 → 不可判 → false 未验证；宁缺毋滥，不截断统计）。矩阵按段 Sharpe 排名，
+// 指标 → 不可判 → false 未验证；宁缺毋滥，不截断统计）。PBO 按拼接段 Sharpe 排名，
 // 任务用其他 objective（annual/calmar）做出的选择与矩阵度量错位，判据不冒名认证，
 // 保未验证（空 objective = 旧报告/默认口径，按 sharpe 放行）。CSCV 报形态/不足错
 // 一律 false——判据不可算与判据不过线同显「未验证」，前端永远不见假绿（R-UI-20/23）。
@@ -123,24 +123,7 @@ func cscvVerified(pts []backtest.Point, objective string) bool {
 	if objective != "" && objective != "sharpe" {
 		return false
 	}
-	seg := 0
-	for _, p := range pts {
-		if p.Valid && len(p.Segments) >= 4 {
-			seg = len(p.Segments)
-			break
-		}
-	}
-	if seg == 0 {
-		return false
-	}
-	matrix := make([][]float64, 0, len(pts))
-	for _, p := range pts {
-		if !p.Valid || len(p.Segments) != seg {
-			continue
-		}
-		matrix = append(matrix, p.Segments)
-	}
-	res, err := backtest.CSCV(matrix)
+	res, err := backtest.PointsPBO(pts)
 	if err != nil {
 		return false
 	}

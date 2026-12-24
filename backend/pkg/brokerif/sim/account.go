@@ -86,5 +86,11 @@ func (a *Account) Sell(ctx context.Context, clientID, sym string, qty int, price
 	return Execution{Qty: qty, Price: price, Amount: amount, Fee: fee}, nil
 }
 
+// WriteOff 清掉一只股票的全部持仓（摘牌），把 recovered 记入现金。不经过委托，也不受 T+1 限制。
+func (a *Account) WriteOff(sym string, recovered float64) {
+	a.Book.remove(sym)
+	a.Cash += recovered
+}
+
 // Credit 记入非交易现金，例如除权等值入账。
 func (a *Account) Credit(v float64) { a.Cash += v }

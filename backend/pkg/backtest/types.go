@@ -15,7 +15,9 @@ import (
 )
 
 // EngineVersion 在撮合、复权、指标口径变化时递增，写进每个任务，用来判断能否比对复现。
-const EngineVersion = "m07-1"
+//
+// m07-2：涨跌停按生效日、摘牌结清、除权折算止损与挂单价、资金按决策先后分配、排队每日一签、税费按历史。
+const EngineVersion = "m07-2"
 
 const (
 	Freq1m = "1m"
@@ -75,6 +77,30 @@ type Source interface {
 	Phases(ctx context.Context, from, to time.Time) ([]PhasePoint, error)
 }
 
+// DelistSource 是 Source 可选实现的接口，提供摘牌日。没有时只能从名称和行情中断推断退市。
+type DelistSource interface {
+	DelistDates(ctx context.Context) (map[string]time.Time, error)
+}
+
+// NoteSource 是 Source 可选实现的接口，返回需要随结果披露的数据口径说明。
+type NoteSource interface {
+	Notes() []string
+}
+
+const (
+	// DataModePanel 冻结当前入库版本的全市场快照，可得时间按规则推断（日线收盘后、复权因子和名称当日盘前），口径写入报告警告。
+	DataModePanel = "panel"
+	// DataModeStrict 只用带上游发布时间证据的逐条记录，没有证据的一律剔除。历史回填数据通常没有证据，会得到空数据集。
+	DataModeStrict = "strict"
+)
+
+const (
+	// SideDelist 是摘牌结清，不是场内成交。
+	SideDelist = "delist"
+	// ReasonDelisted 是摘牌结清的离场原因。
+	ReasonDelisted = "退市摘牌"
+)
+
 // FeeConfig 是费率。JSON 字段名固定，任务配置会归档。
 type FeeConfig struct {
 	CommissionRate float64 `json:"commission_rate"`
@@ -89,26 +115,30 @@ func (f FeeConfig) Fee() ashare.Fee {
 
 // Config 是一次回测的全部输入。同一份 Config 和同一份数据必须得到同样的成交。
 type Config struct {
-	Strategy       string             `json:"strategy"`
-	Params         map[string]float64 `json:"params"`
-	Freq           string             `json:"freq"`
-	Start          string             `json:"start"`
-	End            string             `json:"end"`
-	InitialCash    float64            `json:"initial_cash"`
-	Benchmark      string             `json:"benchmark"`
+	Strategy       string                `json:"strategy"`
+	Params         map[string]float64    `json:"params"`
+	Freq           string                `json:"freq"`
+	Start          string                `json:"start"`
+	End            string                `json:"end"`
+	InitialCash    float64               `json:"initial_cash"`
+	Benchmark      string                `json:"benchmark"`
 	SlippageTicks  int                   `json:"slippage_ticks"`
 	VolumeCap      float64               `json:"volume_cap"`
 	LimitFill      string                `json:"limit_fill"`
 	QueueFill      *sim.QueueFillModel   `json:"queue_fill,omitempty"`
 	Impact         *sim.SquareRootImpact `json:"impact,omitempty"`
 	Fee            FeeConfig             `json:"fee"`
-	PositionPct    float64            `json:"position_pct"`
-	MaxPositions   int                `json:"max_positions"`
-	MaxCandidates  int                `json:"max_candidates"`
-	HistoryBars    int                `json:"history_bars"`
-	RiskFree       float64            `json:"risk_free"`
-	Seed           int64              `json:"seed"`
-	LookaheadCheck bool               `json:"lookahead_check"`
+	PositionPct    float64               `json:"position_pct"`
+	MaxPositions   int                   `json:"max_positions"`
+	MaxCandidates  int                   `json:"max_candidates"`
+	HistoryBars    int                   `json:"history_bars"`
+	RiskFree       float64               `json:"risk_free"`
+	Seed           int64                 `json:"seed"`
+	LookaheadCheck bool                  `json:"lookahead_check"`
+	// DataMode 决定冻结数据的方式，见 DataModePanel、DataModeStrict。空值为 panel。
+	DataMode string `json:"data_mode,omitempty"`
+	// DelistRecovery 是持仓股票摘牌时按最后收盘价收回的比例，默认 0（全额损失，最保守）。
+	DelistRecovery float64 `json:"delist_recovery,omitempty"`
 }
 
 // DefaultConfig 是设计文档第 3 节的默认撮合参数。
@@ -176,6 +206,12 @@ func (c *Config) Normalize() (start, end time.Time, err error) {
 	if c.HistoryBars < 30 {
 		c.HistoryBars = d.HistoryBars
 	}
+	if c.DataMode != "" && c.DataMode != DataModePanel && c.DataMode != DataModeStrict {
+		return start, end, fmt.Errorf("backtest: data_mode must be panel or strict")
+	}
+	if c.DelistRecovery < 0 || c.DelistRecovery > 1 {
+		return start, end, fmt.Errorf("backtest: delist_recovery must be in [0, 1]")
+	}
 	if c.Seed == 0 {
 		c.Seed = d.Seed
 	}
@@ -213,7 +249,7 @@ func Day(t time.Time) time.Time {
 
 func dayKey(t time.Time) string { return t.In(tradecal.Shanghai()).Format("2006-01-02") }
 
-// Trade 是一笔成交或除权入账。Side 为 buy / sell / dividend。
+// Trade 是一笔成交或账务事件。Side 为 buy / sell / dividend / delist。
 type Trade struct {
 	Seq          int       `json:"seq"`
 	Symbol       string    `json:"symbol"`
@@ -264,6 +300,8 @@ type OpenPosition struct {
 	Last     float64 `json:"last"`
 	Value    float64 `json:"value"`
 	HoldDays int     `json:"hold_days"`
+	// StaleDays 是期末连续没有行情的交易日数，大于 0 说明 Last 是停牌前的旧价。
+	StaleDays int `json:"stale_days,omitempty"`
 }
 
 // OrderLog 是一次下单决策。Time 是决策时刻（K 线走完的时刻），不是成交时刻。

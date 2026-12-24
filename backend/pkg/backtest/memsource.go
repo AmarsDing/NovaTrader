@@ -16,7 +16,14 @@ type Memory struct {
 	NameMap map[string][]NameSpan
 	Lists   map[string]time.Time
 	Phase   []PhasePoint
+	Delists map[string]time.Time
+	Remarks []string
 }
+
+// Notes 是随结果披露的数据口径说明。
+func (m *Memory) Notes() []string { return m.Remarks }
+
+func (m *Memory) DelistDates(context.Context) (map[string]time.Time, error) { return m.Delists, nil }
 
 func (m *Memory) TradingDays(_ context.Context, from, to time.Time) ([]time.Time, error) {
 	days := m.Days
@@ -98,6 +105,7 @@ type Cache struct {
 	names  map[string][]NameSpan
 	lists  map[string]time.Time
 	phases []PhasePoint
+	delist map[string]time.Time
 
 	mu  sync.Mutex
 	min map[string]map[string][]MinBar
@@ -119,6 +127,9 @@ func NewCache(ctx context.Context, src Source, cfg Config) (*Cache, error) {
 	if c.days, err = src.TradingDays(ctx, start, end); err != nil {
 		return nil, err
 	}
+	for i, d := range c.days {
+		c.days[i] = Day(d)
+	}
 	if c.daily, err = src.DailyBars(ctx, c.from, end); err != nil {
 		return nil, err
 	}
@@ -131,7 +142,21 @@ func NewCache(ctx context.Context, src Source, cfg Config) (*Cache, error) {
 	if c.phases, err = src.Phases(ctx, c.from, end.AddDate(0, 0, 1)); err != nil {
 		return nil, err
 	}
+	if ds, ok := src.(DelistSource); ok {
+		if c.delist, err = ds.DelistDates(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return c, nil
+}
+
+func (c *Cache) DelistDates(context.Context) (map[string]time.Time, error) { return c.delist, nil }
+
+func (c *Cache) Notes() []string {
+	if ns, ok := c.inner.(NoteSource); ok {
+		return ns.Notes()
+	}
+	return nil
 }
 
 // Days 是缓存区间内的交易日。

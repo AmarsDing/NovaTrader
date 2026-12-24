@@ -30,6 +30,7 @@ type symData struct {
 	cur      int // bars[:cur] 早于今天
 	names    []NameSpan
 	listDate time.Time
+	delist   time.Time // 摘牌日，未知为零
 }
 
 // dayView 是一只股票当天不变的部分：复权后的已收盘日线、ST、涨跌停价、以及无前瞻的 20 日均额/波动率。
@@ -46,6 +47,7 @@ type dayView struct {
 }
 
 type order struct {
+	seq      int // 决策先后。资金不够时先满足先做出的决策（分数高的排在前面）
 	symbol   string
 	side     string
 	qty      int
@@ -54,6 +56,7 @@ type order struct {
 	take     float64
 	reason   string
 	snapshot rules.Snapshot
+	decision float64 // 决策时的价格，跨除权日时折到当日口径
 }
 
 type holding struct {
@@ -61,6 +64,7 @@ type holding struct {
 	round   *Round
 	stop    float64
 	take    float64
+	costK   float64 // 成本价折算系数：账户记原始成本，给策略看的成本要和当日价格同口径
 }
 
 type engine struct {
@@ -135,6 +139,7 @@ func Run(ctx context.Context, cfg Config, src Source, progress Progress) (*Resul
 		if i > 0 {
 			e.prevDay = e.days[i-1]
 		}
+		e.acct.Fee = cfg.Fee.Fee().On(d)
 		if err := e.prepareDay(d); err != nil {
 			return nil, err
 		}
@@ -166,7 +171,12 @@ func (e *engine) load(ctx context.Context, start, end time.Time) error {
 	if len(days) == 0 {
 		return fmt.Errorf("backtest: %s 至 %s 没有交易日", dayKey(start), dayKey(end))
 	}
-	e.days = days
+	// 日历可能以 UTC 存储（冻结清单就是）。UTC 的 16:00 与上海次日 00:00 是同一时刻，
+	// 但取年月日会差一天，成交时间和权益日期会整体前移，前视自检也会误报。
+	e.days = make([]time.Time, len(days))
+	for i, d := range days {
+		e.days[i] = Day(d)
+	}
 	from := start.AddDate(0, 0, -(e.cfg.HistoryBars*3/2 + 10))
 	daily, err := e.src.DailyBars(ctx, from, end)
 	if err != nil {
@@ -180,8 +190,16 @@ func (e *engine) load(ctx context.Context, start, end time.Time) error {
 	if err != nil {
 		return err
 	}
-	if e.phases, err = e.src.Phases(ctx, from, end.AddDate(0, 0, 1)); err != nil {
+	phases, err := e.src.Phases(ctx, from, end.AddDate(0, 0, 1))
+	if err != nil {
 		return err
+	}
+	e.phases = visiblePhases(phases)
+	delists := map[string]time.Time{}
+	if ds, ok := e.src.(DelistSource); ok {
+		if delists, err = ds.DelistDates(ctx); err != nil {
+			return err
+		}
 	}
 	e.data = map[string]*symData{}
 	keys := make([]string, 0, len(daily))
@@ -198,13 +216,19 @@ func (e *engine) load(ctx context.Context, start, end time.Time) error {
 		if !ashare.IsAStock(sym) || len(bars) == 0 {
 			continue
 		}
-		e.data[sym] = &symData{bars: bars, names: names[sym], listDate: lists[sym]}
+		e.data[sym] = &symData{bars: bars, names: names[sym], listDate: lists[sym], delist: delists[sym]}
 		e.symbols = append(e.symbols, sym)
 		if e.firstDay.IsZero() || bars[0].Day.Before(e.firstDay) {
 			e.firstDay = bars[0].Day
 		}
 		if last := bars[len(bars)-1].Day; last.After(e.cutoff) {
 			e.cutoff = last
+		}
+	}
+	e.hashMeta()
+	if ns, ok := e.src.(NoteSource); ok {
+		for _, n := range ns.Notes() {
+			e.warnOnce(n)
 		}
 	}
 	if len(e.symbols) == 0 {
@@ -231,6 +255,41 @@ func (e *engine) load(ctx context.Context, start, end time.Time) error {
 		}
 	}
 	return nil
+}
+
+// visiblePhases 把只有日期、没有时刻的情绪阶段推迟到当日收盘才可见。
+// 日级阶段由全天行情算出，按 00:00 生效等于开盘前就知道当天涨跌。
+func visiblePhases(in []PhasePoint) []PhasePoint {
+	out := make([]PhasePoint, len(in))
+	for i, p := range in {
+		if d := Day(p.AsOf); p.AsOf.Equal(d) {
+			p.AsOf = at(d, 15, 0)
+		}
+		out[i] = p
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].AsOf.Before(out[j].AsOf) })
+	return out
+}
+
+// hashMeta 把名称史、上市摘牌日、情绪阶段并入数据指纹：它们同样决定成交，漏掉会把“数据变了”误判成“不可复现”。
+func (e *engine) hashMeta() {
+	for _, s := range e.symbols {
+		sd := e.data[s]
+		fmt.Fprintf(e.data0, "|%s|%d|%d", s, unixOrZero(sd.listDate), unixOrZero(sd.delist))
+		for _, n := range sd.names {
+			fmt.Fprintf(e.data0, "|%s|%d|%d", n.Name, unixOrZero(n.Start), unixOrZero(n.End))
+		}
+	}
+	for _, p := range e.phases {
+		fmt.Fprintf(e.data0, "|%d|%s", p.AsOf.Unix(), p.Phase)
+	}
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }
 
 func (e *engine) warnOnce(msg string) {
@@ -295,6 +354,12 @@ func (e *engine) prepareDay(d time.Time) error {
 		if sd.cur < len(sd.bars) && sd.bars[sd.cur].Day.Equal(d) {
 			today = &sd.bars[sd.cur]
 		}
+		if held && today == nil && e.delisted(sd, prev, d) {
+			e.settleDelisted(sym, d)
+			if !alive {
+				continue
+			}
+		}
 		ref := adj(prev.Adj)
 		if today != nil {
 			ref = adj(today.Adj)
@@ -321,7 +386,7 @@ func (e *engine) prepareDay(d time.Time) error {
 			return err
 		}
 		up, down := ashare.Limit(base, ratio)
-		if e.newListing(sd, d) {
+		if e.newListing(sym, sd, d) || delistPeriodStart(sd.names, prev.Day, d) {
 			up, down = 0, 0
 		}
 		e.view[sym] = &dayView{
@@ -338,8 +403,22 @@ func (e *engine) prepareDay(d time.Time) error {
 		if _, ok := e.last[sym]; !ok || !held {
 			e.last[sym] = prev.Close
 		}
-		if h := e.hold[sym]; h != nil && today != nil {
-			e.exRights(sym, h, prev, *today, d)
+		if today != nil {
+			f0, f1 := adj(prev.Adj), adj(today.Adj)
+			if math.Abs(f1/f0-1) > 0.01 && today.PreClose > 0 && math.Abs(today.PreClose-prev.Close) < ashare.Tick/2 {
+				// 交易所前收等于昨收，说明今天没有除权，因子变化是数据问题（常见于因子未补采、停在默认值 1）。
+				// 照单全收会凭空产生几倍的“除权入账”。
+				e.warnOnce(sym + " " + dayKey(d) + " 复权因子跳变但交易所前收未变，按没有除权处理")
+				f1 = f0
+			}
+			if math.Abs(f1-f0) > 1e-9*f0 {
+				if h := e.hold[sym]; h != nil {
+					e.exRights(sym, h, prev, f0/f1, d)
+				}
+				if o := e.pending[sym]; o != nil {
+					o.rebase(f0 / f1)
+				}
+			}
 		}
 	}
 	return nil
@@ -363,9 +442,9 @@ func nameOn(spans []NameSpan, d time.Time) (string, bool) {
 	return "", false
 }
 
-// newListing 判断是否处于上市后不设涨跌幅的前 ashare.NoLimitDays 个交易日。
+// newListing 判断是否处于上市后不设涨跌幅的阶段，天数由板块和上市时的制度决定。
 // 没有上市日期时，首根日线晚于整份数据的首日才认为是新股；首日就有数据的无从判断，按老股处理。
-func (e *engine) newListing(sd *symData, d time.Time) bool {
+func (e *engine) newListing(sym string, sd *symData, d time.Time) bool {
 	first := sd.bars[0].Day
 	if !sd.listDate.IsZero() {
 		first = Day(sd.listDate)
@@ -375,24 +454,85 @@ func (e *engine) newListing(sd *symData, d time.Time) bool {
 	} else if !first.After(e.firstDay) {
 		return false
 	}
+	free, err := ashare.NoLimitDaysOn(sym, first)
+	if err != nil {
+		return false
+	}
 	n := 0
-	for i := sd.cur - 1; i >= 0 && n < ashare.NoLimitDays && !sd.bars[i].Day.Before(first); i-- {
+	for i := sd.cur - 1; i >= 0 && n < free && !sd.bars[i].Day.Before(first); i-- {
 		n++
 	}
-	return n < ashare.NoLimitDays
+	return n < free
 }
 
-// exRights 持仓跨除权日：按 q × 前收 × (1 − f0/f1) 记入现金，计入该回合盈亏。
-func (e *engine) exRights(sym string, h *holding, prev, today DayBar, d time.Time) {
-	f0, f1 := adj(prev.Adj), adj(today.Adj)
-	if math.Abs(f1-f0) <= 1e-9*f0 {
-		return
+// delistPeriodStart 判断 d 是否退市整理期首日（名称当天才带“退”），这一天不设涨跌幅。
+func delistPeriodStart(names []NameSpan, prev, d time.Time) bool {
+	if !ashare.DelistFirstDayFree(d) {
+		return false
 	}
+	now, _ := nameOn(names, d)
+	was, _ := nameOn(names, prev)
+	return was != "" && strings.Contains(now, "退") && !strings.Contains(was, "退")
+}
+
+// delisted 判断持仓股票是否已摘牌：摘牌日已到；没有摘牌日时，退市整理期名称（带“退”）且之后再无行情。
+func (e *engine) delisted(sd *symData, prev DayBar, d time.Time) bool {
+	if !sd.delist.IsZero() {
+		return !d.Before(Day(sd.delist))
+	}
+	name, _ := nameOn(sd.names, prev.Day)
+	return sd.cur == len(sd.bars) && strings.Contains(name, "退")
+}
+
+// settleDelisted 按 DelistRecovery 结清摘牌股票。摘牌后场内不能再卖，继续按最后价估值会一直虚增权益并占用仓位名额。
+func (e *engine) settleDelisted(sym string, d time.Time) {
+	h, pos := e.hold[sym], e.acct.Book.Position(sym)
+	px := e.last[sym] * e.cfg.DelistRecovery
+	amount := round2(float64(pos.Quantity) * px)
+	e.acct.WriteOff(sym, amount)
+	h.round.SellAmount += amount
+	t := at(d, 9, 15)
+	r := e.closeRound(sym, h, t, ReasonDelisted)
+	e.trades = append(e.trades, Trade{
+		Seq: len(e.trades) + 1, Symbol: sym, Side: SideDelist, Time: t,
+		Price: round2(px), Qty: pos.Quantity, Amount: amount, Reason: ReasonDelisted, PnL: r.PnL, RoundID: r.ID,
+	})
+	delete(e.pending, sym)
+	e.warnOnce(fmt.Sprintf("持仓期间有股票摘牌，按最后收盘价的 %.0f%% 结清", e.cfg.DelistRecovery*100))
+}
+
+// closeRound 结束一个持仓回合并返回它。
+func (e *engine) closeRound(sym string, h *holding, t time.Time, reason string) Round {
+	r := h.round
+	r.CloseTime = t
+	r.PnL = round2(r.SellAmount - r.BuyAmount - r.Fees + r.Income)
+	if r.BuyAmount > 0 {
+		r.Return = r.PnL / r.BuyAmount
+	}
+	r.HoldDays = e.dayIdx - r.openIdx
+	r.ExitReason = reason
+	e.rounds = append(e.rounds, *r)
+	delete(e.hold, sym)
+	return *r
+}
+
+// rebase 把隔夜委托的价位折到除权后的口径，否则 10 送 10 当天会拿 20 元的止损去比 10 元的现价。
+func (o *order) rebase(k float64) {
+	o.limit, o.stop, o.take = round2(o.limit*k), round2(o.stop*k), round2(o.take*k)
+	o.decision *= k
+}
+
+// exRights 持仓跨除权日：按 q × 前收 × (1 − k) 记入现金，计入该回合盈亏；k 是除权前后因子之比。
+// 止损、止盈、成本和最近价同时折到除权后的口径，否则次日会被当成暴跌触发止损。
+func (e *engine) exRights(sym string, h *holding, prev DayBar, k float64, d time.Time) {
+	h.stop, h.take = round2(h.stop*k), round2(h.take*k)
+	h.costK *= k
+	e.last[sym] *= k
 	pos := e.acct.Book.Position(sym)
 	if pos.Quantity <= 0 {
 		return
 	}
-	credit := math.Round(float64(pos.Quantity)*prev.Close*(1-f0/f1)*100) / 100
+	credit := math.Round(float64(pos.Quantity)*prev.Close*(1-k)*100) / 100
 	e.acct.Credit(credit)
 	h.round.Income += credit
 	e.trades = append(e.trades, Trade{
@@ -427,6 +567,7 @@ func (e *engine) position(sym string) rules.Position {
 	p := e.acct.Book.Position(sym)
 	rp := rules.Position{Symbol: sym, Quantity: p.Quantity, Available: p.Available, AvgCost: p.AvgCost}
 	if h := e.hold[sym]; h != nil {
+		rp.AvgCost *= h.costK
 		rp.StopLoss, rp.TakeProfit, rp.HoldDays = h.stop, h.take, e.dayIdx-h.openIdx
 	}
 	return rp
@@ -540,12 +681,10 @@ func (e *engine) runMinutes(ctx context.Context, d time.Time) error {
 				cur[sym] = i + 1
 			}
 		}
-		for _, sym := range sorted {
-			if o := e.pending[sym]; o != nil {
-				if b, ok := present[sym]; ok {
-					e.execute(ctx, o, sim.Quote{Open: b.Open, High: b.High, Low: b.Low, Volume: b.Volume}, b.Time)
-					delete(e.pending, sym)
-				}
+		for _, o := range e.pendingInOrder() {
+			if b, ok := present[o.symbol]; ok {
+				e.execute(ctx, o, sim.Quote{Open: b.Open, High: b.High, Low: b.Low, Volume: b.Volume}, b.Time)
+				delete(e.pending, o.symbol)
 			}
 		}
 		for sym, b := range present {
@@ -638,8 +777,25 @@ func (e *engine) decide(ctx context.Context, sym string, s rules.Snapshot) {
 }
 
 func (e *engine) place(o *order) {
+	o.seq, o.decision = len(e.orders), o.snapshot.Last()
 	e.pending[o.symbol] = o
 	e.orders = append(e.orders, OrderLog{Time: o.snapshot.AsOf, Symbol: o.symbol, Side: o.side, Qty: o.qty, Limit: o.limit, Reason: o.reason})
+}
+
+// pendingInOrder 返回待撮合委托：先卖后买，买单按决策先后（同一时刻即分数从高到低）。
+// 按代码排序会让 000 开头的低分股先占用现金。
+func (e *engine) pendingInOrder() []*order {
+	out := make([]*order, 0, len(e.pending))
+	for _, o := range e.pending {
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if si, sj := out[i].side == rules.SideSell, out[j].side == rules.SideSell; si != sj {
+			return si
+		}
+		return out[i].seq < out[j].seq
+	})
+	return out
 }
 
 func exitReason(p rules.Plan) string {
@@ -666,7 +822,9 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		if qf.Seed == 0 {
 			qf.Seed = e.cfg.Seed
 		}
-		qf.DayKey = t.Format("2006-01-02T15:04")
+		// 每只股票每天每个方向只抽一次签。策略被拒后下一分钟会重新下单，若按分钟重抽，
+		// 5% 的排队概率一小时后就成了 95%。
+		qf.DayKey = dayKey(t)
 		rule.QueueFill = &qf
 	}
 	if e.cfg.Impact != nil {
@@ -680,7 +838,7 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		rule.Impact = &imp
 	}
 
-	decisionPx := o.snapshot.Last()
+	decisionPx := o.decision
 	if decisionPx <= 0 {
 		decisionPx = q.Open
 	}
@@ -735,7 +893,7 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		h := e.hold[o.symbol]
 		if h == nil {
 			e.roundSeq++
-			h = &holding{openIdx: e.dayIdx, stop: o.stop, take: o.take, round: &Round{ID: e.roundSeq, Symbol: o.symbol, OpenTime: t, openIdx: e.dayIdx}}
+			h = &holding{costK: 1, openIdx: e.dayIdx, stop: o.stop, take: o.take, round: &Round{ID: e.roundSeq, Symbol: o.symbol, OpenTime: t, openIdx: e.dayIdx}}
 			e.hold[o.symbol] = h
 		}
 		h.round.BuyAmount += ex.Amount
@@ -788,17 +946,7 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		BarVolume:     barVolPtr,
 	})
 	if e.acct.Book.Position(o.symbol).Quantity == 0 {
-		r := h.round
-		r.CloseTime = t
-		r.PnL = round2(r.SellAmount - r.BuyAmount - r.Fees + r.Income)
-		if r.BuyAmount > 0 {
-			r.Return = r.PnL / r.BuyAmount
-		}
-		r.HoldDays = e.dayIdx - r.openIdx
-		r.ExitReason = o.reason
-		tr.PnL = r.PnL
-		e.rounds = append(e.rounds, *r)
-		delete(e.hold, o.symbol)
+		tr.PnL = e.closeRound(o.symbol, h, t, o.reason).PnL
 	}
 	e.trades = append(e.trades, tr)
 	e.last[o.symbol] = ex.Price
@@ -858,13 +1006,8 @@ func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
 // fillDaily 日线回测：用当日日线撮合前一交易日收盘生成的委托，开盘价成交。
 func (e *engine) fillDaily(ctx context.Context, d time.Time) {
-	syms := make([]string, 0, len(e.pending))
-	for sym := range e.pending {
-		syms = append(syms, sym)
-	}
-	sort.Strings(syms)
-	for _, sym := range syms {
-		o := e.pending[sym]
+	for _, o := range e.pendingInOrder() {
+		sym := o.symbol
 		delete(e.pending, sym)
 		v := e.view[sym]
 		if v == nil || v.today == nil {
@@ -934,14 +1077,31 @@ func (e *engine) result() *Result {
 	}
 	e.fillBenchmark(res.Equity)
 	for _, sym := range e.heldSymbols() {
-		p := e.acct.Book.Position(sym)
+		p, h := e.acct.Book.Position(sym), e.hold[sym]
+		stale := e.staleDays(sym)
+		if stale > 0 {
+			e.warnOnce(fmt.Sprintf("%s 期末已 %d 个交易日无行情，仍按最后价 %.2f 估值", sym, stale, e.last[sym]))
+		}
 		res.Open = append(res.Open, OpenPosition{
-			Symbol: sym, Qty: p.Quantity, AvgCost: p.AvgCost, Last: e.last[sym],
-			Value: round2(float64(p.Quantity) * e.last[sym]), HoldDays: e.dayIdx - e.hold[sym].openIdx,
+			StaleDays: stale,
+			Symbol:    sym, Qty: p.Quantity, AvgCost: p.AvgCost * h.costK, Last: e.last[sym],
+			Value: round2(float64(p.Quantity) * e.last[sym]), HoldDays: e.dayIdx - h.openIdx,
 		})
 	}
+	res.Warnings = e.warn
 	res.FillsHash = FillsHash(e.trades)
 	return res
+}
+
+// staleDays 是区间末尾连续没有行情的交易日数。
+func (e *engine) staleDays(sym string) int {
+	bars := e.data[sym].bars
+	last := bars[len(bars)-1].Day
+	n := 0
+	for i := len(e.days) - 1; i >= 0 && e.days[i].After(last); i-- {
+		n++
+	}
+	return n
 }
 
 // fillBenchmark 把基准收盘价按首个交易日的前收归一到初始资金。基准缺某日时沿用上一日。

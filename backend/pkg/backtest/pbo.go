@@ -104,32 +104,46 @@ func CSCV(matrix [][]float64) (*PboResult, error) {
 		return nil, fmt.Errorf("%w: %d valid of %d", ErrPBOInsufficient, n, len(matrix))
 	}
 
-	half := s / 2
+	return cscv(n, s, func(c int, pick []bool) (float64, float64) {
+		isSum, oosSum := 0.0, 0.0
+		for j, v := range valid[c] {
+			if pick[j] {
+				isSum += v
+			} else {
+				oosSum += v
+			}
+		}
+		return isSum / float64(s/2), oosSum / float64(s-s/2)
+	})
+}
+
+// cscv 枚举全部对半切分。perf 返回候选 c 在入选段和其余段上的绩效。
+func cscv(n, s int, perf func(c int, pick []bool) (is, oos float64)) (*PboResult, error) {
+	if s < 4 || s%2 != 0 {
+		return nil, fmt.Errorf("%w: segments must be even and >= 4, got %d", ErrPBOInvalid, s)
+	}
+	splits := binom(s, s/2)
+	if splits > PboSplitsMax {
+		return nil, fmt.Errorf("%w: C(%d,%d)=%d exceeds cap %d; reduce segments", ErrPBOInvalid, s, s/2, splits, PboSplitsMax)
+	}
+	if n < 2 {
+		return nil, fmt.Errorf("%w: %d valid", ErrPBOInsufficient, n)
+	}
 	isAvg := make([]float64, n)
 	oosAvg := make([]float64, n)
 	logits := make([]float64, 0, splits)
-	// idx 为当前 IS 组合（升序、长 half），迭代全组合；J 与其补集各算一次
-	// （同一对切分的两个方向的最优可能不同，Bailey 原实现同样全枚举）。
+	// J 与其补集各算一次（同一对切分的两个方向的最优可能不同，Bailey 原实现同样全枚举）。
 	var overfit float64
-	for combo := initialCombo(half); combo != nil; combo = nextCombo(combo, s) {
-		inCombo := make([]bool, s)
+	for combo := initialCombo(s / 2); combo != nil; combo = nextCombo(combo, s) {
+		pick := make([]bool, s)
 		for _, j := range combo {
-			inCombo[j] = true
+			pick[j] = true
 		}
 		for c := 0; c < n; c++ {
-			isSum, oosSum := 0.0, 0.0
-			for j, v := range valid[c] {
-				if inCombo[j] {
-					isSum += v
-				} else {
-					oosSum += v
-				}
-			}
-			isAvg[c] = isSum / float64(half)
-			oosAvg[c] = oosSum / float64(s-half)
+			isAvg[c], oosAvg[c] = perf(c, pick)
 		}
 		best := argmax(isAvg)
-		r := midrank(oosAvg, best) // 降序秩，1=OOS 最优
+		r := midrank(oosAvg, best)                   // 降序秩，1=OOS 最优
 		omega := (float64(n) - r + 1) / float64(n+1) // Bailey 相对秩：OOS 最优→N/(N+1)
 		lambda := math.Log(omega / (1 - omega))
 		logits = append(logits, lambda)

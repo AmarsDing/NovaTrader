@@ -2,6 +2,7 @@ package backtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -366,8 +367,8 @@ func TestOptimizeMinTradesAndDecayFlag(t *testing.T) {
 	// 没有任何有效点 → 无 Best、不跑样本外（返回的 *Result 为 nil）、唯一 flag。
 	cur = &script{buy: map[string]bool{"600000.SH": true}, shares: 1000, buys: 1}
 	got2, oos2, err := Optimize(context.Background(), cfg, SearchConfig{Method: "grid", MinTrades: 2}, m, nil)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrNoValidPoint) {
+		t.Fatalf("没有达标点必须报错，否则报告以零值冒充结果: %v", err)
 	}
 	if got2.Best != nil || oos2 != nil {
 		t.Fatalf("all-invalid must skip OOS: %+v", got2)
@@ -469,12 +470,12 @@ func TestWalkForwardStitchScalesWindowsAndBenchmarkRelay(t *testing.T) {
 			t.Fatalf("w0 equity[%d].Benchmark = %v, want %v（基准未逐点跟序列）", i, combined.Equity[i].Benchmark, want)
 		}
 	}
-	// 窗 1：局部基准（锚 days[89]）× scale1；scale1 = 窗 0 拼接末权益 / 初始资金，
-	// 与 optimize.go :543-547 同表达式序；拼接首点（i=0）即接力水位。
+	// 窗 1：局部基准（锚 days[89]）× bench1；bench1 = 窗 0 拼接末基准 / 初始资金。
+	// 基准只能接自己的累计净值，接策略的净值会把策略盈亏算进基准。
 	tr1, base1 := sc.TrainDays+sc.TestDays, bench[sc.TrainDays+sc.TestDays-1].Close
-	scale1 := combined.Equity[sc.TestDays-1].Equity / cash
+	scale1 := combined.Equity[sc.TestDays-1].Benchmark / cash
 	if scale1 == 1.0 {
-		t.Fatal("scale1 exact 1：窗 0 收益为零导致接力见证失明（不应发生，r0≠0 已钉）")
+		t.Fatal("scale1 exact 1：窗 0 基准收益为零导致接力见证失明")
 	}
 	for i := 0; i < sc.TestDays; i++ {
 		p := combined.Equity[sc.TestDays+i]
@@ -485,7 +486,7 @@ func TestWalkForwardStitchScalesWindowsAndBenchmarkRelay(t *testing.T) {
 	// 窗 2：累计接力的真见证——scale2 必须含 scale1 折叠（读拼接累计净值）；
 	// 若实现接力链读未缩放窗末（raw-relay 突变），因 scale1≠1 此处必红。
 	tr2, base2 := sc.TrainDays+2*sc.TestDays, bench[sc.TrainDays+2*sc.TestDays-1].Close
-	scale2 := combined.Equity[2*sc.TestDays-1].Equity / cash
+	scale2 := combined.Equity[2*sc.TestDays-1].Benchmark / cash
 	for i := 0; i < sc.TestDays; i++ {
 		p := combined.Equity[2*sc.TestDays+i]
 		if want := round2(cash*bench[tr2+i].Close/base2) * scale2; p.Benchmark != want {
@@ -542,8 +543,8 @@ func TestWalkForwardFallbackAndDecayFlag(t *testing.T) {
 	if combined == nil || len(combined.Trades) != 0 || wf.Combined.TotalReturn != 0 {
 		t.Fatalf("combined must be flat: %+v", wf.Combined)
 	}
-	if len(wf.Flags) != 1 || wf.Flags[0] != "样本外衰减" {
-		t.Fatalf("walkforward decay flag: %v", wf.Flags)
+	if !flagSet(wf.Flags, "样本外衰减") || !flagSet(wf.Flags, "没有回合数达标的参数点") || len(wf.Flags) != 4 {
+		t.Fatalf("walkforward flags（两窗回退各一条 + 全程无达标点 + 衰减）: %v", wf.Flags)
 	}
 }
 
@@ -622,5 +623,35 @@ func TestWalkForwardSharpeDecayFlag(t *testing.T) {
 	}
 	if walkForwardDecayed(Metrics{TotalReturn: 0.05, Sharpe: -0.2}, &isNeg) {
 		t.Fatal("negative IS Sharpe must not trigger ratio branch")
+	}
+}
+
+// 基准走平时，无论策略盈亏，拼接后的基准收益必须是 0；回合号跨窗不重复，成交能对回自己的回合。
+func TestWalkForwardFlatBenchmarkAndUniqueRounds(t *testing.T) {
+	m := market(5, 150, 5, false)
+	bench := make([]DayBar, len(m.Days))
+	for i, d := range m.Days {
+		bench[i] = DayBar{Day: d, Adj: 1, PreClose: 4000, Open: 4000, High: 4000, Low: 4000, Close: 4000, Volume: 1, Amount: 1}
+	}
+	m.Daily["000300.SH"] = bench
+	cur = &script{buy: map[string]bool{sym: true}, shares: 20000, buys: 100000}
+	wf, comb, err := WalkForward(context.Background(), scriptOptimizeCfg(m), SearchConfig{MinTrades: 1, TrainDays: 60, TestDays: 30}, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wf.Combined.TotalReturn == 0 || wf.Combined.BenchmarkReturn != 0 || !near(wf.Combined.Excess, wf.Combined.TotalReturn) {
+		t.Fatalf("combined = %+v", wf.Combined)
+	}
+	byID := map[int]Round{}
+	for _, r := range comb.Rounds {
+		if _, dup := byID[r.ID]; dup {
+			t.Fatalf("回合号 %d 重复", r.ID)
+		}
+		byID[r.ID] = r
+	}
+	for _, tr := range comb.Trades {
+		if r, ok := byID[tr.RoundID]; tr.Side == "sell" && (!ok || !r.CloseTime.Equal(tr.Time)) {
+			t.Fatalf("成交 %d 对不上回合 %d", tr.Seq, tr.RoundID)
+		}
 	}
 }

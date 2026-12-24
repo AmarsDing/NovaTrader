@@ -149,6 +149,13 @@ func (b *Book) Position(symbol string) brokerif.Position {
 	return brokerif.Position{Symbol: symbol}
 }
 
+func (b *Book) remove(symbol string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.pos, symbol)
+	delete(b.bought, symbol)
+}
+
 // RollDay 进入下一交易日，当日买入变为可卖。
 func (b *Book) RollDay() {
 	b.mu.Lock()

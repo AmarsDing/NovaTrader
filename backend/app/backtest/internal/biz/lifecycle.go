@@ -1194,23 +1194,7 @@ func extractReportPBO(rep *backtest.Report) *float64 {
 	if obj != "" && obj != "sharpe" {
 		return nil
 	}
-	seg := 0
-	for _, p := range pts {
-		if p.Valid && len(p.Segments) >= 4 {
-			seg = len(p.Segments)
-			break
-		}
-	}
-	if seg == 0 {
-		return nil
-	}
-	matrix := make([][]float64, 0, len(pts))
-	for _, p := range pts {
-		if p.Valid && len(p.Segments) == seg {
-			matrix = append(matrix, p.Segments)
-		}
-	}
-	res, err := backtest.CSCV(matrix)
+	res, err := backtest.PointsPBO(pts)
 	if err != nil || !isFiniteFloat(res.PBO) {
 		return nil
 	}
