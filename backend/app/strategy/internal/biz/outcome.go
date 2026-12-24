@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -18,6 +19,7 @@ func (uc *Usecase) FillOutcomes(ctx context.Context, now time.Time) (int, error)
 		return 0, err
 	}
 	filled := 0
+	var failed error
 	for _, c := range list {
 		if c.RefPrice <= 0 {
 			continue
@@ -28,7 +30,9 @@ func (uc *Usecase) FillOutcomes(ctx context.Context, now time.Time) (int, error)
 		}
 		closes, err := uc.market.DailyCloses(ctx, c.Symbol, days[0], days[4])
 		if err != nil {
-			return filled, fmt.Errorf("strategy: closes %s: %w", c.Symbol, err)
+			// 单只取数失败不能挡住后面的候选，否则一只坏票让整批后验永远回填不了。
+			failed = errors.Join(failed, fmt.Errorf("strategy: closes %s: %w", c.Symbol, err))
+			continue
 		}
 		ret := func(n int, have *float64) *float64 {
 			if have != nil {
@@ -54,7 +58,7 @@ func (uc *Usecase) FillOutcomes(ctx context.Context, now time.Time) (int, error)
 		}
 		filled++
 	}
-	return filled, nil
+	return filled, failed
 }
 
 // nextOpenDays 返回 day 之后的 n 个交易日。

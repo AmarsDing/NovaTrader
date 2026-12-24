@@ -37,6 +37,8 @@ const (
 	// MissShape 是 B9 形态前置归因：近窗相对基线明显走弱（fading），不配 AI 券。
 	// 先于 AITopN 截断执行（见漏斗 eligible 闸段注释）。
 	MissShape = "miss_shape"
+	// MissBadNews 是当日有重大利空：出口会以利空清仓，入口不能同时把它买进来。
+	MissBadNews = "negative_news"
 	// MissVeto 是 V2 硬排雷一票否决闸门拦截（死亡换手/席位毒性/异动空间不足/昨日一字不及预期/板块拥挤炸板/合规硬雷）。
 	MissVeto = "veto_blocked"
 	// MissStageBlocked 是策略 × 情绪矩阵闸门：系数为 0，或满分乘系数后仍低于入选线（rules.FuseParams.EntryGate）。
@@ -226,6 +228,7 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 		}
 		eligible = eligible[:p.AITopN]
 	}
+	eligible = uc.dropBadNews(ctx, res.Ranked, eligible, rows, req.AsOf, rep)
 
 	outs, calls := uc.judgeAll(ctx, res.Ranked, eligible, trace, req.AsOf, p)
 	rep.AICalls, rep.AIReused = calls, len(eligible)-calls
@@ -301,6 +304,30 @@ func (uc *Usecase) fuse(p Params, c rules.Candidate, ai *float64) rules.FuseResu
 		Composite: c.Composite,
 		Overlay:   c.Snapshot.Overlay,
 	})
+}
+
+// dropBadNews 剔除当日有重大利空的候选。没查成的不拦（没取到不等于有利空），但记进 rep.Missing。
+func (uc *Usecase) dropBadNews(ctx context.Context, ranked []rules.Candidate, idx []int, rows []*Candidate, asOf time.Time, rep *ScanReport) []int {
+	if uc.news == nil || len(idx) == 0 {
+		return idx
+	}
+	symbols := make([]string, len(idx))
+	for k, i := range idx {
+		symbols[k] = ranked[i].Snapshot.Symbol
+	}
+	bad, missing := uc.negativeNews(ctx, symbols, asOf)
+	if len(missing) > 0 {
+		rep.Missing = append(rep.Missing, MissNegativeNews)
+	}
+	kept := idx[:0]
+	for _, i := range idx {
+		if bad[ranked[i].Snapshot.Symbol] {
+			rows[i].MissReason = MissBadNews
+			continue
+		}
+		kept = append(kept, i)
+	}
+	return kept
 }
 
 func gateMiss(r rules.FuseResult) string {

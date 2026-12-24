@@ -51,7 +51,7 @@ func NewMarketSource(d *Data, bars *marketClient, logger log.Logger) biz.MarketS
 // 最多留两个交易日（今天/昨天），扫描热路径每天只查一次库。
 // 读取一律浅拷贝交付 map——pkg/rules 全部消费方只读 Bars 已逐文件核实，
 // 切片本体共享不复制；钉死在 market_cache_test.go。
-// 串行化约定：当前所有触缓存路径都在 biz 的 scanMu 下（scan/exit 扫描）；
+// 并发约定：买入扫描与卖出扫描分属两把锁、可同时触达缓存，靠本结构自己的 mu 保证安全；
 // 未命中路径 put 后不回读缓存（直接克隆手上的 map），key 即便被第三日并发
 // put 挤出 keep-2 窗口也不会把 nil 静默交付成空仓。
 type dayBarsCache struct {

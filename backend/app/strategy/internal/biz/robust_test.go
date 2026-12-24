@@ -250,3 +250,21 @@ func TestExitScanNotBlockedByModel(t *testing.T) {
 	close(gate)
 	<-done
 }
+
+func TestScanSkipsBadNews(t *testing.T) {
+	ai := scoreAI(95)
+	e := newEnv(t, ai, nil, firstBoard("600000.SH"))
+	e.news.fn = func([]string, time.Time) (map[string]bool, map[string]bool, error) {
+		return map[string]bool{"600000.SH": true}, nil, nil
+	}
+	if rep := scan(t, e, ScanRequest{Full: true}); len(rep.Signals) != 0 || rep.Misses[MissBadNews] != 1 || ai.calls != 0 {
+		t.Fatalf("calls=%d rep=%+v", ai.calls, rep)
+	}
+	// 没查成不等于有利空：照常放行，但要显式标缺。
+	e.news.fn = func([]string, time.Time) (map[string]bool, map[string]bool, error) {
+		return nil, map[string]bool{"600000.SH": true}, nil
+	}
+	if rep := scan(t, e, ScanRequest{Full: true}); len(rep.Signals) != 1 || len(rep.Missing) != 1 || rep.Missing[0] != MissNegativeNews {
+		t.Fatalf("rep=%+v", rep)
+	}
+}
