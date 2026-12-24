@@ -105,7 +105,7 @@ func (u *Usecase) Quote(ctx context.Context, symbol string) (QuoteRow, error) {
 		if q.High > 0 && q.Low > 0 {
 			q.Amplitude = (q.High - q.Low) / q.PreClose * 100
 		}
-		if market.NoLimit(u.cal, base.ListDate, tradeDay) {
+		if market.NoLimitFor(u.cal, symbol, base.ListDate, tradeDay) {
 			q.NoLimit = true
 		} else if ratio, rerr := ashare.RatioOn(symbol, base.ST, tradeDay); rerr == nil {
 			q.LimitUp, q.LimitDown = ashare.Limit(q.PreClose, ratio)

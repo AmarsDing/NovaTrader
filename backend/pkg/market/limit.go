@@ -225,11 +225,28 @@ func BoardsFromDaily(symbol string, b DayBar, ratio float64, prevConsecutive int
 	return out
 }
 
-// NoLimit 判断 day 是否仍在上市后前 5 个交易日内（含上市日）。
+// NoLimitFor 判断一只股票在 day 是否仍处于上市后不设涨跌幅的阶段。天数随板块和上市时的制度不同：
+// 北交所只有首日，沪深注册制新股为前 5 日。
+func NoLimitFor(cal *tradecal.Calendar, symbol string, listDate, day time.Time) bool {
+	if listDate.IsZero() {
+		return false
+	}
+	n, err := ashare.NoLimitDaysOn(symbol, dateOf(listDate))
+	if err != nil {
+		return false
+	}
+	return withinListedDays(cal, listDate, day, n)
+}
+
+// NoLimit 按沪深注册制口径判断 day 是否在上市后前 5 个交易日内（含上市日）。知道代码时用 NoLimitFor。
 func NoLimit(cal *tradecal.Calendar, listDate, day time.Time) bool {
 	if listDate.IsZero() {
 		return false
 	}
+	return withinListedDays(cal, listDate, day, ashare.NoLimitDays)
+}
+
+func withinListedDays(cal *tradecal.Calendar, listDate, day time.Time, limit int) bool {
 	l, d := dateOf(listDate), dateOf(day)
 	if d.Before(l) {
 		return true
@@ -250,7 +267,7 @@ func NoLimit(cal *tradecal.Calendar, listDate, day time.Time) bool {
 			n++
 		}
 	}
-	return n <= ashare.NoLimitDays
+	return n <= limit
 }
 
 func dateOf(t time.Time) time.Time {

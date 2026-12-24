@@ -684,3 +684,22 @@ func TestR18PortfolioConcentrationHHI(t *testing.T) {
 	inSell.Account.Holdings["600000.SH"] = Holding{Symbol: "600000.SH", MarketValue: 900_000, Sector: "银行"}
 	check(t, inSell, Defaults(), "")
 }
+
+// 北交所只有上市首日不设涨跌幅；第 3 日起按 30% 校验。沪深注册制新股前 5 日不设限。
+func TestLimitPricesNewListingByBoard(t *testing.T) {
+	in := base()
+	in.Order.Symbol = "920001.BJ"
+	in.Quote = quote("920001.BJ", 10)
+	in.Quote.ListedDays = 1
+	if _, _, ok, err := LimitPrices(&in); ok || err != nil {
+		t.Fatal("北交所首日不设限", err)
+	}
+	in.Quote.ListedDays = 3
+	if up, down, ok, err := LimitPrices(&in); !ok || err != nil || up != 13 || down != 7 {
+		t.Fatal(up, down, ok, err)
+	}
+	in.Order.Symbol = "301001.SZ"
+	if _, _, ok, _ := LimitPrices(&in); ok {
+		t.Fatal("创业板新股第 3 日不设限")
+	}
+}

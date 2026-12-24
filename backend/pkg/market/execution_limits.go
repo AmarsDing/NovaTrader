@@ -26,7 +26,7 @@ func (e *Engine) WithExecutionLimits(b Bar) Bar {
 			}
 		}
 	}
-	if NoLimit(e.cfg.Calendar, st.info.ListDate, e.day) {
+	if NoLimitFor(e.cfg.Calendar, st.info.Symbol, st.info.ListDate, e.day) {
 		b.LimitKnown, b.NoLimit = true, true
 		return b
 	}

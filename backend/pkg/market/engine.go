@@ -329,7 +329,7 @@ func (e *Engine) newTracker(info StockInfo, preClose float64) *LimitTracker {
 	if err != nil {
 		ratio = 0
 	}
-	noLimit := NoLimit(e.cfg.Calendar, info.ListDate, e.day)
+	noLimit := NoLimitFor(e.cfg.Calendar, info.Symbol, info.ListDate, e.day)
 	return NewLimitTracker(info.Symbol, e.day, preClose, ratio, info.PrevConsecutive, noLimit)
 }
 

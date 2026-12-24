@@ -373,7 +373,14 @@ func lookupSevereAnomaly(m map[string]SevereAnomalyState, canonicalSym string) (
 func LimitPrices(in *Input) (up, down float64, ok bool, err error) {
 	q := in.Quote
 	if q.ListedDays > 0 && q.ListedDays <= ashare.NoLimitDays {
-		return 0, 0, false, nil
+		// 天数随板块不同：北交所只有首日不设限，第 2 日起就要按 30% 校验。
+		free, err := ashare.NoLimitDaysOn(in.Order.Symbol, in.Now.AddDate(0, 0, -q.ListedDays))
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if q.ListedDays <= free {
+			return 0, 0, false, nil
+		}
 	}
 	ratio, err := ashare.RatioOn(in.Order.Symbol, q.ST, in.Now)
 	if err != nil {
