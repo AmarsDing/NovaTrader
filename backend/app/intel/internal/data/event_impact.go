@@ -288,6 +288,8 @@ func (r *repo) UpsertEventImpactProfile(ctx context.Context, p biz.EventImpactPr
 	}
 	if p.InitialMagnitude != nil {
 		upd.SetInitialMagnitude(*p.InitialMagnitude)
+	} else {
+		upd.ClearInitialMagnitude() // 重新判断后方向不明，旧分数不能留着
 	}
 	if p.PreEventCAR != nil {
 		upd.SetPreEventCar(*p.PreEventCAR)
@@ -327,9 +329,40 @@ func (r *repo) GetEventImpactByClusterOrID(ctx context.Context, id int) (*biz.Ev
 	return &out, nil
 }
 
-func (r *repo) ListRecentEventProfiles(ctx context.Context, since time.Time, limit int) ([]biz.EventImpactProfile, error) {
-	rows, err := r.client.EventImpactProfile.Query().
-		Where(eventimpactprofile.CreatedAtGTE(since)).
+// GetEventImpactByProfileID 只按画像主键查，不与簇号混用。
+func (r *repo) GetEventImpactByProfileID(ctx context.Context, profileID int) (*biz.EventImpactProfile, error) {
+	row, err := r.client.EventImpactProfile.Get(ctx, profileID)
+	if ent.IsNotFound(err) {
+		return nil, biz.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := toEventImpactProfile(row)
+	return &out, nil
+}
+
+func (r *repo) ListRecentEventProfiles(ctx context.Context, w biz.ProfileWindow) ([]biz.EventImpactProfile, error) {
+	q := r.client.EventImpactProfile.Query()
+	if w.LongSince.IsZero() || !w.LongSince.Before(w.Since) {
+		q.Where(eventimpactprofile.CreatedAtGTE(w.Since))
+	} else {
+		q.Where(eventimpactprofile.Or(
+			eventimpactprofile.CreatedAtGTE(w.Since),
+			eventimpactprofile.And(
+				eventimpactprofile.CreatedAtGTE(w.LongSince),
+				eventimpactprofile.HorizonTypeIn(biz.HorizonCycle, biz.HorizonStructural),
+			),
+		))
+	}
+	if !w.Until.IsZero() {
+		q.Where(eventimpactprofile.CreatedAtLTE(w.Until))
+	}
+	limit := w.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := q.
 		Order(eventimpactprofile.ByCreatedAt(sql.OrderDesc())).
 		Limit(limit).
 		All(ctx)

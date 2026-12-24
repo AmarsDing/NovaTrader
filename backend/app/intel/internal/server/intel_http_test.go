@@ -12,7 +12,6 @@ import (
 	"server/app/intel/internal/biz"
 	"server/app/intel/internal/service"
 	"server/conf"
-	"server/pkg/pgext"
 
 	"github.com/go-kratos/kratos/v2/log"
 )
@@ -144,10 +143,17 @@ func (s *stubStore) GetEventImpactByClusterOrID(_ context.Context, id int) (*biz
 	}
 	return nil, biz.ErrNotFound
 }
-func (s *stubStore) ListRecentEventProfiles(_ context.Context, since time.Time, _ int) ([]biz.EventImpactProfile, error) {
+func (s *stubStore) GetEventImpactByProfileID(_ context.Context, id int) (*biz.EventImpactProfile, error) {
+	if p, ok := s.profiles[id]; ok {
+		cp := *p
+		return &cp, nil
+	}
+	return nil, biz.ErrNotFound
+}
+func (s *stubStore) ListRecentEventProfiles(_ context.Context, w biz.ProfileWindow) ([]biz.EventImpactProfile, error) {
 	var out []biz.EventImpactProfile
 	for _, p := range s.profiles {
-		if !p.CreatedAt.Before(since) {
+		if w.Contains(*p) {
 			out = append(out, *p)
 		}
 	}
@@ -279,9 +285,6 @@ func (s *stubStore) SavePropagationHits(_ context.Context, pid int, hits []biz.P
 }
 func (s *stubStore) ListPropagationHits(_ context.Context, pid int) ([]biz.PropagationHit, error) {
 	return append([]biz.PropagationHit(nil), s.hits[pid]...), nil
-}
-func (s *stubStore) QuerySimilarEventSamples(_ context.Context, _ string, _ pgext.Vector, _, _, _ int) ([]biz.EventStudySample, error) {
-	return nil, nil
 }
 
 // PolicyDiffStore

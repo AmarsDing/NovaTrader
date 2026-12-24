@@ -87,6 +87,7 @@ type Usecase struct {
 	dict   atomic.Pointer[Dictionary]
 	admit  sync.Mutex
 	log    *log.Helper
+	impact impactCache
 	Now    func() time.Time
 }
 
@@ -369,6 +370,7 @@ func (u *Usecase) scoreAndSave(ctx context.Context, it *Item) error {
 				Sentiment:   s.Sentiment,
 				Importance:  s.Importance,
 				PublishTime: it.PublishTime,
+				Subjects:    subjectsOf(out.Stock),
 			}); perr != nil {
 				u.log.Warnf("event 9D profile skipped: cluster=%d err=%v", it.ClusterID, perr)
 			}
@@ -402,7 +404,7 @@ func (u *Usecase) headEvents(ctx context.Context, it *Item, s Score, links []Lin
 		if l.TargetType != TargetStock {
 			continue
 		}
-		inputs, err := u.repo.SentimentInputs(ctx, l.Target, now.Add(-CompositeWindow))
+		inputs, err := u.repo.SentimentInputs(ctx, l.Target, lookbackStart(now, CompositeWindow))
 		if err != nil {
 			return err
 		}
@@ -461,7 +463,7 @@ func (u *Usecase) Timeline(ctx context.Context, code string, since, until time.T
 		until = now
 	}
 	if since.IsZero() {
-		since = until.Add(-CompositeWindow)
+		since = lookbackStart(until, CompositeWindow)
 	}
 	if limit <= 0 {
 		limit = 50
@@ -474,7 +476,7 @@ func (u *Usecase) Timeline(ctx context.Context, code string, since, until time.T
 	for _, v := range items {
 		v.Effective = round4(Effective(v.Sentiment, v.HalfLifeMinutes, v.PublishTime, now))
 	}
-	inputs, err := u.repo.SentimentInputs(ctx, code, now.Add(-CompositeWindow))
+	inputs, err := u.repo.SentimentInputs(ctx, code, lookbackStart(now, CompositeWindow))
 	if err != nil {
 		return "", 0, nil, err
 	}
@@ -569,4 +571,11 @@ func (u *Usecase) UpsertAlias(ctx context.Context, a AliasInput) (int, error) {
 		return id, err
 	}
 	return id, nil
+}
+
+func subjectsOf(stock string) []string {
+	if stock == "" {
+		return nil
+	}
+	return []string{stock}
 }

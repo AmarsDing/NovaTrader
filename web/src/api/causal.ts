@@ -574,14 +574,17 @@ export async function listNarratives(
   }
 }
 
+/** 事件编号种类：簇号、画像号、情报条目号三个序列会撞号，必须说清楚是哪一种。 */
+export type EventIdType = 'cluster' | 'profile' | 'news'
+
 export async function getEventImpact(
   id: number | string,
-  opts: { asOf?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+  opts: { asOf?: string; idType?: EventIdType; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<EventImpactProfile> {
   const data = asRecord(
     await callReq(
       `/api/intel/events/${encodeURIComponent(String(id))}/impact`,
-      { query: { as_of: opts.asOf || undefined } },
+      { query: { as_of: opts.asOf || undefined, id_type: opts.idType } },
       opts,
     ),
   )
@@ -599,10 +602,14 @@ export async function analyzeEventImpact(
 export async function calibrateEventImpact(
   id: number | string,
   req: EventCalibrationRequest,
-  opts?: CausalRequestOptions,
+  opts?: CausalRequestOptions & { idType?: EventIdType },
 ): Promise<EventImpactProfile> {
   const data = asRecord(
-    await callReq(`/api/intel/events/${encodeURIComponent(String(id))}/calibrate`, { method: 'POST', json: req }, opts),
+    await callReq(
+      `/api/intel/events/${encodeURIComponent(String(id))}/calibrate`,
+      { method: 'POST', json: opts?.idType ? { ...req, id_type: opts.idType } : req },
+      opts,
+    ),
   )
   return normalizeEventImpact(data)
 }

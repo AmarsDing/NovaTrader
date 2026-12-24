@@ -5,16 +5,13 @@ import (
 	stdsql "database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"server/app/intel/internal/biz"
 	"server/ent"
 	"server/ent/causalgraphedge"
 	"server/ent/causalgraphnode"
-	"server/ent/eventimpactprofile"
 	"server/ent/eventpropagationhit"
-	"server/pkg/pgext"
 
 	"entgo.io/ent/dialect/sql"
 )
@@ -482,6 +479,10 @@ func (r *repo) ListPropagationHits(ctx context.Context, profileID int) ([]biz.Pr
 	if err != nil {
 		return nil, err
 	}
+	return r.toPropagationHits(ctx, rows)
+}
+
+func (r *repo) toPropagationHits(ctx context.Context, rows []*ent.EventPropagationHit) ([]biz.PropagationHit, error) {
 	if len(rows) == 0 {
 		return []biz.PropagationHit{}, nil
 	}
@@ -510,12 +511,8 @@ func (r *repo) ListPropagationHits(ctx context.Context, profileID int) ([]biz.Pr
 			Direction:       row.Direction,
 			PropagatedScore: row.PropagatedScore,
 			CausalPath:      parseCausalPath(row.CausalPath),
-			HistCarT1:       row.HistCarT1,
-			HistCarT5:       row.HistCarT5,
-			HistCarT20:      row.HistCarT20,
-			HistWinRate:     row.HistWinRate,
-			HistSampleN:     row.HistSampleN,
-			Insufficient:    row.HistSampleN < biz.MinEventStudySamples,
+			// hist_car_* 的存量值是自引用产物，不读出来当统计结果。
+			Insufficient: true,
 		}
 		if nr := nodeByID[row.TargetNodeID]; nr != nil {
 			h.TargetKey = nr.NodeKey
@@ -527,86 +524,28 @@ func (r *repo) ListPropagationHits(ctx context.Context, profileID int) ([]biz.Pr
 	return out, nil
 }
 
-// QuerySimilarEventSamples retrieves historical event study samples via pgvector cosine similarity
-// (when embedding is provided) with automatic taxonomy_code fallback, strictly excluding excludeProfileID.
-func (r *repo) QuerySimilarEventSamples(
-	ctx context.Context,
-	taxonomyCode string,
-	embedding pgext.Vector,
-	targetNodeID int,
-	excludeProfileID int,
-	limit int,
-) ([]biz.EventStudySample, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	var profileIDs []int
-	if len(embedding) > 0 {
-		v, err := embedding.Value()
-		if err == nil {
-			distance := func(s *sql.Selector) {
-				s.OrderExpr(sql.ExprFunc(func(b *sql.Builder) {
-					b.Ident(s.C(eventimpactprofile.FieldEmbedding)).WriteString(" <=> ").Arg(v).WriteString("::vector")
-				}))
-			}
-			pq := r.client.EventImpactProfile.Query().
-				Where(eventimpactprofile.EmbeddingNotNil())
-			if excludeProfileID > 0 {
-				pq.Where(eventimpactprofile.IDNEQ(excludeProfileID))
-			}
-			ids, qerr := pq.Order(distance, eventimpactprofile.ByID()).
-				Limit(limit).
-				IDs(ctx)
-			if qerr == nil && len(ids) > 0 {
-				profileIDs = ids
-			}
-		}
-	}
-	if len(profileIDs) == 0 && strings.TrimSpace(taxonomyCode) != "" {
-		pq := r.client.EventImpactProfile.Query().
-			Where(eventimpactprofile.TaxonomyCodeEQ(strings.ToUpper(strings.TrimSpace(taxonomyCode))))
-		if excludeProfileID > 0 {
-			pq.Where(eventimpactprofile.IDNEQ(excludeProfileID))
-		}
-		ids, err := pq.Order(eventimpactprofile.ByCreatedAt(sql.OrderDesc())).
-			Limit(limit).
-			IDs(ctx)
+// ListPropagationHitsFor 一次取多条画像的传导结果，持仓冲击要看几千条画像时不必逐条查。
+func (r *repo) ListPropagationHitsFor(ctx context.Context, profileIDs []int) (map[int][]biz.PropagationHit, error) {
+	out := make(map[int][]biz.PropagationHit, len(profileIDs))
+	const chunk = 500
+	for lo := 0; lo < len(profileIDs); lo += chunk {
+		ids := profileIDs[lo:min(lo+chunk, len(profileIDs))]
+		rows, err := r.client.EventPropagationHit.Query().
+			Where(eventpropagationhit.ProfileIDIn(ids...)).
+			Order(eventpropagationhit.ByPropagatedScore(sql.OrderDesc()), eventpropagationhit.ByHopCount()).
+			All(ctx)
 		if err != nil {
 			return nil, err
 		}
-		profileIDs = ids
-	}
-	if len(profileIDs) == 0 {
-		return nil, nil
-	}
-
-	hq := r.client.EventPropagationHit.Query().
-		Where(eventpropagationhit.ProfileIDIn(profileIDs...))
-	if excludeProfileID > 0 {
-		hq.Where(eventpropagationhit.ProfileIDNEQ(excludeProfileID))
-	}
-	if targetNodeID > 0 {
-		hq.Where(eventpropagationhit.TargetNodeIDEQ(targetNodeID))
-	}
-	hits, err := hq.All(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	samples := make([]biz.EventStudySample, 0, len(hits))
-	for _, h := range hits {
-		if h.HistCarT1 == nil && h.HistCarT5 == nil && h.HistCarT20 == nil {
-			continue
+		hits, err := r.toPropagationHits(ctx, rows)
+		if err != nil {
+			return nil, err
 		}
-		samples = append(samples, biz.EventStudySample{
-			ProfileID: h.ProfileID,
-			CarT1:     h.HistCarT1,
-			CarT5:     h.HistCarT5,
-			CarT20:    h.HistCarT20,
-			Direction: h.Direction,
-		})
+		for _, h := range hits {
+			out[h.ProfileID] = append(out[h.ProfileID], h)
+		}
 	}
-	return samples, nil
+	return out, nil
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

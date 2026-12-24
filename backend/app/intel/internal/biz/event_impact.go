@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"server/pkg/impact"
 	"server/pkg/pgext"
 )
 
@@ -217,7 +218,7 @@ var taxonomyCatalog = []TaxonomyDef{
 	},
 	{
 		Code: "POLICY_MARKET_REFORM", Category: "POLICY", Name: "资本市场改革与交易制度",
-		Keywords:             []string{"国九条", "证监会", "印花税", "IPO节奏", "并购重组新规", "退市新规", "市值管理", "平准基金", "分红指引"},
+		Keywords:             []string{"国九条", "证监会", "减持新规", "量化新规", "新规", "管理办法", "印花税", "IPO节奏", "并购重组新规", "退市新规", "市值管理", "平准基金", "分红指引"},
 		DefaultHorizon:       HorizonCycle,
 		DefaultHalfLifeHours: 240,
 		DefaultScope:         ScopeMarket,
@@ -246,7 +247,7 @@ var taxonomyCatalog = []TaxonomyDef{
 	// 4. COMMODITY (5 subcategories)
 	{
 		Code: "COMMODITY_ENERGY_OIL_GAS", Category: "COMMODITY", Name: "能源原油天然气煤炭冲击",
-		Keywords:             []string{"原油", "布伦特", "WTI", "OPEC", "减产", "天然气", "LNG", "动力煤", "焦煤", "油价大涨", "电力紧缺"},
+		Keywords:             []string{"原油", "布伦特", "WTI", "OPEC", "减产", "天然气", "LNG", "动力煤", "焦煤", "油价", "电力紧缺"},
 		DefaultHorizon:       HorizonSwing,
 		DefaultHalfLifeHours: 96,
 		DefaultScope:         ScopeSector,
@@ -340,7 +341,7 @@ var taxonomyCatalog = []TaxonomyDef{
 	// 6. CORP (5 subcategories)
 	{
 		Code: "CORP_EARNINGS_SURPRISE", Category: "CORP", Name: "公司业绩超预期或暴雷",
-		Keywords:             []string{"业绩预告", "业绩快报", "预增", "扭亏", "净利润同比增长", "业绩超预期", "业绩预减", "首亏", "续亏", "商誉减值"},
+		Keywords:             []string{"业绩预告", "业绩快报", "预增", "扭亏", "净利润同比增长", "业绩超预期", "预减", "首亏", "预亏", "业绩暴雷", "净利润同比下降", "业绩变脸", "续亏", "商誉减值"},
 		DefaultHorizon:       HorizonSwing,
 		DefaultHalfLifeHours: 96,
 		DefaultScope:         ScopeStock,
@@ -373,7 +374,7 @@ var taxonomyCatalog = []TaxonomyDef{
 	},
 	{
 		Code: "CORP_COMPLIANCE_RISK", Category: "CORP", Name: "立案处罚ST退市与信用风险",
-		Keywords:             []string{"立案调查", "立案告知书", "行政处罚", "警示函", "退市风险警示", "强制退市", "终止上市", "债务违约", "账户冻结", "实控人被留置"},
+		Keywords:             []string{"立案调查", "立案告知书", "被立案", "行政处罚", "处罚决定", "警示函", "监管函", "纪律处分", "公开谴责", "退市风险警示", "强制退市", "终止上市", "债务违约", "账户冻结", "实控人被留置"},
 		DefaultHorizon:       HorizonCycle,
 		DefaultHalfLifeHours: 240,
 		DefaultScope:         ScopeStock,
@@ -383,7 +384,7 @@ var taxonomyCatalog = []TaxonomyDef{
 	// 7. MARKET (5 subcategories)
 	{
 		Code: "MARKET_FLOW_ETFS", Category: "MARKET", Name: "宽基ETF放量与大资金流向",
-		Keywords:             []string{"沪深300ETF", "宽基ETF", "中央汇金", "国家队", "北向资金", "外资净流入", "险资举牌", "公募增配"},
+		Keywords:             []string{"沪深300ETF", "宽基ETF", "中央汇金", "汇金增持", "国家队", "国家队增持", "北向资金", "外资净流入", "险资举牌", "公募增配"},
 		DefaultHorizon:       HorizonSwing,
 		DefaultHalfLifeHours: 48,
 		DefaultScope:         ScopeMarket,
@@ -392,7 +393,7 @@ var taxonomyCatalog = []TaxonomyDef{
 	},
 	{
 		Code: "MARKET_LEVERAGE_MARGIN", Category: "MARKET", Name: "两融杠杆雪球与量化波动",
-		Keywords:             []string{"两融余额", "融资买入", "雪球敲入", "量化限卖", "平仓风险", "质押爆仓", "转融通"},
+		Keywords:             []string{"两融余额", "融资买入", "雪球敲入", "量化限卖", "平仓风险", "质押爆仓", "转融通", "融券"},
 		DefaultHorizon:       HorizonPulse,
 		DefaultHalfLifeHours: 24,
 		DefaultScope:         ScopeMarket,
@@ -429,10 +430,11 @@ var taxonomyCatalog = []TaxonomyDef{
 }
 
 var taxonomyByCode = func() map[string]TaxonomyDef {
-	m := make(map[string]TaxonomyDef, len(taxonomyCatalog))
+	m := make(map[string]TaxonomyDef, len(taxonomyCatalog)+1)
 	for _, d := range taxonomyCatalog {
 		m[d.Code] = d
 	}
+	m[TaxonomyUnclassified] = unclassifiedDef
 	return m
 }()
 
@@ -449,48 +451,6 @@ func LookupTaxonomy(code string) (TaxonomyDef, bool) {
 	return d, ok
 }
 
-// ClassifyTaxonomy matches text against the 7-category x 36-subcategory taxonomy.
-func ClassifyTaxonomy(title, content string) TaxonomyDef {
-	head := firstRunes(content, contentHead)
-	bestIdx := -1
-	bestScore := 0
-	for i, d := range taxonomyCatalog {
-		score := 3*countAnyCaseInsensitive(title, d.Keywords) + countAnyCaseInsensitive(head, d.Keywords)
-		if score > bestScore {
-			bestScore = score
-			bestIdx = i
-		}
-	}
-	if bestIdx >= 0 {
-		return taxonomyCatalog[bestIdx]
-	}
-	// Fallback to CORP_EARNINGS_SURPRISE / MARKET_THEME_SPECULATION based on legacy event type.
-	return TaxonomyDef{
-		Code:                 "MARKET_THEME_SPECULATION",
-		Category:             "MARKET",
-		Name:                 "一般市场消息",
-		DefaultHorizon:       HorizonPulse,
-		DefaultHalfLifeHours: 12,
-		DefaultScope:         ScopeStock,
-		DefaultMechanisms:    []string{ChannelReflexiveTheme},
-	}
-}
-
-func countAnyCaseInsensitive(s string, words []string) int {
-	if s == "" || len(words) == 0 {
-		return 0
-	}
-	low := strings.ToLower(s)
-	n := 0
-	for _, w := range words {
-		if w == "" {
-			continue
-		}
-		n += strings.Count(low, strings.ToLower(w))
-	}
-	return n
-}
-
 // ── ACT (GPRA) vs THREAT (GPRT) Detector ─────────────────────────────────────
 
 var (
@@ -504,15 +464,17 @@ var (
 	threatKeywords = []string{
 		"威胁", "拟", "考虑", "酝酿", "警告", "扬言", "或将", "可能", "草案", "征求意见稿",
 		"计划", "预计", "传闻", "网传", "小作文", "评估", "讨论", "恐将", "拟定", "正在研究",
-		"threaten", "threat", "consider", "warn", "propose", "draft", "may ", "could ", "rumor", "mulling",
+		"threaten", "threat", "consider", "warn", "propose", "draft", "may", "could", "rumor", "mulling",
 	}
 )
 
 // DetectActOrThreat classifies an event as ACT (GPRA) or THREAT (GPRT).
 func DetectActOrThreat(title, content, kind string) string {
-	head := firstRunes(content, contentHead)
-	actScore := 3*countAnyCaseInsensitive(title, actKeywords) + countAnyCaseInsensitive(head, actKeywords)
-	threatScore := 3*countAnyCaseInsensitive(title, threatKeywords) + countAnyCaseInsensitive(head, threatKeywords)
+	t := maskFalseFriends(title)
+	head := maskFalseFriends(firstRunes(content, contentHead))
+	// 「暂不降息」「降息预期降温」不是已经降息，只数照字面成立的。
+	actScore := 3*scanTerms(t, actKeywords).affirmed + scanTerms(head, actKeywords).affirmed
+	threatScore := 3*scanTerms(t, threatKeywords).total() + scanTerms(head, threatKeywords).total()
 	if strings.EqualFold(kind, KindAnnouncement) {
 		actScore += 2
 	}
@@ -571,7 +533,7 @@ func AssessCredibility(kind, source, title, content string) CredibilityAssessmen
 		return CredibilityAssessment{Tier: CredibilityT4, Weight: 0.30, AutoBuyAllowed: false, Reason: "社交/论坛/未知来源，禁止触发自动买入"}
 	}
 	// Downgrade non-T1 items with explicit rumor markers to T4.
-	if countAnyCaseInsensitive(title+" "+firstRunes(content, 200), rumorMarkers) > 0 {
+	if scanTerms(maskFalseFriends(title+"\n"+firstRunes(content, 200)), rumorMarkers).total() > 0 {
 		return CredibilityAssessment{Tier: CredibilityT4, Weight: 0.30, AutoBuyAllowed: false, Reason: "含未证实传闻标记，降级为T4并禁止自动买入"}
 	}
 	if k == KindReport || t2Sources[s] {
@@ -691,11 +653,11 @@ var channelKeywords = []struct {
 
 // DetectChannels returns the active subset of the 6 canonical transmission channels.
 func DetectChannels(title, content string, tax TaxonomyDef) []string {
-	text := title + " " + firstRunes(content, contentHead)
+	text := maskFalseFriends(title + "\n" + firstRunes(content, contentHead))
 	seen := map[string]bool{}
 	var out []string
 	for _, ck := range channelKeywords {
-		if countAnyCaseInsensitive(text, ck.Words) > 0 {
+		if scanTerms(text, ck.Words).total() > 0 {
 			seen[ck.Channel] = true
 			out = append(out, ck.Channel)
 		}
@@ -948,7 +910,8 @@ type EventImpactProfile struct {
 	HorizonType      string       `json:"horizon_type"`
 	DecayModel       string       `json:"decay_model"`
 	HalfLifeHours    *float64     `json:"half_life_hours"`
-	InitialMagnitude *float64     `json:"initial_magnitude"`
+	InitialMagnitude *float64     `json:"initial_magnitude"` // 看不出方向时为 nil，不是 0
+	Direction        *int8        `json:"direction"`         // -1 / +1；nil 表示没有判断出方向
 	PreEventCAR      *float64     `json:"pre_event_car"`
 	PricedInRatio    *float64     `json:"priced_in_ratio"`
 	RegimeAtEvent    string       `json:"regime_at_event"`
@@ -958,11 +921,14 @@ type EventImpactProfile struct {
 	UpdatedAt        time.Time    `json:"updated_at"`
 
 	// Enriched real-time computed views (not stored directly).
-	CurrentDecay   *DecayOutput       `json:"current_decay,omitempty"`
-	Leakage        *LeakageAssessment `json:"leakage,omitempty"`
-	Narrative      *NarrativeThread   `json:"narrative,omitempty"`
-	Propagations   []PropagationHit   `json:"propagations,omitempty"`
-	EventStudy     *EventStudyStats   `json:"event_study,omitempty"`
+	CurrentDecay *DecayOutput       `json:"current_decay,omitempty"`
+	Leakage      *LeakageAssessment `json:"leakage,omitempty"`
+	Narrative    *NarrativeThread   `json:"narrative,omitempty"`
+	Propagations []PropagationHit   `json:"propagations,omitempty"`
+	EventStudy   *EventStudyStats   `json:"event_study,omitempty"`
+	// Impact 是收益率口径的影响结论（范围、机制、幅度 bp、区间、半衰期、证据等级、建议动作）。
+	// 没有实测样本时其中的幅度为 null，证据等级为 D。
+	Impact *impact.Assessment `json:"impact,omitempty"`
 }
 
 // EventAnalyzeInput carries raw/cluster metadata to build a 9D profile.
@@ -983,6 +949,7 @@ type EventAnalyzeInput struct {
 	ThreadKey        string
 	MentionRank      int
 	Embedding        pgext.Vector
+	Subjects         []string // 主体股票，第一个为主；用于按公司归并叙事
 }
 
 // EventCalibrationInput allows human override of 9D event attributes.
@@ -1001,6 +968,7 @@ type EventCalibrationInput struct {
 	Scope            *string  `json:"scope,omitempty"`
 	Actor            string   `json:"actor,omitempty"`
 	ReasonCode       string   `json:"reason_code,omitempty"`
+	IDType           string   `json:"id_type,omitempty"` // cluster / profile / news；空为旧约定
 }
 
 // BuildEventImpactProfile constructs a deterministic 9D EventImpactProfile from input signals.
@@ -1030,17 +998,7 @@ func BuildEventImpactProfile(in EventAnalyzeInput, now time.Time) EventImpactPro
 		hl = round4(hl * 1.25)
 	}
 
-	// Compute initial magnitude M0 (0..100 scale, signed by sentiment when non-zero, or unsigned magnitude * sign).
-	imp := clamp(float64(in.Importance), 1, 5)
-	sentMag := math.Max(0.35, math.Abs(in.Sentiment))
-	actBoost := 1.0
-	if actOrThreat == ActTypeAct {
-		actBoost = 1.15
-	}
-	mag := round4(clamp(imp*16.0*sentMag*cred.Weight*actBoost, 5, 100))
-	if in.Sentiment < 0 {
-		mag = -mag
-	}
+	mag := signedMagnitude(in.Importance, in.Sentiment, cred.Weight, actOrThreat == ActTypeAct)
 
 	// Leakage & priced-in detection (data discipline: keep nil if unmeasured).
 	var leakage LeakageAssessment
@@ -1072,7 +1030,7 @@ func BuildEventImpactProfile(in EventAnalyzeInput, now time.Time) EventImpactPro
 		HorizonType:      horizon,
 		DecayModel:       decayModel,
 		HalfLifeHours:    &hl,
-		InitialMagnitude: &mag,
+		InitialMagnitude: mag,
 		PreEventCAR:      leakage.PreEventCAR,
 		PricedInRatio:    leakage.PricedInRatio,
 		RegimeAtEvent:    in.Regime,
@@ -1103,19 +1061,32 @@ func EnrichProfileView(p *EventImpactProfile, asOf time.Time) {
 	leak := DetectLeakageFromRatio(p.PreEventCAR, p.PricedInRatio)
 	p.Leakage = &leak
 
+	p.Direction, p.CurrentDecay = nil, nil
+	if p.InitialMagnitude != nil && *p.InitialMagnitude != 0 {
+		d := int8(1)
+		if *p.InitialMagnitude < 0 {
+			d = -1
+		}
+		p.Direction = &d
+	}
+
 	if p.InitialMagnitude != nil && p.HalfLifeHours != nil {
-		elapsed := asOf.Sub(p.CreatedAt).Hours()
-		d := ComputeDecayedImpact(DecayParams{
-			InitialMagnitude: *p.InitialMagnitude,
-			HorizonType:      p.HorizonType,
-			DecayModel:       p.DecayModel,
-			HalfLifeHours:    *p.HalfLifeHours,
-			Regime:           p.RegimeAtEvent,
-			PricedInRatio:    p.PricedInRatio,
-			Phi:              DefaultPricedInPhi,
-		}, elapsed)
+		d := profileDecay(p, *p.InitialMagnitude, asOf)
 		p.CurrentDecay = &d
 	}
+}
+
+// profileDecay 按市场时钟（休市日不计）算画像在 asOf 的衰减。
+func profileDecay(p *EventImpactProfile, magnitude float64, asOf time.Time) DecayOutput {
+	return ComputeDecayedImpact(DecayParams{
+		InitialMagnitude: magnitude,
+		HorizonType:      p.HorizonType,
+		DecayModel:       p.DecayModel,
+		HalfLifeHours:    derefFloat(p.HalfLifeHours),
+		Regime:           p.RegimeAtEvent,
+		PricedInRatio:    p.PricedInRatio,
+		Phi:              DefaultPricedInPhi,
+	}, MarketElapsed(p.CreatedAt, asOf).Hours())
 }
 
 // ── EventImpactStore Port ────────────────────────────────────────────────────
@@ -1128,6 +1099,26 @@ type NarrativeFilter struct {
 	Limit      int
 }
 
+// ProfileWindow 圈定持仓冲击要看的事件。Until 是硬上限，回看历史时不许取到之后的事件。
+type ProfileWindow struct {
+	Since     time.Time // 短周期事件的起点
+	LongSince time.Time // CYCLE / STRUCTURAL 事件的起点，早于 Since；零值表示与 Since 相同
+	Until     time.Time
+	Limit     int
+}
+
+// Contains 判断画像是否落在窗口内，供存储实现共用。
+func (w ProfileWindow) Contains(p EventImpactProfile) bool {
+	if !w.Until.IsZero() && p.CreatedAt.After(w.Until) {
+		return false
+	}
+	if !p.CreatedAt.Before(w.Since) {
+		return true
+	}
+	long := p.HorizonType == HorizonCycle || p.HorizonType == HorizonStructural
+	return long && !w.LongSince.IsZero() && !p.CreatedAt.Before(w.LongSince)
+}
+
 type EventImpactStore interface {
 	ListNarrativeThreads(ctx context.Context, f NarrativeFilter) ([]NarrativeThread, error)
 	GetNarrativeThread(ctx context.Context, id int) (*NarrativeThread, error)
@@ -1138,7 +1129,8 @@ type EventImpactStore interface {
 
 	UpsertEventImpactProfile(ctx context.Context, p EventImpactProfile) (*EventImpactProfile, error)
 	GetEventImpactByClusterOrID(ctx context.Context, id int) (*EventImpactProfile, error)
-	ListRecentEventProfiles(ctx context.Context, since time.Time, limit int) ([]EventImpactProfile, error)
+	GetEventImpactByProfileID(ctx context.Context, profileID int) (*EventImpactProfile, error)
+	ListRecentEventProfiles(ctx context.Context, w ProfileWindow) ([]EventImpactProfile, error)
 	GetClusterMeta(ctx context.Context, clusterID int) (title, kind, source string, sentiment float64, importance int, firstSeen time.Time, err error)
 }
 
@@ -1190,10 +1182,33 @@ func (u *Usecase) AnalyzeAndPersistEvent(ctx context.Context, in EventAnalyzeInp
 		return nil, fmt.Errorf("%w: 事件标题和正文不能同时为空", ErrInvalid)
 	}
 
+	// 同一簇重跑（补画像、重试）不能再算一次提及，也不能覆盖人工校准。
+	var prev *EventImpactProfile
+	if got, gerr := store.GetEventImpactByClusterOrID(ctx, in.ClusterID); gerr == nil && got.ClusterID == in.ClusterID {
+		prev = got
+	} else if gerr != nil && !errorsIsNotFound(gerr) {
+		return nil, gerr
+	}
+	if prev != nil && prev.HumanVerified {
+		return u.GetEventImpact(ctx, in.ClusterID, now)
+	}
+
 	tax := ClassifyTaxonomy(in.Title, in.Content)
+	seedKeys := SelectSeedNodeKeys(in.Title, in.Content, tax)
+	if len(in.Subjects) == 0 {
+		if links, ok := u.repo.(HoldingShockStore); ok {
+			if m, lerr := links.ListDirectClusterLinks(ctx, []int{in.ClusterID}); lerr == nil {
+				in.Subjects = m[in.ClusterID]
+			}
+		}
+	}
 	threadKey := strings.TrimSpace(in.ThreadKey)
 	if threadKey == "" {
-		threadKey = fmt.Sprintf("thread:%s:%s", strings.ToLower(tax.Code), now.Format("200601"))
+		at := in.PublishTime
+		if at.IsZero() {
+			at = now
+		}
+		threadKey = defaultThreadKey(tax, seedKeys, in.Subjects, in.ClusterID, at)
 	}
 
 	// Direct O(1) lookup by unique thread_key (never truncated by list pagination or taxonomy mismatch).
@@ -1219,14 +1234,21 @@ func (u *Usecase) AnalyzeAndPersistEvent(ctx context.Context, in EventAnalyzeInp
 	if rank <= 0 {
 		rank = 1
 	}
+	replay := prev != nil && existing != nil && prev.ThreadID != nil && *prev.ThreadID == existing.ID
+	if replay && in.MentionRank <= 0 {
+		rank = max(1, rank-1)
+	}
 	in.MentionRank = rank
 
 	prof := BuildEventImpactProfile(in, now)
+	if replay && prev.NoveltyScore != nil {
+		prof.NoveltyScore = prev.NoveltyScore
+	}
 
-	// Determine directional evidence for Bayesian belief update.
-	dir := 1
-	if in.Sentiment < -0.15 {
-		dir = -1
+	// 印证还是反驳叙事，看内容，不看利好利空；同一簇重跑不再更新一次信念。
+	dir := evidenceDirection(in.Title, in.Content, tax, seedKeys, in.Sentiment)
+	if replay {
+		dir = 0
 	}
 	strength := clamp(float64(max(1, in.Importance))/5.0, 0.2, 1.0)
 	post := UpdateBayesianBelief(prior, BayesianEvidence{
@@ -1245,6 +1267,9 @@ func (u *Usecase) AnalyzeAndPersistEvent(ctx context.Context, in EventAnalyzeInp
 	if existing != nil {
 		r24, p24, avgPI, _, serr := store.ThreadRecentStats(ctx, existing.ID, now)
 		if serr == nil {
+			if replay {
+				r24 = max(0, r24-1)
+			}
 			if r24 > 0 || p24 > 0 {
 				vel := round4(float64(r24+1-p24) / float64(max(1, p24)))
 				velocityPtr = &vel
@@ -1296,14 +1321,14 @@ func (u *Usecase) AnalyzeAndPersistEvent(ctx context.Context, in EventAnalyzeInp
 	savedProf.Title = in.Title
 	EnrichProfileView(savedProf, now)
 
-	// Trigger 1-3 hop causal propagation using specific matched seed nodes and node-semantic root polarity.
-	if cgStore, ok := u.repo.(CausalGraphStore); ok {
-		seedKeys := SelectSeedNodeKeys(in.Title, in.Content, tax)
-		if len(seedKeys) > 0 && savedProf.InitialMagnitude != nil {
-			hits, perr := u.propagateForProfile(ctx, cgStore, savedProf, seedKeys, in.Title, in.Content, in.Sentiment, math.Abs(*savedProf.InitialMagnitude), now)
-			if perr == nil {
-				savedProf.Propagations = hits
-			}
+	// 图谱传导只用文本点名的节点；方向由节点语义决定，情感为 0 的宏观消息也可以传导。
+	if cgStore, ok := u.repo.(CausalGraphStore); ok && (len(seedKeys) > 0 || prev != nil) {
+		base := shockIntensity(in.Importance, in.Sentiment, savedProf.CredibilityWt, savedProf.ActOrThreat == ActTypeAct)
+		hits, perr := u.propagateForProfile(ctx, cgStore, savedProf, seedKeys, in.Title, in.Content, in.Sentiment, base, now, prev != nil)
+		if perr == nil {
+			savedProf.Propagations = hits
+		} else {
+			u.log.Warnf("causal propagation skipped: cluster=%d err=%v", in.ClusterID, perr)
 		}
 	}
 	return savedProf, nil
@@ -1311,19 +1336,70 @@ func (u *Usecase) AnalyzeAndPersistEvent(ctx context.Context, in EventAnalyzeInp
 
 // GetEventImpact returns the enriched 9D profile, real-time decay, narrative thread,
 // 1-3 hop causal propagation hits, and historical Event Study CAR stats.
+//
+// id 按「先簇号、后画像号」解释；知道编号种类时用 GetEventImpactRef。
 func (u *Usecase) GetEventImpact(ctx context.Context, id int, asOf time.Time) (*EventImpactProfile, error) {
+	return u.GetEventImpactRef(ctx, EventRef{ID: id}, asOf)
+}
+
+// 事件编号的种类。三个序列各自自增，数值会撞：画像 2 和簇 2 往往是两件事。
+const (
+	EventIDCluster = "cluster"
+	EventIDProfile = "profile"
+	EventIDNews    = "news"
+)
+
+// ReasonRedAlert 是前端「升级红警」预设的原因码。
+const ReasonRedAlert = "human_escalate_red_alert"
+
+// EventRef 指明一个事件。Type 为空时按旧约定猜：先当簇号，再当画像号。
+type EventRef struct {
+	ID   int
+	Type string
+}
+
+// resolveRef 把引用换成画像；画像不存在时返回簇号，供按需生成。
+func (u *Usecase) resolveRef(ctx context.Context, store EventImpactStore, ref EventRef) (prof *EventImpactProfile, clusterID int, err error) {
+	if ref.ID <= 0 {
+		return nil, 0, fmt.Errorf("%w: event id 必须为正整数", ErrInvalid)
+	}
+	switch strings.ToLower(strings.TrimSpace(ref.Type)) {
+	case "":
+		prof, err = store.GetEventImpactByClusterOrID(ctx, ref.ID)
+		return prof, ref.ID, err
+	case EventIDProfile:
+		prof, err = store.GetEventImpactByProfileID(ctx, ref.ID)
+		return prof, 0, err
+	case EventIDNews:
+		it, gerr := u.repo.GetItem(ctx, ref.ID)
+		if gerr != nil {
+			return nil, 0, gerr
+		}
+		clusterID = it.ClusterID
+	case EventIDCluster:
+		clusterID = ref.ID
+	default:
+		return nil, 0, fmt.Errorf("%w: id_type 必须为 cluster / profile / news", ErrInvalid)
+	}
+	prof, err = store.GetEventImpactByClusterOrID(ctx, clusterID)
+	if err == nil && prof.ClusterID != clusterID {
+		// 存储层找不到簇时会退回按画像号查，这里要的是簇，撞号的不算。
+		return nil, clusterID, ErrNotFound
+	}
+	return prof, clusterID, err
+}
+
+// GetEventImpactRef 同 GetEventImpact，但由调用方指明编号种类。
+func (u *Usecase) GetEventImpactRef(ctx context.Context, ref EventRef, asOf time.Time) (*EventImpactProfile, error) {
 	store, err := u.eventImpactStore()
 	if err != nil {
 		return nil, err
 	}
-	if id <= 0 {
-		return nil, fmt.Errorf("%w: event id 必须为正整数", ErrInvalid)
-	}
 	if asOf.IsZero() {
 		asOf = u.Now()
 	}
-	prof, err := store.GetEventImpactByClusterOrID(ctx, id)
-	if errorsIsNotFound(err) {
+	prof, id, err := u.resolveRef(ctx, store, ref)
+	if errorsIsNotFound(err) && id > 0 {
 		// On-demand fallback: synthesize 9D profile from existing intel_cluster if present.
 		title, kind, source, sent, imp, firstSeen, cerr := store.GetClusterMeta(ctx, id)
 		if cerr != nil {
@@ -1356,11 +1432,32 @@ func (u *Usecase) GetEventImpact(ctx context.Context, id int, asOf time.Time) (*
 		if hits, herr := cgStore.ListPropagationHits(ctx, prof.ID); herr == nil {
 			prof.Propagations = hits
 		}
-		if es, eerr := u.QueryEventStudy(ctx, prof.TaxonomyCode, prof.Embedding, 0, prof.ID, 20); eerr == nil {
+		if es, eerr := u.QueryEventStudy(ctx, SimilarEventQuery{TaxonomyCode: prof.TaxonomyCode, ExcludeProfileID: prof.ID, AsOf: asOf}); eerr == nil {
 			prof.EventStudy = &es
 		}
 	}
+	u.attachImpact(ctx, prof, asOf)
 	return prof, nil
+}
+
+// attachImpact 补上收益率口径的结论。事件类型和关联股票取不到时按空处理。
+func (u *Usecase) attachImpact(ctx context.Context, prof *EventImpactProfile, asOf time.Time) {
+	eventType := ""
+	if h := u.historyStore(); h != nil {
+		if m, err := h.ClusterEventTypes(ctx, []int{prof.ClusterID}); err == nil {
+			eventType = m[prof.ClusterID]
+		}
+	}
+	if eventType == "" && prof.Title != "" {
+		eventType = RuleScore(&Item{Title: prof.Title}).EventType
+	}
+	var links []string
+	if s, ok := u.repo.(HoldingShockStore); ok {
+		if m, err := s.ListDirectClusterLinks(ctx, []int{prof.ClusterID}); err == nil {
+			links = m[prof.ClusterID]
+		}
+	}
+	prof.Impact = u.assessProfile(ctx, prof, eventType, links, false, nil, asOf)
 }
 
 // CalibrateEventImpact applies human calibration to an EventImpactProfile and marks human_verified=true.
@@ -1370,7 +1467,16 @@ func (u *Usecase) CalibrateEventImpact(ctx context.Context, id int, in EventCali
 		return nil, err
 	}
 	now := u.Now()
-	prof, err := u.GetEventImpact(ctx, id, now)
+	ref := EventRef{ID: id, Type: in.IDType}
+	if strings.TrimSpace(in.IDType) == "" {
+		// 写操作不能猜：同一个数既是某个簇又是另一个画像时，要求调用方说清楚，否则会改到别的事件上。
+		byCluster, cerr := store.GetEventImpactByClusterOrID(ctx, id)
+		byProfile, perr := store.GetEventImpactByProfileID(ctx, id)
+		if cerr == nil && perr == nil && byCluster.ID != byProfile.ID {
+			return nil, fmt.Errorf("%w: 编号 %d 同时是事件簇和另一条画像，请用 id_type 指明 cluster / profile / news", ErrInvalid, id)
+		}
+	}
+	prof, err := u.GetEventImpactRef(ctx, ref, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1425,6 +1531,14 @@ func (u *Usecase) CalibrateEventImpact(ctx context.Context, id int, in EventCali
 			return nil, fmt.Errorf("%w: initial_magnitude 必须为有限值", ErrInvalid)
 		}
 		v := round4(clamp(*in.InitialMagnitude, -100, 100))
+		if in.ReasonCode == ReasonRedAlert {
+			// 「升级红警 · 强度 90」给的是强度不是方向：保留原方向，原来没方向按利空。
+			// 直接写 +90 会把立案公告翻成强利好。
+			v = math.Abs(v)
+			if derefFloat(prof.InitialMagnitude) <= 0 {
+				v = -v
+			}
+		}
 		prof.InitialMagnitude = &v
 	}
 	if in.PreEventCAR != nil {
@@ -1475,11 +1589,11 @@ func (u *Usecase) CalibrateEventImpact(ctx context.Context, id int, in EventCali
 
 	// Re-propagate causal hits if magnitude/taxonomy was calibrated.
 	if cgStore, ok := u.repo.(CausalGraphStore); ok {
-		if tax, ok := LookupTaxonomy(saved.TaxonomyCode); ok && saved.InitialMagnitude != nil {
+		if tax, ok := LookupTaxonomy(saved.TaxonomyCode); ok && derefFloat(saved.InitialMagnitude) != 0 {
 			seedKeys := SelectSeedNodeKeys(saved.Title, "", tax)
 			if len(seedKeys) > 0 {
 				sent := *saved.InitialMagnitude / 100.0
-				if hits, perr := u.propagateForProfile(ctx, cgStore, saved, seedKeys, saved.Title, "", sent, math.Abs(*saved.InitialMagnitude), now); perr == nil {
+				if hits, perr := u.propagateForProfile(ctx, cgStore, saved, seedKeys, saved.Title, "", sent, math.Abs(*saved.InitialMagnitude), now, true); perr == nil {
 					saved.Propagations = hits
 				}
 			}
@@ -1522,117 +1636,6 @@ func normalizeChannelsStrict(in []string) ([]string, []string) {
 	}
 	sort.Strings(out)
 	return out, invalid
-}
-
-// ── Specific Seed Node Selection & Node-Semantic Root Polarity ───────────────
-
-var (
-	geoDeescalationCues = []string{
-		"停火", "缓和", "豁免", "取消关税", "解除制裁", "解除封锁", "复航", "通航",
-		"和平协议", "降温", "谈判取得进展", "达成协议", "撤军",
-		"ceasefire", "de-escalat", "waiver", "lift sanction", "reopen", "truce",
-	}
-	geoEscalationCues = []string{
-		"封锁", "升级", "加征", "制裁", "实体清单", "出口管制", "袭击", "空袭", "导弹",
-		"中断", "冲突", "战争", "遇袭", "禁令", "开火", "飙升", "恐慌",
-		"blockade", "escalat", "impose", "sanction", "strike", "tariff", "ban",
-	}
-	rateDownCues = []string{
-		"降息", "降准", "下调", "适度宽松", "宽松", "利率下行", "美债回落", "美元走弱",
-		"人民币升值", "转鸽", "鸽派",
-		"rate cut", "cut rates", "lower the target", "easing", "dovish", "accommodative",
-	}
-	rateUpCues = []string{
-		"加息", "上调", "收紧", "利率上行", "美债飙升", "美元走强", "人民币贬值", "破7",
-		"转鹰", "鹰派", "缩表",
-		"rate hike", "raise the target", "tighten", "hawkish", "restrictive", "higher for longer",
-	}
-	positiveShockCues = []string{
-		"暴涨", "大涨", "飙升", "涨价", "紧缺", "减产", "停产", "短缺", "加码", "刺激",
-		"超预期", "爆发", "获批", "提振", "托底", "反内卷", "自律减产",
-	}
-	negativeShockCues = []string{
-		"暴跌", "大跌", "重挫", "下挫", "过剩", "增产", "取消补贴", "退坡", "不及预期", "下滑",
-	}
-)
-
-// SelectSeedNodeKeys matches specific seed nodes against title/content via node Name/Aliases
-// so e.g. a Hormuz Strait event only fires geo:hormuz_strait (not Panama/Malacca/Red Sea)
-// and an LPR cut only fires macro:cn_lpr (not macro:us_fed_rate).
-// Falls back to tax.DefaultSeedNodes only when no specific node matches.
-func SelectSeedNodeKeys(title, content string, tax TaxonomyDef) []string {
-	if len(tax.DefaultSeedNodes) == 0 {
-		return nil
-	}
-	head := firstRunes(content, contentHead)
-	var matched []string
-	for _, key := range tax.DefaultSeedNodes {
-		node, ok := SeedNodeByKey(key)
-		if !ok {
-			continue
-		}
-		terms := make([]string, 0, len(node.Aliases)+1)
-		terms = append(terms, node.Name)
-		terms = append(terms, node.Aliases...)
-		score := 3*countAnyCaseInsensitive(title, terms) + countAnyCaseInsensitive(head, terms)
-		if score > 0 {
-			matched = append(matched, key)
-		}
-	}
-	if len(matched) > 0 {
-		return matched
-	}
-	out := make([]string, len(tax.DefaultSeedNodes))
-	copy(out, tax.DefaultSeedNodes)
-	return out
-}
-
-// ResolveRootShockPolarity determines causal root polarity (+1/-1) from node semantics rather
-// than blindly negating on negative news sentiment.
-//   - Geopolitical/chokepoint/sanction/VIX nodes encode +1 = shock escalation, -1 = de-escalation.
-//   - Rate/RRR/Yield/DXY/USDCNH nodes encode +1 = rate/yield/USD increase, -1 = rate cut/easing/RMB strength.
-//   - Commodity/Policy/Theme nodes use directional price/catalyst cues with sentiment fallback.
-func ResolveRootShockPolarity(nodeKey, title, content string, sentiment float64) int8 {
-	head := firstRunes(content, contentHead)
-	switch {
-	case strings.HasPrefix(nodeKey, "geo:") || nodeKey == "macro:global_vix":
-		deesc := 3*countAnyCaseInsensitive(title, geoDeescalationCues) + countAnyCaseInsensitive(head, geoDeescalationCues)
-		esc := 3*countAnyCaseInsensitive(title, geoEscalationCues) + countAnyCaseInsensitive(head, geoEscalationCues)
-		if deesc > esc {
-			return -1
-		}
-		return +1
-
-	case nodeKey == "macro:cn_lpr" || nodeKey == "macro:cn_rrr" ||
-		nodeKey == "macro:us_fed_rate" || nodeKey == "macro:us10y_yield" ||
-		nodeKey == "macro:dxy" || nodeKey == "macro:usdcnh":
-		down := 3*countAnyCaseInsensitive(title, rateDownCues) + countAnyCaseInsensitive(head, rateDownCues)
-		up := 3*countAnyCaseInsensitive(title, rateUpCues) + countAnyCaseInsensitive(head, rateUpCues)
-		if down > up {
-			return -1
-		}
-		if up > down {
-			return +1
-		}
-		if sentiment < 0 {
-			return -1
-		}
-		return +1
-
-	default:
-		pos := 3*countAnyCaseInsensitive(title, positiveShockCues) + countAnyCaseInsensitive(head, positiveShockCues)
-		neg := 3*countAnyCaseInsensitive(title, negativeShockCues) + countAnyCaseInsensitive(head, negativeShockCues)
-		if pos > neg {
-			return +1
-		}
-		if neg > pos {
-			return -1
-		}
-		if sentiment < 0 {
-			return -1
-		}
-		return +1
-	}
 }
 
 func derefFloat(p *float64) float64 {

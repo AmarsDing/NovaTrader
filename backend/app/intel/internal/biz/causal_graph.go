@@ -327,6 +327,7 @@ const MinEventStudySamples = 3
 
 type EventStudySample struct {
 	ProfileID       int
+	EventAt         time.Time // 事件可得时刻；缺失的样本不参与统计
 	CarT1           *float64
 	CarT5           *float64
 	CarT20          *float64
@@ -670,6 +671,8 @@ type HoldingShockDriver struct {
 	DecayedShock    float64 `json:"decayed_shock"` // signed shock contribution
 	TargetNodeName  string  `json:"target_node_name,omitempty"`
 	LeakageWarning  bool    `json:"leakage_warning"`
+	CountedWeight   float64 `json:"counted_weight"`         // 计入净冲击的比例：1 全额，0 为转载
+	DuplicateOf     *int    `json:"duplicate_of,omitempty"` // 与哪条画像是同一件事
 }
 
 type HoldingShockItem struct {
@@ -682,6 +685,7 @@ type HoldingShockItem struct {
 	ShockLabel    string               `json:"shock_label"` // bullish / bearish / neutral / unexposed
 	RiskFlags     []string             `json:"risk_flags,omitempty"`
 	Drivers       []HoldingShockDriver `json:"drivers"`
+	Impact        *HoldingImpact       `json:"impact,omitempty"` // 收益率口径的合并结论与建议动作
 }
 
 type HoldingShockReport struct {
@@ -704,7 +708,6 @@ type CausalGraphStore interface {
 	OverrideCausalEdge(ctx context.Context, edgeID int, in EdgeOverrideInput, now time.Time) (*CausalEdge, error)
 	SavePropagationHits(ctx context.Context, profileID int, hits []PropagationHit) error
 	ListPropagationHits(ctx context.Context, profileID int) ([]PropagationHit, error)
-	QuerySimilarEventSamples(ctx context.Context, taxonomyCode string, embedding pgext.Vector, targetNodeID, excludeProfileID, limit int) ([]EventStudySample, error)
 }
 
 type HoldingShockStore interface {
@@ -822,21 +825,46 @@ func (u *Usecase) OverrideCausalEdge(ctx context.Context, edgeID int, in EdgeOve
 	return store.OverrideCausalEdge(ctx, edgeID, in, u.Now())
 }
 
-// QueryEventStudy aggregates historical CAR stats for similar events (pgvector + taxonomy fallback),
-// strictly excluding excludeProfileID to prevent self-contamination.
-func (u *Usecase) QueryEventStudy(ctx context.Context, taxonomyCode string, embedding pgext.Vector, targetNodeID, excludeProfileID, limit int) (EventStudyStats, error) {
-	store, err := u.causalGraphStore()
-	if err != nil {
-		return EventStudyStats{}, err
+// SimilarEventQuery 查历史同类事件的真实收益样本。AsOf 是硬上限：事件与它的收益窗口都必须在 AsOf 之前结束。
+type SimilarEventQuery struct {
+	TaxonomyCode     string
+	ExcludeProfileID int
+	AsOf             time.Time
+}
+
+// minSignificantSamples 以下只给分位数，不宣称显著：同日事件彼此相关，小样本的 t 检验误报率远高于 5%。
+const minSignificantSamples = 30
+
+// QueryEventStudy 汇总历史同类事件的超额收益。样本来自 market_data 的真实日线，且全部发生在 AsOf 之前。
+// 旧实现把 event_propagation_hit.hist_car_* 当样本，而那一列又是由它自己的中位数写回的，从来没有接触过行情。
+func (u *Usecase) QueryEventStudy(_ context.Context, q SimilarEventQuery) (EventStudyStats, error) {
+	if q.AsOf.IsZero() {
+		q.AsOf = u.Now()
 	}
-	if limit <= 0 {
-		limit = 20
+	var kept []EventStudySample
+	category := ""
+	if tax, ok := LookupTaxonomy(q.TaxonomyCode); ok {
+		category = tax.Category
 	}
-	samples, err := store.QuerySimilarEventSamples(ctx, taxonomyCode, embedding, targetNodeID, excludeProfileID, limit)
-	if err != nil {
-		return EventStudyStats{}, err
+	snap, pending := u.impactFor(category, q.AsOf)
+	if snap != nil {
+		for _, s := range snap.samples {
+			if snap.taxOf[s.ProfileID] != q.TaxonomyCode || s.EventAt.IsZero() || !s.EventAt.Before(q.AsOf) || q.ExcludeProfileID > 0 && s.ProfileID == q.ExcludeProfileID {
+				continue
+			}
+			kept = append(kept, s)
+		}
 	}
-	return AggregateEventStudy(samples), nil
+	out := AggregateEventStudy(kept)
+	if pending {
+		out.Note = "历史样本正在后台计算，稍后刷新"
+	}
+	for _, h := range []*HorizonCARStats{&out.T1, &out.T5, &out.T20} {
+		if h.SampleN < minSignificantSamples {
+			h.Significant = false
+		}
+	}
+	return out, nil
 }
 
 func (u *Usecase) propagateForProfile(
@@ -848,10 +876,14 @@ func (u *Usecase) propagateForProfile(
 	sentiment float64,
 	baseMagnitude float64,
 	asOf time.Time,
+	replace bool, // 画像此前已有传导结果，这次即使为空也要覆盖掉
 ) ([]PropagationHit, error) {
-	roots, err := cgStore.FindNodesByKeysPIT(ctx, seedKeys, asOf)
-	if err != nil || len(roots) == 0 {
-		return nil, err
+	var roots []CausalNode
+	if len(seedKeys) > 0 {
+		var err error
+		if roots, err = cgStore.FindNodesByKeysPIT(ctx, seedKeys, asOf); err != nil {
+			return nil, err
+		}
 	}
 
 	// Group matched root nodes by their semantic shock polarity (+1 / -1) and merge strongest hits.
@@ -863,6 +895,9 @@ func (u *Usecase) propagateForProfile(
 	byPolarity := map[int8][]int{}
 	for _, r := range roots {
 		pol := ResolveRootShockPolarity(r.NodeKey, title, content, sentiment)
+		if pol == 0 {
+			continue // 方向不明就不传导，不能默认 +1
+		}
 		byPolarity[pol] = append(byPolarity[pol], r.ID)
 	}
 
@@ -893,26 +928,28 @@ func (u *Usecase) propagateForProfile(
 		return hits[i].TargetNodeID < hits[j].TargetNodeID
 	})
 
+	// 节点（行业、商品）目前没有实测的历史超额收益，hist_car_* 一律留空并标样本不足。
 	for i := range hits {
 		hits[i].ProfileID = prof.ID
-		samples, serr := cgStore.QuerySimilarEventSamples(ctx, prof.TaxonomyCode, prof.Embedding, hits[i].TargetNodeID, prof.ID, 20)
-		if serr == nil {
-			es := AggregateEventStudy(samples)
-			hits[i].HistSampleN = es.SampleN
-			hits[i].Insufficient = es.InsufficientSample
-			hits[i].HistCarT1 = es.T1.Median
-			hits[i].HistCarT5 = es.T5.Median
-			hits[i].HistCarT20 = es.T20.Median
-			hits[i].HistWinRate = es.T5.WinRate
-		}
+		hits[i].Insufficient = true
 	}
-	if len(hits) > 0 {
+	if len(hits) > 0 || replace {
 		if err := cgStore.SavePropagationHits(ctx, prof.ID, hits); err != nil {
 			return hits, err
 		}
 	}
 	return hits, nil
 }
+
+// batchHitStore 一次取多条画像的传导结果；存储没实现时逐条查。
+type batchHitStore interface {
+	ListPropagationHitsFor(ctx context.Context, profileIDs []int) (map[int][]PropagationHit, error)
+}
+
+const (
+	shockLongWindow  = 60 * 24 * time.Hour // 长周期事件最多往回看多久
+	shockMaxProfiles = 3000
+)
 
 // ComputeHoldingShock evaluates current portfolio holdings' exposure to active decayed events
 // and their 1-3 hop causal graph propagation hits.
@@ -943,9 +980,25 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 	if err != nil {
 		return nil, err
 	}
-	profiles, err := eiStore.ListRecentEventProfiles(ctx, asOf.Add(-time.Duration(lookbackHours)*time.Hour), 100)
+	// 起点跳过休市日；关税这类长周期事件的半衰期是 30 天，不能过了 72 小时就整条消失。
+	window := ProfileWindow{
+		Since:     lookbackStart(asOf, time.Duration(lookbackHours)*time.Hour),
+		LongSince: lookbackStart(asOf, shockLongWindow),
+		Until:     asOf,
+		Limit:     shockMaxProfiles,
+	}
+	if window.LongSince.After(window.Since) {
+		window.LongSince = window.Since
+	}
+	loaded, err := eiStore.ListRecentEventProfiles(ctx, window)
 	if err != nil {
 		return nil, err
+	}
+	profiles := loaded[:0:0]
+	for _, p := range loaded {
+		if window.Contains(p) {
+			profiles = append(profiles, p)
+		}
 	}
 
 	clusterIDs := make([]int, 0, len(profiles))
@@ -960,11 +1013,26 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 
 	cgStore, hasCG := u.repo.(CausalGraphStore)
 	hitsByProfile := make(map[int][]PropagationHit, len(profiles))
-	if hasCG {
+	if batch, ok := u.repo.(batchHitStore); ok {
+		ids := make([]int, 0, len(profiles))
+		for _, p := range profiles {
+			ids = append(ids, p.ID)
+		}
+		if hitsByProfile, err = batch.ListPropagationHitsFor(ctx, ids); err != nil {
+			return nil, err
+		}
+	} else if hasCG {
 		for _, p := range profiles {
 			if hits, herr := cgStore.ListPropagationHits(ctx, p.ID); herr == nil {
 				hitsByProfile[p.ID] = hits
 			}
+		}
+	}
+
+	eventTypes := map[int]string{}
+	if h := u.historyStore(); h != nil {
+		if m, terr := h.ClusterEventTypes(ctx, clusterIDs); terr == nil {
+			eventTypes = m
 		}
 	}
 
@@ -988,14 +1056,14 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 		}
 
 		var drivers []HoldingShockDriver
+		var direct []*EventImpactProfile
 		riskFlagsMap := map[string]bool{}
-		netShock := 0.0
 
-		for _, prof := range profiles {
-			if prof.CurrentDecay == nil || math.Abs(prof.CurrentDecay.EffectiveImpact) < 0.5 {
+		for i := range profiles {
+			prof := profiles[i]
+			if prof.HalfLifeHours == nil {
 				continue
 			}
-			eff := prof.CurrentDecay.EffectiveImpact
 			leakWarn := prof.Leakage != nil && prof.Leakage.LeakageDetected
 
 			// 1. Direct stock link match
@@ -1007,6 +1075,12 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 				}
 			}
 			if matchedDirect {
+				// 直接关联但方向不明（股东大会决议、停牌公告）：不产生分数，更不能算利好。
+				if prof.CurrentDecay == nil || math.Abs(prof.CurrentDecay.EffectiveImpact) < 0.5 {
+					continue
+				}
+				eff := prof.CurrentDecay.EffectiveImpact
+				direct = append(direct, &profiles[i])
 				dir := int8(1)
 				if eff < 0 {
 					dir = -1
@@ -1025,7 +1099,6 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 					DecayedShock:    round4(eff),
 					LeakageWarning:  leakWarn,
 				})
-				netShock += eff
 				if !prof.AutoBuyAllowed {
 					riskFlagsMap["T4_UNVERIFIED_SOURCE"] = true
 				}
@@ -1048,7 +1121,8 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 					continue
 				}
 				// Scale propagated score by current decay & priced-in factor.
-				decayRatio := prof.CurrentDecay.DecayFactor * prof.CurrentDecay.PricedInFactor
+				unit := profileDecay(&prof, 1, asOf)
+				decayRatio := unit.DecayFactor * unit.PricedInFactor
 				shockMag := round4(hit.PropagatedScore * decayRatio)
 				if shockMag < 0.25 {
 					continue
@@ -1072,7 +1146,6 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 					TargetNodeName:  hit.TargetName,
 					LeakageWarning:  leakWarn,
 				})
-				netShock += signedShock
 				if !prof.AutoBuyAllowed {
 					riskFlagsMap["T4_UNVERIFIED_SOURCE"] = true
 				}
@@ -1091,7 +1164,7 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 		label := "unexposed"
 		if len(drivers) > 0 {
 			exposed++
-			v := round4(netShock)
+			v := combineDrivers(drivers)
 			netPtr = &v
 			switch {
 			case v >= 5:
@@ -1110,6 +1183,11 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 			hasWeighted = true
 		}
 
+		var held *HoldingImpact
+		if len(direct) > 0 {
+			held = u.assessHolding(ctx, pos.Symbol, direct, eventTypes, directLinks, drivers, asOf)
+		}
+
 		var flags []string
 		for f := range riskFlagsMap {
 			flags = append(flags, f)
@@ -1126,6 +1204,7 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 			ShockLabel:    label,
 			RiskFlags:     flags,
 			Drivers:       drivers,
+			Impact:        held,
 		})
 	}
 

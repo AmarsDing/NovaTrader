@@ -290,7 +290,7 @@ async function calibrateRow(row: IntelTableRow, preset: CalibrationPresetKey) {
   const spec = CALIBRATION_PRESETS[preset]
   calibratingId.value = row.rowKey
   try {
-    await calibrateEventImpact(targetId, spec.buildRequest(auth.operatorName))
+    await calibrateEventImpact(targetId, spec.buildRequest(auth.operatorName), { idType: 'news' })
     toast.success(`事件已校准：${spec.shortLabel}`, row.title)
   } catch (err) {
     toast.error('事件校准失败', messageOf(err))
