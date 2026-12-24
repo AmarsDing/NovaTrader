@@ -167,3 +167,37 @@ func TestScanGapsRegistersMissingDaysOnce(t *testing.T) {
 		t.Fatalf("same gap registered again: %+v", r)
 	}
 }
+
+type nameSrc struct{ asked [][2]string }
+
+func (s *nameSrc) Name() string                                   { return SourceTushare }
+func (s *nameSrc) Securities(context.Context) ([]Security, error) { return nil, nil }
+func (s *nameSrc) NameChanges(_ context.Context, from, to time.Time) ([]NameChange, error) {
+	s.asked = append(s.asked, [2]string{from.Format("2006-01-02"), to.Format("2006-01-02")})
+	return nil, nil
+}
+
+type nameRepo struct {
+	intelCursorRepo
+}
+
+func (r *nameRepo) UpsertNameChanges(context.Context, []NameChange, string) (int, error) {
+	return 0, nil
+}
+
+// 首次运行每次推进五年直到追上今天，之后只取最后一天以来的增量。
+func TestNameHistoryCatchesUp(t *testing.T) {
+	src, repo := &nameSrc{}, &nameRepo{intelCursorRepo{cursors: map[string]string{}}}
+	c := historyCollector(t, repo, src, DomainSecurity)
+	for i := 0; i < 6; i++ {
+		if err := c.collectNameChanges(context.Background(), tradeDay()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if repo.cursors[nameCursor] != "2026-12-23" || src.asked[0][0] != "2005-01-01" {
+		t.Fatalf("cursor %v, first %v", repo.cursors, src.asked[0])
+	}
+	if last := src.asked[len(src.asked)-1]; last != [2]string{"2026-12-23", "2026-12-23"} {
+		t.Fatalf("incremental fetch %v", last)
+	}
+}

@@ -28,6 +28,8 @@ type Ready struct {
 // Repo 是 datahub 的持久化端口，由 data 层用 ent 实现。全部写入为 upsert，可重复执行。
 type Repo interface {
 	UpsertSecurities(ctx context.Context, items []Security, source string, ready Ready) (int, error)
+	// UpsertNameChanges 写更名史，并把每只股票前一段名称的截止日接到下一段开始的前一天。
+	UpsertNameChanges(ctx context.Context, items []NameChange, source string) (int, error)
 	UpsertBars(ctx context.Context, bars []Bar, source string, ready Ready) (int, error)
 	UpdateAdjFactors(ctx context.Context, items []AdjFactor, ready Ready) (int, error)
 	UpsertLimitPool(ctx context.Context, day time.Time, items []LimitEntry, source string, ready Ready) (int, error)

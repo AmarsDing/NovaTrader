@@ -25,7 +25,58 @@ func (c *Collector) CollectSecurities(ctx context.Context, only string) (Collect
 	}
 	day := dateOf(c.now())
 	n, err := c.repo.UpsertSecurities(ctx, items, src, ready(DomainSecurity, day, len(items), src, false))
+	if err == nil {
+		// 更名史缺失时回测把历史 ST 全当成非 ST；取不到只告警，不影响当日名单。
+		if err := c.collectNameChanges(ctx, day); err != nil && ctx.Err() == nil {
+			c.log.Warnf("name history: %v", err)
+			c.saveIssues(ctx, DomainSecurity, "", day, []Issue{{Check: CheckCompleteness, Severity: "warn", Message: "证券更名史未更新：" + err.Error()}})
+		}
+	}
 	return CollectSummary{Domain: DomainSecurity, Source: src, Rows: n}, err
+}
+
+const nameCursor = "name_history"
+
+// nameHistoryStart 早于股权分置改革，覆盖全部 ST 变更。
+var nameHistoryStart = time.Date(2005, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// collectNameChanges 从上次水位续取更名记录，每次最多推进五年，首次运行分几天补齐全部历史。
+func (c *Collector) collectNameChanges(ctx context.Context, today time.Time) error {
+	from := dateOf(nameHistoryStart)
+	if v, err := c.repo.Cursor(ctx, nameCursor); err != nil {
+		return err
+	} else if t, perr := time.ParseInLocation("2006-01-02", v, shanghai()); perr == nil {
+		from = t
+	}
+	for i := 0; i < 5 && !from.After(today); i++ {
+		to := from.AddDate(1, 0, -1)
+		if to.After(today) {
+			to = today
+		}
+		items, src, err := Run(ctx, c.p, DomainSecurity, RunOptions{Budget: time.Minute},
+			func(ctx context.Context, s Source) ([]NameChange, error) {
+				ns, ok := s.(NameHistorySource)
+				if !ok {
+					return nil, ErrUnsupported
+				}
+				return ns.NameChanges(ctx, from, to)
+			}, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := c.repo.UpsertNameChanges(ctx, items, src); err != nil {
+			return err
+		}
+		// 水位停在本段最后一天：当天晚些时候公告的更名下次还能取到，重复写入是幂等的。
+		if err := c.repo.SetCursor(ctx, nameCursor, to.Format("2006-01-02")); err != nil {
+			return err
+		}
+		if !to.Before(today) {
+			return nil
+		}
+		from = to
+	}
+	return nil
 }
 
 // CollectDailyBars 采某个交易日的日线。symbols 为空表示全市场。

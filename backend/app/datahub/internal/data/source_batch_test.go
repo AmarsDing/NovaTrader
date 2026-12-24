@@ -67,6 +67,8 @@ func TestTushareSecuritiesIncludeDelistedAndSuspended(t *testing.T) {
 		switch {
 		case q.API == "suspend_d":
 			fmt.Fprint(w, `{"code":0,"data":{"fields":["ts_code","suspend_timing"],"items":[["600002.SH",null],["600001.SH","09:30-10:00"]]}}`)
+		case q.API == "daily_basic":
+			fmt.Fprint(w, `{"code":0,"data":{"fields":["ts_code","pe_ttm","pb","total_share","float_share","free_share","total_mv","circ_mv"],"items":[["600001.SH",null,0.9,20000.5,15000,8000,200005,150000]]}}`)
 		case q.Params["list_status"] == "L":
 			fmt.Fprintf(w, `{"code":0,"data":{%s,"items":[["600001.SH","甲","银行","20100104",null],["600002.SH","*ST乙","银行","20100104",null]]}}`, fields)
 		case q.Params["list_status"] == "D":
@@ -86,6 +88,13 @@ func TestTushareSecuritiesIncludeDelistedAndSuspended(t *testing.T) {
 	}
 	if by["600001.SH"].Suspended || !by["600002.SH"].Suspended || !by["600002.SH"].ST {
 		t.Fatalf("%+v", by)
+	}
+	a := by["600001.SH"]
+	if a.FloatShare == nil || *a.FloatShare != 150_000_000 || *a.TotalShare != 200_005_000 || *a.FreeShare != 80_000_000 || *a.CircMv != 1.5e9 || a.PeTtm != nil {
+		t.Fatalf("daily_basic units: %+v", a)
+	}
+	if by["600002.SH"].FloatShare != nil {
+		t.Fatal("missing row must stay nil")
 	}
 	if d := by["600003.SH"].DelistDate; d == nil || d.Format("2006-01-02") != "2024-06-03" {
 		t.Fatalf("delist %v", d)

@@ -33,6 +33,7 @@ import (
 	"server/ent/sectormember"
 	"server/ent/sourcehealth"
 	"server/ent/stockbasic"
+	"server/ent/stocknamehistory"
 	"server/ent/tradesignal"
 	"server/pkg/dataset"
 	"server/pkg/events"
@@ -130,6 +131,7 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 					SetNillableDelistDate(s.DelistDate).
 					SetNillableTotalShare(s.TotalShare).
 					SetNillableFloatShare(s.FloatShare).
+					SetNillableFreeShare(s.FreeShare).
 					SetNillablePeTtm(s.PeTtm).
 					SetNillablePb(s.Pb).
 					SetNillableCircMv(s.CircMv).
@@ -172,6 +174,10 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 				upd.SetFloatShare(*s.FloatShare)
 				n++
 			}
+			if s.FreeShare != nil {
+				upd.SetFreeShare(*s.FreeShare)
+				n++
+			}
 			if s.PeTtm != nil {
 				upd.SetPeTtm(*s.PeTtm)
 				n++
@@ -200,6 +206,50 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 			}
 		}
 		return len(items), nil
+	})
+}
+
+func (r *Repo) UpsertNameChanges(ctx context.Context, items []biz.NameChange, source string) (int, error) {
+	type key struct{ sym, start string }
+	uniq := map[key]biz.NameChange{} // 源头同一次更名可能重复给行，同键两次会让整条 upsert 报错
+	syms := map[string]bool{}
+	for _, it := range items {
+		uniq[key{it.Symbol, day(it.Start).Format("2006-01-02")}] = it
+		syms[it.Symbol] = true
+	}
+	return r.withReady(ctx, biz.Ready{}, func(tx *ent.Tx) (int, error) {
+		bulk := make([]*ent.StockNameHistoryCreate, 0, len(uniq))
+		for _, it := range uniq {
+			c := tx.StockNameHistory.Create().SetSymbol(it.Symbol).SetName(truncate(it.Name, 32)).SetStartDate(day(it.Start)).SetSource(source)
+			if it.End != nil {
+				c.SetEndDate(day(*it.End))
+			}
+			bulk = append(bulk, c)
+		}
+		if err := chunks(bulk, func(part []*ent.StockNameHistoryCreate) error {
+			return tx.StockNameHistory.CreateBulk(part...).
+				OnConflictColumns(stocknamehistory.FieldSymbol, stocknamehistory.FieldStartDate).
+				UpdateNewValues().Exec(ctx)
+		}); err != nil {
+			return 0, fmt.Errorf("upsert stock_name_history: %w", err)
+		}
+		// 增量只拿到新的一段，旧的一段仍是「至今」，两段会同时生效；接上截止日。
+		for sym := range syms {
+			rows, err := tx.StockNameHistory.Query().Where(stocknamehistory.SymbolEQ(sym)).Order(stocknamehistory.ByStartDate()).All(ctx)
+			if err != nil {
+				return 0, err
+			}
+			for i := 0; i+1 < len(rows); i++ {
+				end := day(rows[i+1].StartDate).AddDate(0, 0, -1)
+				if rows[i].EndDate != nil && !day(*rows[i].EndDate).After(end) {
+					continue
+				}
+				if err := tx.StockNameHistory.UpdateOne(rows[i]).SetEndDate(end).Exec(ctx); err != nil {
+					return 0, err
+				}
+			}
+		}
+		return len(uniq), nil
 	})
 }
 

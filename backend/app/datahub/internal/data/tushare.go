@@ -147,6 +147,86 @@ func (t *Tushare) Securities(ctx context.Context) ([]biz.Security, error) {
 			items[i].Suspended = items[i].Suspended || full[items[i].Symbol]
 		}
 	}
+	t.fillBasics(ctx, items)
+	return items, nil
+}
+
+// fillBasics 用 daily_basic 补股本、市值和估值。stock_basic 接口没有这些列，而本源排在证券域首位，
+// 不补的话流通股本永远为空，换手率、封板强度、市值分层全部算不出。取不到就留空，不覆盖库里已有值。
+func (t *Tushare) fillBasics(ctx context.Context, items []biz.Security) {
+	const wan = 10000
+	for back := 0; back <= 10; back++ { // 盘前只有上一交易日的数据，长假最多往回找十天
+		rows, err := t.query(ctx, "daily_basic", map[string]any{"trade_date": tsDate(time.Now().AddDate(0, 0, -back))},
+			"ts_code,pe_ttm,pb,total_share,float_share,free_share,total_mv,circ_mv")
+		if err != nil {
+			return
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		by := make(map[string]map[string]any, len(rows))
+		for _, r := range rows {
+			by[tsSymbol(r["ts_code"])] = r
+		}
+		shares := func(v any) *int64 {
+			f, ok := anyNum(v)
+			if !ok || f <= 0 {
+				return nil
+			}
+			n := int64(math.Round(f * wan))
+			return &n
+		}
+		money := func(v any) *float64 {
+			f, ok := anyNum(v)
+			if !ok || f <= 0 {
+				return nil
+			}
+			f *= wan
+			return &f
+		}
+		for i := range items {
+			r, ok := by[items[i].Symbol]
+			if !ok {
+				continue
+			}
+			items[i].TotalShare, items[i].FloatShare, items[i].FreeShare = shares(r["total_share"]), shares(r["float_share"]), shares(r["free_share"])
+			items[i].TotalMv, items[i].CircMv = money(r["total_mv"]), money(r["circ_mv"])
+			items[i].PeTtm, items[i].Pb = anyPtr(r["pe_ttm"]), anyPtr(r["pb"]) // 亏损股 pe_ttm 源头为空，保持空
+		}
+		return
+	}
+}
+
+// nameChangeCap 是单次返回行数的保守上限；到顶说明可能被截断，对半拆区间重取。
+const nameChangeCap = 3000
+
+func (t *Tushare) NameChanges(ctx context.Context, from, to time.Time) ([]biz.NameChange, error) {
+	rows, err := t.query(ctx, "namechange", map[string]any{"start_date": tsDate(from), "end_date": tsDate(to)}, "ts_code,name,start_date,end_date")
+	if err != nil {
+		return nil, err
+	}
+	if span := to.Sub(from); len(rows) >= nameChangeCap && span >= 48*time.Hour {
+		mid := day(from.Add(span / 2))
+		left, err := t.NameChanges(ctx, from, mid)
+		if err != nil {
+			return nil, err
+		}
+		right, err := t.NameChanges(ctx, mid.AddDate(0, 0, 1), to)
+		return append(left, right...), err
+	}
+	items := make([]biz.NameChange, 0, len(rows))
+	for _, r := range rows {
+		sym, name := tsSymbol(r["ts_code"]), anyStr(r["name"])
+		start, ok := tsParseDate(r["start_date"])
+		if sym == "" || name == "" || !ok {
+			continue
+		}
+		it := biz.NameChange{Symbol: sym, Name: name, Start: start}
+		if end, ok := tsParseDate(r["end_date"]); ok {
+			it.End = &end
+		}
+		items = append(items, it)
+	}
 	return items, nil
 }
 

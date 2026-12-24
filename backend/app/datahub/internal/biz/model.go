@@ -79,6 +79,7 @@ type Security struct {
 	Industry   string
 	TotalShare *int64
 	FloatShare *int64
+	FreeShare  *int64 // 自由流通股本，股
 	// 估值四件套（东财 clist f115/f23/f21/f20，日级字典口径）；未采集=nil，UPSERT 可空覆盖只写有值。
 	PeTtm   *float64
 	Pb      *float64
@@ -86,6 +87,14 @@ type Security struct {
 	TotalMv *float64
 	ST         bool
 	Suspended  bool
+}
+
+// NameChange 是一段证券简称。回测按交易日取当时名称判定 ST，End 含当日，空表示至今。
+type NameChange struct {
+	Symbol string
+	Name   string
+	Start  time.Time
+	End    *time.Time
 }
 
 // Bar 不复权 K 线。Time 为开始时刻；价格元、成交量股、成交额元。

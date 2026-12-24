@@ -17,6 +17,7 @@ import (
 	"server/ent/marketdata"
 	"server/ent/migrate"
 	"server/ent/stockbasic"
+	"server/ent/stocknamehistory"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -52,7 +53,7 @@ func pgRepo(t *testing.T) (*Repo, *ent.Client) {
 		t.Fatal(err)
 	}
 	drv := entsql.OpenDB(dialect.Postgres, db)
-	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "outbox": true}
+	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true}
 	var tables []*schema.Table
 	for _, tb := range migrate.Tables {
 		if need[tb.Name] {
@@ -170,5 +171,25 @@ func TestPostgresDelistedStaysOutOfToday(t *testing.T) {
 	then, _ := r.ActiveSymbols(ctx, time.Date(2023, 6, 1, 0, 0, 0, 0, shanghaiLoc()))
 	if len(now) != 1 || len(then) != 2 || !c.StockBasic.Query().Where(stockbasic.DelistDateNotNil()).ExistX(ctx) {
 		t.Fatalf("now=%v then=%v", now, then)
+	}
+}
+
+func TestPostgresNameHistorySpansJoin(t *testing.T) {
+	r, c := pgRepo(t)
+	ctx := context.Background()
+	d := func(s string) time.Time { v, _ := time.ParseInLocation("2006-01-02", s, shanghaiLoc()); return v }
+	first := biz.NameChange{Symbol: "600001.SH", Name: "甲股份", Start: d("2010-01-04")}
+	st := biz.NameChange{Symbol: "600001.SH", Name: "*ST甲", Start: d("2024-04-30")}
+	if _, err := r.UpsertNameChanges(ctx, []biz.NameChange{first, first}, "tushare"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // 重复采集幂等
+		if _, err := r.UpsertNameChanges(ctx, []biz.NameChange{st}, "tushare"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := c.StockNameHistory.Query().Order(stocknamehistory.ByStartDate()).AllX(ctx)
+	if len(rows) != 2 || rows[0].EndDate == nil || rows[0].EndDate.Format("2006-01-02") != "2024-04-29" || rows[1].EndDate != nil {
+		t.Fatalf("%+v", rows)
 	}
 }
