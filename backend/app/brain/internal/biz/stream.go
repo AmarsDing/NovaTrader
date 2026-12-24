@@ -83,7 +83,7 @@ const (
 
 var fastAnalyzePrompt = Prompt{
 	Name:    "fast_analyze",
-	Version: "v1",
+	Version: "v2",
 	System: commonRules + `
 
 本次执行【7B 极速研判】：综合【事实包】给出快速评分与简明核心结论。
@@ -94,7 +94,7 @@ evidence 至少 1 个，所有数字必须原样来自事实包。`,
 
 var validatorRepairPrompt = Prompt{
 	Name:    "validator.repair",
-	Version: "v1",
+	Version: "v2",
 	System: commonRules + `
 
 你的上一次输出未通过确定性数字校验器（Validator）。请严格按【权威行情快照】与【失败检查项】修正文字中的错误数字或价位描述，不要编造任何事实包以外的数字。
@@ -127,7 +127,7 @@ func (o *fastAnalyzeOut) check(ids map[string]bool, nums numberSet) error {
 	if err := checkEvidence(ids, o.Evidence, 1, "evidence"); err != nil {
 		return err
 	}
-	return nums.check(append([]string{o.Summary}, o.Risks...)...)
+	return nums.citing(o.Evidence...).check(append([]string{o.Summary}, o.Risks...)...)
 }
 
 // AnalyzeStream 执行可观测、可中止、可断点续跑的流式研判。
@@ -380,7 +380,7 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 			emitStep(stageFastAnalyze, "fast_7b", "llm.small", "running", 0, "7B 极速研判中")
 			user := renderPack(&pack)
 			ids := pack.ids()
-			nums := newNumberSet(pack.Facts, fastAnalyzePrompt.System, user)
+			nums := packNumbers(&pack)
 			out, resp, ferr := callJSONWithTier(runCtx, uc, llm.Small, callSpec{
 				task: stageFastAnalyze, prompt: fastAnalyzePrompt, prio: in.Priority,
 				trace: trace, decision: decisionID, user: user,
@@ -969,7 +969,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 		}
 		user += "[问题]\n" + escapeData(question) + "\n"
 		ids := pack.ids()
-		nums := newNumberSet(pack.Facts, askPrompt.System, user)
+		nums := packNumbers(&pack, string(prior)).asked(question)
 		out, resp, aerr := callJSONWithTier(runCtx, uc, tier, callSpec{
 			task: "ask", prompt: askPrompt, prio: llm.Intraday, trace: traceID, decision: decisionID, user: user,
 		}, func(o *askOut) error { return o.check(ids, nums) })
@@ -1179,8 +1179,6 @@ func (uc *Usecase) scoreDimsStream(
 	emitStep func(stage, agent, tool, status string, elapsedMS int64, detail string),
 	emitDelta func(ch, delta string),
 ) (prompts, models []string) {
-	user := renderPack(pack)
-	ids := pack.ids()
 	scores := make([]DimScore, len(Dims))
 	errs := make([]error, len(Dims))
 	var usageMu sync.Mutex
@@ -1201,7 +1199,8 @@ func (uc *Usecase) scoreDimsStream(
 			t0 := uc.now()
 			emitStep("dim_"+string(d), string(d)+"_analyst", "llm."+string(d), "running", 0, "分析"+dimNames[d])
 			p := dimPrompts[d]
-			nums := newNumberSet(pack.Facts, p.System, user)
+			view := dimView(pack, d)
+			user, ids, nums := renderPack(&view), view.ids(), packNumbers(&view)
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: string(d), prompt: p, prio: prio, trace: res.TraceID, decision: res.DecisionID, user: user,
 			}, func(o *dimOut) error { return o.check(ids, nums) })
@@ -1258,24 +1257,8 @@ func (uc *Usecase) scoreDimsStream(
 }
 
 func (uc *Usecase) synthesizeWithResp(ctx context.Context, pack *FactPack, res *Analysis, prio llm.Priority) (string, string, llm.Response) {
-	var b strings.Builder
-	b.WriteString(renderPack(pack))
-	b.WriteString("[四维结论]\n")
-	for _, s := range res.Dims {
-		fmt.Fprintf(&b, "%s %d 分：", dimNames[s.Dim], s.Score)
-		for _, r := range s.Reasons {
-			b.WriteString(r.Text)
-			b.WriteString("；")
-		}
-		if len(s.Risks) > 0 {
-			b.WriteString("风险：" + strings.Join(s.Risks, "；"))
-		}
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "综合分 %s，情绪系数 %s\n", formatValue(res.Composite), formatValue(res.PhaseCoef))
-	user := b.String()
+	user, nums := synthesisInput(pack, res)
 	ids := pack.ids()
-	nums := newNumberSet(pack.Facts, synthesisPrompt.System, user)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "synthesis", prompt: synthesisPrompt, prio: prio, trace: res.TraceID, decision: res.DecisionID, user: user,
 	}, func(o *summaryOut) error { return o.check(ids, nums) })
@@ -1310,7 +1293,7 @@ func (uc *Usecase) attemptTargetedRepair(
 	}
 	user := b.String()
 	ids := pack.ids()
-	nums := newNumberSet(pack.Facts, validatorRepairPrompt.System, user)
+	nums := packNumbers(pack)
 	out, resp, err := callJSONWithTier(ctx, uc, llm.Small, callSpec{
 		task: "validator_repair", prompt: validatorRepairPrompt, prio: prio, trace: trace, decision: decisionID, user: user,
 	}, func(o *summaryOut) error { return o.check(ids, nums) })

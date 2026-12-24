@@ -187,8 +187,6 @@ func (uc *Usecase) degrade(res *Analysis, reason string) {
 // scoreDims 并行跑四个维度。任一维度两次不合格则丢弃候选；否则任一维度不可用则降级。
 // 两种情况同时出现时按丢弃处理：输出不合格说明这只票的研判本身有问题，宁可不出信号。
 func (uc *Usecase) scoreDims(ctx context.Context, pack *FactPack, res *Analysis, prio llm.Priority, pm *progressMeter) (prompts, models []string) {
-	user := renderPack(pack)
-	ids := pack.ids()
 	scores := make([]DimScore, len(Dims))
 	errs := make([]error, len(Dims))
 	var wg sync.WaitGroup
@@ -204,7 +202,8 @@ func (uc *Usecase) scoreDims(ctx context.Context, pack *FactPack, res *Analysis,
 		go func(i int, d Dim) {
 			defer wg.Done()
 			p := dimPrompts[d]
-			nums := newNumberSet(pack.Facts, p.System, user)
+			view := dimView(pack, d)
+			user, ids, nums := renderPack(&view), view.ids(), packNumbers(&view)
 			out, resp, err := callJSON(ctx, uc, callSpec{
 				task: string(d), prompt: p, prio: prio, trace: res.TraceID, decision: res.DecisionID, user: user,
 			}, func(o *dimOut) error { return o.check(ids, nums) })
@@ -260,10 +259,9 @@ func composite(scores map[Dim]int, weights map[Dim]float64, coef float64) (weigh
 	return round(weighted, 2), round(final, 2)
 }
 
-// synthesize 让大模型写综合结论。两次不合格或不可用时用各维第一条理由拼接，不影响分数。
-func (uc *Usecase) synthesize(ctx context.Context, pack *FactPack, res *Analysis, prio llm.Priority, pm *progressMeter) (prompt, model string) {
+// synthesisInput 拼综合研判的输入：事实包加四维结论，并给出可引用的数字。
+func synthesisInput(pack *FactPack, res *Analysis) (string, numberSet) {
 	var b strings.Builder
-	b.WriteString(renderPack(pack))
 	b.WriteString("[四维结论]\n")
 	for _, s := range res.Dims {
 		fmt.Fprintf(&b, "%s %d 分：", dimNames[s.Dim], s.Score)
@@ -277,9 +275,13 @@ func (uc *Usecase) synthesize(ctx context.Context, pack *FactPack, res *Analysis
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "综合分 %s，情绪系数 %s\n", formatValue(res.Composite), formatValue(res.PhaseCoef))
-	user := b.String()
+	return renderPack(pack) + b.String(), packNumbers(pack, b.String())
+}
+
+// synthesize 让大模型写综合结论。两次不合格或不可用时用各维第一条理由拼接，不影响分数。
+func (uc *Usecase) synthesize(ctx context.Context, pack *FactPack, res *Analysis, prio llm.Priority, pm *progressMeter) (prompt, model string) {
+	user, nums := synthesisInput(pack, res)
 	ids := pack.ids()
-	nums := newNumberSet(pack.Facts, synthesisPrompt.System, user)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "synthesis", prompt: synthesisPrompt, prio: prio, trace: res.TraceID, decision: res.DecisionID, user: user,
 	}, func(o *summaryOut) error { return o.check(ids, nums) })

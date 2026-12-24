@@ -144,7 +144,7 @@ func segEmotionFacts(f *Frozen) (facts []Fact, missing []string) {
 	put(derefFact("F:review.emotion.tier_red", "昨日梯队翻红占比", f.TierRedRate, "%"))
 	put(derefFact("F:review.emotion.tier_avg", "昨日梯队平均涨幅", f.TierAvg, "%"))
 	if len(f.StructureGaps) > 0 {
-		facts = append(facts, Fact{ID: "F:review.emotion.gaps", Label: "连板梯队断层", Text: fmt.Sprintf("%v 板断层", f.StructureGaps), Dim: External})
+		facts = append(facts, Fact{ID: "F:review.emotion.gaps", Label: "连板梯队断层", Text: joinInts(f.StructureGaps) + " 板断层", Dim: External})
 	}
 	if f.SealQ != nil {
 		facts = append(facts,
@@ -663,6 +663,9 @@ func segLeaderFacts(f *Frozen) (facts []Fact, missing []string) {
 	if ladders == 0 {
 		missing = append(missing, "ladder")
 	}
+	if len(f.StructureGaps) > 0 {
+		facts = append(facts, Fact{ID: "F:review.leader.gaps", Label: "连板梯队断层", Text: joinInts(f.StructureGaps) + " 板断层", Dim: External})
+	}
 	put := func(fx Fact, ok bool) {
 		if ok {
 			facts = append(facts, fx)
@@ -752,7 +755,7 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 		user := renderPack(&pack)
 		p := reviewSegmentPrompts[seg]
 		ids := pack.ids()
-		nums := newNumberSet(facts, p.System, user)
+		nums := packNumbers(&pack)
 		out, resp, err := callJSON(ctx, uc, callSpec{
 			task: "review." + string(seg), prompt: p, prio: llm.Review, trace: trace, decision: decisionID, user: user,
 		}, func(o *segmentOut) error { return o.check(ids, seg) })
@@ -837,7 +840,7 @@ func (uc *Usecase) synthesizeReview(ctx context.Context, trace string, decisionI
 	}
 	user := "【今日分段复盘结论】\n" + strings.Join(usable, "\n")
 	user += "\n把上面各段读成一段总评和 2 到 6 条给明天的教训。"
-	nums := newNumberSet(allFacts, reviewSynthesisPrompt.System, user)
+	nums := newNumberSet(allFacts, usable...)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "review.synthesis", prompt: reviewSynthesisPrompt, prio: llm.Review, trace: trace, decision: decisionID, user: user,
 	}, func(o *reviewSynthesisOut) error { return o.check() })

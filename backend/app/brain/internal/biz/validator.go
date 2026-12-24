@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"server/pkg/ashare"
 	"server/pkg/symbol"
@@ -176,6 +178,24 @@ var (
 	pctClaimRe = regexp.MustCompile(`(近?\d+日|竞价|板块平均|板块|离岸人民币|黄金|今日|当日)?(涨跌幅|收涨|收跌|上涨|下跌|涨幅|跌幅)\s*[:：为约]?\s*([+-]?\d+(?:\.\d+)?)%`)
 )
 
+// stockSubject 判断涨跌幅前文的主语是不是这只股票：句首、标点后，或明写股价、该股。
+func stockSubject(before string) bool {
+	t := strings.TrimSpace(before)
+	if t == "" {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(t)
+	if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		return true
+	}
+	for _, s := range []string{"股价", "该股", "个股", "收盘", "现价", "全天"} {
+		if strings.HasSuffix(t, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExtractLevelClaims 从文本中抽取入场/止损/止盈价位，并与显式传入的 LevelClaim 合并（显式优先）。
 func ExtractLevelClaims(explicit *LevelClaim, texts ...string) LevelClaim {
 	var out LevelClaim
@@ -269,12 +289,20 @@ func (v *DeterministicValidator) Validate(pack *FactPack, snap MarketSnapshot, f
 
 	// 2. 核验文本中显式提及的涨跌幅是否匹配权威快照且未超 A 股涨跌停幅度
 	for _, f := range fields {
-		for _, m := range pctClaimRe.FindAllStringSubmatch(f.Text, -1) {
-			if len(m) < 4 {
-				continue
+		for _, loc := range pctClaimRe.FindAllStringSubmatchIndex(f.Text, -1) {
+			m := make([]string, 4)
+			for i := range m {
+				if loc[2*i] >= 0 {
+					m[i] = f.Text[loc[2*i]:loc[2*i+1]]
+				}
 			}
 			prefix, kw, rawNum := m[1], m[2], m[3]
 			if prefix != "" && prefix != "今日" && prefix != "当日" {
+				continue
+			}
+			// 「营收上涨 12.4%」「行业涨幅 3%」的主语不是股价，不能拿个股涨跌停去卡，
+			// 否则正确的句子被判越界，再被纠偏改掉。
+			if prefix == "" && !stockSubject(f.Text[:loc[0]]) {
 				continue
 			}
 			claimed, err := strconv.ParseFloat(rawNum, 64)
@@ -315,8 +343,7 @@ func (v *DeterministicValidator) Validate(pack *FactPack, snap MarketSnapshot, f
 
 	// 4. 事实包全量数字出处核验（复用 numberSet 真实量纲校验 + 算式重算）
 	if pack != nil {
-		packText := renderPack(pack)
-		nums := newNumberSet(pack.Facts, packText)
+		nums := packNumbers(pack)
 		// 同时允许经过前面校验合法的 levels 数值本身通过，避免合法推导出的参考位被误伤
 		for _, f := range fields {
 			if strings.TrimSpace(f.Text) == "" {
@@ -332,6 +359,9 @@ func (v *DeterministicValidator) Validate(pack *FactPack, snap MarketSnapshot, f
 						continue
 					}
 					msg := fmt.Sprintf("数字 %s 在权威事实包中无出处", it.Span)
+					if it.Verdict == "omitted" && it.Match != "" {
+						msg = it.Match
+					}
 					if it.Verdict == "magnitude" {
 						msg = fmt.Sprintf("数字 %s 发生量级畸变（%s）", it.Span, it.Match)
 					}
@@ -466,12 +496,12 @@ func (v *DeterministicValidator) priceMatches(claimed, authoritative float64) bo
 }
 
 func (v *DeterministicValidator) isValidatedLevelToken(tok string, lv LevelClaim) bool {
-	val, scale, _, pct, ok := parseNumber(tok)
-	if !ok || pct || scale > 1 {
+	t, ok := parseToken(tok)
+	if !ok || t.unit == unitPct || t.scale > 1 {
 		return false
 	}
 	for _, p := range []*float64{lv.Entry, lv.StopLoss, lv.TakeProfit} {
-		if p != nil && math.Abs(val-*p) <= 1e-4 {
+		if p != nil && math.Abs(t.v-*p) <= 1e-4 {
 			return true
 		}
 	}

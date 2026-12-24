@@ -33,15 +33,19 @@ func TestScrubSourcedCarriesOrigin(t *testing.T) {
 func TestScrubRecomputedByClosure(t *testing.T) {
 	nums := newNumberSet(scrubFacts())
 	// 7400 + 42 = 7442；两个数相除 7400 ÷ 42 ≈ 176.19
-	text, items, omitted := nums.scrubText("两项合计 7442，比值约 176.19")
+	text, items, omitted := nums.scrubText("成交额 7400 与涨停 42 两项合计 7442，比值约 176.19")
 	if omitted != 0 {
 		t.Fatalf("可重算数字不应被略: %q omitted=%d", text, omitted)
 	}
-	if len(items) != 2 || items[0].Verdict != "recomputed" || !strings.Contains(items[0].Match, "+") {
+	if len(items) != 4 || items[2].Verdict != "recomputed" || !strings.Contains(items[2].Match, "+") {
 		t.Fatalf("加法算式重算未命中: %+v", items)
 	}
-	if items[1].Verdict != "recomputed" || !strings.Contains(items[1].Match, "÷") {
-		t.Fatalf("除法算式重算未命中: %+v", items[1])
+	if items[3].Verdict != "recomputed" || !strings.Contains(items[3].Match, "÷") {
+		t.Fatalf("除法算式重算未命中: %+v", items[3])
+	}
+	// 没写操作数就不是算式：五千多个候选值里总能凑出一个，不能当出处。
+	if _, items, omitted := nums.scrubText("两项合计 7442"); omitted != 1 || items[0].Verdict != "omitted" {
+		t.Fatalf("看不到操作数的结果不算重算: %+v", items)
 	}
 }
 
@@ -92,7 +96,7 @@ func TestScrubBriefingDedupesAndCounts(t *testing.T) {
 		MarketView: "成交额 7400 亿，开盘前留意 88 点缺口；再次提到 42 家",
 		Risks:      []string{"外围波动 88 点"},
 		Watchlist:  []WatchItem{{Symbol: "600519", Reason: "成交额 7400 亿"}},
-		Positions:  []PositionView{{Symbol: "000001", View: "成本 7400 元"}},
+		Positions:  []PositionView{{Symbol: "000001", View: "涨停 42 家"}},
 	}
 	items, omitted := scrubBriefing(nums, b)
 	if omitted != 2 {
@@ -101,7 +105,7 @@ func TestScrubBriefingDedupesAndCounts(t *testing.T) {
 	if !strings.Contains(b.MarketView, scrubPlaceholder+" 点缺口") || !strings.Contains(b.Risks[0], scrubPlaceholder) {
 		t.Fatalf("③ 档未原地替换: view=%q risks=%q", b.MarketView, b.Risks)
 	}
-	if b.Watchlist[0].Reason != "成交额 7400 亿" || b.Positions[0].View != "成本 7400 元" {
+	if b.Watchlist[0].Reason != "成交额 7400 亿" || b.Positions[0].View != "涨停 42 家" {
 		t.Fatalf("① 档文本应保持不动: %+v %+v", b.Watchlist[0], b.Positions[0])
 	}
 	// 42 出现两次应去重成一条 sourced；88 两次各一条 omitted。
@@ -144,7 +148,7 @@ func TestScrubMagnitudeTier(t *testing.T) {
 	if okOmitted != 0 || okText != "主力净流入 12000 元" || okItems[0].Verdict != "sourced" {
 		t.Fatalf("同值应命中 sourced: %q %+v", okText, okItems)
 	}
-	if _, found := nums.magnitudeMatch(120000, 0, false); found {
+	if _, found := nums.magnitudeMatch(numTok{v: 120000, scale: 1}); found {
 		t.Fatal("10^1 差不该触发量级档")
 	}
 }

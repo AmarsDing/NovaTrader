@@ -61,9 +61,9 @@ func (uc *Usecase) Explain(ctx context.Context, in ExplainInput) (result *Explan
 	case len(pack.Facts) == 0:
 		res.Degraded, res.Reason = true, "事实包里没有因子，未调用模型"
 	default:
-		user := renderPack(&pack) + "[异动]\n<data id=\"event\">\n" + escapeData(event) + "\n</data>\n"
+		user := renderPack(&pack) + "[异动]\n<data id=\"event\">\n" + externalText(event) + "\n</data>\n"
 		ids := pack.ids()
-		nums := newNumberSet(pack.Facts, explainPrompt.System, user)
+		nums := packNumbers(&pack, event)
 		out, resp, err := callJSON(ctx, uc, callSpec{
 			task: "explain", prompt: explainPrompt, prio: prio, trace: trace, decision: id, user: user,
 		}, func(o *explainOut) error { return o.check(ids, nums) })
@@ -127,7 +127,7 @@ func (uc *Usecase) Ask(ctx context.Context, decisionID int, question, pane strin
 	start := uc.now()
 	user := renderPack(&pack) + "[此前结论]\n" + escapeData(string(prior)) + "\n[问题]\n" + escapeData(question) + "\n"
 	ids := pack.ids()
-	nums := newNumberSet(pack.Facts, askPrompt.System, user)
+	nums := packNumbers(&pack, string(prior)).asked(question)
 	out, resp, err := callJSON(ctx, uc, callSpec{
 		task: "ask", prompt: askPrompt, prio: llm.Intraday, trace: parent.TraceID, decision: id, user: user,
 	}, func(o *askOut) error { return o.check(ids, nums) })

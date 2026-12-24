@@ -42,6 +42,8 @@ type Intel struct {
 	SentimentOK bool   `json:"sentiment_ok,omitempty"`
 	Importance  int    `json:"importance"`
 	Symbol      string `json:"symbol,omitempty"`
+	// Quarantined 标记疑似操纵模型的情报：正文不进提示词，数字不作出处（见 intelguard.go）。
+	Quarantined bool `json:"quarantined,omitempty"`
 }
 
 type FactPack struct {

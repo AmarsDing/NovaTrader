@@ -80,8 +80,56 @@ func buildPack(symbol string, asOf time.Time, info *StockInfo, bars []Bar, facto
 		p.Facts = append(p.Facts, Fact{ID: "F:sentiment.phase", Label: "情绪阶段", Text: p.Phase, Dim: External})
 	}
 	p.Facts = mergeFacts(p.Facts, in.Facts)
-	p.Intel = mergeIntel(dbNews, in.Intel)
+	// 规则分不给模型看：看到 72 分的模型会跟着给 70 多分，再按 4:6 融合等于同一份信息算两遍。
+	p.Facts = dropFact(p.Facts, ruleScoreFact)
+	p.attachIntel(mergeIntel(dbNews, in.Intel))
 	return p
+}
+
+const ruleScoreFact = "F:m06_rule_score"
+
+func dropFact(facts []Fact, id string) []Fact {
+	out := facts[:0:0]
+	for _, f := range facts {
+		if f.ID != id {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// attachIntel 清洗情报并把隔离的编号记进 Meta，事实包里能查到哪条没给模型看。
+func (p *FactPack) attachIntel(in []Intel) {
+	intel, held := guardIntel(in)
+	p.Intel = intel
+	if len(held) > 0 {
+		if p.Meta == nil {
+			p.Meta = map[string]any{}
+		}
+		p.Meta["intel_quarantined"] = strings.Join(held, ",")
+	}
+}
+
+// anchorFacts 是每个维度都能看的定位读数。
+var anchorFacts = map[string]bool{"F:close": true, "F:m06_last": true, "F:pct_chg": true}
+
+// dimView 只留本维度要用的资料。四个维度共用一个模型时，输入也一样就只是把同一判断问四遍，
+// 一条新闻会同时抬高四个分数；拆开输入，四个分数才各自对应不同的证据。
+// 技术面、资金面不需要知道是哪只股票，去掉代码名称可以减少模型凭印象打分，也减轻历史回放时的事后知识。
+func dimView(p *FactPack, d Dim) FactPack {
+	v := FactPack{AsOf: p.AsOf, Phase: p.Phase}
+	for _, f := range p.Facts {
+		if f.Dim == d || anchorFacts[f.ID] || (d == News && (f.ID == "F:industry" || f.ID == "F:concept")) {
+			v.Facts = append(v.Facts, f)
+		}
+	}
+	switch d {
+	case News:
+		v.Symbol, v.Name, v.Intel = p.Symbol, p.Name, p.Intel
+	case External:
+		v.Symbol, v.Name, v.Meta = p.Symbol, p.Name, p.Meta
+	}
+	return v
 }
 
 func mergeFacts(base, override []Fact) []Fact {
@@ -305,7 +353,7 @@ func factorFacts(values map[string]float64) []Fact {
 // hasDimData 表示该维度有可供模型引用的数据。没有时系统直接给中性分，不调模型。
 func hasDimData(p *FactPack, d Dim) bool {
 	if d == News {
-		return len(p.Intel) > 0
+		return liveIntel(p.Intel) > 0
 	}
 	for _, f := range p.Facts {
 		if f.Dim == d {

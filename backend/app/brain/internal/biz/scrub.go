@@ -9,7 +9,7 @@ import (
 
 // scrub.go —— P1-5 AI 数字三档核对（对标 vibe-astock verifier 口径）+ 量级档：
 // ①sourced：能在事实包里找到出处（事实标签或文本片段）；
-// ②recomputed：正文写了算式能由事实包数字两两四则运算重算通过（容差同 matches）；
+// ②recomputed：正文写了算式（两个操作数都在同一段里出现）且能重算通过（容差同 matches）；
 // ③omitted：无出处，正文数字替换为「（略※）」并计数；
 // ④magnitude：有效数字基本一致但差 ≥3 个数量级——vibe number_fidelity 的
 //   writtenScale/evidenceScale 核对；比无出处更危险，正文同样替换并计数，但留痕单列
@@ -31,36 +31,41 @@ type EvidenceItem struct {
 	Match   string `json:"match,omitempty"` // sourced=出处；recomputed=算式；magnitude=出处+量级位移；omitted 为空
 }
 
+// operand 是运算池里的一个事实数字。
+type operand struct {
+	v     float64
+	label string
+}
+
 // closureEntry 是算式重算档的一个候选值：两个事实数字经一次四则运算得到。
 type closureEntry struct {
 	v    float64
 	expr string
+	a, b operand
 }
 
 // buildClosure 用事实原始值的两两四则运算（+、|−|、×、÷ 双向）预生成重算档校验池。
-func buildClosure(base []float64) []closureEntry {
+func buildClosure(base []operand) []closureEntry {
 	if len(base) > closureMaxFacts {
 		return nil
 	}
 	var out []closureEntry
-	for i, a := range base {
-		for j, b := range base {
+	for i, x := range base {
+		for j, y := range base {
 			if i == j {
 				continue
 			}
-			if c := a + b; sane(c) {
-				out = append(out, closureEntry{c, opStr(a) + " + " + opStr(b)})
-			}
-			if c := math.Abs(a - b); sane(c) {
-				out = append(out, closureEntry{c, "|" + opStr(a) + " − " + opStr(b) + "|"})
-			}
-			if c := a * b; sane(c) {
-				out = append(out, closureEntry{c, opStr(a) + " × " + opStr(b)})
-			}
-			if b != 0 {
-				if c := a / b; sane(c) {
-					out = append(out, closureEntry{c, opStr(a) + " ÷ " + opStr(b)})
+			a, b := x.v, y.v
+			put := func(c float64, expr string) {
+				if sane(c) {
+					out = append(out, closureEntry{c, expr, x, y})
 				}
+			}
+			put(a+b, opStr(a)+" + "+opStr(b))
+			put(math.Abs(a-b), "|"+opStr(a)+" − "+opStr(b)+"|")
+			put(a*b, opStr(a)+" × "+opStr(b))
+			if b != 0 {
+				put(a/b, opStr(a)+" ÷ "+opStr(b))
 			}
 		}
 	}
@@ -77,9 +82,29 @@ func opStr(v float64) string {
 }
 
 // closureMatch 判断数字能否由算式重算得到，返回算式文本。
-func (s numberSet) closureMatch(x float64, decimals int, pct bool) (string, bool) {
+// 两个操作数都要在同一段正文里出现（写了数字或提到因子名）才算「写了算式」。
+// 四十条因子两两运算有五千多个候选值，不加这个条件，随机编的百分比有 97% 能蒙对一个。
+func (s numberSet) closureMatch(t numTok, text string, shown []numTok) (string, bool) {
+	visible := func(o operand) bool {
+		if o.label != "" && strings.Contains(text, o.label) {
+			return true
+		}
+		for _, x := range shown {
+			if x.start != t.start && matches(x.v, x.decimals, o.v) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, e := range s.closure {
-		if matches(x, decimals, e.v) || (pct && matches(x, decimals, e.v*100)) {
+		hit := matches(t.v, t.decimals, e.v)
+		switch {
+		case t.scale > 1:
+			hit = matches(t.v, t.decimals, e.v) || matches(t.v, t.decimals, e.v/t.scale)
+		case t.unit == unitPct:
+			hit = matches(t.v, t.decimals, e.v) || matches(t.v, t.decimals, e.v*100)
+		}
+		if hit && visible(e.a) && visible(e.b) {
 			return e.expr, true
 		}
 	}
@@ -89,74 +114,66 @@ func (s numberSet) closureMatch(x float64, decimals int, pct bool) (string, bool
 // magnitudeMatch 量级档：有效数字与某事实基本一致、但差 ≥3 个数量级时返回出处。
 // 只在 sourced/recomputed 都失败后才判定；命中按不可信处理（正文替换），
 // 留痕 Match 带出处与量级位移，便于和纯编造区分。
-func (s numberSet) magnitudeMatch(x float64, decimals int, pct bool) (string, bool) {
-	if x == 0 {
+func (s numberSet) magnitudeMatch(t numTok) (string, bool) {
+	x := t.real()
+	if x == 0 || t.unit == unitDate || t.unit == unitPct {
 		return "", false
 	}
-	ax := math.Abs(x)
-	for i, v := range s.orig {
+	for _, e := range s.entries {
+		v := e.real()
 		// 个位数锚（规则编号、板数、家数）不做量级锚：999≈1×10³ 这类假阳性有害无益。
-		if v == 0 || math.Abs(v) < 10 || math.Signbit(v) != math.Signbit(x) {
+		if v < 10 || e.unit == unitDate || e.unit == unitPct {
 			continue
 		}
-		shift := math.Round(math.Log10(ax / math.Abs(v)))
-		if math.Abs(shift) < 3 {
-			continue
-		}
-		// 量级档只归责「记账单位级失配」：在册单位错位的最大跨度是 元↔亿=10^8
-		// （万↔亿=10^4、元↔万=10^4），≥10^9 的位移不可能由单位错写造成（实测回归：
-		// 编造的 999 对 10^12 成交额锚是 10^-9、解禁案 2亿 误配日期锚 20 是 10^7）——
-		// 那更可能是纯粹编造，按无出处 omitted 走，不做量级畸变归责。
-		if math.Abs(shift) > 8 {
+		shift := math.Round(math.Log10(x / v))
+		// 量级档只归责「记账单位级失配」：在册单位错位的最大跨度是 元↔亿=10^8，
+		// ≥10^9 更可能是纯粹编造，按无出处走。
+		if math.Abs(shift) < 3 || math.Abs(shift) > 8 {
 			continue
 		}
 		scaled := x / math.Pow(10, shift)
-		if matches(scaled, decimals, v) || (pct && matches(scaled, decimals, v*100)) {
-			return fmt.Sprintf("%s（量级差 10^%d）", s.origSrc[i], int(shift)), true
+		if math.Abs(scaled-v) <= relTolerance*v {
+			return fmt.Sprintf("%s（量级差 10^%d）", e.src, int(shift)), true
 		}
 	}
 	return "", false
 }
 
 // scrubText 对一段文本执行三档核对并返回修复后的文本、留痕和略掉的数字个数。
+// 数字有出处但挂错指标或方向相反时同样略掉，留痕写明与哪条事实不符。
 func (s numberSet) scrubText(src string) (string, []EvidenceItem, int) {
-	locs := numberToken.FindAllStringIndex(src, -1)
-	if len(locs) == 0 {
+	toks := scanNumbers(src)
+	if len(toks) == 0 {
 		return src, nil, 0
+	}
+	wrong := map[int]string{}
+	for _, c := range claimProblems(s.facts, src) {
+		wrong[c.start] = c.msg
 	}
 	var fixed strings.Builder
 	var items []EvidenceItem
 	omitted := 0
 	last := 0
-	for _, loc := range locs {
-		tok := src[loc[0]:loc[1]]
-		v, scale, dec, pct, ok := parseNumber(tok)
-		if !ok {
+	for _, t := range toks {
+		span := src[t.start:t.end]
+		item := EvidenceItem{Span: span, Verdict: "omitted"}
+		if msg, bad := wrong[t.start]; bad {
+			item.Match = msg
+		} else if label, ok := s.source(t); ok {
+			items = append(items, EvidenceItem{Span: span, Verdict: "sourced", Match: label})
 			continue
-		}
-		// 带单位 token 断言了量纲：先按真实量纲直查；无单位走旧口径（含系数换算位）。
-		if scale > 1 {
-			v *= scale
-			if srcLabel, found := s.matchOfTrue(v, dec); found {
-				items = append(items, EvidenceItem{Span: tok, Verdict: "sourced", Match: srcLabel})
-				continue
-			}
-		} else if srcLabel, found := s.matchOf(v, dec, pct); found {
-			items = append(items, EvidenceItem{Span: tok, Verdict: "sourced", Match: srcLabel})
+		} else if t.ordinal() {
 			continue
-		}
-		if expr, found := s.closureMatch(v, dec, pct); found {
-			items = append(items, EvidenceItem{Span: tok, Verdict: "recomputed", Match: expr})
+		} else if expr, ok := s.closureMatch(t, src, toks); ok {
+			items = append(items, EvidenceItem{Span: span, Verdict: "recomputed", Match: expr})
 			continue
+		} else if label, ok := s.magnitudeMatch(t); ok {
+			item.Verdict, item.Match = "magnitude", label
 		}
-		fixed.WriteString(src[last:loc[0]])
+		fixed.WriteString(src[last:t.start])
 		fixed.WriteString(scrubPlaceholder)
-		last = loc[1]
-		if srcLabel, found := s.magnitudeMatch(v, dec, pct); found {
-			items = append(items, EvidenceItem{Span: tok, Verdict: "magnitude", Match: srcLabel})
-		} else {
-			items = append(items, EvidenceItem{Span: tok, Verdict: "omitted"})
-		}
+		last = t.end
+		items = append(items, item)
 		omitted++
 	}
 	fixed.WriteString(src[last:])
@@ -188,7 +205,10 @@ func scrubBriefing(nums numberSet, b *Briefing) (items []EvidenceItem, omitted i
 func scrubFields(nums numberSet, fields []scrubField) (items []EvidenceItem, omitted int) {
 	seen := map[string]bool{}
 	for _, f := range fields {
-		text, found, n := nums.scrubText(*f.p)
+		text, dropped := redactAdvice(*f.p, nums.user)
+		text, found, n := nums.scrubText(text)
+		found = append(found, dropped...)
+		n += len(dropped)
 		*f.p = text
 		omitted += n
 		for _, it := range found {

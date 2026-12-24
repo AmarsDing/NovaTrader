@@ -434,15 +434,14 @@ func TestAskStreamRetryMissingAndValidatorRepairPauseResume(t *testing.T) {
 		entered:   make(chan struct{}),
 		delegate: func(req llm.Request) (string, error) {
 			if req.Task == "ask" {
-				// 故意混入张冠李戴的「现价 10.00 元」（10.00 是早期 bar 价格，实际收盘 12.90）触发 Validator repair
-				return `{"answer":"现价 10.00 元，走势偏稳","evidence":["F:close"]}`, nil
+				// 8% 是主力净流入占比，写成当日涨幅：数字有出处，但和涨跌幅 1.2% 对不上，由 Validator 拦下触发 repair
+				return `{"answer":"涨幅 8%，走势偏稳","evidence":["F:close"]}`, nil
 			}
 			return `{"summary":"最新收盘价 12.90 元，走势偏稳","evidence":["F:close"]}`, nil
 		},
 	}
 	e2.uc.llm = pl
-	// 确保 10.00 存在于 FactPack（low20=10.00 附近）以便 ask 阶段通过 numberSet、但被 Validator price_match 拦截触发 repair
-	e2.market.factors = map[string]float64{"ma5": 10.00}
+	e2.market.factors = map[string]float64{"pct_chg": 1.2, "main_net_ratio": 0.08}
 
 	repairThread := "thr-ask-repair-pause"
 	var firstEvs []SSEEvent
@@ -522,12 +521,12 @@ func TestAnalyzeStreamDeepModeFeedsVetoAndRepairsDimsAndDebate(t *testing.T) {
 	e2 := newEnv(func(req llm.Request) (string, error) {
 		switch req.Task {
 		case "technical":
-			// 10.00 exists in FactPack (ma5) so dimOut.check passes, but Validator price_match flags "现价 10.00 元" vs close 12.90
-			return `{"score":75,"reasons":[{"text":"现价 10.00 元处于均线附近","evidence":["F:close"]}],"risks":[]}`, nil
+			// 8% 是振幅，写成涨幅：数字有出处所以 dimOut.check 放行，Validator 按涨跌幅 1.2% 拦下
+			return `{"score":75,"reasons":[{"text":"涨幅 8%，处于均线附近","evidence":["F:close"]}],"risks":[]}`, nil
 		case "synthesis":
 			return `{"summary":"最新收盘价 12.90 元，四维整体偏多","evidence":["F:close"]}`, nil
 		case "debate_bull":
-			return `{"theses":[{"point":"现价 10.00 元具备性价比","evidence":["F:close"],"confidence":70}]}`, nil
+			return `{"theses":[{"point":"涨幅 8%，具备性价比","evidence":["F:close"],"confidence":70}]}`, nil
 		case "debate_bear":
 			return `{"premortems":[{"failure_mode":"量能衰减","trigger":"跌破均线","severity":"medium","evidence":["F:close"]}]}`, nil
 		case "debate_judge":
@@ -539,7 +538,7 @@ func TestAnalyzeStreamDeepModeFeedsVetoAndRepairsDimsAndDebate(t *testing.T) {
 			return validDim(75, evidenceFor(req.Task)), nil
 		}
 	})
-	e2.market.factors = map[string]float64{"ma5": 10.00}
+	e2.market.factors = map[string]float64{"ma5": 10.00, "pct_chg": 1.2, "amplitude": 8}
 
 	out2, err := e2.uc.AnalyzeStream(context.Background(), AnalyzeStreamInput{
 		AnalyzeInput: AnalyzeInput{Symbol: "600519.SH", RuleScore: 60, Phase: "WARM"},
