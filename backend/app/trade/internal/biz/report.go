@@ -307,6 +307,7 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				priorFills[order.ClientOrderID] = append(prior, fill)
 				batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: fmt.Sprintf("柜台成交回报 exec=%s %d股@%.2f 入账", ex.ExecID, ex.Qty, ex.Price)})
 				batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeFill, Payload: fill})
+				e.guard.markFill(order.Symbol, e.clock())
 				out.FillsApplied++
 			}
 		} else {

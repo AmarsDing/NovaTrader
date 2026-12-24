@@ -93,6 +93,30 @@ func (e *Engine) RecordPaperRunSampleObserved(ctx context.Context) (bool, error)
 	return err == nil, err
 }
 
+// runEvidenceTTL 内复用「合格」结论。准入只看已收盘交易日，盘中不会变；而每次重算要解码
+// 并验签约 3.5 万条样本（实测约 0.5 秒），期间持有引擎锁，会拖住止损、撤单与回报入账。
+// 不合格与读取失败从不缓存。
+const runEvidenceTTL = time.Minute
+
+func (e *Engine) runEvidenceReady(ctx context.Context) bool {
+	now := time.Now()
+	if now.Before(e.evidenceOKUntil) {
+		return true
+	}
+	report, err := e.PaperAdmission(ctx, "SIM", 40)
+	if err != nil || !report.RunEvidenceReady || report.RequiredDays < admission.MinRealTradingDays {
+		return false
+	}
+	until := now.Add(runEvidenceTTL)
+	// 不跨过 15:10：届时「最近已收盘日」换成今天，必须重新判定。
+	sh := now.In(tradecal.Shanghai())
+	if closeAt := time.Date(sh.Year(), sh.Month(), sh.Day(), 15, 10, 0, 0, tradecal.Shanghai()); now.Before(closeAt) && until.After(closeAt) {
+		until = closeAt
+	}
+	e.evidenceOKUntil = until
+	return true
+}
+
 func (e *Engine) PaperAdmission(ctx context.Context, account string, limit int) (admission.Report, error) {
 	book, err := bookOf(account)
 	if err != nil || book != BookPaper {

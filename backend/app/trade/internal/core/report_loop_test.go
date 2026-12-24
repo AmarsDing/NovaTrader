@@ -231,6 +231,14 @@ func TestReportLoopEndToEndReplayAndOrphan(t *testing.T) {
 	if tick.err != nil || len(tick.out.Orphans) != 1 || tick.out.Reconciled == nil || *tick.out.Reconciled {
 		t.Fatalf("frame3 orphan+reconcile: %+v err %v", tick, tick.err)
 	}
+	// position.csv 与成交回报不是原子快照，刚成交的标的先观察；过了时差仍对不上才停机。
+	if cash, _, _ = mem.LoadCash(ctx, biz.BookLive); cash.OpenHalted {
+		t.Fatalf("a lagging position file right after a fill must not halt: %+v", cash)
+	}
+	r.e.SetClock(func() time.Time { return time.Now().Add(20 * time.Second) })
+	if tick = r.reportOnce(ctx); tick.err != nil {
+		t.Fatal(tick.err)
+	}
 	cash, _, _ = mem.LoadCash(ctx, biz.BookLive)
 	if !cash.OpenHalted {
 		t.Fatalf("reconcile mismatch must halt opening: %+v", cash)

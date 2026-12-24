@@ -24,6 +24,7 @@ type liveGuard struct {
 	submittedAt map[string]time.Time
 	cancels     map[string]*cancelTrack
 	diffSince   map[string]time.Time
+	fillAt      map[string]time.Time // 标的最近一次柜台成交入账时刻：持仓/资金快照常晚于成交回报
 	trueUpDay   string
 	trueUpSum   float64
 }
@@ -54,6 +55,29 @@ func (g *liveGuard) markSubmitted(id string, at time.Time) {
 		g.submittedAt = map[string]time.Time{}
 	}
 	g.submittedAt[id] = at
+}
+
+func (g *liveGuard) markFill(symbol string, at time.Time) {
+	if g.fillAt == nil {
+		g.fillAt = map[string]time.Time{}
+	}
+	g.fillAt[symbol] = at
+}
+
+// movingSymbols 是当前差异可由时差解释的标的：有在途委托，或刚刚成交。
+func (g *liveGuard) movingSymbols(active []Order, now time.Time) map[string]bool {
+	out := map[string]bool{}
+	for _, o := range active {
+		out[o.Symbol] = true
+	}
+	for sym, at := range g.fillAt {
+		if now.Before(at.Add(reconcileSettle)) {
+			out[sym] = true
+		} else {
+			delete(g.fillAt, sym)
+		}
+	}
+	return out
 }
 
 func (g *liveGuard) forget(id string) {

@@ -112,9 +112,8 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 	if err != nil {
 		return ThreeWayReconcileResult{}, err
 	}
-	frozenSell, movingSymbol := map[string]int{}, map[string]bool{}
+	frozenSell, movingSymbol := map[string]int{}, e.guard.movingSymbols(activeOrders, e.clock())
 	for _, o := range activeOrders {
-		movingSymbol[o.Symbol] = true
 		if o.Side == "sell" && o.Volume > o.Filled {
 			frozenSell[o.Symbol] += o.Volume - o.Filled
 		}
@@ -188,7 +187,7 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			delta := math.Abs(cash.Cash - brokerCashTotal)
 			res.CashDelta = &delta
 			if delta > CashDeltaToleranceCNY {
-				clean := in.PositionsReady && in.OrdersReady && in.TradesReady && len(activeOrders) == 0 &&
+				clean := in.PositionsReady && in.OrdersReady && in.TradesReady &&
 					len(res.PositionDiffs)+len(res.GhostOrders)+len(res.MissingBrokerOrder)+len(res.UnreconciledTrades) == 0
 				if clean {
 					local := cash.Cash
@@ -201,7 +200,7 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 						return nil
 					}
 				}
-				note("cash", len(activeOrders) > 0 || len(res.UnreconciledTrades) > 0 && !hard)
+				note("cash", len(movingSymbol) > 0)
 				res.AllDiffs = append(res.AllDiffs, fmt.Sprintf("cash_delta: 本地 %.2f 柜台 %.2f(可用%.2f+冻结%.2f) 差额 %.4f > %.2f",
 					cash.Cash, brokerCashTotal, in.Cash.Available, in.Cash.Frozen, delta, CashDeltaToleranceCNY))
 			}
@@ -308,7 +307,7 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 	res.AllDiffs = append(res.AllDiffs, res.MissingBrokerOrder...)
 	res.AllDiffs = append(res.AllDiffs, res.UnreconciledTrades...)
 	res.Matched = len(res.AllDiffs) == 0
-	res.Settling = !e.settleDiffs(settling, asOf) && !hard && !res.Matched
+	res.Settling = !e.settleDiffs("3way/", settling, asOf) && !hard && !res.Matched
 
 	var reasons []string
 	if len(res.GhostOrders) > 0 {
@@ -390,20 +389,21 @@ func availableMatches(p Position, frozenSell, brokerAvailable int) bool {
 }
 
 // settleDiffs 记录可解释差异的首次出现时刻，返回是否已有差异持续超过观察窗（应升级）。
-func (e *Engine) settleDiffs(keys map[string]bool, at time.Time) bool {
+// scope 区分两方/三方两条对账链，互不清除对方的计时。
+func (e *Engine) settleDiffs(scope string, keys map[string]bool, at time.Time) bool {
 	if e.guard.diffSince == nil {
 		e.guard.diffSince = map[string]time.Time{}
 	}
 	for k := range e.guard.diffSince {
-		if !keys[k] {
+		if strings.HasPrefix(k, scope) && !keys[strings.TrimPrefix(k, scope)] {
 			delete(e.guard.diffSince, k)
 		}
 	}
 	expired := false
 	for k := range keys {
-		first, ok := e.guard.diffSince[k]
+		first, ok := e.guard.diffSince[scope+k]
 		if !ok {
-			e.guard.diffSince[k] = at
+			e.guard.diffSince[scope+k] = at
 			continue
 		}
 		expired = expired || !at.Before(first.Add(reconcileSettle))

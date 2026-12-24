@@ -72,6 +72,7 @@ type Engine struct {
 	liveBroker            LiveBroker // 统一实盘出口（MiniQMT 主 / 东财文件单 emfile 备）；nil 时 LIVE 出口 fail-closed
 	liveStartupReconciled bool       // 实盘连接后是否已通过启动三方对账
 	liveLastReconciledAt  time.Time
+	evidenceOKUntil       time.Time // 运行证据「合格」结论的短缓存，见 runEvidenceReady
 	guard                 liveGuard // 实盘在途委托的进程内证据（发单/撤单时刻、退避），见 live_guard.go
 	hitl                  *HITLManager
 	cashRepo              *CashRepoManager
@@ -214,8 +215,7 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		// 运行证据是「能不能开始冒险」的闸门。保护性卖出只减少风险，且放行时
 		// （GrantLive）已核过证据——昨天漏采一个 30 秒样本不能让今天的止损发不出去。
 		if !(req.ForceExit && req.Side == string(brokerif.Sell)) {
-			evidence, err := e.PaperAdmission(ctx, "SIM", 40)
-			if err != nil || !evidence.RunEvidenceReady || evidence.RequiredDays < 20 {
+			if !e.runEvidenceReady(ctx) {
 				return reject("连续真实交易日运行证据未通过；旧paper_days不作为准入依据")
 			}
 		}
@@ -849,6 +849,15 @@ func (e *Engine) reconcile(ctx context.Context, account string, remote []RemoteP
 		want[r.Symbol] = r
 	}
 	var diffs []string
+	moving := e.guard.movingSymbols(open, e.clock())
+	hard, settling := false, map[string]bool{}
+	note := func(sym string) {
+		if book == BookLive && moving[sym] {
+			settling[sym] = true
+		} else {
+			hard = true
+		}
+	}
 	seen := map[string]bool{}
 	for _, p := range local {
 		if p.Quantity == 0 {
@@ -858,6 +867,7 @@ func (e *Engine) reconcile(ctx context.Context, account string, remote []RemoteP
 		r, ok := want[p.Symbol]
 		if !ok || r.Quantity != p.Quantity || !availableMatches(p, frozenSell[p.Symbol], r.Available) {
 			diffs = append(diffs, fmt.Sprintf("%s 本地 %d 外部 %d", p.Symbol, p.Quantity, r.Quantity))
+			note(p.Symbol)
 		}
 	}
 	for _, r := range remote {
@@ -865,12 +875,14 @@ func (e *Engine) reconcile(ctx context.Context, account string, remote []RemoteP
 			continue
 		}
 		diffs = append(diffs, fmt.Sprintf("%s 本地 0 外部 %d", r.Symbol, r.Quantity))
+		note(r.Symbol)
 	}
 	cash, err := e.cash(ctx, book)
 	if err != nil {
 		return false, nil, err
 	}
-	if len(diffs) > 0 {
+	// 持仓文件与成交回报不是原子快照：刚成交或仍在途的标的先观察 reconcileSettle。
+	if e.settleDiffs("2way/", settling, e.clock()) || hard {
 		cash.OpenHalted = true
 		cash.HaltReason = "持仓对账不平"
 	}
@@ -896,6 +908,13 @@ func (e *Engine) cash(ctx context.Context, book string) (Cash, error) {
 	}
 	cash.Book = book
 	return cash, nil
+}
+
+// SetClock 覆盖引擎时钟（单测确定性用，与 AlgoExecutor.SetClock 同例）。
+func (e *Engine) SetClock(fn func() time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.now = fn
 }
 
 func (e *Engine) clock() time.Time {

@@ -409,8 +409,13 @@ func TestReconcileExplainsNormalMarketState(t *testing.T) {
 		if !r.Matched || math.Abs(r.FeeAdjustment-15) > 1e-6 || math.Abs(mem.cash[BookLive].Cash-in.Cash.Available) > 1e-6 {
 			t.Fatalf("fee drift: %+v", r)
 		}
-		// 超过已计费用总额的差额不是费率问题。
+		// 超过已计费用总额的差额不是费率问题：刚成交时先观察，过了时差仍在就停机。
 		in.Cash.Available -= 20
+		if r := run(t, e, in); r.Matched || !r.Settling {
+			t.Fatalf("just after a fill the cash gap may be lag: %+v", r)
+		}
+		later := at.Add(20 * time.Second)
+		e.now = func() time.Time { return later }
 		if r := run(t, e, in); r.Matched || !r.OpenHalted {
 			t.Fatalf("missing cash must halt: %+v", r)
 		}
