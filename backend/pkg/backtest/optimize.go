@@ -2,6 +2,7 @@ package backtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -441,6 +442,17 @@ func prepare(ctx context.Context, cfg *Config, sc *SearchConfig, src Source) (ru
 	return spec, cache, nil
 }
 
+// ErrNoValidPoint 表示没有任何参数点的回合数达到 min_trades，选不出最优参数。
+var ErrNoValidPoint = errors.New("没有回合数达标的参数点")
+
+func noValidPoint(pts []Point, minTrades int) error {
+	most := 0
+	for _, p := range pts {
+		most = max(most, p.Rounds)
+	}
+	return fmt.Errorf("backtest: %w：%d 组参数里回合数最多 %d，低于下限 %d；请放宽区间、参数范围或 min_trades", ErrNoValidPoint, len(pts), most, minTrades)
+}
+
 // Optimize 在前 is_ratio 的交易日搜索参数，用最优点在剩余交易日验证。返回结果和样本外那次运行。
 func Optimize(ctx context.Context, cfg Config, sc SearchConfig, src Source, progress Progress) (*OptimizeResult, *Result, error) {
 	spec, cache, err := prepare(ctx, &cfg, &sc, src)
@@ -487,7 +499,8 @@ func Optimize(ctx context.Context, cfg Config, sc SearchConfig, src Source, prog
 	}
 	out.Flags = spreadFlags(pts, b, out.Robustness)
 	if b < 0 {
-		return out, nil, nil
+		// 必须报错：没有样本外运行时，报告里的收益、回撤全是零值，会被当成“收益 0%”的正常结果。
+		return out, nil, noValidPoint(pts, sc.MinTrades)
 	}
 	out.Best = pts[b].Params
 	isCfg := cfg
@@ -544,7 +557,8 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 		EmbargoDays: sc.EmbargoDays,
 	}
 	combined := &Result{Config: cfg, RejectWhy: map[string]int{}}
-	equity := cfg.InitialCash
+	equity, bench := cfg.InitialCash, cfg.InitialCash
+	roundBase, openAtEnd := 0, 0
 	var sumISSharpe float64
 	validTrainCount := 0
 	maxTrials := 1
@@ -579,6 +593,7 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 		b := best(pts)
 		if b < 0 {
 			win.Best = cfg.Params
+			out.Flags = append(out.Flags, fmt.Sprintf("第 %d 窗训练期没有回合数达标的参数点，测试沿用基准参数", w+1))
 		} else {
 			win.Best = pts[b].Params
 			win.Robustness = robustness(pts, b, dims, sc.Method == "grid")
@@ -594,22 +609,32 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 		}
 		win.Test = Compute(cfg.InitialCash, cfg.RiskFree, res.Equity, res.Rounds, res.Trades)
 		out.Windows = append(out.Windows, win)
-		scale := equity / cfg.InitialCash
+		scale, benchScale := equity/cfg.InitialCash, bench/cfg.InitialCash
 		for _, p := range res.Equity {
-			// 基准与净值同链归一：各窗引擎把基准归一到窗口首日前收（fillBenchmark），
-			// 拼接时按累计 scale 续乘——此前清零会让样本外基准读数全空，违反「没取到≠0」的反向（凭空造缺）。
-			p.Equity, p.Cash, p.Benchmark = p.Equity*scale, p.Cash*scale, p.Benchmark*scale
+			// 策略和基准各自成链：每窗引擎都从初始资金重新归一，基准只能乘基准自己的累计净值。
+			// 用策略的 scale 去乘，走平的基准会被算成跟着策略亏损，超额收益随之失真。
+			p.Equity, p.Cash, p.Benchmark = p.Equity*scale, p.Cash*scale, p.Benchmark*benchScale
 			combined.Equity = append(combined.Equity, p)
 		}
 		if n := len(combined.Equity); n > 0 {
 			equity = combined.Equity[n-1].Equity
+			if b := combined.Equity[n-1].Benchmark; b > 0 {
+				bench = b
+			}
 		}
+		openAtEnd += len(res.Open)
 		base := len(combined.Trades)
 		for _, t := range res.Trades {
 			t.Seq += base
+			t.RoundID += roundBase
 			combined.Trades = append(combined.Trades, t)
 		}
-		combined.Rounds = append(combined.Rounds, res.Rounds...)
+		// 每窗的回合号都从 1 开始，拼接后要连续编号，否则按回合号关联成交会串窗。
+		for _, r := range res.Rounds {
+			r.ID += roundBase
+			combined.Rounds = append(combined.Rounds, r)
+		}
+		roundBase += len(res.Rounds) + len(res.Open)
 		combined.TCAOrders = append(combined.TCAOrders, res.TCAOrders...)
 		combined.BarsTotal += res.BarsTotal
 		combined.Rejects += res.Rejects
@@ -621,6 +646,10 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 		if progress != nil {
 			progress(w+1, windows)
 		}
+	}
+	if openAtEnd > 0 {
+		combined.Warnings = append(append([]string(nil), combined.Warnings...),
+			fmt.Sprintf("滚动前推各窗末共有 %d 笔持仓按收盘价结转，未扣卖出费用和滑点", openAtEnd))
 	}
 	combined.FillsHash = FillsHash(combined.Trades)
 	out.Combined = Compute(cfg.InitialCash, cfg.RiskFree, combined.Equity, combined.Rounds, combined.Trades)
@@ -638,6 +667,9 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 		if meanIS > 0 {
 			out.SharpeDecay = ptrFloat(out.Combined.Sharpe / meanIS)
 		}
+	}
+	if validTrainCount == 0 {
+		out.Flags = append(out.Flags, ErrNoValidPoint.Error())
 	}
 	if walkForwardDecayed(out.Combined, out.MeanISSharpe) {
 		out.Flags = append(out.Flags, "样本外衰减")

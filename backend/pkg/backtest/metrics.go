@@ -322,15 +322,18 @@ func Assumptions(c Config) []string {
 		"信号在 K 线走完后产生，用下一根 K 线开盘价成交，每张委托只撮合一次",
 		"单笔成交不超过该 K 线成交量的 " + pct(c.VolumeCap),
 		"买入加 " + itoa(c.SlippageTicks) + " 个最小价位滑点，卖出减同样价位",
-		"佣金 " + bp(c.Fee.CommissionRate) + "、最低 " + ftoa(c.Fee.MinCommission) + " 元，卖出印花税 " + bp(c.Fee.StampTaxRate) + "，过户费 " + bp(c.Fee.TransferRate),
+		"佣金 " + bp(c.Fee.CommissionRate) + "、最低 " + ftoa(c.Fee.MinCommission) + " 元，卖出印花税 " + bp(c.Fee.StampTaxRate) + "，过户费 " + bp(c.Fee.TransferRate) + "；取现行法定值时，2023-08-28 前印花税、2022-04-29 前过户费按当时税率",
 		"T+1：当日买入下一交易日才可卖；不隔夜挂单",
-		"历史日线按决策日复权；持仓跨除权日按现金等值入账（近似）",
+		"历史日线按决策日复权；持仓跨除权日按现金等值入账（近似），止损、止盈、成本同步折算",
+		"涨跌停按交易日当时的制度：创业板 2020-08-24 起 20%，主板 ST 2026-07-06 起 10%，新股不设限天数随板块和上市日，退市整理首日不设限",
+		"资金不足时先卖后买，买单按决策先后（分数高者优先）成交",
+		"持仓股票摘牌后按最后收盘价的 " + pct(c.DelistRecovery) + " 结清",
 	}
 	if c.Impact != nil {
 		out = append(out, "启用平方根市场冲击模型（DeltaP/P = Y·σ20·sqrt(Notional/ADV) + HalfSpread）")
 	}
 	if c.QueueFill != nil {
-		out = append(out, "启用涨跌停打开确定性概率排队成交模型（按封单比、炸板次数与首次封板时间衰减）")
+		out = append(out, "启用涨跌停打开确定性概率排队成交模型，每只股票每日每个方向抽一次签（按封单比、炸板次数与首次封板时间衰减）")
 	}
 	if c.LimitFill == "never" {
 		out = append(out, "成交价落在涨停（跌停）价就不成交（保守口径）")
@@ -919,9 +922,10 @@ func ComputeRankIC(slices []CrossSectionSlice, horizonCurve []HorizonIC) RankICR
 // EstimateICHalfLife estimates factor IC decay half-life (in trading days) by
 // fitting an exponential decay |IC(h)| = |IC_0| * exp(-λ * h) via log-linear
 // OLS across multi-horizon RankIC points. Returns nil when fewer than 2 valid
-// distinct horizons exist or λ <= 0 (IC is not decaying).
+// distinct horizons exist, λ <= 0 (IC is not decaying) or the IC changes sign.
 func EstimateICHalfLife(curve []HorizonIC) *float64 {
 	var hs, lns []float64
+	positive := false
 	for _, pt := range curve {
 		if pt.HorizonDays <= 0 || !isFinite(pt.MeanRankIC) {
 			continue
@@ -929,6 +933,12 @@ func EstimateICHalfLife(curve []HorizonIC) *float64 {
 		mag := math.Abs(pt.MeanRankIC)
 		if mag <= 1e-12 {
 			continue
+		}
+		// 符号翻转说明因子由动量变成反转，不是同一个信号在指数衰减，取绝对值拟合会给出无意义的半衰期。
+		if s := pt.MeanRankIC > 0; len(hs) > 0 && s != positive {
+			return nil
+		} else {
+			positive = s
 		}
 		hs = append(hs, float64(pt.HorizonDays))
 		lns = append(lns, math.Log(mag))
