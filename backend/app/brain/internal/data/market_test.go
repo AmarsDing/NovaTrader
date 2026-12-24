@@ -61,7 +61,7 @@ func openTestDB(t *testing.T) *ent.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Create(context.Background(), migrate.StockFactorTable, migrate.MarketSentimentTable, migrate.MarketDataTable, migrate.AgentDecisionsTable); err != nil {
+	if err := m.Create(context.Background(), migrate.StockFactorTable, migrate.MarketSentimentTable, migrate.MarketDataTable, migrate.AgentDecisionsTable, migrate.StockBasicTable); err != nil {
 		t.Fatal(err)
 	}
 	return ent.NewClient(ent.Driver(drv))
