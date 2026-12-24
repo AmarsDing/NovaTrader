@@ -14,6 +14,7 @@ import (
 	"server/ent/riskcheck"
 	"server/ent/riskevent"
 	"server/ent/strategyconfig"
+	"server/ent/tradeorder"
 	"server/pkg/events"
 	"server/pkg/outbox"
 	"server/pkg/params"
@@ -342,7 +343,7 @@ func (r *Repo) RejectRecords(ctx context.Context, f biz.RejectRecordFilter) (*bi
 }
 
 func (r *Repo) RestoreDay(ctx context.Context, from time.Time) (biz.DayState, error) {
-	st := biz.DayState{Breakers: map[risk.AccountType]string{}, Buys: map[risk.AccountType]int{}}
+	st := biz.DayState{Breakers: map[risk.AccountType]string{}, Buys: map[risk.AccountType]int{}, Cancels: map[risk.AccountType]int{}}
 	evs, err := r.client.RiskEvent.Query().
 		Where(riskevent.KindEQ(kindBreaker), riskevent.ActiveEQ(true), riskevent.SourceNEQ(""), riskevent.CreatedAtGTE(from)).
 		Order(riskevent.ByCreatedAt()).
@@ -353,19 +354,39 @@ func (r *Repo) RestoreDay(ctx context.Context, from time.Time) (biz.DayState, er
 	for _, e := range evs {
 		st.Breakers[risk.AccountType(e.Source)] = e.Reason
 	}
-	var counts []struct {
-		AccountType string `json:"account_type"`
-		Count       int    `json:"count"`
-	}
-	if err := r.client.RiskCheck.Query().
-		Where(riskcheck.CreatedAtGTE(from), riskcheck.ApprovedEQ(true), riskcheck.SideEQ(string(risk.Buy))).
-		GroupBy(riskcheck.FieldAccountType).
-		Aggregate(ent.Count()).
-		Scan(ctx, &counts); err != nil {
+	rows, err := r.client.RiskCheck.Query().
+		Where(riskcheck.CreatedAtGTE(from), riskcheck.ApprovedEQ(true)).
+		Order(riskcheck.ByCreatedAt(), riskcheck.ByID()).
+		Select(riskcheck.FieldClientOrderID, riskcheck.FieldAccountType, riskcheck.FieldSymbol, riskcheck.FieldSide,
+			riskcheck.FieldPrice, riskcheck.FieldVolumeReq, riskcheck.FieldVolumeFinal, riskcheck.FieldCreatedAt).
+		All(ctx)
+	if err != nil {
 		return st, err
 	}
-	for _, c := range counts {
-		st.Buys[risk.AccountType(c.AccountType)] = c.Count
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.VolumeFinal <= 0 { // 撤单校验没有数量
+			continue
+		}
+		o := risk.Order{
+			ClientID: row.ClientOrderID, Account: risk.AccountType(row.AccountType), Symbol: row.Symbol,
+			Side: risk.Side(row.Side), Price: row.Price, Volume: row.VolumeReq,
+		}
+		st.Orders = append(st.Orders, biz.ApprovedOrder{Order: o, Volume: row.VolumeFinal, At: row.CreatedAt})
+		if o.Side == risk.Buy && !seen[o.ClientID] { // 实盘确认会让同一编号留下两行，只算一笔
+			st.Buys[o.Account]++
+		}
+		seen[o.ClientID] = true
+	}
+	for book, account := range map[string]risk.AccountType{"paper": risk.SIM, "live": risk.LIVE} {
+		n, err := r.client.TradeOrder.Query().
+			Where(tradeorder.BookEQ(book), tradeorder.StatusEQ("cancelled"), tradeorder.UpdatedAtGTE(from),
+				tradeorder.ReasonNotIn(biz.NotCancelReasons()...)).
+			Count(ctx)
+		if err != nil {
+			return st, err
+		}
+		st.Cancels[account] = n
 	}
 	return st, nil
 }
@@ -395,17 +416,22 @@ func (r *Repo) RefData(ctx context.Context, day time.Time) (map[string]biz.RefIn
 			marketdata.BarTimeGTE(start),
 			marketdata.BarTimeLT(start.AddDate(0, 0, 1)),
 		).
-		Select(marketdata.FieldSymbol, marketdata.FieldAmount).
+		Select(marketdata.FieldSymbol, marketdata.FieldAmount, marketdata.FieldClose).
 		All(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, b := range bars {
-		if b.Amount == nil {
+		info, ok := out[b.Symbol]
+		if !ok { // 没有主数据的票不能因为有日线就冒充有
 			continue
 		}
-		info := out[b.Symbol]
-		info.PrevAmount = *b.Amount
+		if b.Amount != nil {
+			info.PrevAmount = *b.Amount
+		}
+		if b.Close != nil {
+			info.PrevClose, info.PrevDay = *b.Close, start
+		}
 		out[b.Symbol] = info
 	}
 	return out, nil

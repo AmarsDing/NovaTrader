@@ -110,6 +110,8 @@ type Quote struct {
 	MinuteAmount *float64 `json:"minute_amount,omitempty"`
 	// Low10D 近 10 个交易日最低价（元），用于面值退市风险判定；nil 表示未知。
 	Low10D *float64 `json:"low_10d,omitempty"`
+	// RefMissing 表示证券主数据里没有这只票：ST、上市日期、停牌都未知，false 不能当成「不是 ST」。
+	RefMissing bool `json:"ref_missing,omitempty"`
 }
 
 // Holding 是一只持仓。Available 已扣除当日买入（T+1），FrozenSell 是在途卖单占用。
@@ -156,13 +158,17 @@ type Account struct {
 	AsOf           time.Time          `json:"as_of"`
 }
 
-// Reservation 是风控已放行、但账户快照里还看不到的买单。
+// Reservation 是风控已放行、但账户快照里还看不到的委托。买单占资金（Amount），
+// 卖单占可卖股数（Volume，Amount 恒为 0）。Side 为空按买单处理（兼容旧数据）。
 type Reservation struct {
 	ClientID string    `json:"client_order_id"`
 	Symbol   string    `json:"symbol"`
 	Sector   string    `json:"sector,omitempty"`
 	Amount   float64   `json:"amount"`
 	At       time.Time `json:"at"`
+	Side     Side      `json:"side,omitempty"`
+	Price    float64   `json:"price,omitempty"`
+	Volume   int       `json:"volume,omitempty"`
 }
 
 // Market 是全市场状态。Phase、PositionScale、BurstRate 来自 M02 情绪截面（PositionScale 为 0 表示没有，
@@ -175,6 +181,8 @@ type Market struct {
 	Index5mChange float64   `json:"index_5m_change"`
 	BurstRate     float64   `json:"burst_rate"`
 	Time          time.Time `json:"time"`
+	// Stale 表示当日没有取到新鲜的市场状态。自动买单在连续交易时段据此拒绝。
+	Stale bool `json:"stale,omitempty"`
 }
 
 // Counters 是校验时的计数。BuysToday 是当日已放行买单数；LastSecond、Today 是申报加撤单笔数。
@@ -200,11 +208,14 @@ type ProtectionView struct {
 
 // Input 是一次校验看到的全部数据，原样写进审计。
 type Input struct {
-	ConfigRevision  int                  `json:"config_revision"`
-	Now             time.Time            `json:"now"`
-	Session         tradecal.Session     `json:"session"`
-	Mode            Mode                 `json:"mode"`
-	KillSwitch      bool                 `json:"kill_switch"`
+	ConfigRevision int              `json:"config_revision"`
+	Now            time.Time        `json:"now"`
+	Session        tradecal.Session `json:"session"`
+	Mode           Mode             `json:"mode"`
+	KillSwitch     bool             `json:"kill_switch"`
+	// KillSource、KillMode 是急停来源和急停前的模式，只用来判断行情中断恢复后保护性卖单能否继续。
+	KillSource      string               `json:"kill_source,omitempty"`
+	KillMode        Mode                 `json:"kill_mode,omitempty"`
 	Breaker         string               `json:"breaker,omitempty"`
 	Order           Order                `json:"order"`
 	Account         Account              `json:"account"`

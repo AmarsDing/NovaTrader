@@ -7,8 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"server/pkg/ashare"
+	"server/pkg/symbol"
 )
 
 // KeyPrefix 是风控参数在 strategy_config 里的键前缀。
@@ -39,6 +41,8 @@ type Params struct {
 	LiveAdmitted     bool
 	QuoteMaxDelay    time.Duration
 	AccountMaxAge    time.Duration
+	// MarketMaxAge 是市场状态的最大年龄，按交易时间算（午休不计）。0 表示不检查。
+	MarketMaxAge     time.Duration
 	AllowSTBuy       bool
 	MinListDays      int
 	Blacklist        map[string]bool
@@ -106,6 +110,7 @@ func Defaults() Params {
 	return Params{
 		QuoteMaxDelay:       10 * time.Second,
 		AccountMaxAge:       60 * time.Second,
+		MarketMaxAge:        2 * time.Minute,
 		MinListDays:         ashare.NoLimitDays,
 		Blacklist:           map[string]bool{},
 		MaxSinglePct:        0.05,
@@ -154,18 +159,43 @@ func Defaults() Params {
 // Scale 是仓位系数 = 情绪系数 × 风险度系数。情绪系数优先用 M02 发布的 position_scale，
 // 没有时按阶段查表；未配置的阶段按缺失处理，未配置的风险度按 0。
 func (p Params) Scale(m Market) float64 {
-	ps := m.PositionScale
-	if ps <= 0 || ps > 1 {
-		var ok bool
-		if ps, ok = p.PhaseScale[strings.ToUpper(m.Phase)]; !ok {
-			ps = p.PhaseScale[""]
-		}
-	}
+	ps := p.EmotionScale(m)
 	rs, ok := p.RiskScale[m.RiskLevel]
 	if !ok {
 		rs = 0
 	}
 	return ps * rs
+}
+
+// EmotionScale 是 Scale 里的情绪系数部分，不含风险度。
+func (p Params) EmotionScale(m Market) float64 {
+	if ps := m.PositionScale; ps > 0 && ps <= 1 {
+		return ps
+	}
+	if ps, ok := p.PhaseScale[strings.ToUpper(m.Phase)]; ok {
+		return ps
+	}
+	return p.PhaseScale[""]
+}
+
+// parseBlacklist 拆分黑名单参数。人工填写时常见中文逗号、顿号、换行和 000001、sz000001 之类写法，
+// 统一归一成 000001.SZ；认不出的原样放进 bad，由写入口拒绝，不能悄悄失效。
+func parseBlacklist(v string) (ok, bad []string) {
+	split := func(r rune) bool { return strings.ContainsRune(",，;；、|", r) || unicode.IsSpace(r) }
+	for _, s := range strings.FieldsFunc(v, split) {
+		if sym, err := symbol.ParseAShare(s); err == nil {
+			ok = append(ok, sym.Tongdaxin())
+		} else {
+			bad = append(bad, strings.ToUpper(s))
+		}
+	}
+	return ok, bad
+}
+
+// InvalidBlacklist 返回黑名单参数里认不出的代码。
+func InvalidBlacklist(v string) []string {
+	_, bad := parseBlacklist(v)
+	return bad
 }
 
 type paramField struct {
@@ -181,11 +211,11 @@ var fields = map[string]paramField{
 	"min_list_days":       intField(func(p *Params) *int { return &p.MinListDays }, 0, 250),
 	"blacklist": {
 		set: func(p *Params, v string) error {
+			// 认不出的代码保留原样：库里的旧值不能让整份风控配置加载失败，新写入由 InvalidBlacklist 拦。
 			m := map[string]bool{}
-			for _, s := range strings.Split(v, ",") {
-				if s = strings.ToUpper(strings.TrimSpace(s)); s != "" {
-					m[s] = true
-				}
+			ok, bad := parseBlacklist(v)
+			for _, s := range append(ok, bad...) {
+				m[s] = true
 			}
 			p.Blacklist = m
 			return nil

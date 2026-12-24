@@ -398,6 +398,9 @@ func ValidatePatch(current, patch map[string]string) (map[string]string, error) 
 			if key == "risk.live_admitted" && value == "true" && current[key] != "true" {
 				return nil, fmt.Errorf("实盘准入只能通过准入流程开启")
 			}
+			if key == "risk.blacklist" && len(risk.InvalidBlacklist(value)) > 0 {
+				return nil, fmt.Errorf("%s: 有认不出的证券代码，请用 600519.SH 或 600519 的写法", key)
+			}
 			if err := rp.Set(strings.TrimPrefix(key, "risk."), value); err != nil {
 				return nil, fmt.Errorf("%s: 风控类型或范围无效", key)
 			}

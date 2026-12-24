@@ -38,22 +38,13 @@ func (e *Engine) Preview(ctx context.Context, o risk.Order) brokerif.Preview {
 	}
 	if pv.Approved {
 		e.mu.RLock()
-		state, known := e.accountStates[o.Account]
-		unresolved := false
-		for _, r := range e.reservations {
-			if r.account == o.Account && now.Sub(r.At) > reservationTTL {
-				unresolved = true
-			}
-		}
+		why := e.gate(o, now, p)
 		e.mu.RUnlock()
-		if !known || !state.Ready(now, p.AccountMaxAge) {
-			return blocked("账户完整快照缺失、过期、日初权益未知或对账未就绪")
-		}
-		if o.Side == risk.Buy && unresolved {
-			return blocked("已批准委托仍未进入账户账本，请核对原委托")
+		if why != "" {
+			return blocked(why)
 		}
 	}
-	if !e.ready.Load() {
+	if !e.usable(o) {
 		return blocked("风控尚未从库里恢复状态")
 	}
 	if ctx.Err() != nil {

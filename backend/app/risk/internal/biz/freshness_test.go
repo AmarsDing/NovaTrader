@@ -40,7 +40,7 @@ func TestOldQuoteDoesNotRefreshHoldingHeartbeatOrEmitExit(t *testing.T) {
 	if got := r.e.State().LastQuoteAt; got.After(s.Time) {
 		t.Fatalf("fresh write preserved as heartbeat: %v", got)
 	}
-	if high := r.e.highs["SIM|000001.SZ"]; high != 0 {
+	if high := r.e.highs["SIM|000001.SZ"]; high.price != 0 {
 		t.Fatalf("stale data changed trailing high: %v", high)
 	}
 }
