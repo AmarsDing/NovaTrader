@@ -9,7 +9,9 @@
  * 封板时间线（按首封时间排序的横道，横道长=封单额相对值）/ 溢价与晋级（昨板溢价双口径+晋级率）；
  * 炸板/跌停是跨页签的今日板面状态，常驻页签区外。页签与梯队排序入面板偏好档（浏览偏好）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
+import * as httpMod from '@/api/http'
 import {
   getEmotionPath,
   getLadder,
@@ -22,20 +24,31 @@ import {
   type PremiumSummary,
   type Sentiment,
 } from '@/api/market'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
+import NtHint from '@/ui/NtHint.vue'
+import NtIcon from '@/ui/NtIcon.vue'
 import NtLadderTiers, { type LadderTier } from '@/display/NtLadderTiers.vue'
 import NtSegmented from '@/ui/NtSegmented.vue'
 import NtStatCard from '@/display/NtStatCard.vue'
 import NtTabs from '@/ui/NtTabs.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
-import { SENTIMENT_STAGES, compactAmount, intText, messageOf, phaseName, pnlClass, ppText, ratioPct } from '@/utils/format'
+import { useSecurityStore } from '@/stores/security'
+import { SENTIMENT_STAGES, compactAmount, intText, messageOf, phaseName, pnlClass, ppText, price, ratioPct } from '@/utils/format'
+import { limitRatio } from '@/utils/limit'
+import {
+  withOfflineSettlement,
+  type OfflineSettlementOptions,
+  type OfflineSettlementResult,
+} from '@/utils/offline-guard'
 import { formatDate, formatMinute } from '@/utils/time'
 import { serverNow } from '@/utils/server-clock'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
 import { dataFrame } from '@/ws/data-frame'
+import * as wsHub from '@/ws/hub'
 import { onPush, subscribe, type WsPushMessage } from '@/ws/hub'
 
 /* §2.4 三页签 + FE-L2 排序选项：页签与梯队排序都是浏览偏好，入面板偏好档（键版勿改）。 */
@@ -71,12 +84,107 @@ const premiumReady = ref(false)
 /** FE-L3 情绪细条的切换时点来源（GetEmotionPath 今日截面）；null=未取到，切换段显「—」不冒充。 */
 const path = ref<EmotionPath | null>(null)
 const error = ref('')
+const offlineReason = ref('')
 const loading = ref(false)
+const securityStore = (() => {
+  const inst = getCurrentInstance()
+  const provides = inst?.appContext.provides
+  const hasInjectedPinia = Boolean(
+    provides && Object.getOwnPropertySymbols(provides).some((sym) => String(sym).includes('pinia')),
+  )
+  if (!hasInjectedPinia) return null
+  const active = getActivePinia()
+  return active ? useSecurityStore(active) : null
+})()
+const hasHubLink = (() => {
+  try {
+    return Object.prototype.hasOwnProperty.call(wsHub, 'link') && Boolean((wsHub as { link?: unknown }).link)
+  } catch {
+    return false
+  }
+})()
+const hasHttpApiError = (() => {
+  try {
+    return Object.prototype.hasOwnProperty.call(httpMod, 'ApiError') && Boolean((httpMod as { ApiError?: unknown }).ApiError)
+  } catch {
+    return false
+  }
+})()
+
+const FALLBACK_OFFLINE_RE = /离线|未连接|无法连接|连接失败|超时|network|failed to fetch|econnrefused/i
+
+async function settleRequest<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  opts: OfflineSettlementOptions,
+): Promise<OfflineSettlementResult<T>> {
+  if (hasHttpApiError) return withOfflineSettlement(fn, opts)
+  const ctrl = new AbortController()
+  try {
+    const data = await fn(ctrl.signal)
+    return { ok: true, status: 'ready', data, offline: false, timedOut: false, error: null, reason: '' }
+  } catch (err) {
+    const msg = messageOf(err)
+    const isOff = FALLBACK_OFFLINE_RE.test(msg)
+    return {
+      ok: false,
+      status: isOff ? 'offline' : 'error',
+      data: null,
+      offline: isOff,
+      timedOut: false,
+      error: err,
+      reason: msg,
+    }
+  }
+}
 /** 行情快照推送触发的整表重拉走数据帧统一调度（G1）：合帧、隐藏页降频、负载自适应。 */
 const PUSH_RELOAD_MIN_INTERVAL_MS = 15000
 
+function limitTierOf(symbol: string): { label: '10%' | '20%' | '30%'; tone: 'neutral' | 'accent' | 'warn' } {
+  const ratio = limitRatio(symbol)
+  if (ratio >= 0.3) return { label: '30%', tone: 'warn' }
+  if (ratio >= 0.2) return { label: '20%', tone: 'accent' }
+  return { label: '10%', tone: 'neutral' }
+}
+
+/** 封流比 = 封单额 / 流通市值（%）；严守「没取到 ≠ 0」，缺封单额或流通市值返回 null 显「—」。 */
+function sealToFloatPct(sealAmount: number | null, symbol: string): number | null {
+  if (sealAmount == null || sealAmount <= 0) return null
+  const circMv = securityStore?.get(symbol)?.circMv ?? null
+  if (circMv == null || circMv <= 0) return null
+  return (sealAmount / circMv) * 100
+}
+
+function formatSealToFloat(val: number | null): string {
+  return val == null ? '—' : `${val.toFixed(2)}%`
+}
+
 const sealed = computed(() => upBoards.value.filter((row) => row.status === 'SEALED'))
 const broken = computed(() => upBoards.value.filter((row) => row.status === 'BROKEN'))
+
+/** 已封板板块涨停档分布（10%/20%/30%）与均封流比（缺流通市值时显 —）。 */
+const boardTierCounts = computed(() => {
+  let t10 = 0
+  let t20 = 0
+  let t30 = 0
+  for (const row of sealed.value) {
+    const r = limitRatio(row.symbol)
+    if (r >= 0.3) t30++
+    else if (r >= 0.2) t20++
+    else t10++
+  }
+  return { t10, t20, t30 }
+})
+
+const avgSealToFloat = computed<number | null>(() => {
+  if (!upReady.value || !sealed.value.length) return null
+  const vals: number[] = []
+  for (const row of sealed.value) {
+    const pct = sealToFloatPct(row.sealAmount, row.symbol)
+    if (pct != null) vals.push(pct)
+  }
+  if (!vals.length) return null
+  return vals.reduce((acc, v) => acc + v, 0) / vals.length
+})
 
 /* FE-L3 情绪细条（取代独立大组件 SentimentStages）：阶段+切换时点+仓位系数一行收编。 */
 const phaseCode = computed(() => (tapeFlat.value ? '' : detail.value?.phase ?? ''))
@@ -149,15 +257,21 @@ const timelineRows = computed(() => {
       if (!at && bt) return 1
       return (b.sealAmount ?? 0) - (a.sealAmount ?? 0)
     })
-    .map((row) => ({
-      symbol: row.symbol,
-      consecutive: row.consecutive ?? 0,
-      status: row.status,
-      openCount: row.openCount,
-      sealAmount: row.sealAmount,
-      timeText: formatMinute(row.firstSealAt) || '—',
-      barWidth: row.sealAmount != null && maxSeal > 0 ? `${Math.max(2, Math.round((row.sealAmount / maxSeal) * 100))}%` : '0%',
-    }))
+    .map((row) => {
+      const tier = limitTierOf(row.symbol)
+      return {
+        symbol: row.symbol,
+        consecutive: row.consecutive ?? 0,
+        status: row.status,
+        openCount: row.openCount,
+        sealAmount: row.sealAmount,
+        sealToFloat: sealToFloatPct(row.sealAmount, row.symbol),
+        limitTier: tier.label,
+        limitTierTone: tier.tone,
+        timeText: formatMinute(row.firstSealAt) || '—',
+        barWidth: row.sealAmount != null && maxSeal > 0 ? `${Math.max(2, Math.round((row.sealAmount / maxSeal) * 100))}%` : '0%',
+      }
+    })
 })
 
 /* 页签计数跟随取数状态：名单未返回时不带计数（不拿 0 冒充）。 */
@@ -198,13 +312,77 @@ const asOfMs = computed(() => {
   return Number.isFinite(t) ? t : null
 })
 
-const brokenColumns: NtTableColumn<LimitBoard & Record<string, unknown>>[] = [
+interface BrokenTableRow {
+  symbol: string
+  limitTier: '10%' | '20%' | '30%'
+  limitTierTone: 'neutral' | 'accent' | 'warn'
+  consecutive: number | null
+  openCount: number | null
+  sealToFloat: number | null
+  lastSealAt: string
+  [key: string]: unknown
+}
+const brokenColumns: NtTableColumn<BrokenTableRow>[] = [
   { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px' },
+  { key: 'limitTier', title: '档位', align: 'center', width: '64px' },
   { key: 'consecutive', title: '连板', align: 'right', mono: true, sortable: true },
   { key: 'openCount', title: '开板次数', align: 'right', mono: true, sortable: true },
+  { key: 'sealToFloat', title: '封流比', align: 'right', mono: true, sortable: true },
   { key: 'lastSealAt', title: '最后封板', mono: true },
 ]
-const brokenRows = computed(() => broken.value as unknown as (LimitBoard & Record<string, unknown>)[])
+const brokenRows = computed<BrokenTableRow[]>(() =>
+  broken.value.map((row) => {
+    const tier = limitTierOf(row.symbol)
+    return {
+      symbol: row.symbol,
+      limitTier: tier.label,
+      limitTierTone: tier.tone,
+      consecutive: row.consecutive,
+      openCount: row.openCount,
+      sealToFloat: sealToFloatPct(row.sealAmount, row.symbol),
+      lastSealAt: row.lastSealAt,
+    }
+  }),
+)
+
+interface DownTableRow {
+  symbol: string
+  limitTier: '10%' | '20%' | '30%'
+  limitTierTone: 'neutral' | 'accent' | 'warn'
+  consecutive: number | null
+  limitPrice: number | null
+  sealAmount: number | null
+  sealToFloat: number | null
+  openCount: number | null
+  status: string
+  [key: string]: unknown
+}
+const downColumns: NtTableColumn<DownTableRow>[] = [
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px' },
+  { key: 'limitTier', title: '档位', align: 'center', width: '64px' },
+  { key: 'consecutive', title: '连跌停', align: 'right', mono: true, sortable: true },
+  { key: 'limitPrice', title: '跌停价', align: 'right', mono: true, sortable: true },
+  { key: 'sealAmount', title: '封单额', align: 'right', mono: true, sortable: true },
+  { key: 'sealToFloat', title: '封流比', align: 'right', mono: true, sortable: true },
+  { key: 'openCount', title: '开板', align: 'right', mono: true, sortable: true },
+  { key: 'status', title: '状态', align: 'center', width: '68px' },
+]
+const downRows = computed<DownTableRow[]>(() =>
+  downBoards.value.map((row) => {
+    const tier = limitTierOf(row.symbol)
+    return {
+      symbol: row.symbol,
+      limitTier: tier.label,
+      limitTierTone: tier.tone,
+      consecutive: row.consecutive,
+      limitPrice: row.limitPrice,
+      sealAmount: row.sealAmount,
+      sealToFloat: sealToFloatPct(row.sealAmount, row.symbol),
+      openCount: row.openCount,
+      status: row.status,
+    }
+  }),
+)
 
 /* ---------- 批次 A1：晋级率 / 昨日涨停今溢价（近 5 日跨日对比） ---------- */
 
@@ -274,33 +452,59 @@ let offPush: (() => void) | undefined
 let unsubscribe: (() => void) | undefined
 let loadSequence = 0
 let disposed = false
+let activeAbort: AbortController | null = null
 
-async function load() {
+async function load(forceRetry = false) {
+  activeAbort?.abort()
+  const ctrl = new AbortController()
+  activeAbort = ctrl
   const sequence = ++loadSequence
   loading.value = true
   error.value = ''
-  const [sentimentRes, upRes, downRes, ladderRes, premiumRes, pathRes] = await Promise.allSettled([
-    getSentimentDetail(),
-    listLimits('UP'),
-    listLimits('DOWN'),
-    getLadder(5),
-    getLimitPremium(5, 50),
-    getEmotionPath(formatDate(new Date(serverNow()))),
+  if (forceRetry) offlineReason.value = ''
+
+  const settleOpts = {
+    timeoutMs: 3500,
+    fastFailIfOffline: !forceRetry && hasHubLink,
+    signal: ctrl.signal,
+  }
+
+  const [sentimentRes, upRes, downRes, ladderRes, premiumRes, pathRes] = await Promise.all([
+    settleRequest(() => getSentimentDetail(), settleOpts),
+    settleRequest(() => listLimits('UP'), settleOpts),
+    settleRequest(() => listLimits('DOWN'), settleOpts),
+    settleRequest(() => getLadder(5), settleOpts),
+    settleRequest(() => getLimitPremium(5, 50), settleOpts),
+    settleRequest(() => getEmotionPath(formatDate(new Date(serverNow()))), settleOpts),
   ])
   if (disposed || sequence !== loadSequence) return
-  detail.value = sentimentRes.status === 'fulfilled' ? sentimentRes.value : null
-  upReady.value = upRes.status === 'fulfilled'
-  upBoards.value = upRes.status === 'fulfilled' ? upRes.value : []
-  downReady.value = downRes.status === 'fulfilled'
-  downBoards.value = downRes.status === 'fulfilled' ? downRes.value : []
-  ladderReady.value = ladderRes.status === 'fulfilled'
-  ladder.value = ladderRes.status === 'fulfilled' ? ladderRes.value : null
-  premiumReady.value = premiumRes.status === 'fulfilled'
-  premium.value = premiumRes.status === 'fulfilled' ? premiumRes.value : null
+
+  detail.value = sentimentRes.ok ? sentimentRes.data : null
+  upReady.value = upRes.ok
+  upBoards.value = upRes.ok ? upRes.data : []
+  downReady.value = downRes.ok
+  downBoards.value = downRes.ok ? downRes.data : []
+  ladderReady.value = ladderRes.ok
+  ladder.value = ladderRes.ok ? ladderRes.data : null
+  premiumReady.value = premiumRes.ok
+  premium.value = premiumRes.ok ? premiumRes.data : null
   // 情绪路径独立成败：失败只让切换时点显「—」，不拖垮涨跌停主表的错误语义。
-  path.value = pathRes.status === 'fulfilled' ? pathRes.value : null
-  const failed = [sentimentRes, upRes, downRes].find((result) => result.status === 'rejected')
-  if (failed?.status === 'rejected') error.value = messageOf(failed.reason)
+  path.value = pathRes.ok ? pathRes.data : null
+
+  const allSymbols = [...upBoards.value, ...downBoards.value].map((r) => r.symbol).filter(Boolean)
+  if (allSymbols.length) securityStore?.ensure(allSymbols)
+
+  const primaries = [sentimentRes, upRes, downRes]
+  const allPrimaryOffline = primaries.every((r) => !r.ok && r.offline)
+  if (allPrimaryOffline) {
+    const firstOffline = primaries.find((r) => !r.ok && r.offline)
+    offlineReason.value = firstOffline && !firstOffline.ok ? firstOffline.reason : '后端服务离线或不可达'
+    error.value = ''
+  } else {
+    offlineReason.value = ''
+    const failed = primaries.find((r) => !r.ok)
+    if (failed && !failed.ok) error.value = messageOf(failed.error)
+  }
   loading.value = false
 }
 
@@ -322,6 +526,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   loadSequence++
+  activeAbort?.abort()
+  activeAbort = null
   offPush?.()
   unsubscribe?.()
 })
@@ -330,14 +536,14 @@ onBeforeUnmount(() => {
 <template>
   <div class="nt-page">
     <header class="nt-head">
-      <div>
+      <div class="title-row">
         <h1 class="nt-title">涨停梯队</h1>
-        <p class="nt-note">三页签看梯队、封板先后与昨板溢价；炸板与跌停常驻单列。</p>
+        <NtHint text="三页签看高度梯队、封板时间线与昨板溢价；炸板与跌停常驻页签区外。" placement="bottom" />
       </div>
       <div class="nt-head__actions">
         <!-- 手搓「截至」换 NtFreshness 册件（直觉5 新鲜度锚点统一单源，stale 徽注自动带） -->
         <NtFreshness label="梯队" :at="asOfMs" :stale-after-ms="PUSH_RELOAD_MIN_INTERVAL_MS * 3" />
-        <NtButton size="sm" :loading="loading" @click="load">刷新</NtButton>
+        <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
       </div>
     </header>
 
@@ -381,14 +587,30 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <NtErrorGuide :error="error" />
+    <div v-if="offlineReason" class="offline-banner" role="status" aria-live="polite">
+      <span class="nt-offline-state__badge">
+        <NtIcon name="warning" :size="12" />
+        <span>后端离线</span>
+      </span>
+      <span class="offline-banner__text">{{ offlineReason }} · 缺位读数以 — 表达</span>
+      <NtButton size="sm" variant="quiet" icon="refresh" :loading="loading" @click="load(true)">重新连接</NtButton>
+    </div>
+    <NtErrorGuide v-else :error="error" />
 
     <!-- §2.4 目标形态：主体三页签——高度梯队 / 封板时间线 / 溢价与晋级（页签与梯队排序入偏好档） -->
     <NtTabs v-model="tab" :items="tabItems" class="tabs" />
 
     <section v-if="tab === 'tiers'" class="nt-panel">
       <div class="panel-head">
-        <h2 class="nt-panel__title">涨停梯队 · 按连板高度</h2>
+        <div class="panel-head__left">
+          <h2 class="nt-panel__title">涨停梯队 · 按连板高度</h2>
+          <div v-if="upReady && sealed.length" class="tier-chips">
+            <NtBadge tone="neutral">10% {{ boardTierCounts.t10 }}</NtBadge>
+            <NtBadge tone="accent">20% {{ boardTierCounts.t20 }}</NtBadge>
+            <NtBadge tone="warn">30% {{ boardTierCounts.t30 }}</NtBadge>
+            <span class="tier-chips__s2f">均封流比 {{ formatSealToFloat(avgSealToFloat) }}</span>
+          </div>
+        </div>
         <!-- FE-L2：梯队内排序选项（默认按首封时间=打板带队先后；偏好入档）。行点击聚焦侧栏由 SymbolName 默认点击承接。 -->
         <NtSegmented v-model="tierSort" size="sm" :options="tierSortOptions" />
       </div>
@@ -396,7 +618,12 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-else-if="tab === 'timeline'" class="nt-panel">
-      <h2 class="nt-panel__title">封板时间线 · 按首封时间</h2>
+      <div class="panel-head">
+        <div class="panel-head__left">
+          <h2 class="nt-panel__title">封板时间线 · 按首封时间</h2>
+          <NtHint text="横道长度为封单额相对最大值；封流比 = 封单额 / 流通市值；缺首封时间排末段显「—」。" />
+        </div>
+      </div>
       <p v-if="!upReady" class="nt-empty">涨停名单未返回，时间线未知。</p>
       <p v-else-if="!timelineRows.length" class="nt-empty">今日无涨停，时间线为空。</p>
       <template v-else>
@@ -404,21 +631,28 @@ onBeforeUnmount(() => {
           <li v-for="row in timelineRows" :key="row.symbol" :class="{ broken: row.status === 'BROKEN' }">
             <span class="timeline__time">{{ row.timeText }}</span>
             <span class="timeline__stock"><SymbolName :code="row.symbol" mode="inline" /></span>
+            <NtBadge :tone="row.limitTierTone">{{ row.limitTier }}</NtBadge>
             <span class="timeline__height">{{ row.consecutive > 1 ? `${row.consecutive} 板` : '首板' }}</span>
             <span class="timeline__track"><i class="timeline__bar" :style="{ width: row.barWidth }" /></span>
             <span class="timeline__amount">{{ compactAmount(row.sealAmount) }}</span>
+            <span class="timeline__s2f" title="封流比 = 封单额 / 流通市值">{{ formatSealToFloat(row.sealToFloat) }}</span>
             <span v-if="row.status === 'BROKEN'" class="timeline__flag warn">炸板</span>
             <span v-else-if="(row.openCount ?? 0) > 0" class="timeline__flag">再封 ×{{ row.openCount }}</span>
           </li>
         </ul>
-        <p class="nt-note foot">横道长度=封单额相对值；缺首封时间的排末段、时点显「—」。</p>
       </template>
     </section>
 
     <template v-else>
       <!-- 批次 A1：昨日涨停今溢价 + 连板晋级率（超短情绪复盘核心两问；接口早已就绪，本批接线） -->
       <section class="nt-panel">
-        <h2 class="nt-panel__title">昨日涨停 · 今日溢价</h2>
+        <div class="panel-head">
+          <div class="panel-head__left">
+            <h2 class="nt-panel__title">昨日涨停 · 今日溢价</h2>
+            <NtHint text="明细按收盘溢价倒序取前 8；开盘/收盘/最高为双口径均值（M02 §5）。" />
+          </div>
+          <NtBadge v-if="premium?.live" tone="warn">实时口径</NtBadge>
+        </div>
         <p v-if="!premiumReady" class="nt-empty">溢价快照未返回。</p>
         <template v-else-if="premium?.found && premiumSummary">
           <div class="premium-stats">
@@ -427,7 +661,6 @@ onBeforeUnmount(() => {
             <span>收盘溢价 <b :class="pnlClass(premiumSummary.hasClose ? premiumSummary.closeAvg : null)">{{ premiumSummary.hasClose ? ratioPct(premiumSummary.closeAvg) : '收盘未补齐' }}</b></span>
             <span>最高溢价 <b :class="pnlClass(premiumSummary.highAvg)">{{ premiumSummary.highAvg == null ? '—' : ratioPct(premiumSummary.highAvg) }}</b></span>
             <span>再板 <b>{{ premiumSummary.limitAgain }}/{{ premiumSummary.sample }}</b><template v-if="premiumAgainRate != null">（{{ ratioPct(premiumAgainRate, 0) }}）</template></span>
-            <span v-if="premium.live" class="nt-note">快照未落库，实时口径</span>
           </div>
           <NtTable
             :columns="premiumColumns"
@@ -446,17 +679,21 @@ onBeforeUnmount(() => {
               <span :class="pnlClass(row.highPremium)">{{ ratioPct(row.highPremium, 2) }}</span>
             </template>
           </NtTable>
-          <p class="nt-note foot">明细按收盘溢价倒序取前 8；开盘/收盘/最高为双口径均值（M02 §5）。</p>
         </template>
         <p v-else class="nt-empty">昨日涨停快照未生成（盘前或快照任务未跑）。</p>
       </section>
 
       <section class="nt-panel">
-        <h2 class="nt-panel__title">连板晋级率 · 近 5 日</h2>
+        <div class="panel-head">
+          <div class="panel-head__left">
+            <h2 class="nt-panel__title">连板晋级率 · 近 5 日</h2>
+            <NtHint text="基准日无连板数据的日期不纳入晋级率统计。" />
+          </div>
+          <span v-if="ladder?.days[0]" class="panel-meta">最近考察日 {{ ladder.days[0].tradeDate }}</span>
+        </div>
         <p v-if="!ladderReady" class="nt-empty">晋级率未返回。</p>
         <template v-else>
           <NtTable :columns="ladderColumns" :rows="ladderRows" dense empty="近 5 日没有连板样本" />
-          <p v-if="ladder?.days[0]" class="nt-note foot">最近考察日 {{ ladder.days[0].tradeDate }}；基准日无连板数据的日期不纳入统计。</p>
         </template>
       </section>
     </template>
@@ -474,27 +711,86 @@ onBeforeUnmount(() => {
         virtual
         height="320px"
         :empty="upReady ? '今日没有炸板' : '涨停名单未返回，炸板明细未知'"
-      />
+      >
+        <template #cell-limitTier="{ row }">
+          <NtBadge :tone="row.limitTierTone">{{ row.limitTier }}</NtBadge>
+        </template>
+        <template #cell-sealToFloat="{ row }">
+          <span>{{ formatSealToFloat(row.sealToFloat) }}</span>
+        </template>
+      </NtTable>
     </section>
 
     <section class="nt-panel">
       <h2 class="nt-panel__title">跌停 · {{ downReady ? downBoards.length : '—' }} 只</h2>
       <p v-if="!downReady" class="nt-empty">跌停名单未返回。</p>
       <p v-else-if="!downBoards.length" class="nt-empty">今日没有跌停。</p>
-      <p v-else class="nt-note break">
-        <template v-for="(row, index) in downBoards" :key="row.symbol">
-          <SymbolName :code="row.symbol" mode="compact" /><template v-if="index + 1 < downBoards.length">，</template>
+      <NtTable
+        v-else
+        :columns="downColumns"
+        :rows="downRows"
+        row-key="symbol"
+        dense
+        virtual
+        height="260px"
+      >
+        <template #cell-limitTier="{ row }">
+          <NtBadge :tone="row.limitTierTone">{{ row.limitTier }}</NtBadge>
         </template>
-      </p>
+        <template #cell-consecutive="{ row }">
+          <span>{{ row.consecutive != null && row.consecutive > 0 ? `${row.consecutive} 板` : '—' }}</span>
+        </template>
+        <template #cell-limitPrice="{ row }">
+          <span>{{ row.limitPrice != null && row.limitPrice > 0 ? price(row.limitPrice, row.symbol) : '—' }}</span>
+        </template>
+        <template #cell-sealAmount="{ row }">
+          <span>{{ compactAmount(row.sealAmount) }}</span>
+        </template>
+        <template #cell-sealToFloat="{ row }">
+          <span>{{ formatSealToFloat(row.sealToFloat) }}</span>
+        </template>
+        <template #cell-openCount="{ row }">
+          <span>{{ intText(row.openCount) }}</span>
+        </template>
+        <template #cell-status="{ row }">
+          <NtBadge :tone="row.status === 'SEALED' ? 'down' : 'warn'">
+            {{ row.status === 'SEALED' ? '封死' : row.status === 'BROKEN' ? '撬板' : '—' }}
+          </NtBadge>
+        </template>
+      </NtTable>
     </section>
   </div>
 </template>
 
 <style scoped>
+.title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .nt-head__actions {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+.offline-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.offline-banner__text {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* FE-L3 情绪细条：一行收编五段轨道+切换时点+仓位系数（取代独立大卡）。 */
@@ -586,13 +882,45 @@ onBeforeUnmount(() => {
   margin-bottom: 2px;
 }
 
-/* 梯队页签头：标题与排序选项两端对齐（FE-L2 排序选项）。 */
 .panel-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.panel-head .nt-panel__title {
+  margin: 0;
+}
+
+.panel-head__left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.panel-meta {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.tier-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tier-chips__s2f {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
 }
 
 /* 封板时间线：首封时间升序横道——横道长=封单额相对值，炸板灰显弱一档。 */
@@ -669,6 +997,16 @@ onBeforeUnmount(() => {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--nt-text-2);
+}
+
+.timeline__s2f {
+  flex: none;
+  width: 52px;
+  text-align: right;
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
 }
 
 .timeline__flag {

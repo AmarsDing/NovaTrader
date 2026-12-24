@@ -1,6 +1,8 @@
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TradeView from '../TradeView.vue'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSelect from '@/ui/NtSelect.vue'
@@ -19,12 +21,16 @@ vi.mock('@/api/trade', () => ({
   placeOrder: mock.place, getOrder: mock.getOrder, cancelOrder: vi.fn(), getChannelStatus: mock.channel,
 }))
 vi.mock('@/api/risk', () => ({ getRiskState: mock.risk, previewOrder: mock.preview }))
+vi.mock('@/api/market', () => ({ getQuote: vi.fn().mockResolvedValue({ found: false }) }))
 vi.mock('@/api/signals', () => ({ getSignal: mock.signal }))
 vi.mock('@/stores/confirm', () => ({ askConfirm: mock.confirm }))
 vi.mock('@/stores/account', () => ({ useAccountStore: () => mock.accountStore }))
 vi.mock('@/stores/admission', () => ({ useAdmissionStore: () => mock.admissionStore }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isViewer: () => false, operatorName: 'tester' }) }))
-vi.mock('@/stores/risk', () => ({ useRiskStore: () => ({ buysToday: 0 }) }))
+vi.mock('@/stores/risk', () => ({ useRiskStore: () => ({ buysToday: 0, ready: true, mode: 'L1', killActive: false, checkedAt: Date.now(), refresh: vi.fn() }) }))
+vi.mock('@/stores/trade', () => ({ useTradeStore: () => ({ orders: [], fills: [], refresh: vi.fn() }) }))
+vi.mock('@/ui/useToast', () => ({ useToast: () => ({ success: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
+vi.mock('@/utils/notify', () => ({ deskNotify: vi.fn() }))
 vi.mock('@/router', () => ({ router: { currentRoute: { value: { query: {} } } } }))
 vi.mock('@/workspace/inject', () => ({ getWorkbench: () => null }))
 vi.mock('@/workspace/panel-bus', () => ({
@@ -41,19 +47,37 @@ const signalParams = { signalId: '42', strategyVersionId: '9', book: 'paper', sy
 const position = (symbol: string) => ({ symbol, quantity: 100, available: 100, avgCost: 10, lastPrice: 10 })
 
 async function mountView() {
-  wrapper = shallowMount(TradeView, { global: { renderStubDefaultSlot: true } })
+  wrapper = shallowMount(TradeView, {
+    global: {
+      renderStubDefaultSlot: true,
+      stubs: { OrderTicketCore: false },
+    },
+  })
   await flushPromises()
   return wrapper
+}
+
+function priceInput() {
+  return wrapper!.find('input[aria-label="委托价格"]')
+}
+
+function volumeInput() {
+  return wrapper!.find('input[aria-label="委托数量"]')
+}
+
+function channelBadge() {
+  return wrapper!.findAllComponents(NtBadge)[1]!
 }
 
 async function prepareSignal() {
   mock.params?.(signalParams)
   await wrapper!.vm.$nextTick()
-  wrapper!.findAllComponents(NtInput)[2]!.vm.$emit('update:modelValue', '100')
+  await volumeInput().setValue('100')
   await wrapper!.vm.$nextTick()
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-14T10:00:00+08:00'))
   vi.resetAllMocks()
@@ -87,16 +111,16 @@ describe('trade view contracts', () => {
     mock.risk.mockResolvedValue({ mode: 'L1', killActive: false, engineReady: false, configReady: true })
     await mountView()
     await prepareSignal()
-    expect(wrapper!.text()).toContain('风控引擎或配置尚未就绪')
     await wrapper!.find('form').trigger('submit'); await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('风控引擎或配置尚未就绪')
     const options = wrapper!.findAllComponents(NtSelect)[0]!.props('options') as { value: string; disabled?: boolean }[]
     expect(options.find((o) => o.value === 'LIVE')?.disabled).toBe(true)
   })
   it('数值参考价落表，提交保留信号/策略身份，且提交前重取信号', async () => {
     await mountView()
     await prepareSignal()
-    expect(wrapper!.findAllComponents(NtInput)[1]!.props('modelValue')).toBe('10')
+    expect((priceInput().element as HTMLInputElement).value).toBe('10.00')
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.signal).toHaveBeenCalledWith('42')
@@ -105,7 +129,7 @@ describe('trade view contracts', () => {
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.place).toHaveBeenCalledTimes(1)
-    expect(wrapper!.text()).toContain('此信号已有已核实委托')
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('此信号已有已核实委托')
   })
 
   it('窗口内过期或信号已执行，不能把旧票再提交', async () => {
@@ -115,7 +139,6 @@ describe('trade view contracts', () => {
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
-    // B3：错误文案改挂在 NtErrorGuide（shallowMount 下桩化），断言接线（props）而非子件渲染。
     expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('不再处于可确认状态')
     vi.setSystemTime(new Date('2026-10-14T10:01:00+08:00'))
     await wrapper!.find('form').trigger('submit')
@@ -129,8 +152,8 @@ describe('trade view contracts', () => {
     await prepareSignal()
     wrapper!.findAllComponents(NtInput)[0]!.vm.$emit('update:modelValue', '000001.SZ')
     await wrapper!.vm.$nextTick()
-    expect(wrapper!.findAllComponents(NtInput)[1]!.props('modelValue')).toBe('')
-    expect(wrapper!.findAllComponents(NtInput)[2]!.props('modelValue')).toBe('')
+    expect((priceInput().element as HTMLInputElement).value).toBe('')
+    expect((volumeInput().element as HTMLInputElement).value).toBe('')
     expect(wrapper!.text()).toContain('解除原信号关联')
   })
 
@@ -141,10 +164,10 @@ describe('trade view contracts', () => {
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
-    expect(wrapper!.text()).toContain('风控试算未放行（R04）')
-    expect(wrapper!.text()).toContain('单票仓位超限')
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('风控试算未放行（R04）')
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('单票仓位超限')
     const text = wrapper!.text()
-    expect(text).toContain('风控试算拦截 R04')
+    expect(text).toContain('试算拦截 R04')
     expect(text).toContain('未过规则')
     // FE-T5：命中明细要跟 code/name 一起亮出来——只看 R04 答不出「为什么被拦」。
     expect(text).toContain('R04 单票仓位：个股持仓 12% 超上限 10%')
@@ -167,10 +190,12 @@ describe('trade view contracts', () => {
     mock.preview.mockResolvedValue({ approved: true, blockRule: '', reason: '', volume: 400, adjusted: true, amount: 4000, fee: 5.05, cashDelta: -4005.05, hits: [] })
     await mountView()
     await prepareSignal()
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(wrapper!.text()).toContain('缩量至 400 股')
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.place).toHaveBeenCalledWith(expect.objectContaining({ volume: 100 }))
-    expect(wrapper!.text()).toContain('缩量放行 400 股')
   })
 
   it('表单停笔后自动预演一次，表单再改动丢弃过期响应', async () => {
@@ -182,12 +207,12 @@ describe('trade view contracts', () => {
     expect(mock.preview).toHaveBeenCalledTimes(1)
     expect(mock.preview.mock.calls[0]![0]).toMatchObject({ account_type: 'SIM', symbol: '600519.SH', side: 'buy', price: 10, volume: 100, source: 'manual' })
     expect(String(mock.preview.mock.calls[0]![0].client_order_id)).toMatch(/^preview-/)
-    expect(wrapper!.text()).toContain('风控试算可下')
-    expect(wrapper!.text()).toContain('现金影响')
+    expect(wrapper!.text()).toContain('试算放行')
+    expect(wrapper!.text()).toContain('现金')
     // 停笔期内连续改动只保留最后一次预演。
-    wrapper!.findAllComponents(NtInput)[2]!.vm.$emit('update:modelValue', '200')
+    await volumeInput().setValue('200')
     await vi.advanceTimersByTimeAsync(100)
-    wrapper!.findAllComponents(NtInput)[2]!.vm.$emit('update:modelValue', '300')
+    await volumeInput().setValue('300')
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
     expect(mock.preview).toHaveBeenCalledTimes(2)
@@ -203,7 +228,7 @@ describe('trade view contracts', () => {
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.place).toHaveBeenCalledTimes(1)
-    expect(wrapper!.text()).toContain('委托结果待核对')
+    expect(wrapper!.find('.otc__reconcile').exists()).toBe(true)
     const draft = mock.place.mock.calls[0]![0] as { clientOrderId: string }
     mock.getOrder.mockResolvedValueOnce({ id: draft.clientOrderId, status: 'filled' })
     const lookup = wrapper!.findAllComponents({ name: 'NtButton' }).find((button) => button.text().includes('核对原委托结果'))
@@ -261,7 +286,8 @@ describe('trade view contracts', () => {
     await flushPromises()
     expect(mock.place).toHaveBeenCalledTimes(1)
     expect(localStorage.getItem('nt.trade.pending.v1.tester')).toContain(originalId)
-    expect(wrapper!.text()).toContain('上一笔委托结果待核对')
+    expect(wrapper!.find('.otc__reconcile').exists()).toBe(true)
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('已有待核对委托')
   })
 
   it('关闭面板作废尚未发送的预检，不能在异步返回后继续下单', async () => {
@@ -303,7 +329,8 @@ describe('trade view contracts', () => {
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(localStorage.getItem('nt.trade.pending.v1.tester')).toContain('another-panel')
-    expect(wrapper!.text()).toContain('上一笔委托结果待核对')
+    expect(wrapper!.find('.otc__reconcile').exists()).toBe(true)
+    expect(wrapper!.find('.otc__reconcile').text()).toContain('another-panel')
   })
 
   it.each([
@@ -317,7 +344,7 @@ describe('trade view contracts', () => {
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
     expect(mock.place).not.toHaveBeenCalled()
-    expect(wrapper!.text()).toContain('此信号已有关联委托 original')
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('此信号已有关联委托 original')
   })
 
   it('FE-T4：信封总闸开启后 LIVE 可选；提交顺序=试算→确认（带试算摘要与幂等键）→落单', async () => {
@@ -328,8 +355,8 @@ describe('trade view contracts', () => {
     accountSelect.vm.$emit('update:modelValue', 'LIVE')
     await flushPromises()
     wrapper!.findAllComponents(NtInput)[0]!.vm.$emit('update:modelValue', '600519.SH')
-    wrapper!.findAllComponents(NtInput)[1]!.vm.$emit('update:modelValue', '10')
-    wrapper!.findAllComponents(NtInput)[2]!.vm.$emit('update:modelValue', '100')
+    await priceInput().setValue('10')
+    await volumeInput().setValue('100')
     await wrapper!.vm.$nextTick()
     await wrapper!.find('form').trigger('submit')
     await flushPromises()
@@ -376,20 +403,20 @@ describe('trade view contracts', () => {
 
   it('模拟通道徽标呈现服务端状态', async () => {
     await mountView()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：正常')
-    expect(pill.classes()).toContain('ok')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('SIM 正常')
+    expect(pill.props('tone')).toBe('success')
   })
 
   it('模拟通道降级时徽标警示（信息性，不接管提交闸门）', async () => {
     mock.channel.mockResolvedValue([{ channel: 'sim', status: 'degraded', since: '2026-10-14T09:59:00+08:00' }])
     await mountView()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：降级')
-    expect(pill.classes()).toContain('warn')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('SIM 降级')
+    expect(pill.props('tone')).toBe('warn')
     // tooltip 本地化（Asia/Shanghai）且不直显 RFC3339 原文；文案不虚报「恢复中」。
     const title = pill.attributes('title') || ''
-    expect(title).toContain('未判定断开')
+    expect(title).toContain('快照回路连续失败')
     expect(title).toContain('2026-10-14 09:59:00')
     expect(title).not.toContain('T09:59:00+08:00')
   })
@@ -397,43 +424,43 @@ describe('trade view contracts', () => {
   it('模拟通道 idle 徽标未连接（显式分支，不落未知）', async () => {
     mock.channel.mockResolvedValue([{ channel: 'sim', status: 'idle', since: '2026-10-14T09:30:00+08:00' }])
     await mountView()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：未连接')
-    expect(pill.classes()).toContain('dim')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('SIM 未连接')
+    expect(pill.props('tone')).toBe('neutral')
   })
 
   it('未识别的通道状态显示状态未知，不误报未连接', async () => {
     mock.channel.mockResolvedValue([{ channel: 'sim', status: 'melted', since: '2026-10-14T09:30:00+08:00' }])
     await mountView()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：状态未知')
-    expect(pill.classes()).toContain('unknown')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('通道：未知')
+    expect(pill.props('tone')).toBe('neutral')
   })
 
   it('通道清单为空显示状态未知', async () => {
     mock.channel.mockResolvedValue([])
     await mountView()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：状态未知')
-    expect(pill.classes()).toContain('unknown')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('通道：未知')
+    expect(pill.props('tone')).toBe('neutral')
   })
 
   it('通道状态读取失败显示状态未知，不沿用旧值虚报', async () => {
     mock.channel.mockRejectedValue(new Error('boom'))
     await mountView()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：状态未知')
-    expect(pill.classes()).toContain('unknown')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('通道：未知')
+    expect(pill.props('tone')).toBe('neutral')
   })
 
   it('先成功后失败两拍下徽标回落状态未知，不沿用上一拍的正常', async () => {
     await mountView()
-    expect(wrapper!.find('.channel-pill').text()).toBe('模拟通道：正常')
+    expect(channelBadge().text()).toBe('SIM 正常')
     mock.channel.mockRejectedValue(new Error('boom'))
     await vi.advanceTimersByTimeAsync(10_000)
     await flushPromises()
-    const pill = wrapper!.find('.channel-pill')
-    expect(pill.text()).toBe('模拟通道：状态未知')
-    expect(pill.classes()).toContain('unknown')
+    const pill = channelBadge()
+    expect(pill.text()).toBe('通道：未知')
+    expect(pill.props('tone')).toBe('neutral')
   })
 })

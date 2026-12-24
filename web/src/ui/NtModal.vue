@@ -79,7 +79,7 @@ function close() {
 </template>
 
 <style scoped>
-/* 玻璃只留给弹层（发光预算允许的三处 chrome 之一）。 */
+/* 浮层采用统一曜石令牌与 1px 机构发丝线，取消玻璃顶边光漂移。 */
 .nt-modal {
   position: fixed;
   inset: 0;
@@ -96,11 +96,11 @@ function close() {
   padding: 16px 20px;
   /* 浮层统一配方（theme/skin-obsidian.css 的 --nt-overlay-*） */
   background: var(--nt-overlay-bg);
-  border: 1px solid var(--nt-overlay-border);
-  box-shadow: var(--nt-edge-light), var(--nt-shadow-depth);
+  border: 1px solid var(--nt-overlay-border, var(--nt-border-1));
+  box-shadow: var(--nt-shadow-depth);
   -webkit-backdrop-filter: var(--nt-overlay-filter);
   backdrop-filter: var(--nt-overlay-filter);
-  border-radius: var(--nt-radius-l);
+  border-radius: var(--nt-radius-m);
 }
 
 .nt-modal__sheet:focus {
@@ -108,8 +108,8 @@ function close() {
 }
 
 .nt-modal__sheet:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring), var(--nt-shadow-depth);
 }
 
 .nt-modal__head {
@@ -117,6 +117,8 @@ function close() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nt-border-0);
 }
 
 .nt-modal__title {
@@ -134,5 +136,7 @@ function close() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--nt-border-0);
 }
 </style>

@@ -229,6 +229,7 @@ func (s *MarketService) GetQuote(ctx context.Context, req *v1.GetQuoteRequest) (
 		PeTtm: q.PeTtm, Pb: q.Pb, CircMv: q.CircMv, TotalMv: q.TotalMv,
 		LimitUpPrice: q.LimitUp, LimitDownPrice: q.LimitDown, NoLimit: q.NoLimit,
 		High_52W: q.High52, Low_52W: q.Low52, // proto high_52w/low_52w 的 Go 生成名（*float64 缺省直传）
+		VolumeRatio: q.VolumeRatio,
 		Source: q.Source, AsOf: fmtTime(q.AsOf), Stale: q.Stale, Found: q.Found,
 	}
 	for _, l := range q.Bid {
@@ -409,13 +410,20 @@ func (s *MarketService) GetSectorHeat(ctx context.Context, req *v1.GetSectorHeat
 		return nil, internal(err)
 	}
 	reply := &v1.GetSectorHeatReply{Sectors: make([]*v1.SectorHeat, 0, len(rows))}
+	streaks := s.uc.SectorStreaks(ctx, day, rows)
 	for _, h := range rows {
-		reply.Sectors = append(reply.Sectors, &v1.SectorHeat{
+		item := &v1.SectorHeat{
 			SectorCode: h.SectorCode, Name: s.uc.SectorName(h.SectorCode), Rank: int32(h.Rank), Heat: h.Heat,
 			AvgPct: h.AvgPct, UpLimitCount: int32(h.UpLimitCount), AdvanceRatio: h.AdvanceRatio,
 			Amount: h.Amount, MemberCount: int32(h.MemberCount), LeaderSymbol: h.LeaderSymbol,
 			LeaderReason: h.LeaderReason, OverseasImpulse: h.OverseasImpulse, AsOf: fmtTime(at),
-		})
+			CoreSymbol: h.CoreSymbol,
+		}
+		if st, ok := streaks[h.SectorCode]; ok {
+			days := int32(st.Days)
+			item.TopStreak, item.TopStreakCapped = &days, st.Capped
+		}
+		reply.Sectors = append(reply.Sectors, item)
 	}
 	return reply, nil
 }

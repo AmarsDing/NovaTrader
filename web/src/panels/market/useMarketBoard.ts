@@ -33,13 +33,16 @@ import {
   type Sentiment,
 } from '@/api/market'
 import { getIndexSnapshot, type IndexQuoteView } from '@/api/indexSnapshot'
+import { getLatestRegime, type RegimeSnapshot } from '@/api/regime'
 import type { LadderMiniModel } from '@/display/NtLadderMini.vue'
 import type { LeaderRow } from '@/display/NtLeaderBoard.vue'
 import { useSecurityStore } from '@/stores/security'
 import { messageOf } from '@/utils/format'
+import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
 import { formatDate, inSession } from '@/utils/time'
 import { serverNow } from '@/utils/server-clock'
 import { createPageRefresh } from '@/view/page-refresh'
+import * as wsHub from '@/ws/hub'
 import { onPush, subscribe, type WsPushMessage } from '@/ws/hub'
 
 /* ---------- 刷新节奏（纯函数，可单测） ---------- */
@@ -131,10 +134,68 @@ export function alertKey(a: { symbol: string; kind: string; time: string }): str
 
 const MAX_ALERTS = 100
 
+/* ---------- 风格剪刀差广度指标装配（纯函数；严守「没取到 ≠ 0」） ---------- */
+
+export interface StyleScissorMetric {
+  key: string
+  label: string
+  /** 百分比口径（如 +1.50 表示 +1.50%）；倍数口径见 unit='x'。 */
+  value: number
+  unit: 'pct' | 'x'
+}
+
+const STYLE_INDEX_LABELS: Record<string, string> = {
+  '000852.SH': '中证1000',
+  '932000.CSI': '中证2000',
+  '399303.SZ': '国证2000',
+  '000688.SH': '科创50',
+}
+
+/**
+ * 汇总风格剪刀差与小盘/科创广度代理：
+ * - 优先消费 /api/market/regime/latest 的 styleScissors / structuralScissors（小数比率 → 百分比）；
+ * - 若指数快照携带中证1000/中证2000/科创50，一并透出其当日涨跌幅（已是百分比口径）；
+ * - 缺失字段严格省略（不编造 0）。
+ */
+export function buildStyleScissors(regime: RegimeSnapshot | null, indices: IndexQuoteView[]): StyleScissorMetric[] {
+  const out: StyleScissorMetric[] = []
+  if (regime) {
+    if (regime.styleScissors != null && Number.isFinite(regime.styleScissors)) {
+      out.push({ key: 'style', label: '风格剪刀差', value: regime.styleScissors * 100, unit: 'pct' })
+    }
+    const sc = regime.structuralScissors
+    if (sc?.csi300VsCsi2000 != null && Number.isFinite(sc.csi300VsCsi2000)) {
+      out.push({ key: 'csi300_2000', label: '300 vs 中证2000', value: sc.csi300VsCsi2000 * 100, unit: 'pct' })
+    }
+    if (sc?.dividendVsStar != null && Number.isFinite(sc.dividendVsStar)) {
+      out.push({ key: 'div_star50', label: '红利 vs 科创50', value: sc.dividendVsStar * 100, unit: 'pct' })
+    }
+    if (sc?.broadEtfVolSupport != null && Number.isFinite(sc.broadEtfVolSupport)) {
+      out.push({ key: 'etf_vol', label: '宽基托底量比', value: sc.broadEtfVolSupport, unit: 'x' })
+    }
+  }
+  for (const ix of indices) {
+    if (!ix.found || !Number.isFinite(ix.pctChg)) continue
+    const label = STYLE_INDEX_LABELS[ix.code.toUpperCase()]
+    if (label) {
+      out.push({ key: `idx_${ix.code}`, label, value: ix.pctChg, unit: 'pct' })
+    }
+  }
+  return out
+}
+
 /* ---------- composable 本体 ---------- */
 
 export function useMarketBoard() {
   const security = useSecurityStore()
+  const hasHubLink = (() => {
+    try {
+      return Object.prototype.hasOwnProperty.call(wsHub, 'link') && Boolean((wsHub as { link?: unknown }).link)
+    } catch {
+      return false
+    }
+  })()
+  const reachability = hasHubLink ? useBackendReachability() : null
 
   /* ready = 首次成功取到（此后只进不退，旧值保留）；failed = 最近一次尝试失败且尚未就绪——
    * 面板据此把 :loading 与 :ready 分开传：加载中显骨架，失败显 missing（禁 ready 单旗造成永久骨架）。 */
@@ -162,12 +223,17 @@ export function useMarketBoard() {
   const breadth = ref<BreadthSummary | null>(null)
   const breadthReady = ref(false)
   const breadthFailed = ref(false)
+  const regime = ref<RegimeSnapshot | null>(null)
+  const regimeReady = ref(false)
 
   const fastError = ref('')
+  const offline = ref(false)
+  const offlineReason = ref('')
   const loading = ref(false)
 
   const seen = new Set<string>()
   let disposed = false
+  let forceRetryNext = false
   /** 在途定时器（触发即自清，长驻会话不累积哑 id）。 */
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let offPush: (() => void) | undefined
@@ -177,52 +243,60 @@ export function useMarketBoard() {
     return formatDate(serverNow())
   }
 
+  function settlementOpts() {
+    return {
+      timeoutMs: 3500,
+      fastFailIfOffline: !forceRetryNext && hasHubLink,
+    }
+  }
+
   /** fast 组：情绪明细 / 指数快照 / 涨停名单 / 晋级率 / 异动流水。 */
   async function loadFast(): Promise<boolean> {
-    const [s, ix, lim, lad, al] = await Promise.allSettled([
-      getSentimentDetail(),
-      getIndexSnapshot(),
-      listLimits('UP'),
-      getLadder(5),
-      getIntradayAlerts(today()),
+    const opts = settlementOpts()
+    const [s, ix, lim, lad, al] = await Promise.all([
+      withOfflineSettlement(() => getSentimentDetail(), opts),
+      withOfflineSettlement(() => getIndexSnapshot(), opts),
+      withOfflineSettlement(() => listLimits('UP'), opts),
+      withOfflineSettlement(() => getLadder(5), opts),
+      withOfflineSettlement(() => getIntradayAlerts(today()), opts),
     ])
     if (disposed) return false
     let ok = false
-    if (s.status === 'fulfilled') {
-      sentiment.value = s.value
+    if (s.ok) {
+      sentiment.value = s.data
       sentimentReady.value = true
       sentimentFailed.value = false
       ok = true
     } else {
       sentimentFailed.value = true
     }
-    if (ix.status === 'fulfilled') {
-      indices.value = ix.value.indices
+    if (ix.ok) {
+      indices.value = ix.data.indices
       indicesReady.value = true
       indicesFailed.value = false
       ok = true
     } else {
       indicesFailed.value = true
     }
-    if (lim.status === 'fulfilled') {
-      boards.value = lim.value
+    if (lim.ok) {
+      boards.value = lim.data
       limitsReady.value = true
       limitsFailed.value = false
       ok = true
     } else {
       limitsFailed.value = true
     }
-    if (lad.status === 'fulfilled') {
-      ladder.value = lad.value
+    if (lad.ok) {
+      ladder.value = lad.data
       ladderReady.value = true
       ok = true
     }
-    if (al.status === 'fulfilled') {
+    if (al.ok) {
       alertsFailed.value = false
       // REST 重拉重置去重集并整表替换（与 intraday-alerts 同口径：回放权威覆盖本地前置）。
       seen.clear()
       const merged: IntradayAlert[] = []
-      for (const row of al.value) {
+      for (const row of al.data) {
         const k = alertKey(row)
         if (seen.has(k)) continue
         seen.add(k)
@@ -234,44 +308,77 @@ export function useMarketBoard() {
     } else {
       alertsFailed.value = true
     }
-    // 全灭才横幅：部分失败已由各卡 missing 态/陈旧徽注在卡位内表达，不占整组横幅。
-    const failed = [s, ix, lim, lad, al].find((r) => r.status === 'rejected')
-    fastError.value = ok ? '' : failed?.status === 'rejected' ? messageOf(failed.reason) : ''
+
+    const group = [s, ix, lim, lad, al]
+    if (ok) {
+      offline.value = false
+      offlineReason.value = ''
+      fastError.value = ''
+    } else {
+      const allOffline = group.every((r) => !r.ok && r.offline)
+      if (allOffline) {
+        const firstOff = group.find((r) => !r.ok && r.offline)
+        offline.value = true
+        offlineReason.value = firstOff && !firstOff.ok ? firstOff.reason : '后端服务离线或不可达'
+        fastError.value = ''
+      } else {
+        offline.value = false
+        offlineReason.value = ''
+        const failed = group.find((r) => !r.ok)
+        fastError.value = failed && !failed.ok ? messageOf(failed.error) : ''
+      }
+    }
     return ok
   }
 
-  /** mid 组：盘中情绪路径 / 板块热度（20 档）。 */
+  /** mid 组：盘中情绪路径 / 板块热度（20 档）/ 双轴 Regime 风格剪刀差。 */
   async function loadMid(): Promise<boolean> {
-    const [p, sec] = await Promise.allSettled([getEmotionPath(today()), listSectors(20)])
+    const opts = settlementOpts()
+    const [p, sec, reg] = await Promise.all([
+      withOfflineSettlement(() => getEmotionPath(today()), opts),
+      withOfflineSettlement(() => listSectors(20), opts),
+      withOfflineSettlement(() => getLatestRegime(), opts),
+    ])
     if (disposed) return false
     let ok = false
-    if (p.status === 'fulfilled') {
-      path.value = p.value
+    if (p.ok) {
+      path.value = p.data
       pathReady.value = true
       pathFailed.value = false
       ok = true
     } else {
       pathFailed.value = true
     }
-    if (sec.status === 'fulfilled') {
-      sectors.value = sec.value
+    if (sec.ok) {
+      sectors.value = sec.data
       sectorsReady.value = true
       sectorsFailed.value = false
       ok = true
     } else {
       sectorsFailed.value = true
     }
+    if (reg.ok) {
+      regime.value = reg.data.found ? reg.data.snapshot : null
+      regimeReady.value = true
+      ok = true
+    }
+    if (ok) {
+      offline.value = false
+      offlineReason.value = ''
+    }
     return ok
   }
 
   /** slow 组：MA20 广度（20 日窗口）。 */
   async function loadSlow(): Promise<boolean> {
-    const b = await Promise.allSettled([getBreadth(20)])
+    const b = await withOfflineSettlement(() => getBreadth(20), settlementOpts())
     if (disposed) return false
-    if (b[0]!.status === 'fulfilled') {
-      breadth.value = b[0]!.value
+    if (b.ok) {
+      breadth.value = b.data
       breadthReady.value = true
       breadthFailed.value = false
+      offline.value = false
+      offlineReason.value = ''
       return true
     }
     breadthFailed.value = true
@@ -347,22 +454,36 @@ export function useMarketBoard() {
     fast.dispose()
     mid.dispose()
     slow.dispose()
+    reachability?.stop()
     offPush?.()
     unsubscribe?.()
     document.removeEventListener('visibilitychange', onVisible)
   }
 
-  async function refreshAll() {
+  async function refreshAll(forceRetry = true) {
     loading.value = true
+    forceRetryNext = forceRetry
     try {
       await Promise.all([fast.refresh(), mid.refresh(), slow.refresh()])
     } finally {
+      forceRetryNext = false
       loading.value = false
     }
   }
 
   /* ---------- 派生视图模型 ---------- */
 
+  const hasAnyData = computed(
+    () =>
+      sentimentReady.value ||
+      indicesReady.value ||
+      limitsReady.value ||
+      alertsReady.value ||
+      pathReady.value ||
+      sectorsReady.value ||
+      breadthReady.value,
+  )
+  const styleScissors = computed(() => buildStyleScissors(regime.value, indices.value))
   const gainers = computed(() => splitSectorRanks(sectors.value).gainers)
   const losers = computed(() => splitSectorRanks(sectors.value).losers)
   const ladderMini = computed(() => (limitsReady.value ? aggregateLadderMini(boards.value, ladder.value) : null))
@@ -406,7 +527,13 @@ export function useMarketBoard() {
     breadth,
     breadthReady,
     breadthFailed,
+    regime,
+    regimeReady,
+    styleScissors,
     fastError,
+    offline,
+    offlineReason,
+    hasAnyData,
     loading,
     gainers,
     losers,

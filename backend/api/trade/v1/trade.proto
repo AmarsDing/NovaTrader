@@ -76,6 +76,57 @@ service Trade {
       body: "*"
     };
   }
+  // 业务深度方案第二期 N-01/N-02/N-03：交易日志。把成交配对成「一笔交易」，给出最大浮盈浮亏、风险倍数、
+  // 退出效率、执行滑点与按维度汇总。读时计算，不落表；口径见 pkg/journal。
+  rpc GetJournal(GetJournalRequest) returns (GetJournalReply) {
+    option (google.api.http) = {
+      get: "/v1/trade/journal"
+    };
+  }
+  // 业务深度方案第二期 N-04：日计划。一个账本一个交易日一份，保存整份覆盖；读取时附带与当日成交的对账。
+  rpc GetDayPlan(GetDayPlanRequest) returns (DayPlanReply) {
+    option (google.api.http) = {
+      get: "/v1/trade/day-plan"
+    };
+  }
+  rpc SaveDayPlan(SaveDayPlanRequest) returns (DayPlanReply) {
+    option (google.api.http) = {
+      post: "/v1/trade/day-plan"
+      body: "*"
+    };
+  }
+  // 业务深度方案 E-05：当日盈亏拆分（已实现、浮动、费用）与持仓今昨拆分。读时计算，不落表。
+  // 业务深度方案 N-02：给一笔交易打人工标签（覆盖），维度报表按标签汇总。
+  rpc SaveTradeTags(SaveTradeTagsRequest) returns (SaveTradeTagsReply) {
+    option (google.api.http) = {
+      post: "/v1/trade/journal/tags"
+      body: "*"
+    };
+  }
+  rpc GetDayPnl(GetDayPnlRequest) returns (DayPnlReply) {
+    option (google.api.http) = {
+      get: "/v1/trade/day-pnl"
+    };
+  }
+  // 业务深度方案 E-08：持仓的卖出条件（移动止损、炸板即卖、定时卖出），只用于模拟盘。
+  // 每根模拟盘分钟线到达时求值，触发后按普通卖单下单，照样过风控。
+  rpc CreateExitRule(CreateExitRuleRequest) returns (ExitRule) {
+    option (google.api.http) = {
+      post: "/v1/trade/exit-rules"
+      body: "*"
+    };
+  }
+  rpc ListExitRules(ListExitRulesRequest) returns (ListExitRulesReply) {
+    option (google.api.http) = {
+      get: "/v1/trade/exit-rules"
+    };
+  }
+  rpc CancelExitRule(CancelExitRuleRequest) returns (ExitRule) {
+    option (google.api.http) = {
+      post: "/v1/trade/exit-rules/{id}/cancel"
+      body: "*"
+    };
+  }
 }
 
 message PlaceOrderRequest {
@@ -235,4 +286,204 @@ message ChannelStatus {
 
 message ChannelStatusReply {
   repeated ChannelStatus channels = 1;
+}
+
+message CreateExitRuleRequest {
+  string account = 1;   // 只能是 SIM
+  string symbol = 2;
+  string kind = 3;      // trailing_stop / limit_break / time_exit / stop_loss / take_profit / open_weak
+  double trail_pct = 4; // 移动止损回撤比例，0.05 表示 5%，范围 0.01–0.2
+  string at_time = 5;   // 定时卖出的时刻 HH:MM，09:31–11:29 或 13:00–14:56
+  string operator = 6;
+  // 补齐的三类：stop_loss 固定止损、take_profit 分批止盈、open_weak 开盘不及预期
+  double price = 7;        // 止损价或止盈价
+  double sell_ratio = 8;   // 分批止盈卖出比例，分数，0.5 表示卖一半；0 为全部
+  double open_min_pct = 9; // 开盘不及预期阈值，百分点，2 表示开盘不到 +2% 就卖
+}
+
+message ExitRule {
+  int64 id = 1;
+  string symbol = 2;
+  string kind = 3;
+  double trail_pct = 4;
+  string at_time = 5;
+  optional double high_water = 6; // 移动止损记下的最高收盘价；还没有分钟线时缺省
+  bool sealed_seen = 7;           // 炸板即卖：今天是否见过封住涨停
+  string status = 8;              // active / triggered / failed / cancelled / expired
+  string reason = 9;
+  string client_order_id = 10;
+  string operator = 11;
+  string valid_until = 12;
+  string triggered_at = 13;
+  string created_at = 14;
+  double price = 15;
+  double sell_ratio = 16;   // 分数，1 为全部
+  double open_min_pct = 17; // 百分点
+}
+
+message ListExitRulesRequest {
+  string account = 1;
+}
+
+message ListExitRulesReply {
+  repeated ExitRule rules = 1;
+}
+
+message CancelExitRuleRequest {
+  int64 id = 1;
+  string operator = 2;
+}
+
+message SaveTradeTagsRequest {
+  string account = 1;
+  string key = 2;          // JournalTrip.key
+  repeated string labels = 3; // 空表示清掉
+  string note = 4;
+  string operator = 5;
+}
+
+message SaveTradeTagsReply {
+  repeated string allowed = 1; // 允许的标签
+}
+
+message GetDayPnlRequest {
+  string account = 1; // SIM / LIVE
+}
+
+// DayPnlPosition 是一个标的的当日拆分。今仓是今天买入、按 T+1 今天不能卖的部分。
+message DayPnlPosition {
+  string symbol = 1;
+  int32 quantity = 2;      // 当前持仓，今天清仓的标的为 0
+  int32 today_qty = 3;     // 今仓
+  int32 yesterday_qty = 4; // 昨仓
+  int32 sold_today = 5;    // 今天卖出的股数
+  double avg_cost = 6;
+  double last_price = 7;
+  optional double realized = 8; // 今天卖出按均价成本的毛收益（未扣费）；成本回推不出时缺失
+  double fees = 9;              // 今天这个标的的买卖费用合计
+}
+
+message DayPnlReply {
+  string trade_date = 1;
+  bool day_start_known = 2;      // 日初权益已知，total 和 floating 才有值
+  double day_start_equity = 3;
+  double equity = 4;
+  optional double total = 5;     // 权益 − 日初权益
+  optional double realized = 6;  // 今天卖出的毛收益合计（未扣费）；任一标的回推不出成本时缺失
+  optional double floating = 7;  // total − realized + fees：持仓按日初标价（今仓按成本）到现价的变化
+  double fees = 8;               // 今天全部成交的费用
+  int32 buy_fills = 9;
+  int32 sell_fills = 10;
+  repeated DayPnlPosition positions = 11;
+}
+
+message GetJournalRequest {
+  string account = 1;    // SIM / LIVE
+  string start = 2;      // YYYY-MM-DD，空为 60 天前
+  string end = 3;        // YYYY-MM-DD，空为今天
+}
+
+// JournalTrip 一笔交易。「没取到≠0」：算不出来的数值字段缺省。
+message JournalTrip {
+  string symbol = 1;
+  string strategy = 2;
+  string signal_id = 3;
+  string status = 4;         // closed / open
+  string open_at = 5;        // RFC3339
+  string close_at = 6;
+  int32 qty = 7;
+  double avg_entry = 8;
+  optional double avg_exit = 9;
+  double fees = 10;
+  optional double pnl = 11;
+  optional double pnl_pct = 12;   // 小数
+  optional int32 hold_days = 13;
+  optional double mfe = 14;       // 小数，相对买入均价
+  optional double mae = 15;
+  bool approx = 16;               // 浮盈浮亏用的是日线
+  optional double r = 17;
+  optional double exit_eff = 18;
+  optional double slippage = 19;  // 买入均价相对信号入场价，小数
+  optional int64 delay_sec = 20;
+  string session = 21;            // auction / morning / afternoon
+  string hold_band = 22;          // 1d / 2-3d / 4d+ / open
+  string board = 23;              // main / chinext / star / bse
+  repeated string tags = 24;
+  string key = 25;                // 交易标识：标的@首笔买入时刻，人工标签按它存取
+  repeated string labels = 26;    // 人工标签（N-02）：追高、扛单、计划外等
+}
+
+message JournalGroup {
+  string dim = 1;                 // strategy / session / hold / board
+  string key = 2;
+  int32 trades = 3;
+  int32 wins = 4;
+  optional double win_rate = 5;
+  optional double avg_pnl_pct = 6;
+  optional double expectancy = 7;
+  double total_pnl = 8;
+  optional double avg_r = 9;
+}
+
+message JournalExecution {
+  int32 trades = 1;
+  optional double avg_slippage = 2;
+  optional double max_slippage = 3;
+  optional double avg_delay_sec = 4;
+  int32 worse_than_signal = 5;
+}
+
+message GetJournalReply {
+  string start = 1;
+  string end = 2;
+  repeated JournalTrip trips = 3;     // 按开仓时间倒序
+  repeated JournalGroup groups = 4;
+  JournalExecution execution = 5;
+}
+
+message DayPlanItem {
+  string symbol = 1;
+  string trigger = 2;     // 触发条件
+  double max_pct = 3;     // 这只票最多占权益比例，0 为不设
+  string note = 4;
+}
+
+message GetDayPlanRequest {
+  string account = 1;     // SIM / LIVE
+  string date = 2;        // YYYY-MM-DD，空为今天
+}
+
+message SaveDayPlanRequest {
+  string account = 1;
+  string date = 2;        // 计划执行的交易日
+  string outlook = 3;     // 情绪预判与要点
+  double position_cap = 4; // 当日总仓位上限，0 为不设
+  repeated DayPlanItem items = 5;
+  string operator = 6;
+}
+
+message DayPlanItemCheck {
+  string symbol = 1;
+  bool traded = 2;               // 当天有买入成交
+  int32 buy_qty = 3;
+  optional double buy_avg = 4;
+  int32 sell_qty = 5;
+}
+
+message DayPlanCheck {
+  int32 planned = 1;
+  int32 traded_planned = 2;      // 计划内有买入的只数
+  repeated DayPlanItemCheck items = 3;
+  repeated string off_plan = 4;  // 当天买入但不在计划里的标的
+}
+
+message DayPlanReply {
+  string date = 1;
+  bool found = 2;                // false = 这天还没有计划
+  string outlook = 3;
+  double position_cap = 4;
+  repeated DayPlanItem items = 5;
+  string operator = 6;
+  string updated_at = 7;
+  DayPlanCheck check = 8;
 }

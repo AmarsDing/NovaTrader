@@ -92,17 +92,19 @@ type Gate struct {
 	NATSUp   func() bool
 	PingDB   func(context.Context) error
 	// P2 运维只读口：连接池/库内省/NATS 统计。由 data.AuditStore 与 Hub 注入。
-	PoolStats    PoolStatsFunc
-	DBStats      DBStatsFunc
-	NATSStats    NATSStatsFunc
-	Observations *Hub
-	Now          func() time.Time
+	PoolStats      PoolStatsFunc
+	DBStats        DBStatsFunc
+	NATSStats      NATSStatsFunc
+	Observations   *Hub
+	WorkspacePrefs WorkspacePrefStore
+	Now            func() time.Time
 	// ServerContext 返回一个不被单个请求超时约束的 ctx（备份跑 pg_dump 要几分钟，
 	// 不能挂在 kratos 默认 1s 的请求超时上）。nil 时退化为 Background。
 	ServerContext func() context.Context
 
 	once               sync.Once
 	proxies            map[string]*httputil.ReverseProxy
+	sseProxies         map[string]*httputil.ReverseProxy
 	limiterOnce        sync.Once
 	limiter            *LoginLimiter
 	observationOnce    sync.Once
@@ -181,6 +183,8 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.configPassword(w, r)
 	case r.URL.Path == "/api/config" || strings.HasPrefix(r.URL.Path, "/api/config/"):
 		g.config(w, r)
+	case r.URL.Path == "/api/workspace/prefs":
+		g.workspacePrefs(w, r)
 	default:
 		g.forward(w, r)
 	}
@@ -313,6 +317,10 @@ func (g *Gate) backup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "备份需要输入 "+BackupConfirm+" 二次确认")
 		return
 	}
+	if g.Audit == nil || !g.Audit.Enabled() {
+		writeErr(w, http.StatusServiceUnavailable, "审计未启用")
+		return
+	}
 	if g.Backup == nil {
 		writeErr(w, http.StatusServiceUnavailable, "备份未启用（数据库未配置）")
 		return
@@ -354,11 +362,16 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "需要 Owner")
 		return
 	}
-	item, ok := matchRoute(r.URL.Path)
+	if !validateForwardPath(r.URL) {
+		writeErr(w, http.StatusBadRequest, "非法请求路径")
+		return
+	}
+	item, ok := matchRouteURL(r.URL)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "没有这个接口")
 		return
 	}
+	isSSE := isSSEStreamRequest(r)
 	action := auditAction(r.Method, r.URL.Path)
 	auditTarget := r.URL.Path
 	// 审计里的方法固定用客户端的原始方法：下面 HEAD 会被降级成 GET 转发，
@@ -376,14 +389,15 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	proxy := g.proxy(item.name)
+	if isSSE {
+		proxy = g.sseProxy(item.name)
+	}
 	if proxy == nil {
 		writeErr(w, http.StatusBadGateway, "上游未配置")
 		g.recordResult(r.Context(), principal, action, auditTarget, auditMethod, http.StatusBadGateway)
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, item.trim)
-	forwardPath := item.join + rest
-	r.URL.Path = forwardPath
+	rewriteRoutePath(r.URL, item)
 	// 身份与角色都由网关重写（Header.Set 覆盖浏览器直连伪造），
 	// 下游敏感写操作据此做 Owner 判定（T7-02：backtest 审批三件套）。
 	r.Header.Set("X-User", principal.Name)
@@ -393,7 +407,22 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		r.Method = http.MethodGet
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), item.timeout)
+	timeout := item.timeout
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if isSSE {
+		if timeout < sseStreamTimeout {
+			timeout = sseStreamTimeout
+		}
+		// 解除底层连接写超时，防止长 SSE 研判在 20s 处被断开返回 502。
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("Cache-Control", "no-cache")
+		// SSE 必须透传客户端断开/Abort 取消信号给上游 brain，立即释放 DGX Spark GPU 算力。
+		ctx, cancel = context.WithTimeout(r.Context(), timeout)
+	} else {
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
+	}
 	defer cancel()
 	if action == "" {
 		proxy.ServeHTTP(w, r.WithContext(ctx))
@@ -476,7 +505,8 @@ func sensitive(action string) bool {
 	switch action {
 	case "login", "risk.mode", "risk.killswitch", "risk.killswitch.reset", "risk.params", "config.save",
 		"config.password.change", "config.secret.clear",
-		"trade.order", "trade.cancel", "trade.confirm", "trade.grant_live", "trade.revoke_live", "trade.cash_baseline", "strategy.approve", "strategy.reject", "strategy.rollback",
+		"trade.order", "trade.algo_order", "trade.cancel", "trade.algo_cancel", "trade.confirm", "trade.grant_live", "trade.revoke_live", "trade.cash_baseline", "trade.hitl", "trade.matrix_rebalance",
+		"strategy.approve", "strategy.reject", "strategy.rollback",
 		"ops.backup", "ops.disposition", "ops.dead_letter_replay":
 		return true
 	default:
@@ -485,62 +515,238 @@ func sensitive(action string) bool {
 }
 
 func auditAction(method, path string) string {
+	clean := strings.TrimRight(path, "/")
+	if clean == "" {
+		return ""
+	}
 	switch {
-	case method == http.MethodPost && strings.HasPrefix(path, "/api/backtest/research/"):
+	case method == http.MethodPost && strings.HasPrefix(clean, "/api/backtest/research/"):
 		return "research.job"
-	case method == http.MethodPost && strings.HasPrefix(path, "/api/trade/plans"):
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/trade/plans"):
 		return "trade.plan"
-	case method == http.MethodPost && path == "/api/backtest/datasets":
+	case method == http.MethodPost && clean == "/api/backtest/datasets":
 		return "backtest.dataset"
-	case method == http.MethodPost && path == "/api/risk/mode":
+	case method == http.MethodPost && clean == "/api/risk/mode":
 		return "risk.mode"
-	case method == http.MethodPost && path == "/api/risk/killswitch/reset":
+	case method == http.MethodPost && clean == "/api/risk/killswitch/reset":
 		return "risk.killswitch.reset"
-	case method == http.MethodPost && path == "/api/risk/killswitch":
+	case method == http.MethodPost && clean == "/api/risk/killswitch":
 		return "risk.killswitch"
-	case method == http.MethodPost && path == "/api/risk/params":
+	case method == http.MethodPost && clean == "/api/risk/params":
 		return "risk.params"
-	case method == http.MethodPost && path == "/api/trade/orders":
+	case method == http.MethodPost && clean == "/api/trade/orders":
 		return "trade.order"
-	case method == http.MethodPost && strings.HasSuffix(path, "/cancel"):
+	case method == http.MethodPost && clean == "/api/trade/algo/orders":
+		return "trade.algo_order"
+	case method == http.MethodPost && strings.HasPrefix(clean, "/api/trade/algo/orders/") && strings.HasSuffix(clean, "/cancel") && len(clean) > len("/api/trade/algo/orders/cancel"):
+		return "trade.algo_cancel"
+	case method == http.MethodPost && strings.HasSuffix(clean, "/cancel"):
 		return "trade.cancel"
-	case method == http.MethodPost && strings.HasSuffix(path, "/confirm"):
+	case method == http.MethodPost && strings.HasSuffix(clean, "/confirm"):
 		return "trade.confirm"
 	// M13-T05：LIVE 放行/收权先写审计后转发（动作名与 trade biz.LiveGateAudit* 同源）；
 	// 审计关闸时代理直接 503，绝不出现「未审计先放行」。
-	case method == http.MethodPost && strings.HasSuffix(path, "/api/trade/admission/live/grant"):
+	case method == http.MethodPost && clean == "/api/trade/admission/live/grant":
 		return "trade.grant_live"
-	case method == http.MethodPost && strings.HasSuffix(path, "/api/trade/admission/live/revoke"):
+	case method == http.MethodPost && clean == "/api/trade/admission/live/revoke":
 		return "trade.revoke_live"
 	// LIVE 资金基线种子同属「先写审计后转发」（与 grant/revoke 同纪律）；
 	// owner 闸门由 forward 对所有非 GET 统一收口。
-	case method == http.MethodPost && path == "/api/trade/live/cash-baseline":
+	case method == http.MethodPost && clean == "/api/trade/live/cash-baseline":
 		return "trade.cash_baseline"
-	case method == http.MethodPost && strings.Contains(path, "/approve"):
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/trade/hitl"):
+		return "trade.hitl"
+	case method == http.MethodPost && clean == "/api/trade/matrix/rebalance-weights":
+		return "trade.matrix_rebalance"
+	case method == http.MethodPost && strings.Contains(clean, "/approve"):
 		return "strategy.approve"
-	case method == http.MethodPost && strings.Contains(path, "/reject"):
+	case method == http.MethodPost && strings.Contains(clean, "/reject"):
 		return "strategy.reject"
-	case method == http.MethodPost && strings.Contains(path, "/rollback"):
+	case method == http.MethodPost && strings.Contains(clean, "/rollback"):
 		return "strategy.rollback"
 	default:
 		return ""
 	}
 }
 
+const sseStreamTimeout = 180 * time.Second
+
+func isSSEStreamRoute(path, accept string) bool {
+	if strings.HasPrefix(path, "/api/brain/") && (strings.HasSuffix(path, "/stream") || strings.Contains(path, "/stream/")) {
+		return true
+	}
+	return strings.HasPrefix(path, "/api/brain/") && strings.Contains(strings.ToLower(accept), "text/event-stream")
+}
+
+// isSSEStreamRequest 完整覆盖 brain 的 SSE 触发口径：
+// /analyze/stream、/ask/stream、Accept: text/event-stream 以及
+// /checkpoints/:thread_id/(resume|retry-missing)?stream=true。
+func isSSEStreamRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	raw := effectiveRawPath(r.URL)
+	if isSSEStreamRoute(raw, r.Header.Get("Accept")) {
+		return true
+	}
+	return strings.HasPrefix(raw, "/api/brain/") && strings.EqualFold(r.URL.Query().Get("stream"), "true")
+}
+
+func effectiveRawPath(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawPath != "" {
+		return u.RawPath
+	}
+	return u.Path
+}
+
+// validateForwardPath 拒绝路径穿越（./..）、空段（//）、反斜杠与控制字符（含百分号转义形态），
+// 防止绕过 Fail-Closed 审计或穿透到上游内部端点（/metrics、/internal/observability）。
+func validateForwardPath(u *url.URL) bool {
+	if u == nil || u.Path == "" || !strings.HasPrefix(u.Path, "/") {
+		return false
+	}
+	raw := effectiveRawPath(u)
+	if !strings.HasPrefix(raw, "/") {
+		return false
+	}
+	for _, s := range []string{u.Path, raw} {
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b == '\\' || b < 0x20 || b == 0x7f {
+				return false
+			}
+		}
+	}
+	lowerRaw := strings.ToLower(raw)
+	if strings.Contains(lowerRaw, "%5c") || strings.Contains(lowerRaw, "%00") {
+		return false
+	}
+	if !segmentsClean(u.Path, false) || !segmentsClean(raw, true) {
+		return false
+	}
+	return true
+}
+
+func segmentsClean(p string, unescape bool) bool {
+	body := strings.TrimPrefix(p, "/")
+	if body == "" {
+		return false
+	}
+	parts := strings.Split(body, "/")
+	for i, seg := range parts {
+		if seg == "" {
+			// 允许单个末尾斜杠（审计侧会做 TrimRight 归一），拒绝路径中段空段（//）。
+			if i == len(parts)-1 && len(parts) > 1 {
+				continue
+			}
+			return false
+		}
+		if seg == "." || seg == ".." {
+			return false
+		}
+		if unescape {
+			dec, err := url.PathUnescape(seg)
+			if err != nil {
+				return false
+			}
+			for j := 0; j < len(dec); j++ {
+				if dec[j] == '\\' || dec[j] < 0x20 || dec[j] == 0x7f {
+					return false
+				}
+			}
+			for _, sub := range strings.Split(dec, "/") {
+				if sub == "" || sub == "." || sub == ".." {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func hasPathBoundary(path, prefix string) bool {
+	if strings.HasSuffix(prefix, "/") {
+		return strings.HasPrefix(path, prefix)
+	}
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+func (rt route) rewritePath(path string) string {
+	return rt.join + strings.TrimPrefix(path, rt.trim)
+}
+
+func rewriteRoutePath(u *url.URL, item route) string {
+	forwardPath := item.rewritePath(u.Path)
+	u.Path = forwardPath
+	if u.RawPath != "" {
+		switch {
+		case item.trim == "":
+			u.RawPath = item.join + u.RawPath
+		case hasPathBoundary(u.RawPath, item.trim):
+			u.RawPath = item.join + strings.TrimPrefix(u.RawPath, item.trim)
+		default:
+			u.RawPath = ""
+		}
+	}
+	return forwardPath
+}
+
 func matchRoute(path string) (route, bool) {
+	if isSSEStreamRoute(path, "") {
+		return route{name: "brain", prefix: "/api/brain/", trim: "/api/brain", join: "/v1/brain", timeout: sseStreamTimeout}, true
+	}
 	for _, item := range routes {
-		if strings.HasPrefix(path, item.prefix) {
+		if hasPathBoundary(path, item.prefix) {
 			return item, true
 		}
 	}
 	return route{}, false
 }
 
+// matchRouteURL 按未解码的 RawPath（若存在）匹配路由前缀，确保 %2F 不能伪造路径段边界，
+// 同时保持路径参数内部的合法转义（如 /api/backtest/arena/entry/model%3Aqwen%2F7b）无损透传。
+func matchRouteURL(u *url.URL) (route, bool) {
+	if u == nil {
+		return route{}, false
+	}
+	rt, ok := matchRoute(effectiveRawPath(u))
+	if !ok {
+		return route{}, false
+	}
+	if !hasPathBoundary(u.Path, rt.prefix) {
+		return route{}, false
+	}
+	return rt, true
+}
+
+// routes 声明桌面端 /api/* 到各后端微服务的权威转发与前缀重写表（按顺序最先命中）：
+//   - market   : /api/market/*   -> /v1/market/*   (含 V2: /auction/board, /microstructure/:symbol, /sector-roles, /regime/*, /lhb/seats)
+//   - intel    : 升级路由原样透传 (/narratives, /events/*, /causal-graph*, /policy-diff, /holding-shock)；其余 /api/intel/* -> /v1/intel/*
+//   - risk     : /api/risk/*     -> /risk/v1/*
+//   - trade    : /api/trade/hitl/* 原样透传；其余 /api/trade/* -> /v1/trade/*
+//                (含 V2: /matrix, /matrix/rebalance-weights, /etf-rotation, /t0/status, /playbooks, /cash-repo/plan,
+//                 /tca/live, /algo/plan, /algo/orders, /algo/orders/:parent_id/cancel)
+//   - strategy : /api/strategy/* -> /v1/strategy/* (含 V2: /diagnose-drop, /attributions/:symbol)
+//   - backtest : /api/backtest/* -> /v1/backtest/* (3m 超时；含 V2: /lifecycle, /tca, /metrics28, /arena/*, /what-if)
+//   - brain    : /api/brain/*    -> /v1/brain/*    (SSE 180s 无缓冲透传；含 /analyze/stream, /ask/stream, /checkpoints/*)
+//   - notify   : /api/notify/*   -> /notify/v1/*   (含 V2: /incidents*, /feishu/command)
+//   - datahub  : /api/datahub/*  -> /v1/datahub/*  (3m 超时)
 var routes = []route{
 	{name: "market", prefix: "/api/market/", trim: "/api/market", join: "/v1/market", timeout: 20 * time.Second},
+	// intel 升级路由在上游 intel_http.go 直接挂载在 /api/intel/*（非 /v1/intel/*），原样透传。
+	{name: "intel", prefix: "/api/intel/narratives", trim: "", join: "", timeout: 20 * time.Second},
+	{name: "intel", prefix: "/api/intel/events/", trim: "", join: "", timeout: 20 * time.Second},
+	{name: "intel", prefix: "/api/intel/causal-graph", trim: "", join: "", timeout: 20 * time.Second},
+	{name: "intel", prefix: "/api/intel/policy-diff", trim: "", join: "", timeout: 20 * time.Second},
+	{name: "intel", prefix: "/api/intel/holding-shock", trim: "", join: "", timeout: 20 * time.Second},
 	{name: "intel", prefix: "/api/intel/", trim: "/api/intel", join: "/v1/intel", timeout: 20 * time.Second},
 	{name: "intel", prefix: "/api/kb/", trim: "/api/kb", join: "/v1/kb", timeout: 20 * time.Second},
 	{name: "risk", prefix: "/api/risk/", trim: "/api/risk", join: "/risk/v1", timeout: 20 * time.Second},
+	// trade HITL 路由在上游 desk.go 直接挂载在 /api/trade/hitl/*（非 /v1/trade/hitl/*），原样透传。
+	{name: "trade", prefix: "/api/trade/hitl/", trim: "", join: "", timeout: 20 * time.Second},
 	{name: "trade", prefix: "/api/trade/", trim: "/api/trade", join: "/v1/trade", timeout: 20 * time.Second},
 	{name: "strategy", prefix: "/api/strategy/", trim: "/api/strategy", join: "/v1/strategy", timeout: 20 * time.Second},
 	{name: "backtest", prefix: "/api/backtest/", trim: "/api/backtest", join: "/v1/backtest", timeout: 3 * time.Minute},
@@ -550,9 +756,10 @@ var routes = []route{
 	{name: "datahub", prefix: "/api/datahub/", trim: "/api/datahub", join: "/v1/datahub", timeout: 3 * time.Minute},
 }
 
-func (g *Gate) proxy(name string) *httputil.ReverseProxy {
+func (g *Gate) initProxies() {
 	g.once.Do(func() {
 		g.proxies = map[string]*httputil.ReverseProxy{}
+		g.sseProxies = map[string]*httputil.ReverseProxy{}
 		for name, raw := range g.Settings.Upstreams {
 			target, err := url.Parse(raw)
 			if err != nil || target.Scheme == "" || target.Host == "" {
@@ -564,9 +771,35 @@ func (g *Gate) proxy(name string) *httputil.ReverseProxy {
 				writeErr(w, http.StatusBadGateway, "服务不可用")
 			}
 			g.proxies[name] = proxy
+
+			sseProxy := httputil.NewSingleHostReverseProxy(target)
+			// FlushInterval=-1 启用逐块无缓冲实时透传（SSE 必需）。
+			sseProxy.FlushInterval = -1
+			sseTransport := http.DefaultTransport.(*http.Transport).Clone()
+			sseTransport.ResponseHeaderTimeout = sseStreamTimeout
+			sseProxy.Transport = sseTransport
+			sseProxy.ModifyResponse = func(resp *http.Response) error {
+				resp.Header.Set("X-Accel-Buffering", "no")
+				resp.Header.Set("Cache-Control", "no-cache")
+				return nil
+			}
+			sseProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+				WriteCORS(w, r, g.Settings)
+				writeErr(w, http.StatusBadGateway, "流式研判上游不可用")
+			}
+			g.sseProxies[name] = sseProxy
 		}
 	})
+}
+
+func (g *Gate) proxy(name string) *httputil.ReverseProxy {
+	g.initProxies()
 	return g.proxies[name]
+}
+
+func (g *Gate) sseProxy(name string) *httputil.ReverseProxy {
+	g.initProxies()
+	return g.sseProxies[name]
 }
 
 func clip(s string, n int) string {

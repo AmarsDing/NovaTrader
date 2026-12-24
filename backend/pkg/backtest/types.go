@@ -96,10 +96,12 @@ type Config struct {
 	End            string             `json:"end"`
 	InitialCash    float64            `json:"initial_cash"`
 	Benchmark      string             `json:"benchmark"`
-	SlippageTicks  int                `json:"slippage_ticks"`
-	VolumeCap      float64            `json:"volume_cap"`
-	LimitFill      string             `json:"limit_fill"`
-	Fee            FeeConfig          `json:"fee"`
+	SlippageTicks  int                   `json:"slippage_ticks"`
+	VolumeCap      float64               `json:"volume_cap"`
+	LimitFill      string                `json:"limit_fill"`
+	QueueFill      *sim.QueueFillModel   `json:"queue_fill,omitempty"`
+	Impact         *sim.SquareRootImpact `json:"impact,omitempty"`
+	Fee            FeeConfig             `json:"fee"`
 	PositionPct    float64            `json:"position_pct"`
 	MaxPositions   int                `json:"max_positions"`
 	MaxCandidates  int                `json:"max_candidates"`
@@ -213,17 +215,19 @@ func dayKey(t time.Time) string { return t.In(tradecal.Shanghai()).Format("2006-
 
 // Trade 是一笔成交或除权入账。Side 为 buy / sell / dividend。
 type Trade struct {
-	Seq     int       `json:"seq"`
-	Symbol  string    `json:"symbol"`
-	Side    string    `json:"side"`
-	Time    time.Time `json:"time"`
-	Price   float64   `json:"price"`
-	Qty     int       `json:"qty"`
-	Amount  float64   `json:"amount"`
-	Fee     float64   `json:"fee"`
-	Reason  string    `json:"reason"`
-	PnL     float64   `json:"pnl"`
-	RoundID int       `json:"round_id"`
+	Seq          int       `json:"seq"`
+	Symbol       string    `json:"symbol"`
+	Side         string    `json:"side"`
+	Time         time.Time `json:"time"`
+	Price        float64   `json:"price"`
+	Qty          int       `json:"qty"`
+	Amount       float64   `json:"amount"`
+	Fee          float64   `json:"fee"`
+	Reason       string    `json:"reason"`
+	PnL          float64   `json:"pnl"`
+	RoundID      int       `json:"round_id"`
+	ArrivalPrice float64   `json:"arrival_price,omitempty"`
+	ImpactBps    float64   `json:"impact_bps,omitempty"`
 }
 
 // Round 是一个完整的持仓回合。
@@ -286,6 +290,8 @@ type Result struct {
 	DataHash   string         `json:"data_hash"`
 	FillsHash  string         `json:"fills_hash"`
 	DataCutoff time.Time      `json:"data_cutoff"`
+	TCAOrders  []TCAOrder     `json:"-"`
+	BarsTotal  int64          `json:"bars_total,omitempty"`
 }
 
 // Progress 在每个交易日结束后回调。

@@ -9,7 +9,7 @@ import type { SectorRow } from '@/api/market'
 import NtSectorRank from '@/display/NtSectorRank.vue'
 
 function sector(code: string, name: string, avgPct: number | null, leader = ''): SectorRow {
-  return { code, name, rank: null, heat: null, avgPct, overseas: null, leader, upLimitCount: null, advanceRatio: null, amount: null, memberCount: 120, leaderReason: '', asOf: '' }
+  return { code, name, rank: null, heat: null, avgPct, overseas: null, leader, upLimitCount: null, advanceRatio: null, amount: null, memberCount: 120, leaderReason: '', core: '', topStreak: null, topStreakCapped: false, asOf: '' }
 }
 
 const GAINERS = [sector('BK001', '半导体', 2.1, '688981'), sector('BK002', '新能源车', 1.2, '300750')]

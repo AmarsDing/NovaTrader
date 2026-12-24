@@ -74,9 +74,9 @@ WEB_CTX="$DEPLOY_DIR/build-ctx-web"
 rm -rf "$WEB_CTX" && mkdir -p "$WEB_CTX"
 # 在 node 容器内 npm ci && build（挂 npm cache 卷）
 docker run --rm \
-  -e VITE_DEFAULT_HOST="${VITE_DEFAULT_HOST:-192.168.4.44}" \
-  -e VITE_DEFAULT_HTTP_PORT="${VITE_DEFAULT_HTTP_PORT:-22001}" \
-  -e VITE_DEFAULT_WS_PORT="${VITE_DEFAULT_WS_PORT:-22003}" \
+  -e VITE_DEFAULT_HOST="${VITE_DEFAULT_HOST:-127.0.0.1}" \
+  -e VITE_DEFAULT_HTTP_PORT="${VITE_DEFAULT_HTTP_PORT:-9420}" \
+  -e VITE_DEFAULT_WS_PORT="${VITE_DEFAULT_WS_PORT:-9421}" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   -v "$SRC_DIR/web:/src" -w /src \
   -v nt_npm_cache:/root/.npm \

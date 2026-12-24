@@ -6,9 +6,9 @@ DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
 
-HTTP_PORT="${ADMIN_HTTP_PORT:-22001}"
-WS_HINT="${ADMIN_WS_PORT:-22003}"
-WEB_PORT="${WEB_PORT:-9302}"
+HTTP_PORT="${ADMIN_HTTP_PORT:-9420}"
+WS_HINT="${ADMIN_WS_PORT:-9421}"
+WEB_PORT="${WEB_PORT:-9410}"
 NATS_HTTP="${NATS_HTTP_PORT:-8222}"
 fail=0
 

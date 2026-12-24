@@ -133,20 +133,24 @@ func LoadParams(values map[string]string, version *int) Params {
 }
 
 type Usecase struct {
-	cfg        Settings
-	market     MarketSource
-	sentiment  SentimentSource
-	news       NewsSource
-	analyzer   Analyzer
-	params     ParamRepo
-	signals    SignalRepo
-	candidates CandidateRepo
-	blacklist  BlacklistRepo
-	positions  PositionRepo
-	feedback   FeedbackRepo
-	library    LibraryRepo // B4 在册声明式策略端口（可选，见 library.go）
-	cal        *tradecal.Calendar
-	log        *log.Helper
+	cfg          Settings
+	market       MarketSource
+	sentiment    SentimentSource
+	overlay      RegimeOverlaySource // 可选：双轴状态机外盘 Overlay 端口
+	regRisk      RegRiskSource       // 可选：监管严重异动停牌剩余空间端口
+	eventImpact  EventImpactSource   // 可选：事件衰减冲击与半衰期端口
+	news         NewsSource
+	analyzer     Analyzer
+	params       ParamRepo
+	signals      SignalRepo
+	candidates   CandidateRepo
+	blacklist    BlacklistRepo
+	positions    PositionRepo
+	feedback     FeedbackRepo
+	library      LibraryRepo     // B4 在册声明式策略端口（可选，见 library.go）
+	attributions AttributionRepo // 单票信号驱动归因端口（stock_driver_attributions）
+	cal          *tradecal.Calendar
+	log          *log.Helper
 
 	scanMu sync.Mutex
 	killed atomic.Bool
@@ -155,10 +159,46 @@ type Usecase struct {
 func NewUsecase(cfg Settings, market MarketSource, sentiment SentimentSource, news NewsSource, analyzer Analyzer,
 	params ParamRepo, signals SignalRepo, candidates CandidateRepo, blacklist BlacklistRepo, positions PositionRepo,
 	feedback FeedbackRepo, logger log.Logger) *Usecase {
-	return &Usecase{
+	uc := &Usecase{
 		cfg: cfg, market: market, sentiment: sentiment, news: news, analyzer: analyzer, params: params, signals: signals,
 		candidates: candidates, blacklist: blacklist, positions: positions, feedback: feedback,
 		cal: tradecal.Default, log: log.NewHelper(log.With(logger, "module", "strategy/biz")),
+	}
+	if ar, ok := signals.(AttributionRepo); ok {
+		uc.attributions = ar
+	}
+	if ov, ok := sentiment.(RegimeOverlaySource); ok {
+		uc.overlay = ov
+	}
+	if rr, ok := sentiment.(RegRiskSource); ok {
+		uc.regRisk = rr
+	}
+	if ei, ok := market.(EventImpactSource); ok {
+		uc.eventImpact = ei
+	} else if ei, ok := news.(EventImpactSource); ok {
+		uc.eventImpact = ei
+	}
+	return uc
+}
+
+// SetOverlay 装配双轴状态机 Overlay 端口（测试或显式扩展装配用）。
+func (uc *Usecase) SetOverlay(o RegimeOverlaySource) {
+	if uc != nil {
+		uc.overlay = o
+	}
+}
+
+// SetRegRisk 装配监管异动剩余空间端口。
+func (uc *Usecase) SetRegRisk(r RegRiskSource) {
+	if uc != nil {
+		uc.regRisk = r
+	}
+}
+
+// SetEventImpact 装配事件衰减冲击端口。
+func (uc *Usecase) SetEventImpact(e EventImpactSource) {
+	if uc != nil {
+		uc.eventImpact = e
 	}
 }
 

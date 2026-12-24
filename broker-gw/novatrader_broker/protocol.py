@@ -80,16 +80,42 @@ def symbol(value):
     raise ProtocolError("UNVERIFIED_SYMBOL")
 
 
+def _tick_size_for_symbol(canonical_sym):
+    market, code = canonical_sym.split(".", 1)
+    if market == "SHSE" and code.startswith(("50", "51", "52", "56", "58", "110", "111", "113", "118")):
+        return Decimal("0.001")
+    if market == "SZSE" and code.startswith(("15", "16", "18", "123", "127", "128")):
+        return Decimal("0.001")
+    return Decimal("0.01")
+
+
+def _validate_buy_lot(canonical_sym, vol):
+    market, code = canonical_sym.split(".", 1)
+    if market == "SHSE" and code.startswith(("688", "689")):
+        if vol < 200:
+            raise ProtocolError("INVALID_LOT_SIZE")
+        return
+    if vol < 100 or vol % 100 != 0:
+        raise ProtocolError("INVALID_LOT_SIZE")
+
+
 def order(value):
     if not isinstance(value, dict) or set(value) != {"sid", "symbol", "side", "price", "volume"}:
         raise ProtocolError("INVALID_ORDER_FIELDS")
+    sym = symbol(value["symbol"])
+    tick = _tick_size_for_symbol(sym)
+    scale = Decimal("1") / tick
     price = decimal(value["price"], nonnegative=True)
-    if price <= 0 or price > 1_000_000 or price * 100 != (price * 100).to_integral_value():
+    if price <= 0 or price > 1_000_000 or price * scale != (price * scale).to_integral_value():
         raise ProtocolError("INVALID_PRICE_TICK")
     if not isinstance(value["side"], str) or value["side"] not in {"buy", "sell"}:
         raise ProtocolError("INVALID_SIDE")
-    return {"sid": identifier(value["sid"]), "symbol": symbol(value["symbol"]), "side": value["side"],
-            "price": f"{price:.2f}", "volume": integer(value["volume"], positive=True)}
+    vol = integer(value["volume"], positive=True)
+    if value["side"] == "buy":
+        _validate_buy_lot(sym, vol)
+    decimals = 3 if tick == Decimal("0.001") else 2
+    return {"sid": identifier(value["sid"]), "symbol": sym, "side": value["side"],
+            "price": f"{price:.{decimals}f}", "volume": vol}
 
 
 def encode_rows(header, rows, encoding="utf-8"):

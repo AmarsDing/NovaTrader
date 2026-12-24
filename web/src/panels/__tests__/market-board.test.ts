@@ -22,11 +22,13 @@ import {
   aggregateLadderMini,
   alertKey,
   buildLeaderRows,
+  buildStyleScissors,
   cadenceMs,
   splitSectorRanks,
   useMarketBoard,
 } from '@/panels/market/useMarketBoard'
 import { useSymbolStore } from '@/stores/symbol'
+import { resetReachabilityState } from '@/utils/offline-guard'
 import { registerWorkbench, unregisterWorkbench, type WorkbenchApi } from '@/workspace/inject'
 
 const mocks = vi.hoisted(() => ({
@@ -38,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   getEmotionPath: vi.fn(),
   listSectors: vi.fn(),
   getBreadth: vi.fn(),
+  getLatestRegime: vi.fn(),
   pushHandlers: [] as Array<(msg: unknown) => void>,
 }))
 
@@ -51,7 +54,9 @@ vi.mock('@/api/market', () => ({
   getIntradayAlerts: mocks.getIntradayAlerts,
 }))
 vi.mock('@/api/indexSnapshot', () => ({ getIndexSnapshot: mocks.getIndexSnapshot }))
+vi.mock('@/api/regime', () => ({ getLatestRegime: mocks.getLatestRegime }))
 vi.mock('@/ws/hub', () => ({
+  link: { health: 'ok', ws: 'open', sync: 'ready', lastAt: null, error: '' },
   subscribe: () => () => {},
   onPush: (fn: (msg: unknown) => void) => {
     mocks.pushHandlers.push(fn)
@@ -141,7 +146,7 @@ const PATH = {
 }
 
 function sector(code: string, name: string, avgPct: number | null, leader = '', leaderReason = ''): SectorRow {
-  return { code, name, rank: null, heat: null, avgPct, overseas: null, leader, upLimitCount: null, advanceRatio: null, amount: null, memberCount: 10, leaderReason, asOf: '' }
+  return { code, name, rank: null, heat: null, avgPct, overseas: null, leader, upLimitCount: null, advanceRatio: null, amount: null, memberCount: 10, leaderReason, core: '', topStreak: null, topStreakCapped: false, asOf: '' }
 }
 
 const SECTORS: SectorRow[] = [
@@ -167,6 +172,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  resetReachabilityState()
   mocks.pushHandlers.length = 0
   for (const fn of [
     mocks.getSentimentDetail,
@@ -177,6 +183,7 @@ beforeEach(() => {
     mocks.getEmotionPath,
     mocks.listSectors,
     mocks.getBreadth,
+    mocks.getLatestRegime,
   ]) {
     fn.mockReset()
   }
@@ -188,6 +195,7 @@ beforeEach(() => {
   mocks.getEmotionPath.mockResolvedValue(PATH)
   mocks.listSectors.mockResolvedValue(SECTORS.map((s) => ({ ...s })))
   mocks.getBreadth.mockResolvedValue(BREADTH)
+  mocks.getLatestRegime.mockResolvedValue({ found: false, snapshot: null })
 })
 
 afterEach(() => {
@@ -271,6 +279,45 @@ describe('buildLeaderRows 龙头榜', () => {
 describe('alertKey 去重键', () => {
   it('symbol|kind|time 三段拼', () => {
     expect(alertKey({ symbol: '600519', kind: 'limit_up', time: 't1' })).toBe('600519|limit_up|t1')
+  })
+})
+
+describe('buildStyleScissors 风格剪刀差广度指标', () => {
+  it('消费 Regime structuralScissors 与 CSI1000/CSI2000/STAR50 指数快照，缺失项不伪造 0', () => {
+    const items = buildStyleScissors(
+      {
+        asOf: '2026-11-08T10:30:00+08:00',
+        stage: 'warm',
+        hmmProbs: {},
+        limitUpCnt: null,
+        brokenRate: null,
+        prevLimitPremium: null,
+        maxStreak: null,
+        turnoverCrowdP90: null,
+        overlayState: 'normal',
+        graiZscore: null,
+        cnOffshoreZscore: null,
+        styleScissors: 0.012,
+        structuralScissors: {
+          csi300VsCsi2000: -0.015,
+          dividendVsStar: null,
+          top3SectorHhi: null,
+          broadEtfVolSupport: 1.45,
+        },
+        graiBuckets: {},
+        crossAssetAlerts: [],
+        suggestedMaxPos: null,
+      },
+      [
+        ...INDICES,
+        { code: '000852.SH', name: '中证1000', last: 6100, chg: 80, pctChg: 1.33, amplitude: 1.8, asOf: '', source: 'snap', stale: false, found: true },
+        { code: '000688.SH', name: '科创50', last: 990, chg: 18, pctChg: 1.85, amplitude: 2.2, asOf: '', source: 'snap', stale: false, found: true },
+      ],
+    )
+    expect(items.map((x) => x.label)).toEqual(['风格剪刀差', '300 vs 中证2000', '宽基托底量比', '中证1000', '科创50'])
+    expect(items[0]?.value).toBeCloseTo(1.2)
+    expect(items[1]?.value).toBeCloseTo(-1.5)
+    expect(items[2]?.value).toBeCloseTo(1.45)
   })
 })
 
@@ -462,5 +509,58 @@ describe('market-board 面板壳', () => {
     expect(rank.props('ready')).toBe(false)
     expect(rank.props('loading')).toBe(false)
     wrapper.unmount()
+  })
+
+  it('无冗长 .nt-note 副标题、展示风格剪刀差，且冷启动离线收敛为 1 块统一离线卡', async () => {
+    mocks.getLatestRegime.mockResolvedValue({
+      found: true,
+      snapshot: {
+        asOf: '2026-11-08T10:30:00+08:00',
+        stage: 'warm',
+        hmmProbs: {},
+        limitUpCnt: null,
+        brokenRate: null,
+        prevLimitPremium: null,
+        maxStreak: null,
+        turnoverCrowdP90: null,
+        overlayState: 'normal',
+        graiZscore: null,
+        cnOffshoreZscore: null,
+        styleScissors: 0.015,
+        structuralScissors: { csi300VsCsi2000: -0.018, dividendVsStar: 0.006, top3SectorHhi: null, broadEtfVolSupport: null },
+        graiBuckets: {},
+        crossAssetAlerts: [],
+        suggestedMaxPos: null,
+      },
+    })
+    const wrapper = shallowMount(MarketBoard)
+    await sleep(50)
+    await flushPromises()
+    expect(wrapper.findAll('.nt-note')).toHaveLength(0)
+    expect(wrapper.find('.style-scissors').text()).toContain('300 vs 中证2000')
+    expect(wrapper.find('.style-scissors').text()).toContain('-1.80%')
+    expect(wrapper.find('.style-scissors').text()).toContain('红利 vs 科创50')
+    wrapper.unmount()
+
+    // 后端全线离线：仅渲染 1 块 .nt-offline-state，不堆叠 7+ 碎片报错卡
+    resetReachabilityState()
+    const netErr = new TypeError('Failed to fetch')
+    mocks.getSentimentDetail.mockRejectedValue(netErr)
+    mocks.getIndexSnapshot.mockRejectedValue(netErr)
+    mocks.listLimits.mockRejectedValue(netErr)
+    mocks.getLadder.mockRejectedValue(netErr)
+    mocks.getIntradayAlerts.mockRejectedValue(netErr)
+    mocks.getEmotionPath.mockRejectedValue(netErr)
+    mocks.listSectors.mockRejectedValue(netErr)
+    mocks.getBreadth.mockRejectedValue(netErr)
+    mocks.getLatestRegime.mockRejectedValue(netErr)
+
+    const offWrapper = shallowMount(MarketBoard)
+    await sleep(50)
+    await flushPromises()
+    expect(offWrapper.findAll('.nt-offline-state')).toHaveLength(1)
+    expect(offWrapper.find('.board__grid').exists()).toBe(false)
+    expect(offWrapper.text()).toContain('后端离线')
+    offWrapper.unmount()
   })
 })

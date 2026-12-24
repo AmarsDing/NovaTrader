@@ -6,6 +6,7 @@ import (
 
 	"server/pkg/ashare"
 	"server/pkg/market"
+	"server/pkg/tradecal"
 )
 
 // StockBasicRow 是报价侧对 stock_basic 的只读视图。Found=false 表示库中无此证券。
@@ -37,6 +38,7 @@ type QuoteRow struct {
 	LimitUp, LimitDown           float64
 	NoLimit                      bool
 	High52, Low52                *float64 // 近 250 交易日前复权极值（B-2）；窗口无效缺省
+	VolumeRatio                  *float64 // 量比（E-06）；前 5 日日线不全或还没有成交时缺省
 	Source                       string   // snap / 1d / ""
 	AsOf                         time.Time
 	Stale                        bool
@@ -112,6 +114,7 @@ func (u *Usecase) Quote(ctx context.Context, symbol string) (QuoteRow, error) {
 	if base.FloatShare > 0 && q.Volume > 0 {
 		q.TurnoverRate = float64(q.Volume) / float64(base.FloatShare) * 100
 	}
+	q.VolumeRatio = u.volumeRatio(ctx, symbol, q, now)
 	if q.Last > 0 && base.TotalShare > 0 {
 		q.TotalMv = q.Last * float64(base.TotalShare)
 	}
@@ -122,15 +125,21 @@ func (u *Usecase) Quote(ctx context.Context, symbol string) (QuoteRow, error) {
 	return q, nil
 }
 
-// lookupSnapshot 拉取实时快照批次并找当日口径的一只。快照源失败降级 1d，
+// lookupSnapshot 通过 O(1) HGET 拉取单只实时快照并核对当日口径。快照源失败降级 1d，
 // 不让侧栏因为 Redis 抖动整屏空白。
 func (u *Usecase) lookupSnapshot(ctx context.Context, symbol string, tradeDay time.Time) *market.Snapshot {
-	all, err := u.snaps.All(ctx)
+	snap, err := u.snaps.GetOne(ctx, symbol)
 	if err != nil {
 		u.log.Warnf("quote snapshot source failed: %v", err)
 		return nil
 	}
-	return findSnapshot(all, symbol, tradeDay)
+	if snap == nil || snap.Last <= 0 {
+		return nil
+	}
+	if market.DateOf(snap.FreshnessTime()) != tradeDay {
+		return nil
+	}
+	return snap
 }
 
 // findSnapshot 在一批快照里找 symbol 的当日口径快照。快照陈旧但日期是当日仍采用
@@ -229,16 +238,20 @@ type IndexQuoteRow struct {
 	Stale, Found              bool
 }
 
-// IndexSnapshot 拼三只固定指数的快照：共享一次 snaps.All 拉取（避免三次 Redis
-// 往返），每只先找当日快照、缺则回退最近 1d 收盘行，两边都缺 Found=false。
+// IndexSnapshot 拼三只固定指数的快照：一次 HMGET 拉取 3 只指数（避免全市场 HGETALL），
+// 每只先找当日快照、缺则回退最近 1d 收盘行，两边都缺 Found=false。
 // stale 与回退纪律与单券 Quote 一致；快照源失败降级 1d，1d 读库错误整批上抛。
 func (u *Usecase) IndexSnapshot(ctx context.Context) ([]IndexQuoteRow, error) {
 	now := time.Now()
 	tradeDay := market.DateOf(now)
 	_, inSession := market.Slot(now)
 
+	codes := make([]string, len(indexUniverse))
+	for i, idx := range indexUniverse {
+		codes[i] = idx.Code
+	}
 	var all []market.Snapshot
-	if rows, err := u.snaps.All(ctx); err != nil {
+	if rows, err := u.snaps.GetMany(ctx, codes); err != nil {
 		u.log.Warnf("index snapshot source failed: %v", err)
 	} else {
 		all = rows
@@ -281,4 +294,72 @@ func (u *Usecase) IndexSnapshot(ctx context.Context) ([]IndexQuoteRow, error) {
 		out = append(out, row)
 	}
 	return out, nil
+}
+
+// volumeRatioDays 是量比的基准天数。
+const volumeRatioDays = 5
+
+// volumeRatio 算量比：当日每分钟成交量 ÷ 前 5 个交易日日均每分钟成交量。
+// 快照口径按行情时刻已开盘的分钟数算（收盘后 240）；1d 口径是整天，按 240 算，基准取那根日线之前的 5 根。
+// 前 5 日日线不全、成交量为 0 或还没开盘时返回 nil，不用 0 冒充。
+func (u *Usecase) volumeRatio(ctx context.Context, symbol string, q QuoteRow, now time.Time) *float64 {
+	if q.Volume <= 0 || q.AsOf.IsZero() {
+		return nil
+	}
+	ref := market.DateOf(q.AsOf)
+	minutes := market.BarsPerDay
+	if q.Source == "snap" {
+		minutes = elapsedMinutes(q.AsOf)
+		if minutes <= 0 {
+			return nil
+		}
+	}
+	rows, err := u.repo.Bars(ctx, symbol, "1d", time.Time{}, now, volumeRatioDays+2)
+	if err != nil {
+		u.log.Warnf("volume ratio bars %s: %v", symbol, err)
+		return nil
+	}
+	return volumeRatioOf(q.Volume, minutes, ref, rows)
+}
+
+// volumeRatioOf 是量比的纯计算：取 ref 之前的最近 5 根日线，任何一根成交量缺失就不算。
+func volumeRatioOf(volume int64, minutes int, ref time.Time, rows []BarRow) *float64 {
+	var base []int64
+	for i := len(rows) - 1; i >= 0 && len(base) < volumeRatioDays; i-- {
+		if !market.DateOf(rows[i].Time).Before(ref) {
+			continue
+		}
+		if rows[i].Volume <= 0 {
+			return nil
+		}
+		base = append(base, rows[i].Volume)
+	}
+	if len(base) < volumeRatioDays || minutes <= 0 {
+		return nil
+	}
+	var sum int64
+	for _, v := range base {
+		sum += v
+	}
+	perMinute := float64(sum) / volumeRatioDays / market.BarsPerDay
+	r := float64(volume) / float64(minutes) / perMinute
+	return &r
+}
+
+// elapsedMinutes 返回 t 时刻已经开盘的分钟数：9:30 前为 0，午休按 120，15:00 之后为 240。
+func elapsedMinutes(t time.Time) int {
+	sh := t.In(tradecal.Shanghai())
+	m := sh.Hour()*60 + sh.Minute()
+	switch {
+	case m < 9*60+30:
+		return 0
+	case m < 11*60+30:
+		return m - (9*60 + 30) + 1
+	case m < 13*60:
+		return 120
+	case m < 15*60:
+		return 120 + m - 13*60 + 1
+	default:
+		return market.BarsPerDay
+	}
 }

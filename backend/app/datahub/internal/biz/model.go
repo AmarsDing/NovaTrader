@@ -49,6 +49,8 @@ const (
 	SourceTencent    = "tencent"
 	SourceCninfo     = "cninfo"
 	SourceTavily     = "tavily"
+	SourceBocha      = "bocha"
+	SourceSearXNG    = "searxng"
 	SourceRSS        = "rss"
 	SourceTdxArchive = "tdx_http_archive"
 	SourceOpenBBFred = "openbb_fred"

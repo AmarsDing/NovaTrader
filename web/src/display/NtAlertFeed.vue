@@ -74,7 +74,8 @@ function pctText(pct: number | null): string {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  min-width: 0;
 }
 
 .afeed__row {
@@ -82,45 +83,56 @@ function pctText(pct: number | null): string {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 32px;
-  padding: 4px 8px 4px 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 8px;
   border: 0;
-  border-left: 2px solid transparent;
+  border-left: 3px solid transparent;
   border-radius: var(--nt-radius-s);
   background: transparent;
   color: var(--nt-text-2);
   font-size: var(--nt-fs-body);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--nt-transition);
 }
 
 .afeed__row--warn {
   border-left-color: var(--nt-warn);
+  background: color-mix(in srgb, var(--nt-warn) 5%, transparent);
 }
 
 .afeed__row--up {
   border-left-color: var(--nt-up);
+  background: color-mix(in srgb, var(--nt-up) 5%, transparent);
 }
 
 .afeed__row--flat {
-  border-left-color: var(--nt-text-3);
+  border-left-color: var(--nt-border-2);
 }
 
 .afeed__row:hover {
-  background: var(--nt-bg-2);
+  background: var(--nt-row-hover, var(--nt-bg-2));
+}
+
+.afeed__row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
 }
 
 .afeed__time {
   flex: none;
-  width: 44px;
+  /* clock() 是 HH:mm:ss，固定窄宽会和名称叠在一起 */
+  min-width: 54px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
+  white-space: nowrap;
 }
 
 .afeed__stock {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -129,10 +141,12 @@ function pctText(pct: number | null): string {
 
 .afeed__pct {
   flex: none;
-  width: 64px;
+  min-width: 64px;
   text-align: right;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .afeed__pct.up {

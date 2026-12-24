@@ -114,6 +114,11 @@ func LeaderReason(v string) predicate.SectorHeat {
 	return predicate.SectorHeat(sql.FieldEQ(FieldLeaderReason, v))
 }
 
+// CoreSymbol applies equality check predicate on the "core_symbol" field. It's identical to CoreSymbolEQ.
+func CoreSymbol(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldEQ(FieldCoreSymbol, v))
+}
+
 // OverseasImpulse applies equality check predicate on the "overseas_impulse" field. It's identical to OverseasImpulseEQ.
 func OverseasImpulse(v float64) predicate.SectorHeat {
 	return predicate.SectorHeat(sql.FieldEQ(FieldOverseasImpulse, v))
@@ -672,6 +677,71 @@ func LeaderReasonEqualFold(v string) predicate.SectorHeat {
 // LeaderReasonContainsFold applies the ContainsFold predicate on the "leader_reason" field.
 func LeaderReasonContainsFold(v string) predicate.SectorHeat {
 	return predicate.SectorHeat(sql.FieldContainsFold(FieldLeaderReason, v))
+}
+
+// CoreSymbolEQ applies the EQ predicate on the "core_symbol" field.
+func CoreSymbolEQ(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldEQ(FieldCoreSymbol, v))
+}
+
+// CoreSymbolNEQ applies the NEQ predicate on the "core_symbol" field.
+func CoreSymbolNEQ(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldNEQ(FieldCoreSymbol, v))
+}
+
+// CoreSymbolIn applies the In predicate on the "core_symbol" field.
+func CoreSymbolIn(vs ...string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldIn(FieldCoreSymbol, vs...))
+}
+
+// CoreSymbolNotIn applies the NotIn predicate on the "core_symbol" field.
+func CoreSymbolNotIn(vs ...string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldNotIn(FieldCoreSymbol, vs...))
+}
+
+// CoreSymbolGT applies the GT predicate on the "core_symbol" field.
+func CoreSymbolGT(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldGT(FieldCoreSymbol, v))
+}
+
+// CoreSymbolGTE applies the GTE predicate on the "core_symbol" field.
+func CoreSymbolGTE(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldGTE(FieldCoreSymbol, v))
+}
+
+// CoreSymbolLT applies the LT predicate on the "core_symbol" field.
+func CoreSymbolLT(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldLT(FieldCoreSymbol, v))
+}
+
+// CoreSymbolLTE applies the LTE predicate on the "core_symbol" field.
+func CoreSymbolLTE(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldLTE(FieldCoreSymbol, v))
+}
+
+// CoreSymbolContains applies the Contains predicate on the "core_symbol" field.
+func CoreSymbolContains(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldContains(FieldCoreSymbol, v))
+}
+
+// CoreSymbolHasPrefix applies the HasPrefix predicate on the "core_symbol" field.
+func CoreSymbolHasPrefix(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldHasPrefix(FieldCoreSymbol, v))
+}
+
+// CoreSymbolHasSuffix applies the HasSuffix predicate on the "core_symbol" field.
+func CoreSymbolHasSuffix(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldHasSuffix(FieldCoreSymbol, v))
+}
+
+// CoreSymbolEqualFold applies the EqualFold predicate on the "core_symbol" field.
+func CoreSymbolEqualFold(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldEqualFold(FieldCoreSymbol, v))
+}
+
+// CoreSymbolContainsFold applies the ContainsFold predicate on the "core_symbol" field.
+func CoreSymbolContainsFold(v string) predicate.SectorHeat {
+	return predicate.SectorHeat(sql.FieldContainsFold(FieldCoreSymbol, v))
 }
 
 // OverseasImpulseEQ applies the EQ predicate on the "overseas_impulse" field.

@@ -10,10 +10,18 @@ export type ThemeName = 'dark' | 'light'
 export type DensityName = 'normal' | 'compact'
 export type ColorVisionName = 'default' | 'safe'
 
+/** 首次访问（localStorage 无偏好或偏好损坏）默认启用暗色曜石 Obsidian 皮肤。 */
+export const DEFAULT_THEME: ThemeName = 'dark'
+export const DEFAULT_SKIN = 'obsidian'
+
 const KEY = 'nt.settings.v1'
 
+export function resolveThemeName(value: unknown): ThemeName {
+  return value === 'light' ? 'light' : DEFAULT_THEME
+}
+
 export const useSettingsStore = defineStore('settings', () => {
-  const theme = ref<ThemeName>('dark')
+  const theme = ref<ThemeName>(DEFAULT_THEME)
   const density = ref<DensityName>('normal')
   /** 色觉安全：涨/跌与成败色换为朱红/钴蓝暖冷对（G4，红绿盲可辨）。 */
   const colorVision = ref<ColorVisionName>('default')
@@ -26,18 +34,30 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 极端预警声（AlertCenter 未确认期间循环响）；默认开。 */
   const sound = ref(true)
 
+  function resetToDefaults() {
+    theme.value = DEFAULT_THEME
+    density.value = 'normal'
+    colorVision.value = 'default'
+    sound.value = true
+    visualQuality.value = 'full'
+  }
+
   function load() {
     try {
       const raw = localStorage.getItem(KEY)
-      if (!raw) return
-      const data = JSON.parse(raw) as { theme?: ThemeName; density?: DensityName; colorVision?: ColorVisionName; sound?: boolean; visualQuality?: unknown }
-      if (data.theme === 'dark' || data.theme === 'light') theme.value = data.theme
-      if (data.density === 'normal' || data.density === 'compact') density.value = data.density
-      if (data.colorVision === 'default' || data.colorVision === 'safe') colorVision.value = data.colorVision
-      if (typeof data.sound === 'boolean') sound.value = data.sound
-      visualQuality.value = visualQualityOf(data.visualQuality)
+      if (!raw) {
+        resetToDefaults()
+        return
+      }
+      const data = JSON.parse(raw) as { theme?: unknown; density?: unknown; colorVision?: unknown; sound?: unknown; visualQuality?: unknown }
+      theme.value = resolveThemeName(data?.theme)
+      density.value = data?.density === 'compact' ? 'compact' : 'normal'
+      colorVision.value = data?.colorVision === 'safe' ? 'safe' : 'default'
+      sound.value = typeof data?.sound === 'boolean' ? data.sound : true
+      visualQuality.value = visualQualityOf(data?.visualQuality)
     } catch {
-      // 损坏偏好直接回默认。
+      // 损坏偏好直接回暗色曜石默认。
+      resetToDefaults()
     }
   }
 
@@ -53,6 +73,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function applyDocument(target: Document) {
     const root = target.documentElement
+    if (!root.dataset.skin) root.dataset.skin = DEFAULT_SKIN
     root.dataset.theme = theme.value
     root.dataset.density = density.value
     // 属性名必须是 data-colorvision（tokens.css 与 tokens.ts 都按这个名字匹配；驼峰写法会变成 data-color-vision）。

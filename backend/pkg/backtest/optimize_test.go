@@ -546,3 +546,81 @@ func TestWalkForwardFallbackAndDecayFlag(t *testing.T) {
 		t.Fatalf("walkforward decay flag: %v", wf.Flags)
 	}
 }
+
+func TestWalkForwardPurgeAndEmbargoEliminatesLeakage(t *testing.T) {
+	m := market(5, 160, 7, false)
+	cur = &script{buy: map[string]bool{sym: true}, shares: 1000, buys: 100000}
+	cfg := scriptOptimizeCfg(m)
+	sc := SearchConfig{
+		MinTrades:   1,
+		TrainDays:   60,
+		TestDays:    25,
+		PurgeDays:   5,
+		EmbargoDays: 3,
+	}
+	wf, comb, err := WalkForward(context.Background(), cfg, sc, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gap := sc.PurgeDays + sc.EmbargoDays // 8 trading days
+	wantWindows := (len(m.Days) - sc.TrainDays - gap) / sc.TestDays
+	if len(wf.Windows) != wantWindows || wantWindows < 2 {
+		t.Fatalf("windows = %d, want %d", len(wf.Windows), wantWindows)
+	}
+	if wf.PurgeDays != 5 || wf.EmbargoDays != 3 {
+		t.Fatalf("purge/embargo metadata mismatch: %+v", wf)
+	}
+	dayIdx := make(map[string]int, len(m.Days))
+	for i, d := range m.Days {
+		dayIdx[dayKey(d)] = i
+	}
+	for i, w := range wf.Windows {
+		trEndIdx := dayIdx[w.TrainEnd]
+		teStartIdx := dayIdx[w.TestStart]
+		if gotGap := teStartIdx - trEndIdx - 1; gotGap != gap {
+			t.Fatalf("window %d: gap between TrainEnd(%s) and TestStart(%s) = %d, want %d", i, w.TrainEnd, w.TestStart, gotGap, gap)
+		}
+		if i > 0 && w.TestStart <= wf.Windows[i-1].TestEnd {
+			t.Fatalf("window %d test window overlaps previous window", i)
+		}
+	}
+	if len(comb.Equity) != wantWindows*sc.TestDays {
+		t.Fatalf("combined equity len = %d, want %d", len(comb.Equity), wantWindows*sc.TestDays)
+	}
+	if wf.MeanISSharpe == nil {
+		t.Fatal("expected MeanISSharpe populated when training windows have valid candidates")
+	}
+}
+
+func TestWalkForwardSharpeDecayFlag(t *testing.T) {
+	isPos := 2.0
+	isZero := 0.0
+	isNeg := -1.5
+
+	// Positive OOS return, but OOS Sharpe / IS Sharpe = 0.8 / 2.0 = 0.4 < 0.5 -> MUST flag decay!
+	if !walkForwardDecayed(Metrics{TotalReturn: 0.05, Sharpe: 0.8}, &isPos) {
+		t.Fatal("OOS/IS Sharpe < 0.5 must flag OOSDecay even with positive TotalReturn")
+	}
+	// Exact boundary 0.5 -> strict < 0.5, does NOT flag
+	if walkForwardDecayed(Metrics{TotalReturn: 0.05, Sharpe: 1.0}, &isPos) {
+		t.Fatal("OOS/IS Sharpe == 0.5 must not flag OOSDecay (strict <)")
+	}
+	// Healthy OOS Sharpe ratio > 0.5 -> does NOT flag
+	if walkForwardDecayed(Metrics{TotalReturn: 0.05, Sharpe: 1.4}, &isPos) {
+		t.Fatal("OOS/IS Sharpe > 0.5 with positive return must not flag OOSDecay")
+	}
+	// Non-positive TotalReturn -> ALWAYS flags regardless of Sharpe
+	if !walkForwardDecayed(Metrics{TotalReturn: 0, Sharpe: 3.0}, &isPos) {
+		t.Fatal("zero TotalReturn must flag OOSDecay")
+	}
+	if !walkForwardDecayed(Metrics{TotalReturn: -0.02, Sharpe: 3.0}, &isPos) {
+		t.Fatal("negative TotalReturn must flag OOSDecay")
+	}
+	// Zero or negative IS Sharpe guard: ratio branch does not fire when return is positive
+	if walkForwardDecayed(Metrics{TotalReturn: 0.05, Sharpe: 0.1}, &isZero) {
+		t.Fatal("zero IS Sharpe must not trigger ratio branch")
+	}
+	if walkForwardDecayed(Metrics{TotalReturn: 0.05, Sharpe: -0.2}, &isNeg) {
+		t.Fatal("negative IS Sharpe must not trigger ratio branch")
+	}
+}

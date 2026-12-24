@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"server/pkg/ashare"
 	"server/pkg/symbol"
 	"server/pkg/tradecal"
 )
 
-// RuleInvalid 是输入不完整或审计不可用时的拒绝编号，不属于 R01–R15。
+// RuleInvalid 是输入不完整或审计不可用时的拒绝编号，不属于 R01–R17。
 const RuleInvalid = "R00"
 
 type outcome struct {
@@ -51,12 +52,19 @@ var chain = []rule{
 	// R16 是声明式保护规则位（2026-11-08 借法 freqtrade protections），追加在末尾，
 	// R01–R15 的顺序与语义不变。锁定状态由引擎按信号闭合历史算好经 Input.Protection 传入。
 	{"R16", "保护锁定", ruleProtection},
+	// R17 极端流动性危机四级降仓与严格右侧恢复（Normal/Lv1/Lv2/Lv3）。
+	{"R17", "危机流动性降仓", ruleCrisis},
 }
 
 // RuleName 返回规则编号对应的名称。
 func RuleName(id string) string {
-	if id == RuleInvalid {
+	switch id {
+	case RuleInvalid:
 		return "输入无效"
+	case "R18":
+		return "组合集中度 HHI"
+	case "R19":
+		return "组合 VaR/CVaR 预算"
 	}
 	for _, r := range chain {
 		if r.id == id {
@@ -67,7 +75,7 @@ func RuleName(id string) string {
 }
 
 // Check 按固定顺序执行规则，第一条拒绝即停止。
-// 仓位、流动性、资金超限时缩量放行，缩量后的数量写在 Decision.Volume 和对应规则的 Note 里。
+// 仓位、流动性、资金、组合集中度（R18）超限时缩量放行，缩量后的数量写在 Decision.Volume 和对应规则的 Note 里。
 // 持仓表的键和 Order.Symbol 都按 600519.SH 形式比较。
 func Check(in Input, p Params) Decision {
 	if msg := validate(in.Order); msg != "" {
@@ -85,6 +93,16 @@ func Check(in Input, p Params) Decision {
 			d.Reason = r.name + "：" + out.note
 			return d
 		}
+		vol = out.volume
+	}
+	// R18 组合集中度 HHI（仅在拦截或缩量时附加到 Results，放行无缩量时保持 R01–R17 17 行向后兼容）。
+	if out := ruleConcentrationHHI(&in, &p, vol); !out.ok {
+		d.Results = append(d.Results, Result{Rule: "R18", Name: RuleName("R18"), Pass: false, Note: out.note})
+		d.Rule = "R18"
+		d.Reason = RuleName("R18") + "：" + out.note
+		return d
+	} else if out.volume != vol || out.note != "" {
+		d.Results = append(d.Results, Result{Rule: "R18", Name: RuleName("R18"), Pass: true, Note: out.note, Volume: out.volume})
 		vol = out.volume
 	}
 	d.Approved = true
@@ -195,10 +213,160 @@ func ruleTradable(in *Input, p *Params, vol int) outcome {
 	if q.ListedDays > 0 && q.ListedDays <= p.MinListDays {
 		return reject("上市第 %d 个交易日，不满 %d 日不买入", q.ListedDays, p.MinListDays)
 	}
+	if in.CorporateAction != nil {
+		var quoteLow10D *float64
+		if q != nil {
+			quoteLow10D = q.Low10D
+		}
+		effPrice := o.Price
+		if q != nil && q.Last > 0 {
+			effPrice = q.Last
+		}
+		cd := CheckCorporateAction(in.CorporateAction, sym.Tongdaxin(), o.Side, effPrice, quoteLow10D, o.ExpectedHoldDays, in.Now, p.CorpAction, tradecal.Default)
+		if !cd.Allowed {
+			return reject("%s", cd.Message)
+		}
+	}
+	if len(p.SevereAnomaly) > 0 {
+		if st, ok := lookupSevereAnomaly(p.SevereAnomaly, sym.Tongdaxin()); ok {
+			if okSA, reason := CheckSevereAnomaly(o.Side, st, p.MinSevereAnomalyHeadroom); !okSA {
+				return reject("%s", reason)
+			}
+		}
+	}
 	if q.ListedDays == 0 {
 		return passNote(vol, "上市日期未知")
 	}
 	return pass(vol)
+}
+
+// SevereAnomalyState 表示 A 股严重异常波动（10 交易日 +100% / 30 交易日 +200%）监管余量快照。
+// 严守「没取到 ≠ 0」：所有数值字段均为指针，nil 表示样本不足或缺失。
+type SevereAnomalyState struct {
+	CumDev10D   *float64 `json:"cum_dev_10d,omitempty"`
+	CumDev30D   *float64 `json:"cum_dev_30d,omitempty"`
+	Headroom10D *float64 `json:"headroom_10d,omitempty"`
+	Headroom30D *float64 `json:"headroom_30d,omitempty"`
+	Triggered   bool     `json:"triggered,omitempty"`
+}
+
+// MinHeadroom 返回 10 日与 30 日严重异动剩余空间的较小值；两者均缺失时返回 nil。
+func (s SevereAnomalyState) MinHeadroom() *float64 {
+	var minVal float64
+	has := false
+	for _, p := range []*float64{s.Headroom10D, s.Headroom30D} {
+		if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
+			continue
+		}
+		if !has || *p < minVal {
+			minVal = *p
+			has = true
+		}
+	}
+	if !has {
+		return nil
+	}
+	return &minVal
+}
+
+// ComputeSevereAnomalyState 基于等长按时间升序的个股与基准日收益率序列，
+// 用复利累计偏离度 (∏(1+r_i)-1) - (∏(1+b_i)-1) 计算 10 日 +100% 与 30 日 +200% 严重异动余量。
+// 样本不足 9 日时 10 日字段为 nil；不足 29 日时 30 日字段为 nil（严守「没取到 ≠ 0」）。
+func ComputeSevereAnomalyState(stockReturns, benchReturns []float64) SevereAnomalyState {
+	n := len(stockReturns)
+	if len(benchReturns) < n {
+		n = len(benchReturns)
+	}
+	if n == 0 {
+		return SevereAnomalyState{}
+	}
+	// 仅取尾部等长片段并校验有限性。
+	sr := stockReturns[len(stockReturns)-n:]
+	br := benchReturns[len(benchReturns)-n:]
+	compound := func(window int) (sFactor, bFactor float64, ok bool) {
+		if n < window {
+			return 0, 0, false
+		}
+		sFactor, bFactor = 1.0, 1.0
+		for i := n - window; i < n; i++ {
+			r, b := sr[i], br[i]
+			if math.IsNaN(r) || math.IsInf(r, 0) || math.IsNaN(b) || math.IsInf(b, 0) || r <= -1.0 || b <= -1.0 {
+				return 0, 0, false
+			}
+			sFactor *= 1.0 + r
+			bFactor *= 1.0 + b
+		}
+		return sFactor, bFactor, true
+	}
+
+	var st SevereAnomalyState
+	if s9, b9, ok := compound(9); ok && s9 > 0 {
+		hr := (b9+1.0)/s9 - 1.0
+		st.Headroom10D = &hr
+	}
+	if s10, b10, ok := compound(10); ok {
+		dev := (s10 - 1.0) - (b10 - 1.0)
+		st.CumDev10D = &dev
+		if dev >= 1.0-1e-9 || dev <= -0.5+1e-9 {
+			st.Triggered = true
+		}
+	}
+	if s29, b29, ok := compound(29); ok && s29 > 0 {
+		hr := (b29+2.0)/s29 - 1.0
+		st.Headroom30D = &hr
+	}
+	if s30, b30, ok := compound(30); ok {
+		dev := (s30 - 1.0) - (b30 - 1.0)
+		st.CumDev30D = &dev
+		if dev >= 2.0-1e-9 {
+			st.Triggered = true
+		}
+	}
+	return st
+}
+
+// CheckSevereAnomaly 校验严重异常波动买入红线（10 日 +100% / 30 日 +200%）。卖出永远放行。
+func CheckSevereAnomaly(side Side, st SevereAnomalyState, minHeadroom float64) (bool, string) {
+	if side != Buy {
+		return true, ""
+	}
+	if st.Triggered {
+		return false, "严重异动红线已触发（10日+100%/30日+200%），禁止买入"
+	}
+	if minHeadroom <= 0 {
+		return true, ""
+	}
+	if st.Headroom10D != nil && !math.IsNaN(*st.Headroom10D) && !math.IsInf(*st.Headroom10D, 0) {
+		if *st.Headroom10D < minHeadroom-1e-9 {
+			return false, fmt.Sprintf("接近10日+100%%严重异动红线（剩余空间 %.2f%% < %.1f%%），禁止买入", *st.Headroom10D*100, minHeadroom*100)
+		}
+	} else if st.CumDev10D != nil && !math.IsNaN(*st.CumDev10D) && !math.IsInf(*st.CumDev10D, 0) {
+		if 1.0-*st.CumDev10D < minHeadroom-1e-9 {
+			return false, fmt.Sprintf("10日累计偏离 %.2f%% 逼近+100%%严重异动红线（余量不足 %.1f%%），禁止买入", *st.CumDev10D*100, minHeadroom*100)
+		}
+	}
+	if st.Headroom30D != nil && !math.IsNaN(*st.Headroom30D) && !math.IsInf(*st.Headroom30D, 0) {
+		if *st.Headroom30D < minHeadroom-1e-9 {
+			return false, fmt.Sprintf("接近30日+200%%严重异动红线（剩余空间 %.2f%% < %.1f%%），禁止买入", *st.Headroom30D*100, minHeadroom*100)
+		}
+	} else if st.CumDev30D != nil && !math.IsNaN(*st.CumDev30D) && !math.IsInf(*st.CumDev30D, 0) {
+		if 2.0-*st.CumDev30D < minHeadroom-1e-9 {
+			return false, fmt.Sprintf("30日累计偏离 %.2f%% 逼近+200%%严重异动红线（余量不足 %.1f%%），禁止买入", *st.CumDev30D*100, minHeadroom*100)
+		}
+	}
+	return true, ""
+}
+
+func lookupSevereAnomaly(m map[string]SevereAnomalyState, canonicalSym string) (SevereAnomalyState, bool) {
+	if st, ok := m[canonicalSym]; ok {
+		return st, true
+	}
+	for k, st := range m {
+		if s, err := symbol.Parse(k); err == nil && s.Tongdaxin() == canonicalSym {
+			return st, true
+		}
+	}
+	return SevereAnomalyState{}, false
 }
 
 // LimitPrices 返回当日涨停价、跌停价。上市前 5 日不设涨跌幅时 ok 为 false。
@@ -232,6 +400,9 @@ func rulePrice(in *Input, p *Params, vol int) outcome {
 	if o.Price <= 0 || !ashare.OnTick(o.Price) {
 		return reject("价格 %v 不是有效的 0.01 元价位", o.Price)
 	}
+	if q == nil {
+		return reject("缺少行情快照，无法校验涨跌停与价格笼子")
+	}
 	up, down, limited, err := LimitPrices(in)
 	if err != nil {
 		return reject("%v", err)
@@ -244,9 +415,15 @@ func rulePrice(in *Input, p *Params, vol int) outcome {
 	}
 	sell := o.Side == Sell
 	bench := ashare.CageBenchmark(sell, q.Bid1, q.Ask1, q.Last, q.PrevClose)
+	if bench <= 0 || math.IsNaN(bench) || math.IsInf(bench, 0) {
+		return reject("缺少价格笼子基准价（买一/卖一/最新价/前收盘均不可用，Fail-Closed）")
+	}
 	bound, err := ashare.Cage(o.Symbol, sell, bench)
 	if err != nil {
 		return reject("%v", err)
+	}
+	if bound <= 0 {
+		return reject("缺少有效价格笼子边界（基准价 %.4f 无法形成合法价位，Fail-Closed）", bench)
 	}
 	if !sell && o.Price > bound+1e-9 {
 		return reject("买价 %.2f 高于价格笼子上限 %.2f", o.Price, bound)
@@ -471,6 +648,90 @@ func ruleSelfTrade(in *Input, p *Params, vol int) outcome {
 	return pass(vol)
 }
 
+// CancelInput 是独立撤单合规校验的入参（R14 2025.07 撤单率 + 最小挂单留存硬门禁）。
+type CancelInput struct {
+	Now            time.Time `json:"now"`
+	PlacedAt       time.Time `json:"placed_at"`
+	ProtectiveStop bool      `json:"protective_stop"`
+	KillSwitch     bool      `json:"kill_switch"`
+	Counters       Counters  `json:"counters"`
+}
+
+// CheckCancel 校验一笔撤单是否符合 R14（速度上限 + 撤单率 ≤40% + 最小挂单留存 ≥3s）。
+// 保护性止损（ProtectiveStop）与 KillSwitch 显式豁免最小挂单留存时间与撤单率拦截。
+func CheckCancel(in CancelInput, p Params) Decision {
+	out := checkCancelCompliance(in, &p)
+	res := Result{Rule: "R14", Name: RuleName("R14"), Pass: out.ok, Note: out.note}
+	if !out.ok {
+		return Decision{
+			Approved: false,
+			Rule:     "R14",
+			Reason:   RuleName("R14") + "：" + out.note,
+			Results:  []Result{res},
+		}
+	}
+	return Decision{
+		Approved: true,
+		Results:  []Result{res},
+	}
+}
+
+func checkCancelCompliance(in CancelInput, p *Params) outcome {
+	c := in.Counters
+	exempt := in.ProtectiveStop || in.KillSwitch
+
+	// 1. 报撤频次硬线（300/s, 20000/day 以内的配置上限）。
+	if c.LastSecond >= p.MaxOrdersPerSec {
+		return reject("近 1 秒申报撤单 %d 笔，上限 %d", c.LastSecond, p.MaxOrdersPerSec)
+	}
+	if c.Today >= p.MaxOrdersPerDay {
+		return reject("当日申报撤单 %d 笔，上限 %d", c.Today, p.MaxOrdersPerDay)
+	}
+
+	// 2. 最小挂单留存时间（防幌骗/瞬撤）：默认 >= 3s；保护性止损与 KillSwitch 显式豁免。
+	minRestSec := p.MinOrderRestSec
+	if minRestSec <= 0 {
+		minRestSec = DefaultMinOrderRestSec
+	}
+	var notes []string
+	if exempt {
+		if in.KillSwitch {
+			notes = append(notes, "Kill Switch 急停撤单豁免最小挂单留存限制")
+		} else {
+			notes = append(notes, "保护性止损撤单豁免最小挂单留存限制")
+		}
+	} else {
+		if in.PlacedAt.IsZero() {
+			return reject("撤单缺少原委托挂单时间（Fail-Closed），无法校验最小留存 %d 秒", minRestSec)
+		}
+		rest := in.Now.Sub(in.PlacedAt)
+		minRest := time.Duration(minRestSec) * time.Second
+		if rest < minRest {
+			return reject("挂单留存 %.2f 秒，不满最小留存 %d 秒（防幌骗合规拦截）", rest.Seconds(), minRestSec)
+		}
+	}
+
+	// 3. 撤单率红线（当日申报 >= 20 笔时强制校验撤单后比例 <= MaxCancelRatio，默认 40%）。
+	if !exempt {
+		dailyOrders := c.OrdersToday
+		if dailyOrders == 0 {
+			dailyOrders = c.Today
+		}
+		if dailyOrders >= CancelRatioMinOrders {
+			projectedRatio := float64(c.CancelsToday+1) / float64(dailyOrders)
+			if projectedRatio > p.MaxCancelRatio+1e-9 {
+				return reject("撤单后当日撤单率将达 %.1f%%（%d/%d），超过合规上限 %.1f%%",
+					projectedRatio*100, c.CancelsToday+1, dailyOrders, p.MaxCancelRatio*100)
+			}
+		}
+	}
+
+	if len(notes) > 0 {
+		return passNote(0, strings.Join(notes, "；"))
+	}
+	return pass(0)
+}
+
 func ruleRate(in *Input, p *Params, vol int) outcome {
 	c := in.Counters
 	if c.LastSecond >= p.MaxOrdersPerSec {
@@ -478,6 +739,84 @@ func ruleRate(in *Input, p *Params, vol int) outcome {
 	}
 	if c.Today >= p.MaxOrdersPerDay {
 		return reject("当日申报撤单 %d 笔，上限 %d", c.Today, p.MaxOrdersPerDay)
+	}
+
+	emergencyExit := (in.Order.ProtectiveStop || in.KillSwitch) && in.Order.Side == Sell
+	exemptCancel := in.Order.ProtectiveStop || in.KillSwitch
+	exemptCancelRatio := emergencyExit || (in.Order.IsCancel && exemptCancel)
+	var notes []string
+
+	// R14 2025.07 门禁 1：异常撤单率（当日申报笔数 >= 20 时强制校验，默认 <= 40%）。
+	dailyOrders := c.OrdersToday
+	if dailyOrders == 0 {
+		dailyOrders = c.Today
+	}
+	if !exemptCancelRatio && dailyOrders >= CancelRatioMinOrders && (c.CancelsToday > 0 || in.Order.IsCancel) {
+		cancels := c.CancelsToday
+		if in.Order.IsCancel {
+			cancels++
+		}
+		ratio := float64(cancels) / float64(dailyOrders)
+		if ratio > p.MaxCancelRatio+1e-9 {
+			return reject("当日撤单率 %.1f%%（%d/%d），超过合规上限 %.1f%%",
+				ratio*100, cancels, dailyOrders, p.MaxCancelRatio*100)
+		}
+	}
+
+	// R14 2025.07 门禁 2：最小挂单留存时间（防幌骗瞬撤，默认 >= 3s；显式豁免保护性止损与 KillSwitch）。
+	if in.Order.IsCancel || in.Order.CancelPlacedAt != nil {
+		minRestSec := p.MinOrderRestSec
+		if minRestSec <= 0 {
+			minRestSec = DefaultMinOrderRestSec
+		}
+		if exemptCancel {
+			if in.KillSwitch {
+				notes = append(notes, "Kill Switch 急停撤单豁免最小挂单留存限制")
+			} else {
+				notes = append(notes, "保护性止损撤单豁免最小挂单留存限制")
+			}
+		} else {
+			if in.Order.CancelPlacedAt == nil || in.Order.CancelPlacedAt.IsZero() {
+				return reject("撤单缺少原委托挂单时间（Fail-Closed），无法校验最小留存 %d 秒", minRestSec)
+			}
+			rest := in.Now.Sub(*in.Order.CancelPlacedAt)
+			minRest := time.Duration(minRestSec) * time.Second
+			if rest < minRest {
+				return reject("挂单留存 %.2f 秒，不满最小留存 %d 秒（防幌骗合规拦截）", rest.Seconds(), minRestSec)
+			}
+		}
+	}
+
+	// R14 2025.07 门禁 3：1 分钟市场量比上限（防拉抬打压股价异常交易，默认 <= 5%）。
+	// 仅在 1 分钟行情存在时校验（指针非 nil）；若显式为 0 则 Fail-Closed 拦截。
+	if !in.Order.IsCancel && !(in.KillSwitch && in.Order.Side == Sell && in.Order.Source == Manual) && in.Quote != nil {
+		q := in.Quote
+		switch {
+		case q.MinuteVolume != nil:
+			if *q.MinuteVolume <= 0 {
+				return reject("近 1 分钟市场成交量为 0（Fail-Closed），无法满足 1 分钟量比 ≤ %.1f%% 合规红线", p.MaxMinuteParticipation*100)
+			}
+			totalVol := float64(vol + c.SymbolMinuteVolume)
+			part := totalVol / float64(*q.MinuteVolume)
+			if part > p.MaxMinuteParticipation+1e-9 {
+				return reject("1 分钟成交量占比 %.2f%%（%d/%d 股），超过合规上限 %.1f%%",
+					part*100, vol+c.SymbolMinuteVolume, *q.MinuteVolume, p.MaxMinuteParticipation*100)
+			}
+		case q.MinuteAmount != nil:
+			if *q.MinuteAmount <= 0 {
+				return reject("近 1 分钟市场成交额为 0（Fail-Closed），无法满足 1 分钟量比 ≤ %.1f%% 合规红线", p.MaxMinuteParticipation*100)
+			}
+			totalAmt := in.Order.Price*float64(vol) + c.SymbolMinuteAmount
+			part := totalAmt / *q.MinuteAmount
+			if part > p.MaxMinuteParticipation+1e-9 {
+				return reject("1 分钟成交额占比 %.2f%%（%.0f/%.0f 元），超过合规上限 %.1f%%",
+					part*100, totalAmt, *q.MinuteAmount, p.MaxMinuteParticipation*100)
+			}
+		}
+	}
+
+	if len(notes) > 0 {
+		return passNote(vol, strings.Join(notes, "；"))
 	}
 	return pass(vol)
 }
@@ -527,4 +866,240 @@ func ruleProtection(in *Input, _ *Params, vol int) outcome {
 	}
 	until := in.Protection.Until.In(tradecal.Shanghai()).Format("15:04")
 	return reject("%s（锁至 %s）", in.Protection.Reason, until)
+}
+
+// PortfolioHHI 是 R18 组合集中度（赫芬达尔-赫希曼指数）测算结果。
+// 严守「没取到 ≠ 0」：账户权益无效（<= 0）时所有指针字段为 nil。
+// 权重以账户权益为分母（w_i = V_i / Equity），与 R07/R08/R09 仓位口径一致：
+//   - StockHHI  = Σ w_i^2
+//   - SectorHHI = Σ w_s^2（未归类板块标的各自独立成桶，保证 SectorHHI >= StockHHI）
+type PortfolioHHI struct {
+	StockHHI   *float64 `json:"stock_hhi,omitempty"`
+	SectorHHI  *float64 `json:"sector_hhi,omitempty"`
+	EffectiveN *float64 `json:"effective_n,omitempty"`
+	GrossRatio *float64 `json:"gross_ratio,omitempty"`
+}
+
+func sectorBucket(sym, sector string) string {
+	sec := strings.TrimSpace(sector)
+	if sec != "" {
+		return sec
+	}
+	return "__sym:" + sym
+}
+
+func collectExposures(acct Account, reservations []Reservation) (stockVal, sectorVal map[string]float64, total float64) {
+	stockVal = map[string]float64{}
+	sectorVal = map[string]float64{}
+	symSector := map[string]string{}
+
+	for sym, h := range acct.Holdings {
+		if h.MarketValue <= 0 || math.IsNaN(h.MarketValue) || math.IsInf(h.MarketValue, 0) {
+			continue
+		}
+		key := sym
+		if parsed, err := symbol.Parse(sym); err == nil {
+			key = parsed.Tongdaxin()
+		}
+		if h.Sector != "" {
+			symSector[key] = h.Sector
+		}
+		stockVal[key] += h.MarketValue
+		sectorVal[sectorBucket(key, symSector[key])] += h.MarketValue
+		total += h.MarketValue
+	}
+	seen := map[string]bool{}
+	for _, o := range acct.Open {
+		seen[o.ClientID] = true
+		if o.Side != Buy || o.Price <= 0 || o.Volume <= 0 {
+			continue
+		}
+		key := o.Symbol
+		if parsed, err := symbol.Parse(o.Symbol); err == nil {
+			key = parsed.Tongdaxin()
+		}
+		sec := o.Sector
+		if sec == "" {
+			sec = symSector[key]
+		}
+		amt := o.Price * float64(o.Volume)
+		stockVal[key] += amt
+		sectorVal[sectorBucket(key, sec)] += amt
+		total += amt
+	}
+	for _, r := range reservations {
+		if seen[r.ClientID] || r.Amount <= 0 || math.IsNaN(r.Amount) || math.IsInf(r.Amount, 0) {
+			continue
+		}
+		key := r.Symbol
+		if parsed, err := symbol.Parse(r.Symbol); err == nil {
+			key = parsed.Tongdaxin()
+		}
+		sec := r.Sector
+		if sec == "" {
+			sec = symSector[key]
+		}
+		stockVal[key] += r.Amount
+		sectorVal[sectorBucket(key, sec)] += r.Amount
+		total += r.Amount
+	}
+	return stockVal, sectorVal, total
+}
+
+// ComputePortfolioHHI 计算当前组合（可选叠加一笔拟买入委托）的个股与板块 HHI 集中度。
+func ComputePortfolioHHI(acct Account, reservations []Reservation, addOrder *Order) PortfolioHHI {
+	if acct.Equity <= 0 || math.IsNaN(acct.Equity) || math.IsInf(acct.Equity, 0) {
+		return PortfolioHHI{}
+	}
+	stockVal, sectorVal, total := collectExposures(acct, reservations)
+	if addOrder != nil && addOrder.Side == Buy && addOrder.Price > 0 && addOrder.Volume > 0 {
+		key := addOrder.Symbol
+		if parsed, err := symbol.Parse(addOrder.Symbol); err == nil {
+			key = parsed.Tongdaxin()
+		}
+		amt := addOrder.Price * float64(addOrder.Volume)
+		stockVal[key] += amt
+		sec := addOrder.Sector
+		if sec == "" {
+			if h, ok := acct.Holdings[key]; ok {
+				sec = h.Sector
+			}
+		}
+		sectorVal[sectorBucket(key, sec)] += amt
+		total += amt
+	}
+
+	var stockHHI, sectorHHI float64
+	for _, v := range stockVal {
+		w := v / acct.Equity
+		stockHHI += w * w
+	}
+	for _, v := range sectorVal {
+		w := v / acct.Equity
+		sectorHHI += w * w
+	}
+	gross := total / acct.Equity
+	out := PortfolioHHI{
+		StockHHI:   &stockHHI,
+		SectorHHI:  &sectorHHI,
+		GrossRatio: &gross,
+	}
+	if stockHHI > 1e-12 {
+		effN := 1.0 / stockHHI
+		out.EffectiveN = &effN
+	}
+	return out
+}
+
+// CheckConcentrationHHI 独立执行 R18 组合集中度 HHI 校验，便于调用方与单测直接审计。
+func CheckConcentrationHHI(in Input, p Params, vol int) Decision {
+	if sym, err := symbol.Parse(in.Order.Symbol); err == nil {
+		in.Order.Symbol = sym.Tongdaxin()
+	}
+	out := ruleConcentrationHHI(&in, &p, vol)
+	res := Result{Rule: "R18", Name: RuleName("R18"), Pass: out.ok, Note: out.note, Volume: out.volume}
+	if !out.ok {
+		return Decision{
+			Approved: false,
+			Rule:     "R18",
+			Reason:   RuleName("R18") + "：" + out.note,
+			Results:  []Result{res},
+		}
+	}
+	return Decision{
+		Approved: true,
+		Volume:   out.volume,
+		Adjusted: out.volume != vol,
+		Results:  []Result{res},
+	}
+}
+
+func ruleConcentrationHHI(in *Input, p *Params, vol int) outcome {
+	if in.Order.Side != Buy || vol <= 0 {
+		return pass(vol)
+	}
+	if p.MaxStockHHI <= 0 && p.MaxSectorHHI <= 0 {
+		return pass(vol)
+	}
+	equity := in.Account.Equity
+	if equity <= 0 || math.IsNaN(equity) || math.IsInf(equity, 0) {
+		return reject("缺少有效账户权益，无法校验组合集中度 HHI")
+	}
+
+	o := in.Order
+	if o.Price <= 0 || math.IsNaN(o.Price) || math.IsInf(o.Price, 0) {
+		return reject("缺少有效委托价格，无法校验组合集中度 HHI")
+	}
+	stockVal, sectorVal, _ := collectExposures(in.Account, in.Reservations)
+	sec := o.Sector
+	if sec == "" {
+		if h, ok := in.Account.Holdings[o.Symbol]; ok {
+			sec = h.Sector
+		}
+	}
+	secKey := sectorBucket(o.Symbol, sec)
+
+	curVol := vol
+	var notes []string
+
+	// 1. 个股集中度 HHI：Σ w_i^2 <= MaxStockHHI，支持解析二次方程缩量至最大合法手数。
+	if p.MaxStockHHI > 0 {
+		var otherHHI float64
+		for k, v := range stockVal {
+			if k == o.Symbol {
+				continue
+			}
+			w := v / equity
+			otherHHI += w * w
+		}
+		baseVal := stockVal[o.Symbol]
+		postW := (baseVal + o.Price*float64(curVol)) / equity
+		postHHI := otherHHI + postW*postW
+		if postHHI > p.MaxStockHHI+1e-9 {
+			rem := p.MaxStockHHI - otherHHI
+			if rem <= 0 {
+				return reject("组合个股 HHI 将达 %.4f（其余持仓已达 %.4f），超过上限 %.4f", postHHI, otherHHI, p.MaxStockHHI)
+			}
+			room := equity*math.Sqrt(rem) - baseVal
+			n := shrink(o.Symbol, o.Price, curVol, room)
+			if n <= 0 {
+				return reject("组合个股 HHI 将达 %.4f，超过上限 %.4f，放不下一手", postHHI, p.MaxStockHHI)
+			}
+			notes = append(notes, fmt.Sprintf("个股 HHI 上限 %.4f（拟 %.4f），缩量 %d → %d", p.MaxStockHHI, postHHI, curVol, n))
+			curVol = n
+		}
+	}
+
+	// 2. 板块集中度 HHI：Σ w_s^2 <= MaxSectorHHI。
+	if p.MaxSectorHHI > 0 {
+		var otherHHI float64
+		for k, v := range sectorVal {
+			if k == secKey {
+				continue
+			}
+			w := v / equity
+			otherHHI += w * w
+		}
+		baseVal := sectorVal[secKey]
+		postW := (baseVal + o.Price*float64(curVol)) / equity
+		postHHI := otherHHI + postW*postW
+		if postHHI > p.MaxSectorHHI+1e-9 {
+			rem := p.MaxSectorHHI - otherHHI
+			if rem <= 0 {
+				return reject("组合板块 HHI 将达 %.4f（其余板块已达 %.4f），超过上限 %.4f", postHHI, otherHHI, p.MaxSectorHHI)
+			}
+			room := equity*math.Sqrt(rem) - baseVal
+			n := shrink(o.Symbol, o.Price, curVol, room)
+			if n <= 0 {
+				return reject("组合板块 HHI 将达 %.4f，超过上限 %.4f，放不下一手", postHHI, p.MaxSectorHHI)
+			}
+			notes = append(notes, fmt.Sprintf("板块 HHI 上限 %.4f（拟 %.4f），缩量 %d → %d", p.MaxSectorHHI, postHHI, curVol, n))
+			curVol = n
+		}
+	}
+
+	if len(notes) > 0 {
+		return passNote(curVol, strings.Join(notes, "；"))
+	}
+	return pass(curVol)
 }

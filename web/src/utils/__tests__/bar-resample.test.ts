@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Bar } from '@/api/market'
-import { apiFreqOf, resampleBars } from '../bar-resample'
+import { apiFreqOf, createBarAggregator, resampleBars } from '../bar-resample'
 
 function minBar(hm: string, close: number, volume = 1000, day = '2026-10-12'): Bar {
   return {
@@ -94,5 +94,94 @@ describe('bar-resample 多周期与分时均价线', () => {
     expect(out.bars[1]!.volume).toBe(700) // 10:30 + 11:29
     expect(out.bars[2]!.volume).toBe(500) // 13:00
     expect(out.bars[3]!.volume).toBe(1300) // 14:00 + 14:59
+  })
+})
+
+describe('createBarAggregator 增量流式原地聚合（零全量数组克隆）', () => {
+  it('ts 模式：流式计算 VWAP、原地更新同分钟 bar 不重复累加量额、跨日自动重置', () => {
+    const agg = createBarAggregator('ts')
+    const snap0 = agg.snapshot()
+    const barsRef = snap0.bars
+    const vwapRef = snap0.vwap
+
+    const r1 = agg.push(minBar('09:30', 10.0, 1000, '2026-10-12'))
+    expect(r1.action).toBe('append')
+    expect(r1.bars).toBe(barsRef)
+    expect(r1.vwap).toBe(vwapRef)
+    expect(r1.vwapPoint?.value).toBe(10)
+
+    const r2 = agg.push(minBar('09:31', 10.2, 1000, '2026-10-12'))
+    expect(r2.action).toBe('append')
+    expect(r2.bars).toBe(barsRef)
+    expect(r2.vwapPoint?.value).toBe(10.1)
+
+    // 同一分钟 09:31 实时 tick 刷新（量从 1000 增至 3000）：原地更新且不重复累加旧 1000
+    const r2Live = agg.push(minBar('09:31', 10.2, 3000, '2026-10-12'))
+    expect(r2Live.action).toBe('update')
+    expect(r2Live.bars).toBe(barsRef)
+    expect(r2Live.bars).toHaveLength(2)
+    expect(r2Live.bars[1]!.volume).toBe(3000)
+    // (10*1000 + 10.2*3000) / 4000 = 10.15
+    expect(r2Live.vwapPoint?.value).toBe(10.15)
+    expect(r2Live.vwap).toHaveLength(2)
+
+    // 跨日 2026-10-13：清空旧日数组原地重置
+    const rNextDay = agg.push(minBar('09:30', 10.5, 500, '2026-10-13'))
+    expect(rNextDay.action).toBe('reset')
+    expect(rNextDay.bars).toBe(barsRef)
+    expect(rNextDay.bars).toHaveLength(1)
+    expect(rNextDay.vwap).toHaveLength(1)
+    expect(rNextDay.vwap[0]!.value).toBe(10.5)
+  })
+
+  it('5m / 15m / 30m / 60m / 1w 增量结果与 resampleBars 完全等价且数组引用不变', () => {
+    const minutes: Bar[] = [
+      minBar('09:30', 10.0, 1000, '2026-10-12'),
+      minBar('09:31', 10.4, 2000, '2026-10-12'),
+      minBar('09:34', 10.2, 1500, '2026-10-12'),
+      minBar('09:35', 10.5, 3000, '2026-10-12'),
+      minBar('09:46', 10.7, 1200, '2026-10-12'),
+      minBar('10:05', 10.6, 800, '2026-10-12'),
+      minBar('10:30', 10.9, 900, '2026-10-12'),
+      minBar('13:00', 11.0, 1100, '2026-10-12'),
+      minBar('14:05', 11.2, 700, '2026-10-12'),
+      minBar('09:30', 11.3, 600, '2026-10-13'),
+      minBar('09:30', 11.6, 500, '2026-10-19'),
+    ]
+
+    for (const freq of ['5m', '15m', '30m', '60m', '1w'] as const) {
+      const agg = createBarAggregator(freq)
+      const barsRef = agg.snapshot().bars
+      for (const b of minutes) {
+        const res = agg.push(b)
+        expect(res.bars, `freq=${freq} 不应克隆数组`).toBe(barsRef)
+      }
+      const expected = resampleBars(minutes, freq)
+      expect(agg.snapshot().bars, `freq=${freq} 增量应与批处理完全一致`).toEqual(expected.bars)
+    }
+  })
+
+  it('5m 桶内同一分钟反复更新不重复累加成交量，乱序旧 bar 被忽略', () => {
+    const agg = createBarAggregator('5m')
+    agg.seed([
+      minBar('09:30', 10.0, 1000),
+      minBar('09:31', 10.2, 2000),
+    ])
+    const barsRef = agg.snapshot().bars
+    expect(barsRef).toHaveLength(1)
+    expect(barsRef[0]!.volume).toBe(3000)
+
+    // 09:31 再次刷新（总量到 2500，高价抬升）
+    const live = agg.push(minBar('09:31', 10.5, 2500))
+    expect(live.action).toBe('update')
+    expect(live.bars).toBe(barsRef)
+    expect(live.bars[0]!.volume).toBe(3500)
+    expect(live.bars[0]!.high).toBeCloseTo(10.6, 2)
+    expect(live.bars[0]!.close).toBe(10.5)
+
+    // 乱序到达的旧 09:30 bar 被忽略
+    const stale = agg.push(minBar('09:30', 9.5, 500))
+    expect(stale.action).toBe('ignore')
+    expect(barsRef[0]!.volume).toBe(3500)
   })
 })

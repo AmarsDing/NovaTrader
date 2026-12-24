@@ -60,4 +60,64 @@ describe('symbol store', () => {
     store.fillName('600519.SH', '贵州茅台')
     expect(store.name).toBe('平安银行')
   })
+
+  it('支持 4 色联动组（red/blue/green/purple）、global 与 unlinked 隔离', () => {
+    const store = useSymbolStore()
+    store.setSymbol('600519', 'top', '贵州茅台')
+
+    expect(store.setGroupSymbol('red', '300750', 'kline-1', '宁德时代')).toBe(true)
+    expect(store.setGroupSymbol('blue', '000001', 'kline-2', '平安银行')).toBe(true)
+    expect(store.getGroupSymbol('red')).toBe('300750.SZ')
+    expect(store.getGroupName('red')).toBe('宁德时代')
+    expect(store.getGroupSymbol('blue')).toBe('000001.SZ')
+    expect(store.getGroupSymbol('green')).toBe('')
+    expect(store.getGroupSymbol('purple')).toBe('')
+    // 色组切换不污染 global
+    expect(store.code).toBe('600519.SH')
+    expect(store.getGroupSymbol('global')).toBe('600519.SH')
+
+    // 同组同值短路
+    expect(store.setGroupSymbol('red', 'sz300750', 'kline-1')).toBe(false)
+
+    // unlinked 组不污染 global 也不落任何色组，但仍顺手养名称字典
+    expect(store.setGroupSymbol('unlinked', '688981', 'free-pane', '中芯国际')).toBe(false)
+    expect(store.getGroupSymbol('unlinked')).toBe('')
+    expect(store.code).toBe('600519.SH')
+
+    // clearGroupSymbol 清空指定色组
+    store.clearGroupSymbol('blue')
+    expect(store.getGroupSymbol('blue')).toBe('')
+  })
+
+  it('同组十字线时间戳同步（groupCrosshairTs），unlinked 隔离且切票清旧十字线', () => {
+    const store = useSymbolStore()
+    store.setGroupSymbol('red', '300750', 'kline-1')
+    store.setGroupCrosshair('red', 1735000200, 'kline-1')
+    store.setGroupCrosshair('global', 1735000260, 'main-kline')
+    store.setGroupCrosshair('unlinked', 1735000300, 'free-kline')
+
+    expect(store.groupCrosshairTs.red).toBe(1735000200)
+    expect(store.groupCrosshairSource.red).toBe('kline-1')
+    expect(store.groupCrosshairTs.global).toBe(1735000260)
+    expect(store.groupCrosshairTs.blue).toBeNull()
+    expect(store.getGroupCrosshair('unlinked')).toBeNull()
+
+    // 同组切票自动清空旧标的十字线时间戳
+    store.setGroupSymbol('red', '002594', 'kline-1')
+    expect(store.groupCrosshairTs.red).toBeNull()
+    expect(store.groupCrosshairSource.red).toBe('')
+
+    // global 组切票同样对称清空旧标的十字线时间戳（setSymbol 与 setGroupSymbol('global') 均一致）
+    store.setSymbol('600519', 'top')
+    store.setGroupCrosshair('global', 1735000400, 'main-kline')
+    expect(store.groupCrosshairTs.global).toBe(1735000400)
+    store.setSymbol('000001', 'top')
+    expect(store.groupCrosshairTs.global).toBeNull()
+    expect(store.groupCrosshairSource.global).toBe('')
+
+    store.setGroupCrosshair('global', 1735000500, 'main-kline')
+    store.setGroupSymbol('global', '600036', 'top')
+    expect(store.groupCrosshairTs.global).toBeNull()
+    expect(store.groupCrosshairSource.global).toBe('')
+  })
 })

@@ -1,6 +1,8 @@
 package sim
 
 import (
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -216,5 +218,109 @@ func TestMatchBSEFullOddLotSellAllowed(t *testing.T) {
 	f := Match("830799.BJ", brokerif.Sell, 205, 205, 0, bseQ, DefaultMatchRule())
 	if f.Qty != 205 || f.Reason != "" {
 		t.Fatalf("BSE full exit should fill all 205 shares, got %+v", f)
+	}
+}
+
+func TestMatchQueueFillModelMonotonicityAndDeterminism(t *testing.T) {
+	// 1. P_fill decays with SealToFloatMV, rises with OpenCount, rises with later FirstSealMinute, and clamps to [0.05, 1.0].
+	thinSeal := (&QueueFillModel{SealToFloatMV: 0.01, OpenCount: 0, FirstSealMinute: 30}).FillProbability()
+	thickSeal := (&QueueFillModel{SealToFloatMV: 0.15, OpenCount: 0, FirstSealMinute: 30}).FillProbability()
+	if !(thickSeal < thinSeal) {
+		t.Fatalf("expected P_fill to decay with SealToFloatMV: thick=%.4f thin=%.4f", thickSeal, thinSeal)
+	}
+	reopened := (&QueueFillModel{SealToFloatMV: 0.05, OpenCount: 3, FirstSealMinute: 30}).FillProbability()
+	singleOpen := (&QueueFillModel{SealToFloatMV: 0.05, OpenCount: 0, FirstSealMinute: 30}).FillProbability()
+	if !(reopened > singleOpen) {
+		t.Fatalf("expected P_fill to rise with OpenCount: reopened=%.4f single=%.4f", reopened, singleOpen)
+	}
+	earlySeal := (&QueueFillModel{SealToFloatMV: 0.03, OpenCount: 0, FirstSealMinute: 5}).FillProbability()
+	lateSeal := (&QueueFillModel{SealToFloatMV: 0.03, OpenCount: 0, FirstSealMinute: 200}).FillProbability()
+	if !(lateSeal > earlySeal) {
+		t.Fatalf("expected P_fill to rise with later FirstSealMinute: late=%.4f early=%.4f", lateSeal, earlySeal)
+	}
+	extremeSeal := (&QueueFillModel{SealToFloatMV: 10.0, OpenCount: 0}).FillProbability()
+	if math.Abs(extremeSeal-0.05) > 1e-12 {
+		t.Fatalf("expected floor clamp 0.05, got %.6f", extremeSeal)
+	}
+	extremeOpens := (&QueueFillModel{SealToFloatMV: 0, OpenCount: 100}).FillProbability()
+	if math.Abs(extremeOpens-1.0) > 1e-12 {
+		t.Fatalf("expected ceil clamp 1.0, got %.6f", extremeOpens)
+	}
+
+	// 2. Deterministic reproducibility & empirical rate matches theoretical P_fill across 2000 draws.
+	openedLimitUp := q(10.04, 10.05, 9.95, 100_000, 10.05, 9.05)
+	model := &QueueFillModel{SealToFloatMV: 0.06, OpenCount: 1, FirstSealMinute: 20, Seed: 777}
+	wantP := model.FillProbability()
+	fills := 0
+	const trials = 2000
+	for i := 0; i < trials; i++ {
+		m := *model
+		m.DayKey = fmt.Sprintf("2026-03-%04d", i)
+		r := MatchRule{SlippageTicks: 1, VolumeCap: 0.1, LimitFill: LimitFillOpened, QueueFill: &m}
+		f1 := Match("600519.SH", brokerif.Buy, 100, 0, 0, openedLimitUp, r)
+		f2 := Match("600519.SH", brokerif.Buy, 100, 0, 0, openedLimitUp, r)
+		if f1 != f2 {
+			t.Fatalf("same seed/day/symbol must be deterministic: %+v vs %+v", f1, f2)
+		}
+		if f1.Qty > 0 {
+			fills++
+		} else if f1.Reason != "涨停排队未成交" {
+			t.Fatalf("unexpected reject reason: %+v", f1)
+		}
+	}
+	emp := float64(fills) / float64(trials)
+	if math.Abs(emp-wantP) > 0.04 {
+		t.Fatalf("empirical fill rate %.4f drifted from theoretical P_fill %.4f", emp, wantP)
+	}
+
+	// 3. LimitFillNever still rejects unconditionally even when QueueFill is set.
+	neverRule := MatchRule{SlippageTicks: 1, VolumeCap: 0.1, LimitFill: LimitFillNever, QueueFill: model}
+	if f := Match("600519.SH", brokerif.Buy, 100, 0, 0, openedLimitUp, neverRule); f.Reason != "涨停不排队" {
+		t.Fatalf("LimitFillNever must still reject unconditionally: %+v", f)
+	}
+}
+
+func TestMatchSquareRootImpactModel(t *testing.T) {
+	// DeltaP/P = Y * sigma * sqrt(notional / adv_yuan) + half_spread_pct
+	// Buy 10,000 shares @ Open 10.0 => notional = 100,000, ADV = 100,000,000 => Q/ADV = 0.001
+	// Y=0.8, sigma=0.025, halfSpread=0.0004 (4 bps):
+	// deltaPct = 0.8 * 0.025 * sqrt(0.001) + 0.0004
+	imp := &SquareRootImpact{
+		ImpactCoeff:   0.8,
+		ADVYuan:       100_000_000,
+		DailyVol:      0.025,
+		HalfSpreadPct: 0.0004,
+	}
+	rule := MatchRule{SlippageTicks: 1, VolumeCap: 0.2, LimitFill: LimitFillOpened, Impact: imp}
+	bar := q(10.0, 10.5, 9.5, 1_000_000, 11.0, 9.0)
+
+	wantPct := 0.8*0.025*math.Sqrt(100_000.0/100_000_000.0) + 0.0004
+	fb := Match("600519.SH", brokerif.Buy, 10_000, 0, 0, bar, rule)
+	if fb.Qty != 10_000 || math.Abs(fb.Price-10.0*(1+wantPct)) > 1e-9 {
+		t.Fatalf("buy sqrt impact price mismatch: got %+v, want %.9f", fb, 10.0*(1+wantPct))
+	}
+	if math.Abs(fb.ImpactBps-wantPct*10000.0) > 1e-6 {
+		t.Fatalf("buy ImpactBps = %.6f, want %.6f", fb.ImpactBps, wantPct*10000.0)
+	}
+
+	fs := Match("600519.SH", brokerif.Sell, 10_000, 10_000, 0, bar, rule)
+	if fs.Qty != 10_000 || math.Abs(fs.Price-10.0*(1-wantPct)) > 1e-9 {
+		t.Fatalf("sell sqrt impact price mismatch: got %+v, want %.9f", fs, 10.0*(1-wantPct))
+	}
+
+	// Pure square-root scaling (halfSpread=0): 4x notional => exact 2x ImpactBps.
+	pureImp := &SquareRootImpact{ImpactCoeff: 0.7, ADVYuan: 200_000_000, DailyVol: 0.03, HalfSpreadPct: 0}
+	pureRule := MatchRule{SlippageTicks: 1, VolumeCap: 0.5, LimitFill: LimitFillOpened, Impact: pureImp}
+	f1x := Match("600519.SH", brokerif.Buy, 10_000, 0, 0, bar, pureRule)
+	f4x := Match("600519.SH", brokerif.Buy, 40_000, 0, 0, bar, pureRule)
+	if math.Abs(f4x.ImpactBps/f1x.ImpactBps-2.0) > 1e-6 {
+		t.Fatalf("4x notional should double pure sqrt impact: 1x=%.4f 4x=%.4f", f1x.ImpactBps, f4x.ImpactBps)
+	}
+
+	// Zero ADV falls back cleanly to fixed SlippageTicks * 0.01 (backward compatible).
+	fallbackRule := MatchRule{SlippageTicks: 2, VolumeCap: 0.2, LimitFill: LimitFillOpened, Impact: &SquareRootImpact{ADVYuan: 0}}
+	ff := Match("600519.SH", brokerif.Buy, 1000, 0, 0, bar, fallbackRule)
+	if ff.Qty != 1000 || math.Abs(ff.Price-10.02) > 1e-9 {
+		t.Fatalf("ADV<=0 must fall back to fixed ticks: %+v", ff)
 	}
 }

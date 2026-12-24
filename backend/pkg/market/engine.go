@@ -135,6 +135,24 @@ func (e *Engine) newState(info StockInfo, ind *Indicators) *stockState {
 // Day 返回引擎所属交易日。
 func (e *Engine) Day() time.Time { return e.day }
 
+// PrevPhase 返回预热时载入的前一交易日收盘情绪阶段。
+func (e *Engine) PrevPhase() Phase {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.PrevPhase
+}
+
+// StockInfoOf 返回预热载入的个股静态信息副本。
+func (e *Engine) StockInfoOf(sym string) (StockInfo, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	st := e.stocks[sym]
+	if st == nil {
+		return StockInfo{}, false
+	}
+	return st.info, true
+}
+
 // Load 预热一只股票：history 是截至前一交易日的日线，按时间升序。
 func (e *Engine) Load(info StockInfo, history []DayBar) {
 	ind := NewIndicators()
@@ -201,7 +219,9 @@ func (e *Engine) Process(snaps []Snapshot, now time.Time) Update {
 			st.lim = e.newTracker(st.info, s.PreClose)
 			st.limBase = s.PreClose
 		}
-		if st.lim != nil {
+		// 09:15-09:24 虚拟撮合帧（竞价可撤单/试盘期）不得污染涨跌停跟踪器；
+		// 仅在 >= 09:25:00（竞价撮合落定与连续竞价）之后推送进 st.lim，杜绝假封板/假炸板污染 FirstSealAt/OpenCount/LastBreakAt。
+		if st.lim != nil && isAfterAuctionLock(s.Time) {
 			evs := st.lim.Push(s)
 			up.Limits = append(up.Limits, evs...)
 			for _, ev := range evs {
@@ -283,6 +303,11 @@ func (e *Engine) State(asOf time.Time) State {
 	}
 }
 
+func isAfterAuctionLock(t time.Time) bool {
+	d := t.In(tradecal.Shanghai())
+	return d.Hour()*60+d.Minute() >= 9*60+25
+}
+
 func (e *Engine) observeAuction(st *stockState, s Snapshot) {
 	d := s.Time.In(tradecal.Shanghai())
 	m := d.Hour()*60 + d.Minute()
@@ -343,6 +368,11 @@ func (e *Engine) addLimitValues(st *stockState, v Values) {
 		case b.Direction == DirUp && b.Status == StatusSealed:
 			v["up_sealed"] = 1
 			v["consecutive"] = float64(b.Consecutive)
+			if b.Resealed {
+				v["up_resealed"] = 1
+			}
+		case b.Direction == DirUp && b.TouchedOnly:
+			v["up_touched_only"] = 1
 		case b.Direction == DirUp:
 			v["up_broken"] = 1
 		case b.Status == StatusSealed:
@@ -353,6 +383,15 @@ func (e *Engine) addLimitValues(st *stockState, v Values) {
 			v["seal_amount"] = b.SealAmount
 			if !b.FirstSealAt.IsZero() {
 				v["first_seal_min"] = float64(SlotIndexAt(b.FirstSealAt))
+			}
+			// 封单占流通市值比 & 封成比（仅在封板且分母有效时产出，遵循「没取到 ≠ 0」）
+			if b.Status == StatusSealed {
+				if st.info.FloatShare > 0 && upPx > 0 {
+					v["seal_float_ratio"] = b.SealAmount / (float64(st.info.FloatShare) * upPx)
+				}
+				if st.last.Amount > 0 {
+					v["seal_turnover_ratio"] = b.SealAmount / st.last.Amount
+				}
 			}
 		}
 	}
@@ -472,6 +511,10 @@ func (e *Engine) stockDays() []StockDay {
 				if b.Direction == DirUp {
 					d.UpStatus = b.Status
 					d.Consecutive = b.Consecutive
+					d.OpenCount = b.OpenCount
+					d.TouchedOnly = b.TouchedOnly
+					d.EverSealedBroken = b.EverSealedBroken
+					d.Resealed = b.Resealed
 				} else {
 					d.DownStatus = b.Status
 				}

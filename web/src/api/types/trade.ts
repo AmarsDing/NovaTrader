@@ -38,6 +38,9 @@ export interface Order {
   strategyVersion?: string
   intentId?: string
   referencePrice?: number
+  /** 业务深度方案 E-04：委托时间（RFC3339）与来源 auto / manual；后端没记录时为空串 */
+  createdAt?: string
+  source?: string
 }
 
 export interface Fill {
@@ -48,6 +51,9 @@ export interface Fill {
   price: number | null
   amount: number | null
   time: string
+  /** 业务深度方案 E-04：本笔费用与关联信号 */
+  fee?: number | null
+  signalId?: string
 }
 
 export interface OrderDraft {

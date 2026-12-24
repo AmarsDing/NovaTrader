@@ -1,6 +1,10 @@
 /**
- * 单券行情侧栏（P0）：恒随全局 symbol store；
- * 已过期琥珀徽标 / WS 断开「非实时」/ 零值「未知」/ 五档盘口渲染 / 无证券的空态提示，各有断言。
+ * 单券行情侧栏（P0 + 机构终端升级）：
+ * - 恒随联动组 symbol store；头部 4 色联动组徽章；
+ * - 已过期琥珀徽标 / WS 断开「非实时」/ 零值「未知」/ 五档盘口 + activeOrders 一键撤单；
+ * - 1m WS bar 帧盘中累计量额 / 换手率 / 量比正确更新；
+ * - 移除死占位「快讯」页签，verbose .nt-note 收归 NtHint；
+ * - 离线经 withOfflineSettlement 收敛为 1 块干净离线状态而非 3 块堆叠报错。
  */
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,8 +13,12 @@ import QuoteSidebar from '../market/quote-sidebar.panel.vue'
 import NtDepthBoard from '@/viz/NtDepthBoard.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
-import NtTabs from '@/ui/NtTabs.vue'
+import NtHint from '@/ui/NtHint.vue'
+import { useSecurityStore } from '@/stores/security'
 import { useSymbolStore } from '@/stores/symbol'
+import { useTradeStore } from '@/stores/trade'
+import { setPanelLinkGroup } from '@/workspace/panel-registry'
+import { resetReachabilityState } from '@/utils/offline-guard'
 
 const mock = vi.hoisted(() => ({
   quote: vi.fn(),
@@ -18,6 +26,7 @@ const mock = vi.hoisted(() => ({
   chip: vi.fn(),
   seats: vi.fn(),
   live: [] as boolean[],
+  pushHandlers: [] as Array<(msg: unknown) => void>,
 }))
 /* W1/FE-M4：面板新增筹码/席位两卡——mock 补齐两接口；两卡三态渲染另有专项断言（见组末）。 */
 vi.mock('@/api/market', () => ({
@@ -27,9 +36,19 @@ vi.mock('@/api/market', () => ({
 }))
 vi.mock('@/api/intel', () => ({ timeline: mock.timeline }))
 vi.mock('@/ws/hub', () => ({
+  link: { health: 'ok', ws: 'open', sync: 'ready', lastAt: null, error: '' },
   subscribe: () => vi.fn(),
-  onPush: () => vi.fn(),
+  onPush: (fn: (msg: unknown) => void) => {
+    mock.pushHandlers.push(fn)
+    return vi.fn()
+  },
   isLive: () => mock.live[mock.live.length - 1] ?? true,
+}))
+vi.mock('@/ws/data-frame', () => ({
+  dataFrame: {
+    schedule: (_key: string, fn: () => void) => fn(),
+    scheduleThrottled: (_key: string, _ms: number, fn: () => void) => fn(),
+  },
 }))
 vi.mock('@/workspace/panel-bus', () => ({ consumePanelParams: () => undefined, onPanelParams: () => vi.fn() }))
 vi.mock('@/workspace/inject', () => ({ getWorkbench: () => null }))
@@ -54,8 +73,11 @@ async function mountPanel() {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  resetReachabilityState()
+  setPanelLinkGroup('quote-sidebar', 'global')
   vi.resetAllMocks()
   mock.live.length = 0
+  mock.pushHandlers.length = 0
   mock.quote.mockResolvedValue({ ...QUOTE })
   mock.timeline.mockResolvedValue({ items: [], sentiment: null })
   // 默认：筹码不可用（status≠ok 走 reason 显位）、席位无行——两卡不挡主链路断言。
@@ -97,10 +119,11 @@ describe('quote sidebar（视频落地 P0）', () => {
     expect(wrapper!.findComponent(NtFreshness).props('cut')).toBe(false)
     // 情报拉取成功但为空=真的「没有相关消息」（与「未返回」造假「读取中」区分开，数据纪律三态）。
     expect(text).toContain('没有相关消息。')
-    // 快讯占位页签：逐笔/异动流显式标「P1 待接入」，不造假数据。
-    wrapper!.findComponent(NtTabs).vm.$emit('update:modelValue', 'flash')
-    await wrapper!.vm.$nextTick()
-    expect(wrapper!.text()).toContain('P1 待接入')
+    // 死占位「快讯」（P1 待接入）与冗长 .nt-note 已被清除
+    expect(text).not.toContain('P1 待接入')
+    expect(wrapper!.findAll('.nt-note')).toHaveLength(0)
+    // 头部 4 色联动组徽章
+    expect(wrapper!.find('.link-indicator').text()).toContain('全局')
   })
 
   it('WS 断连 NtFreshness 收 cut（「断 ·」渲染由子件自测担保），ST 停牌外 noLimit 显「无涨跌幅」且涨跌停价显「无」', async () => {
@@ -193,8 +216,108 @@ describe('quote sidebar（视频落地 P0）', () => {
     expect(text).toContain('华泰证券深圳益田路')
     expect(text).toContain('T+1 胜率 62% · 均收 +3.20%')
     expect(text).toContain('T+5 胜率 50% · 均收 -1.20%')
-    // 全市场口径注脚明示，不冒充个股关联（GetSeatStats 无个股维度）。
-    expect(text).toContain('全市场龙虎榜口径')
+    // 全市场口径以 NtBadge + NtHint 承载（不再堆叠冗长 .nt-note），不冒充个股关联
+    expect(text).toContain('全市场龙虎榜')
+    const hints = wrapper!.findAllComponents(NtHint).map((h) => String(h.props('text')))
+    expect(hints.some((t) => t.includes('全市场龙虎榜口径'))).toBe(true)
+    expect(wrapper!.findAll('.nt-note')).toHaveLength(0)
+  })
+
+  it('向 NtDepthBoard 传递当前标的 activeOrders 并支持一键撤单', async () => {
+    mock.live.push(true)
+    const trade = useTradeStore()
+    const cancelSpy = vi.spyOn(trade, 'cancel').mockResolvedValue()
+    trade.orders = [
+      {
+        id: 'ord-1',
+        account: 'SIM',
+        symbol: '600519.SH',
+        side: 'buy',
+        status: 'submitted',
+        price: 1704.99,
+        volume: 200,
+        filled: 100,
+        reason: '',
+        signalId: '',
+        strategyVersion: '',
+        createdAt: '',
+        source: '',
+      },
+      {
+        id: 'ord-other',
+        account: 'SIM',
+        symbol: '000001.SZ',
+        side: 'buy',
+        status: 'submitted',
+        price: 12.0,
+        volume: 100,
+        filled: 0,
+        reason: '',
+        signalId: '',
+        strategyVersion: '',
+        createdAt: '',
+        source: '',
+      },
+    ]
+
+    await mountPanel()
+    useSymbolStore().setSymbol('600519', 'QL')
+    await flushPromises()
+
+    const board = wrapper!.findComponent(NtDepthBoard)
+    expect(board.props('activeOrders')).toEqual([
+      { id: 'ord-1', side: 'buy', price: 1704.99, qty: 100, status: 'submitted' },
+    ])
+    board.vm.$emit('cancel-order', { id: 'ord-1', side: 'buy', price: 1704.99, qty: 100 })
+    await flushPromises()
+    expect(cancelSpy).toHaveBeenCalledWith('SIM', 'ord-1')
+  })
+
+  it('1m WS bar 帧正确增量更新日内量额、换手率与量比（不用单分钟覆盖当日累计）', async () => {
+    mock.live.push(true)
+    useSecurityStore().put([{ code: '600519.SH', name: '贵州茅台', circMv: 1e9 }])
+    await mountPanel()
+    useSymbolStore().setSymbol('600519', 'QL')
+    await flushPromises()
+
+    const push = (msg: unknown) => mock.pushHandlers.forEach((h) => h(msg))
+    // 收到 1m bar 帧：bar.volume=5000 / bar.amount=8.5e6 + volume_ratio=2.35
+    push({
+      topic: 'market',
+      data: {
+        symbol: '600519.SH',
+        freq: '1m',
+        volume_ratio: 2.35,
+        bar: { time: '2026-10-19T10:31:00+08:00', close: 1706, high: 1715, low: 1700, volume: 5000, amount: 8.5e6 },
+      },
+    })
+    await flushPromises()
+
+    const text = wrapper!.text()
+    expect(text).toContain('1,706.00')
+    expect(text).toContain('2.35')
+    // 原 volume=21000 + 5000 = 26000（2.60 万），而非被覆盖成 5000
+    expect(text).toContain('2.60 万')
+    // 原 amount=3.58e7 + 8.5e6 = 4.43e7（4430.00 万），自动推导换手率 4.43%
+    expect(text).toContain('4430.00 万')
+    expect(text).toContain('4.43%')
+  })
+
+  it('后端离线经 withOfflineSettlement 收敛为 1 块统一离线状态而非 3 块堆叠失败', async () => {
+    const netErr = new TypeError('Failed to fetch')
+    mock.quote.mockRejectedValue(netErr)
+    mock.timeline.mockRejectedValue(netErr)
+    mock.chip.mockRejectedValue(netErr)
+    mock.seats.mockRejectedValue(netErr)
+
+    await mountPanel()
+    useSymbolStore().setSymbol('600519', 'QL')
+    await flushPromises()
+
+    expect(wrapper!.findAll('.nt-offline-state')).toHaveLength(1)
+    expect(wrapper!.text()).toContain('后端离线')
+    expect(wrapper!.text()).not.toContain('筹码分布读取失败')
+    expect(wrapper!.text()).not.toContain('席位胜率读取失败')
   })
 
   it('FE-M4/W1：筹码不可用显后端 reason 原样，席位无行显基准日口径（不自封不冒充）', async () => {

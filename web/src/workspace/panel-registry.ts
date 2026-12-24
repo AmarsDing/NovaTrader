@@ -6,7 +6,79 @@
  * - shortcut（G2）：彭博式助记符元数据，命令面板 `GP 600519` 语法与
  *   功能卡的唯一数据源。prefix/aliases 全局唯一由 registry-integrity 测试锁定。
  */
-import type { Component } from 'vue'
+import { reactive, type Component } from 'vue'
+import { SYMBOL_LINK_GROUPS, type SymbolLinkGroup } from '@/stores/symbol'
+
+const LINK_GROUPS_STORAGE_KEY = 'nt.panel.linkgroups.v1'
+const VALID_LINK_GROUPS = new Set<string>(SYMBOL_LINK_GROUPS)
+
+function loadSavedLinkGroups(): Record<string, SymbolLinkGroup> {
+  try {
+    const raw = localStorage.getItem(LINK_GROUPS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, SymbolLinkGroup> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && VALID_LINK_GROUPS.has(v)) {
+        out[k] = v as SymbolLinkGroup
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const panelLinkGroups = reactive<Record<string, SymbolLinkGroup>>(loadSavedLinkGroups())
+
+function persistLinkGroups(): void {
+  try {
+    localStorage.setItem(LINK_GROUPS_STORAGE_KEY, JSON.stringify(panelLinkGroups))
+  } catch {
+    /* localStorage 不可用时保持内存态 */
+  }
+}
+
+/** 剥离多实例后缀（例如 `market#2` → `market`），用于查定义、弹窗白名单与通知归属。 */
+export function basePanelId(id: string): string {
+  const idx = id.indexOf('#')
+  return idx > 0 ? id.slice(0, idx) : id
+}
+
+/** 读取面板实例绑定的 4 色符号联动组（默认 `global`）。 */
+export function getPanelLinkGroup(panelId: string): SymbolLinkGroup {
+  return panelLinkGroups[panelId] ?? 'global'
+}
+
+/** 设置面板实例的 4 色符号联动组并持久化，同时通知工作区云同步。 */
+export function setPanelLinkGroup(panelId: string, group: SymbolLinkGroup): void {
+  if (!panelId || !VALID_LINK_GROUPS.has(group)) return
+  if (panelLinkGroups[panelId] === group) return
+  panelLinkGroups[panelId] = group
+  persistLinkGroups()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('nt:workspace-prefs-dirty', { detail: { source: 'link-group', panelId, group } }))
+  }
+}
+
+/** 导出全部面板实例的联动组映射（供云同步序列化）。 */
+export function allPanelLinkGroups(): Record<string, SymbolLinkGroup> {
+  return { ...panelLinkGroups }
+}
+
+/** 从云端偏好回填联动组映射（非法值静默跳过）。 */
+export function hydratePanelLinkGroups(map: Record<string, unknown> | null | undefined): void {
+  if (!map || typeof map !== 'object') return
+  let changed = false
+  for (const [panelId, group] of Object.entries(map)) {
+    if (typeof group === 'string' && VALID_LINK_GROUPS.has(group) && panelLinkGroups[panelId] !== group) {
+      panelLinkGroups[panelId] = group as SymbolLinkGroup
+      changed = true
+    }
+  }
+  if (changed) persistLinkGroups()
+}
 
 export interface PanelShortcut {
   /** 助记符前缀（大写 2–4 位字母/数字），命令面板首段精确匹配。 */
@@ -44,6 +116,7 @@ export const POPOUT_ALLOWED = new Set([
   'signals',
   'market',
   'market-board',
+  'screener',
   'intel',
   'backtest',
   'limit-ladder',
@@ -64,7 +137,7 @@ export const POPOUT_ALLOWED = new Set([
 ])
 
 export function canPopout(id: string): boolean {
-  return POPOUT_ALLOWED.has(id)
+  return POPOUT_ALLOWED.has(basePanelId(id))
 }
 
 const defs: PanelDef[] = [
@@ -102,7 +175,7 @@ const defs: PanelDef[] = [
     icon: '情',
     loader: () => import('@/view/MarketView.vue'),
     group: 'center',
-    singleton: true,
+    singleton: false,
     core: true,
     shortcut: {
       prefix: 'GP',
@@ -147,7 +220,7 @@ const defs: PanelDef[] = [
     icon: '报',
     loader: () => import('@/view/IntelView.vue'),
     group: 'right',
-    singleton: true,
+    singleton: false,
     shortcut: {
       prefix: 'QB',
       argKind: 'ticker',
@@ -223,6 +296,20 @@ const defs: PanelDef[] = [
     },
   },
   {
+    id: 'screener',
+    title: '量化选股',
+    icon: '筛',
+    loader: () => import('@/panels/market/screener.panel.vue'),
+    group: 'center',
+    singleton: false,
+    shortcut: {
+      prefix: 'SC',
+      aliases: ['SX'],
+      argKind: 'none',
+      description: '实时多列量化选股扫描器：策略预设、多因子区间筛选、Veto 闸门与 4 色联动组。',
+    },
+  },
+  {
     id: 'intraday-alerts',
     title: '异动流',
     icon: '异',
@@ -241,7 +328,7 @@ const defs: PanelDef[] = [
     icon: '券',
     loader: () => import('@/panels/market/quote-sidebar.panel.vue'),
     group: 'right',
-    singleton: true,
+    singleton: false,
     shortcut: {
       prefix: 'QL',
       argKind: 'ticker',
@@ -441,5 +528,5 @@ export function listPanels(): PanelDef[] {
 }
 
 export function getPanel(id: string): PanelDef | undefined {
-  return byId.get(id)
+  return byId.get(id) ?? byId.get(basePanelId(id))
 }

@@ -9,7 +9,11 @@ import {
   normalizeSide,
   normalizeTicker,
   parseMnemonic,
+  resolveCommand,
   resolveMnemonic,
+  resolveSymbolJump,
+  toPinyinInitials,
+  type SecurityCandidate,
 } from '../command-grammar'
 
 describe('parseMnemonic 分段', () => {
@@ -128,12 +132,100 @@ describe('functionIndex 功能卡', () => {
     const cards = functionIndex()
     // 26 = 23 + 3 - 1 + 1：FE-B1/W0-3 模型统计并入模型链路（model-stats 面板移除）。
     // +1 market-board（TSP 看板信息架构移植，2026-11-08 市场看板实施批）。
-    expect(cards).toHaveLength(23 + 3 - 1 + 1 + 1)
+    // +1 screener（实时多列量化选股扫描器，V2-3F）。
+    expect(cards).toHaveLength(23 + 3 - 1 + 1 + 1 + 1)
     for (const c of cards) {
       expect(c.prefix).toMatch(/^[A-Z0-9]{2,4}$/)
       expect(c.title).toBeTruthy()
       expect(c.description).toBeTruthy()
       if (c.argKind !== 'none') expect(c.argHint).toBeTruthy()
+    }
+  })
+})
+
+const SAMPLE_SECURITIES: SecurityCandidate[] = [
+  { code: '600519.SH', name: '贵州茅台' },
+  { code: '600036.SH', name: '招商银行' },
+  { code: '000001.SZ', name: '平安银行' },
+  { code: '300750.SZ', name: '宁德时代' },
+  { code: '600900.SH', name: '长江电力' },
+  { code: '600132.SH', name: '重庆啤酒' },
+  { code: '510300.SH', name: '沪深300ETF' },
+]
+
+describe('键盘精灵直达：裸 6 位码、3-5 位前缀、中文与拼音首字母', () => {
+  it('toPinyinInitials 准确处理常见 A 股简称与多音字（银行/长江/重庆/数字）', () => {
+    expect(toPinyinInitials('贵州茅台')).toBe('gzmt')
+    expect(toPinyinInitials('平安银行')).toBe('payh')
+    expect(toPinyinInitials('宁德时代')).toBe('ndsd')
+    expect(toPinyinInitials('长江电力')).toBe('cjdl')
+    expect(toPinyinInitials('重庆啤酒')).toBe('cqpj')
+    expect(toPinyinInitials('沪深300ETF')).toBe('hs300etf')
+  })
+
+  it('resolveMnemonic 兼容裸 6 位代码与 3-5 位数字前缀直达行情面板', () => {
+    const exact = resolveMnemonic('600519')
+    expect(exact?.def.id).toBe('market')
+    expect(exact?.state).toBe('valid')
+    expect(exact?.ticker).toBe('600519')
+
+    const withSuffix = resolveMnemonic('sz000001')
+    expect(withSuffix?.def.id).toBe('market')
+    expect(withSuffix?.state).toBe('valid')
+    expect(withSuffix?.ticker).toBe('000001')
+
+    const prefix = resolveMnemonic('6005')
+    expect(prefix?.def.id).toBe('market')
+    expect(prefix?.state).toBe('partial')
+    expect(prefix?.ticker).toBeNull()
+  })
+
+  it('resolveSymbolJump 支持裸码、3-5 位前缀、中文简称与拼音首字母瞬时跳转', () => {
+    const exact = resolveSymbolJump('600519', SAMPLE_SECURITIES)
+    expect(exact?.kind).toBe('exact_code')
+    expect(exact?.ticker).toBe('600519')
+    expect(exact?.matches[0]?.name).toBe('贵州茅台')
+
+    const prefix = resolveSymbolJump('600', SAMPLE_SECURITIES)
+    expect(prefix?.kind).toBe('prefix_code')
+    expect(prefix?.matches.map((m) => m.ticker)).toEqual(['600036', '600132', '600519', '600900'])
+
+    const cn = resolveSymbolJump('茅台', SAMPLE_SECURITIES)
+    expect(cn?.kind).toBe('name_or_pinyin')
+    expect(cn?.matches[0]?.ticker).toBe('600519')
+
+    const py = resolveSymbolJump('GZMT', SAMPLE_SECURITIES)
+    expect(py?.kind).toBe('name_or_pinyin')
+    expect(py?.matches[0]?.ticker).toBe('600519')
+
+    const pyBank = resolveSymbolJump('payh', SAMPLE_SECURITIES)
+    expect(pyBank?.matches[0]?.ticker).toBe('000001')
+
+    const pyEtf = resolveSymbolJump('hs300', SAMPLE_SECURITIES)
+    expect(pyEtf?.matches[0]?.ticker).toBe('510300')
+  })
+
+  it('resolveCommand 保留彭博助记符优先级，同时支持拼音/中文/裸码瞬时跳转', () => {
+    const mn = resolveCommand('GP 600519', { candidates: SAMPLE_SECURITIES })
+    expect(mn?.kind).toBe('mnemonic')
+    if (mn?.kind === 'mnemonic') {
+      expect(mn.mnemonic.def.id).toBe('market')
+      expect(mn.mnemonic.ticker).toBe('600519')
+    }
+
+    const db = resolveCommand('DB', { candidates: SAMPLE_SECURITIES })
+    expect(db?.kind).toBe('mnemonic')
+
+    const jump = resolveCommand('gzmt', { candidates: SAMPLE_SECURITIES })
+    expect(jump?.kind).toBe('symbol_jump')
+    if (jump?.kind === 'symbol_jump') {
+      expect(jump.jump.matches[0]?.ticker).toBe('600519')
+    }
+
+    const bare = resolveCommand('300750', { candidates: SAMPLE_SECURITIES })
+    expect(bare?.kind).toBe('symbol_jump')
+    if (bare?.kind === 'symbol_jump') {
+      expect(bare.jump.ticker).toBe('300750')
     }
   })
 })

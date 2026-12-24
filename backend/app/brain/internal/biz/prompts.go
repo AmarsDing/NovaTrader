@@ -208,7 +208,32 @@ func renderPack(p *FactPack) string {
 		}
 		b.WriteString("</data>\n")
 	}
+	if len(p.Meta) > 0 {
+		b.WriteString("[数据完整性与缺失声明]\n")
+		if kbMiss, ok := p.Meta["kb_missing"].(bool); ok && kbMiss {
+			b.WriteString("kb_missing=true | 历史相似案例知识库检索不可用或已降级，当前无历史案例参考，严禁编造历史案例。\n")
+		}
+		keys := make([]string, 0, len(p.Meta))
+		for k := range p.Meta {
+			if k == "kb_missing" {
+				continue
+			}
+			keys = append(keys, k)
+		}
+		sortMetaKeys(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s=%s\n", escapeData(k), escapeData(fmt.Sprint(p.Meta[k])))
+		}
+	}
 	return b.String()
+}
+
+func sortMetaKeys(keys []string) {
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
+	}
 }
 
 func unitSuffix(u string) string {

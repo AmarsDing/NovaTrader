@@ -12,22 +12,62 @@ import (
 
 // Pipeline 做分级、合并、免打扰和双渠道发送。
 type Pipeline struct {
-	cfg     Config
-	store   Store
-	desktop Desktop
-	feishu  Feishu
-	now     func() time.Time
-	session func(time.Time) (tradecal.Session, error)
-	sleep   func(time.Duration)
-	mu      sync.Mutex
+	cfg       Config
+	store     Store
+	desktop   Desktop
+	feishu    Feishu
+	incidents *IncidentEngine
+	bot       *FeishuBot
+	now       func() time.Time
+	session   func(time.Time) (tradecal.Session, error)
+	sleep     func(time.Duration)
+	mu        sync.Mutex
 }
 
 func NewPipeline(cfg Config, store Store, desktop Desktop, feishu Feishu) *Pipeline {
-	return &Pipeline{
+	p := &Pipeline{
 		cfg: cfg, store: store, desktop: desktop, feishu: feishu,
 		now:     time.Now,
 		session: tradecal.Default.SessionAt,
 		sleep:   time.Sleep,
+	}
+	if is, ok := store.(IncidentStore); ok && is != nil {
+		p.incidents = NewIncidentEngine(is)
+	}
+	if bp, ok := store.(BotReadOnlyProvider); ok && bp != nil {
+		p.bot = NewFeishuBot(bp)
+	} else {
+		p.bot = NewFeishuBot(nil)
+	}
+	return p
+}
+
+func (p *Pipeline) Incidents() *IncidentEngine {
+	if p == nil {
+		return nil
+	}
+	return p.incidents
+}
+
+func (p *Pipeline) SetIncidents(e *IncidentEngine) {
+	if p != nil {
+		p.incidents = e
+	}
+}
+
+func (p *Pipeline) FeishuBot() *FeishuBot {
+	if p == nil {
+		return NewFeishuBot(nil)
+	}
+	if p.bot == nil {
+		return NewFeishuBot(nil)
+	}
+	return p.bot
+}
+
+func (p *Pipeline) SetFeishuBot(b *FeishuBot) {
+	if p != nil {
+		p.bot = b
 	}
 }
 

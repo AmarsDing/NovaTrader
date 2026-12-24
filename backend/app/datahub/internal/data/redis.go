@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
+	"time"
 
 	"server/app/datahub/internal/biz"
 	"server/pkg/market"
@@ -19,12 +21,37 @@ const (
 
 // SnapshotStore 把实时数据写进 Redis。
 type SnapshotStore struct {
-	rdb *redis.Client
+	rdb   *redis.Client
+	epoch atomic.Int64
+	now   func() time.Time
 }
 
-func NewSnapshotStore(rdb *redis.Client) *SnapshotStore { return &SnapshotStore{rdb: rdb} }
+func NewSnapshotStore(rdb *redis.Client) *SnapshotStore {
+	return &SnapshotStore{rdb: rdb, now: time.Now}
+}
 
 var _ biz.SnapshotStore = (*SnapshotStore)(nil)
+
+func (s *SnapshotStore) nowFn() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// bumpEpoch 单调推进批次代际号；调用方传入已知最大 epoch（如从 snap:meta 读回）时保证严格递增。
+func (s *SnapshotStore) bumpEpoch(hint int64) int64 {
+	for {
+		cur := s.epoch.Load()
+		next := cur + 1
+		if hint >= next {
+			next = hint + 1
+		}
+		if s.epoch.CompareAndSwap(cur, next) {
+			return next
+		}
+	}
+}
 
 func (s *SnapshotStore) WriteSnapshots(ctx context.Context, items []biz.Snapshot, meta biz.SnapshotMeta) error {
 	fields := make([]interface{}, 0, len(items)*2)
@@ -35,6 +62,9 @@ func (s *SnapshotStore) WriteSnapshots(ctx context.Context, items []biz.Snapshot
 		}
 		fields = append(fields, it.Symbol, b)
 	}
+	meta.Stale = false
+	meta.StaleSince = nil
+	meta.GenerationEpoch = s.bumpEpoch(meta.GenerationEpoch)
 	mb, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -48,31 +78,69 @@ func (s *SnapshotStore) WriteSnapshots(ctx context.Context, items []biz.Snapshot
 	return err
 }
 
-// MarkStale 把 meta 和每条快照都标成过期。M02、M08 按单条快照的 stale 判断能否使用。
+// MarkStale O(1) 仅更新 snap:meta（写 stale=true、stale_since 与递增 generation_epoch），
+// 不再 HGetAll/HSet 重写全市场 5000 条快照。读端通过 IsSnapshotStale 结合 snap:meta 判定陈旧。
 func (s *SnapshotStore) MarkStale(ctx context.Context, meta biz.SnapshotMeta) error {
 	meta.Stale = true
-	all, err := s.rdb.HGetAll(ctx, market.SnapshotKey).Result()
+	if meta.StaleSince == nil || meta.StaleSince.IsZero() {
+		now := s.nowFn()
+		meta.StaleSince = &now
+	}
+	meta.GenerationEpoch = s.bumpEpoch(meta.GenerationEpoch)
+	mb, err := json.Marshal(meta)
 	if err != nil {
 		return err
 	}
-	fields := make([]interface{}, 0, len(all)*2)
-	for k, v := range all {
-		var snap market.Snapshot
-		if json.Unmarshal([]byte(v), &snap) != nil || snap.Stale {
-			continue
-		}
+	return s.rdb.Set(ctx, keyMeta, mb, 0).Err()
+}
+
+// IsSnapshotStale 结合单条快照自身标记与 snap:meta（O(1) stale_since）判定是否陈旧。
+// 若单条快照自身已 stale，返回 true；若 meta.Stale 为真且快照写入时间不晚于 stale_since，返回 true。
+func IsSnapshotStale(snap biz.Snapshot, meta biz.SnapshotMeta) bool {
+	if snap.Stale {
+		return true
+	}
+	if !meta.Stale {
+		return false
+	}
+	if meta.StaleSince == nil || meta.StaleSince.IsZero() {
+		return true
+	}
+	if snap.AsOf.IsZero() {
+		return true
+	}
+	return !snap.AsOf.After(*meta.StaleSince)
+}
+
+// GetSnapshot O(1) 按代码读取单条快照，并结合 snap:meta 自动叠加陈旧态。
+// 键不存在返回 (nil, nil)（没取到 != 0）。
+func (s *SnapshotStore) GetSnapshot(ctx context.Context, symbol string) (*biz.Snapshot, error) {
+	pipe := s.rdb.Pipeline()
+	snapCmd := pipe.HGet(ctx, market.SnapshotKey, symbol)
+	metaCmd := pipe.Get(ctx, keyMeta)
+	_, err := pipe.Exec(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	raw, err := snapCmd.Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	snap, err := market.ParseSnapshot(raw)
+	if err != nil {
+		return nil, err
+	}
+	var meta biz.SnapshotMeta
+	if mb, merr := metaCmd.Bytes(); merr == nil {
+		_ = json.Unmarshal(mb, &meta)
+	}
+	if IsSnapshotStale(snap, meta) {
 		snap.Stale = true
-		b, _ := json.Marshal(snap)
-		fields = append(fields, k, b)
 	}
-	mb, _ := json.Marshal(meta)
-	pipe := s.rdb.TxPipeline()
-	if len(fields) > 0 {
-		pipe.HSet(ctx, market.SnapshotKey, fields...)
-	}
-	pipe.Set(ctx, keyMeta, mb, 0)
-	_, err = pipe.Exec(ctx)
-	return err
+	return &snap, nil
 }
 
 func (s *SnapshotStore) Meta(ctx context.Context) (biz.SnapshotMeta, error) {

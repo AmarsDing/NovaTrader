@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import NovaStatusPulse from '@/component/NovaStatusPulse.vue'
 import BlankLayout from '@/layout/BlankLayout.vue'
@@ -21,6 +21,8 @@ const host = ref(getHost())
 const httpPort = ref(String(getHttpPort()))
 const wsPort = ref(String(getWsPort()))
 const health = ref('检测中')
+const nodeSettingsOpen = ref(false)
+const nodeSettingsTouched = ref(false)
 
 /** 连接三态按结局着色（直觉5/2）：检测中=中性，可达=success，无响应=danger——不再同色装傻。 */
 const healthTone = computed(() =>
@@ -32,6 +34,20 @@ const portLabel = computed(() => `HTTP ${httpPort.value || getHttpPort()} · Web
 /** 只有网络不可达才提示「先启动 admin」；账号密码错误等鉴权失败不能误导排查方向（D-08）。 */
 const showStartHint = computed(
   () => Boolean(auth.error) && classifyApiError(auth.error).kind === 'network',
+)
+
+function toggleNodeSettings() {
+  nodeSettingsTouched.value = true
+  nodeSettingsOpen.value = !nodeSettingsOpen.value
+}
+
+watch(
+  [healthTone, showStartHint],
+  ([tone, netErr]) => {
+    if (tone === 'bad' || netErr) {
+      if (!nodeSettingsTouched.value || netErr) nodeSettingsOpen.value = true
+    }
+  },
 )
 
 function goNext() {
@@ -79,7 +95,7 @@ onMounted(check)
   <BlankLayout>
     <div class="card">
       <div class="head">
-        <NovaStatusPulse />
+        <NovaStatusPulse :active="healthTone === 'ok'" />
         <div>
           <h1 class="title">NovaTrader 智脑</h1>
           <p class="desc">AI 驱动的超短线交易控制中枢</p>
@@ -87,14 +103,35 @@ onMounted(check)
       </div>
 
       <form class="form" @submit.prevent="onSubmit">
-        <NtInput v-model="host" label="admin 主机" mono @blur="check" />
-        <div class="ports">
-          <NtInput v-model="httpPort" label="HTTP 端口" mono @blur="check" />
-          <NtInput v-model="wsPort" label="WebSocket 端口" mono @blur="check" />
-        </div>
-        <p class="status" :class="`status--${healthTone}`">连接 {{ health }} · {{ portLabel }}</p>
         <NtInput v-model="username" label="账号" placeholder="用户名 / 邮箱" />
         <NtInput v-model="password" label="密码" type="password" placeholder="••••••••" />
+
+        <div class="node-box">
+          <div class="node-bar">
+            <p class="status" :class="`status--${healthTone}`">
+              <span class="status__dot" aria-hidden="true" />
+              <span>连接 {{ health }} · {{ portLabel }}</span>
+            </p>
+            <button
+              type="button"
+              class="node-toggle"
+              :aria-expanded="nodeSettingsOpen"
+              aria-controls="login-node-settings"
+              @click="toggleNodeSettings"
+            >
+              <span>节点连接设置</span>
+              <span class="node-toggle__caret" :class="{ open: nodeSettingsOpen }" aria-hidden="true">▾</span>
+            </button>
+          </div>
+
+          <div v-if="nodeSettingsOpen" id="login-node-settings" class="node-panel">
+            <NtInput v-model="host" label="admin 主机" mono @blur="check" />
+            <div class="ports">
+              <NtInput v-model="httpPort" label="HTTP 端口" mono @blur="check" />
+              <NtInput v-model="wsPort" label="WebSocket 端口" mono @blur="check" />
+            </div>
+          </div>
+        </div>
 
         <p v-if="auth.error" class="err">{{ auth.error }}<span v-if="showStartHint">——先启动 admin 服务再登录</span></p>
 
@@ -116,6 +153,7 @@ onMounted(check)
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-l);
+  box-shadow: var(--nt-shadow-depth);
 }
 
 .head {
@@ -144,6 +182,68 @@ onMounted(check)
   gap: 16px;
 }
 
+.node-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.node-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.node-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-0);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--nt-transition),
+    border-color var(--nt-transition),
+    background var(--nt-transition);
+}
+
+.node-toggle:hover {
+  color: var(--nt-text-1);
+  border-color: var(--nt-border-2);
+  background: var(--nt-bg-2);
+}
+
+.node-toggle__caret {
+  display: inline-block;
+  transition: transform var(--nt-transition);
+}
+
+.node-toggle__caret.open {
+  transform: rotate(180deg);
+}
+
+.node-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--nt-data-inset);
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-m);
+}
+
 .ports {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -151,9 +251,20 @@ onMounted(check)
 }
 
 .status {
-  margin: -8px 0 0;
-  font-size: var(--nt-fs-caption); /* 收编自 11.5px 裸值（caption 档，同值） */
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
+}
+
+.status__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .status--ok {

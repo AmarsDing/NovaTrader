@@ -78,6 +78,92 @@ func TestEngineEndToEnd(t *testing.T) {
 	}
 }
 
+func TestEngineCallAuctionDoesNotPolluteLimitTracker(t *testing.T) {
+	e := NewEngine(engineDay(), EngineConfig{StaleAfter: 10 * time.Second})
+	e.Load(StockInfo{Symbol: "000001.SZ", Name: "平安", Adj: 1, FloatShare: 1e6}, randomBars(30, 1))
+
+	// 09:15-09:24 虚拟撮合帧：先假封涨停再撤单回落
+	s918 := Snapshot{
+		Symbol: "000001.SZ", Time: at("09:18:00"), AsOf: at("09:18:00"),
+		PreClose: 10, Open: 11, High: 11, Low: 11, Last: 11, Volume: 0,
+		Bid: [][2]float64{{11, 50000}}, Ask: nil,
+	}
+	s922 := Snapshot{
+		Symbol: "000001.SZ", Time: at("09:22:00"), AsOf: at("09:22:00"),
+		PreClose: 10, Open: 10.2, High: 11, Low: 10.2, Last: 10.2, Volume: 0,
+		Bid: [][2]float64{{10.2, 5000}}, Ask: [][2]float64{{10.21, 5000}},
+	}
+	up1 := e.Process([]Snapshot{s918}, at("09:18:01"))
+	up2 := e.Process([]Snapshot{s922}, at("09:22:01"))
+	if len(up1.Limits) != 0 || len(up1.Alerts) != 0 || len(up2.Limits) != 0 || len(up2.Alerts) != 0 {
+		t.Fatalf("09:15-09:24 indicative auction must not emit limit events/alerts: up1=%+v up2=%+v", up1, up2)
+	}
+	if boards := e.Boards(); len(boards) != 0 {
+		t.Fatalf("09:15-09:24 indicative auction must not pollute Boards: %+v", boards)
+	}
+
+	// 09:35:00 盘中真实首封
+	s935 := Snapshot{
+		Symbol: "000001.SZ", Time: at("09:35:00"), AsOf: at("09:35:00"),
+		PreClose: 10, Open: 10.2, High: 11, Low: 10.2, Last: 11, Volume: 20000, Amount: 2.2e5,
+		Bid: [][2]float64{{11, 100000}}, Ask: nil,
+	}
+	up3 := e.Process([]Snapshot{s935}, at("09:35:01"))
+	if len(up3.Limits) != 1 || up3.Limits[0].Kind != EventSeal {
+		t.Fatalf("expected clean first seal at 09:35, got %+v", up3.Limits)
+	}
+	boards := e.Boards()
+	if len(boards) != 1 || boards[0].FirstSealAt.Format("15:04") != "09:35" || boards[0].OpenCount != 0 || !boards[0].LastBreakAt.IsZero() {
+		t.Fatalf("limit state contaminated by call auction: %+v", boards)
+	}
+	// 验证封单流通市值比与封成比：SealAmount = 11*100000 = 1.1e6；FloatMV_at_limit = 1e6*11 = 1.1e7 -> 0.10；Amount = 2.2e5 -> 5.0
+	v, _, ok := e.Factors("000001.SZ")
+	if !ok {
+		t.Fatal("factors missing")
+	}
+	if v["seal_float_ratio"] < 0.0999 || v["seal_float_ratio"] > 0.1001 {
+		t.Fatalf("seal_float_ratio = %v, want 0.10", v["seal_float_ratio"])
+	}
+	if v["seal_turnover_ratio"] < 4.999 || v["seal_turnover_ratio"] > 5.001 {
+		t.Fatalf("seal_turnover_ratio = %v, want 5.0", v["seal_turnover_ratio"])
+	}
+}
+
+func TestEngineSentimentResealSuccessRateAndTouchedOnly(t *testing.T) {
+	e := NewEngine(engineDay(), EngineConfig{StaleAfter: 10 * time.Second})
+	e.Load(StockInfo{Symbol: "000001.SZ", Adj: 1}, nil) // 仅摸板未封
+	e.Load(StockInfo{Symbol: "000002.SZ", Adj: 1}, nil) // 封->炸->回封 (Resealed)
+	e.Load(StockInfo{Symbol: "000003.SZ", Adj: 1}, nil) // 封->炸未回封 (EverSealedBroken)
+
+	mk := func(sym, hhmmss string, last, high float64, vol int64, bid, ask [][2]float64) Snapshot {
+		ts := at(hhmmss)
+		return Snapshot{Symbol: sym, Time: ts, AsOf: ts, PreClose: 10, Open: 10, High: high, Low: 10, Last: last, Volume: vol, Amount: float64(vol) * last, Bid: bid, Ask: ask}
+	}
+	e.Process([]Snapshot{
+		mk("000001.SZ", "09:35:00", 10.9, 11.0, 1000, [][2]float64{{10.9, 100}}, [][2]float64{{11.0, 100}}),
+		mk("000002.SZ", "09:35:00", 11.0, 11.0, 1000, [][2]float64{{11.0, 5000}}, nil),
+		mk("000003.SZ", "09:35:00", 11.0, 11.0, 1000, [][2]float64{{11.0, 5000}}, nil),
+	}, at("09:35:01"))
+	e.Process([]Snapshot{
+		mk("000002.SZ", "09:40:00", 10.8, 11.0, 2000, [][2]float64{{10.8, 100}}, [][2]float64{{10.81, 100}}),
+		mk("000003.SZ", "09:40:00", 10.7, 11.0, 2000, [][2]float64{{10.7, 100}}, [][2]float64{{10.71, 100}}),
+	}, at("09:40:01"))
+	e.Process([]Snapshot{
+		mk("000002.SZ", "09:50:00", 11.0, 11.0, 3000, [][2]float64{{11.0, 6000}}, nil),
+	}, at("09:50:01"))
+
+	s := e.Sentiment(at("09:50:05"))
+	if s.UpCount != 1 || s.BrokenCount != 1 || s.TouchedOnlyCount != 1 || s.EverSealedBrokenCount != 1 || s.ResealedCount != 1 {
+		t.Fatalf("unexpected sentiment counts: %+v", s)
+	}
+	if s.BrokenRate < 0.499 || s.BrokenRate > 0.501 {
+		t.Fatalf("BrokenRate = %v, want 0.5", s.BrokenRate)
+	}
+	if s.ResealSuccessRate == nil || *s.ResealSuccessRate < 0.499 || *s.ResealSuccessRate > 0.501 {
+		t.Fatalf("ResealSuccessRate = %v, want 0.5", s.ResealSuccessRate)
+	}
+}
+
 func TestSentimentStaleShare(t *testing.T) {
 	e := NewEngine(engineDay(), EngineConfig{StaleAfter: 10 * time.Second})
 	syms := loadMarket(e, 100)

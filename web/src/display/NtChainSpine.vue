@@ -102,6 +102,7 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 .spine__asof {
   margin-left: auto;
   font-size: var(--nt-fs-caption);
+  font-variant-numeric: tabular-nums;
   color: var(--nt-text-3);
   white-space: nowrap;
 }
@@ -114,19 +115,21 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 .tag {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 4px;
   height: 20px;
   padding: 0 8px;
   border-radius: var(--nt-radius-s);
   font-size: var(--nt-fs-micro);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: default;
 }
 
 .tag:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 .tag .dot {
@@ -152,7 +155,7 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 }
 
 .spine__nodes {
-  margin: 16px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   list-style: none;
   display: grid;
@@ -169,19 +172,24 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
-  padding: 0 12px 4px 0;
+  padding: 4px 10px 6px 2px;
   border: 0;
-  border-radius: var(--nt-radius-m);
+  border-radius: var(--nt-radius-s);
   background: none;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--nt-transition);
+}
+
+.node__btn:hover {
+  background: var(--nt-bg-2);
 }
 
 .node__btn:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
 }
 
 .node__rail {
@@ -230,6 +238,13 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
   }
 }
 
+:global(:root[data-motion='reduced']) .is-ok .node__line::after,
+:global(:root[data-motion='reduced']) .is-warn .node__line::after,
+:global(:root[data-visual-quality='eco']) .is-ok .node__line::after,
+:global(:root[data-visual-quality='eco']) .is-warn .node__line::after {
+  animation: none;
+}
+
 .is-warn .node__dot {
   box-shadow: inset 0 0 0 2px var(--nt-warn);
 }
@@ -248,18 +263,19 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 }
 
 .node__en {
-  margin-top: 12px;
+  margin-top: 8px;
   font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
-  line-height: 16px;
-  letter-spacing: 0.08em;
+  line-height: 15px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--nt-text-3);
 }
 
 .node__cn {
   font-size: var(--nt-fs-panel);
-  line-height: 20px;
+  line-height: 19px;
   font-weight: 500;
   color: var(--nt-text-1);
   transition: color var(--nt-transition);
@@ -270,7 +286,7 @@ const STATUS_TEXT: Record<ChainStatus, string> = { ok: '正常', warn: '提醒',
 }
 
 .node__metric {
-  margin-top: 8px;
+  margin-top: 5px;
   display: flex;
   align-items: baseline;
   gap: 4px;

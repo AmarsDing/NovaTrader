@@ -142,7 +142,7 @@ func (m *marketSource) build(ctx context.Context, basics []*ent.StockBasic, asOf
 	if err != nil {
 		return nil, err
 	}
-	today := m.todayBars(ctx, codes, asOf)
+	today, rawQuotes := m.todayBars(ctx, codes, asOf)
 	out := make([]rules.Snapshot, 0, len(basics))
 	for _, b := range basics {
 		s := rules.Snapshot{
@@ -154,6 +154,7 @@ func (m *marketSource) build(ctx context.Context, basics []*ent.StockBasic, asOf
 		}
 		out = append(out, s)
 	}
+	m.enrichFactors(ctx, basics, out, rawQuotes, asOf)
 	return out, nil
 }
 
@@ -190,15 +191,17 @@ func (m *marketSource) fetchBars(ctx context.Context, codes []string, day time.T
 }
 
 // todayBars 读 Redis 最新快照。只在 asOf 与快照同一天、快照不晚于 asOf 且未过期时使用。
-func (m *marketSource) todayBars(ctx context.Context, codes []string, asOf time.Time) map[string]*rules.Bar {
+// 同时返回原始 market.Snapshot（含五档盘口 Bid/Ask），供 V2 短线微结构因子装配使用。
+func (m *marketSource) todayBars(ctx context.Context, codes []string, asOf time.Time) (map[string]*rules.Bar, map[string]market.Snapshot) {
 	out := map[string]*rules.Bar{}
+	rawMap := map[string]market.Snapshot{}
 	if m.d.Redis == nil || !dayStart(asOf).Equal(dayStart(time.Now())) {
-		return out
+		return out, rawMap
 	}
 	vals, err := m.d.Redis.HMGet(ctx, market.SnapshotKey, codes...).Result()
 	if err != nil {
 		m.log.Warnf("redis snapshots: %v", err)
-		return out
+		return out, rawMap
 	}
 	for i, v := range vals {
 		raw, ok := v.(string)
@@ -212,12 +215,13 @@ func (m *marketSource) todayBars(ctx context.Context, codes []string, asOf time.
 		if s.Last <= 0 || s.Open <= 0 {
 			continue
 		}
+		rawMap[codes[i]] = s
 		out[codes[i]] = &rules.Bar{
 			Time: s.Time, Open: s.Open, High: s.High, Low: s.Low, Close: s.Last,
 			Volume: s.Volume, Amount: s.Amount,
 		}
 	}
-	return out
+	return out, rawMap
 }
 
 // DailyCloses 按 from 前最后一根日线的复权因子折算，除权日落在区间内也不会算出假涨跌。

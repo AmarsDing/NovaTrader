@@ -83,12 +83,14 @@ const scoreSub = () => {
 <style scoped>
 .kpi-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
   gap: 8px;
+  min-width: 0;
 }
 
 .kpi-cell {
-  padding: 12px 12px;
+  min-width: 0;
+  padding: 10px 12px;
   background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -97,7 +99,11 @@ const scoreSub = () => {
 .kpi-cell__k {
   margin: 0;
   font-size: var(--nt-fs-micro);
+  line-height: 1.3;
   color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kpi-cell__v {
@@ -109,6 +115,7 @@ const scoreSub = () => {
   line-height: 1.15;
   letter-spacing: -0.02em;
   color: var(--nt-text-1);
+  white-space: nowrap;
 }
 
 .kpi-cell__v--unit {
@@ -129,7 +136,7 @@ const scoreSub = () => {
 .kpi-cell__v--tri {
   display: flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 3px;
 }
 
 .kpi-cell__v--tri i {
@@ -159,11 +166,15 @@ const scoreSub = () => {
 }
 
 .kpi-cell__s {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
+  line-height: 1.3;
   color: var(--nt-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kpi-cell__s--warn {

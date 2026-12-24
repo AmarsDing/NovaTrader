@@ -81,6 +81,8 @@ func (SectorHeat) Fields() []ent.Field {
 		field.Int("member_count").Default(0),
 		field.String("leader_symbol").MaxLen(16).Default(""),
 		field.String("leader_reason").MaxLen(64).Default(""),
+		// 中军：上涨成员里成交额最大的一只（业务深度方案 E-02），和龙头不同；没有上涨成员为空。
+		field.String("core_symbol").MaxLen(16).Default(""),
 		field.Float("overseas_impulse").Default(0).Comment("外围映射冲击，%"),
 	}
 }

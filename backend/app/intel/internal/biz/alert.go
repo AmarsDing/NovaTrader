@@ -104,6 +104,8 @@ type HotWord struct {
 	Count     int
 	PrevCount int
 	Score     float64
+	// Series 是当前窗口等分后由早到晚每段的簇数（E-07）；没要时序为空。
+	Series []int
 }
 
 // RankHotWords 得分 = 本窗口簇数 × log2(1 + (本窗口 + 1) / (上一窗口 + 1))。

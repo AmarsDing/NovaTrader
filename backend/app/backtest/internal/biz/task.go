@@ -120,6 +120,9 @@ func (uc *Usecase) GetTask(ctx context.Context, id int) (*Task, error) {
 			var rep backtest.Report
 			if uerr := json.Unmarshal(raw, &rep); uerr == nil {
 				t.TrustBar = computeTrustBar(t, &rep, uc.cfg)
+				if t.Summary != nil && rep.MonteCarlo != nil {
+					hydrateMonteCarloCI(t.Summary, rep.MonteCarlo)
+				}
 			} else {
 				uc.log.Warnf("task %d report unmarshal for trust bar: %v", id, uerr)
 			}
@@ -348,6 +351,7 @@ func (uc *Usecase) execute(ctx context.Context, t *Task) error {
 		rep = reportOf(t.Kind, cfg, oos)
 		rep.Optimize = out
 		if oos != nil {
+			rep.MonteCarlo = backtest.MonteCarlo(cfg.InitialCash, oos.Equity, t.Spec.MonteCarloRuns, 5, cfg.Seed, uc.cfg.MaxDrawdown)
 			trades = oos.Trades
 		}
 	case KindWalkForward:
@@ -358,7 +362,10 @@ func (uc *Usecase) execute(ctx context.Context, t *Task) error {
 		}
 		rep = reportOf(t.Kind, cfg, comb)
 		rep.WalkForward = wf
-		trades = comb.Trades
+		if comb != nil {
+			rep.MonteCarlo = backtest.MonteCarlo(cfg.InitialCash, comb.Equity, t.Spec.MonteCarloRuns, 5, cfg.Seed, uc.cfg.MaxDrawdown)
+			trades = comb.Trades
+		}
 	case KindEvolve:
 		pg.stage(0, 1, "参数进化")
 		ev := t.Spec.Evolve
@@ -412,7 +419,37 @@ func summarize(rep *backtest.Report) Summary {
 			s.OOSDecay = true
 		}
 	}
+	if rep.MonteCarlo != nil {
+		hydrateMonteCarloCI(&s, rep.MonteCarlo)
+	}
 	return s
+}
+
+func hydrateMonteCarloCI(s *Summary, mc *backtest.MonteCarloResult) {
+	if s == nil || mc == nil {
+		return
+	}
+	if s.ReturnP2_5 == nil {
+		s.ReturnP2_5 = floatPtr(mc.ReturnP2_5)
+	}
+	if s.ReturnP97_5 == nil {
+		s.ReturnP97_5 = floatPtr(mc.ReturnP97_5)
+	}
+	if s.DrawdownP2_5 == nil {
+		s.DrawdownP2_5 = floatPtr(mc.DrawdownP2_5)
+	}
+	if s.DrawdownP95 == nil {
+		s.DrawdownP95 = floatPtr(mc.DrawdownP95)
+	}
+	if s.DrawdownP97_5 == nil {
+		s.DrawdownP97_5 = floatPtr(mc.DrawdownP97_5)
+	}
+	if s.DrawdownP99 == nil {
+		s.DrawdownP99 = floatPtr(mc.DrawdownP99)
+	}
+	if s.DrawdownCVaR95 == nil {
+		s.DrawdownCVaR95 = floatPtr(mc.DrawdownCVaR95)
+	}
 }
 
 func flagsOf(rep *backtest.Report) []string {

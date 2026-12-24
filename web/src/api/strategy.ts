@@ -112,10 +112,11 @@ export interface ScoreVsPnl {
   sample: number
 }
 
-export async function getStrategyPerformance(last = 20): Promise<StrategyPerformance> {
+/** strategy 非空时只统计这套模板（后端按 strategy_feedback.strategy 精确过滤）。 */
+export async function getStrategyPerformance(last = 20, strategy = ''): Promise<StrategyPerformance> {
   // 哨兵钉死（P3-10c）：sample 真计数，sample=0 的「无样本」由界面写「样本不足」（monitor detail 消费面口径）；
   // winRate/plRatio/maxDrawdown/avgReturn 在 sample=0 时无意义但不外显；attributions.count 真计数恒有值。
-  const data = await request('/api/strategy/performance', { query: { last } })
+  const data = await request('/api/strategy/performance', { query: { last, strategy: strategy || undefined } })
   const raw = (data ?? {}) as RawRecord
   return {
     sample: num(pick(raw, 'sample')) ?? 0,
@@ -185,10 +186,10 @@ export async function getMissFunnel(days = 7, pool = ''): Promise<MissFunnelDayI
   }))
 }
 
-export async function getScoreVsPnl(last = 50): Promise<ScoreVsPnl> {
+export async function getScoreVsPnl(last = 50, strategy = ''): Promise<ScoreVsPnl> {
   // 哨兵钉死（P3-10c）：入点信号恒有分（阈值 75 才成信号）；actualReturn=0 是「持有到期平收」真值；
   // pearson 在 sample<2 时无统计意义，sample=0 同样由界面「样本不足」口径表达。
-  const data = await request('/api/strategy/score-vs-pnl', { query: { last } })
+  const data = await request('/api/strategy/score-vs-pnl', { query: { last, strategy: strategy || undefined } })
   const raw = (data ?? {}) as RawRecord
   return {
     points: asList<RawRecord>(raw, 'points').map((item) => ({
@@ -201,5 +202,39 @@ export async function getScoreVsPnl(last = 50): Promise<ScoreVsPnl> {
     })),
     pearson: num(pick(raw, 'pearson')) ?? 0,
     sample: num(pick(raw, 'sample')) ?? 0,
+  }
+}
+
+/* ---------- 业务深度方案第三期「一句话选股」：声明式规则试扫（只读，不出信号） ---------- */
+
+export interface TryRuleHit {
+  symbol: string
+  name: string
+  score: number
+  entry: number | null
+}
+
+export interface TryRuleResult {
+  name: string
+  title: string
+  universe: number
+  matched: number
+  hits: TryRuleHit[]
+}
+
+export async function tryRule(code: string, symbols: string[] = [], full = false): Promise<TryRuleResult> {
+  const data = await request('/api/strategy/rules/try', { method: 'POST', json: { code, symbols, full } })
+  const raw = (data ?? {}) as RawRecord
+  return {
+    name: pick<string>(raw, 'name') || '',
+    title: pick<string>(raw, 'title') || '',
+    universe: num(pick(raw, 'universe')) ?? 0,
+    matched: num(pick(raw, 'matched')) ?? 0,
+    hits: asList<RawRecord>(raw, 'hits').map((h) => ({
+      symbol: pick<string>(h, 'symbol') || '',
+      name: pick<string>(h, 'name') || '',
+      score: num(pick(h, 'score')) ?? 0,
+      entry: num(pick(h, 'entry')),
+    })),
   }
 }

@@ -1,0 +1,943 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+
+const m = vi.hoisted(() => ({
+  listNarratives: vi.fn(),
+  getEventImpact: vi.fn(),
+  analyzeEventImpact: vi.fn(),
+  calibrateEventImpact: vi.fn(),
+  queryCausalGraph: vi.fn(),
+  overrideCausalEdge: vi.fn(),
+  listPolicyDiffs: vi.fn(),
+  runPolicyDiff: vi.fn(),
+  getHoldingShock: vi.fn(),
+  listLhbSeatProfiles: vi.fn(),
+  getBriefing: vi.fn(),
+  runBriefing: vi.fn(),
+  hotWords: vi.fn(),
+  timeline: vi.fn(),
+  getBars: vi.fn(),
+}))
+
+vi.mock('@/api/causal', () => ({
+  listNarratives: m.listNarratives,
+  getEventImpact: m.getEventImpact,
+  analyzeEventImpact: m.analyzeEventImpact,
+  calibrateEventImpact: m.calibrateEventImpact,
+  queryCausalGraph: m.queryCausalGraph,
+  overrideCausalEdge: m.overrideCausalEdge,
+  listPolicyDiffs: m.listPolicyDiffs,
+  runPolicyDiff: m.runPolicyDiff,
+  getHoldingShock: m.getHoldingShock,
+}))
+vi.mock('@/api/regime', () => ({
+  listLhbSeatProfiles: m.listLhbSeatProfiles,
+}))
+vi.mock('@/api/brain', () => ({
+  getBriefing: m.getBriefing,
+  runBriefing: m.runBriefing,
+}))
+vi.mock('@/api/intel', () => ({
+  hotWords: m.hotWords,
+  timeline: m.timeline,
+  lagMinutes: () => null,
+  SOURCE_TIER_LABEL: { A: '法定披露', B: '媒体研报', C: '快讯社交' },
+}))
+vi.mock('@/api/market', () => ({
+  getBars: m.getBars,
+}))
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ isViewer: () => false, operatorName: 'trader1' }),
+}))
+
+import IntelHubView from '../../IntelHubView.vue'
+import { resetReachabilityState } from '@/utils/offline-guard'
+
+describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetReachabilityState()
+    vi.resetAllMocks()
+
+    m.listNarratives.mockResolvedValue({
+      total: 3,
+      narratives: [
+        {
+          id: 11,
+          threadKey: 'macro-rate-cut',
+          title: '央行超预期下调 LPR 15BP',
+          taxonomyCode: 'MACRO.RATE',
+          lifecycleStage: 'accelerating',
+          viralVelocity: 2.8,
+          posteriorProb: 0.86,
+          activeUntil: '2026-12-30T00:00:00Z',
+          eventCount: 4,
+          createdAt: '2026-12-24T01:00:00Z',
+          updatedAt: '2026-12-24T01:30:00Z',
+        },
+        {
+          id: 12,
+          threadKey: 'rumor-repeat',
+          title: '老旧传闻复述：算力加税',
+          taxonomyCode: 'POLICY.TECH',
+          lifecycleStage: 'fading',
+          viralVelocity: 0.4,
+          posteriorProb: 0.25,
+          activeUntil: '2026-12-25T00:00:00Z',
+          eventCount: 9,
+          createdAt: '2026-12-24T00:10:00Z',
+          updatedAt: '2026-12-24T00:20:00Z',
+        },
+        {
+          id: 13,
+          threadKey: 'unlinked-thread',
+          title: '尚未生成画像的萌芽叙事',
+          taxonomyCode: 'THEME.AI',
+          lifecycleStage: 'budding',
+          viralVelocity: 1.1,
+          posteriorProb: 0.45,
+          activeUntil: '2026-12-29T00:00:00Z',
+          eventCount: 1,
+          createdAt: '2026-12-24T00:05:00Z',
+          updatedAt: '2026-12-24T00:05:00Z',
+        },
+      ],
+    })
+
+    // 注意：真实 profileId 为 901 / 902，故意与 NarrativeThread.id (11 / 12) 不同以检验绝不混用
+    m.getEventImpact.mockImplementation(async (id: number) => {
+      if (id === 901) {
+        return {
+          id: 901,
+          clusterId: 501,
+          threadId: 11,
+          title: '央行超预期下调 LPR 15BP',
+          taxonomyCode: 'MACRO.RATE',
+          taxonomyCategory: 'MACRO',
+          taxonomyName: '货币利率',
+          actOrThreat: 'ACT',
+          credibilityTier: 'T1',
+          credibilityWeight: 1,
+          autoBuyAllowed: true,
+          noveltyScore: 92,
+          surpriseScore: 0.8,
+          mechanisms: ['erp_valuation'],
+          scope: 'market',
+          horizonType: 'SWING',
+          decayModel: 'exponential',
+          halfLifeHours: 48,
+          initialMagnitude: 88,
+          preEventCar: 0.04,
+          pricedInRatio: 0.68,
+          regimeAtEvent: 'WARM',
+          humanVerified: false,
+          createdAt: '2026-12-24T01:00:00Z',
+          updatedAt: '2026-12-24T01:30:00Z',
+          currentDecay: {
+            rawDecayed: 84,
+            effectiveImpact: 82.4,
+            decayFactor: 0.95,
+            pricedInFactor: 0.46,
+            effectiveHalfLifeHours: 48,
+            decayModel: 'exponential',
+            pricedInMissing: false,
+            elapsedHours: 2,
+            expired: false,
+          },
+          leakage: {
+            preEventCar: 0.04,
+            expectedCar: 0.058,
+            pricedInRatio: 0.68,
+            leakageDetected: true,
+            status: 'high_leakage_warning',
+            warning: '事件前已提前定价 68%',
+          },
+          narrative: {
+            id: 11,
+            threadKey: 'macro-rate-cut',
+            title: '央行超预期下调 LPR 15BP',
+            taxonomyCode: 'MACRO.RATE',
+            lifecycleStage: 'accelerating',
+            viralVelocity: 2.8,
+            posteriorProb: 0.86,
+            activeUntil: '2026-12-30T00:00:00Z',
+            eventCount: 4,
+            createdAt: '2026-12-24T01:00:00Z',
+            updatedAt: '2026-12-24T01:30:00Z',
+          },
+          propagations: [
+            {
+              id: 301,
+              profileId: 901,
+              targetNodeId: 3,
+              targetKey: 'sector:bank',
+              targetName: '银行',
+              targetType: 'sector',
+              hopCount: 2,
+              direction: -1,
+              propagatedScore: -12.4,
+              causalPath: [
+                {
+                  edgeId: 88,
+                  srcNodeId: 1,
+                  srcKey: 'macro:lpr',
+                  srcName: 'LPR 下调',
+                  dstNodeId: 3,
+                  dstKey: 'sector:bank',
+                  dstName: '银行',
+                  relationType: 'nim_compression',
+                  polarity: -1,
+                  weight: 0.72,
+                  lagDays: 2,
+                },
+              ],
+              histCarT1: null,
+              histCarT5: null,
+              histCarT20: null,
+              histWinRate: null,
+              histSampleN: null,
+              insufficientSample: true,
+            },
+          ],
+          eventStudy: {
+            sampleN: 12,
+            insufficientSample: false,
+            note: '',
+            t1: { sampleN: 12, insufficientSample: false, median: 0.018, p25: 0.005, p75: 0.032, winRate: 0.75 },
+            t5: { sampleN: 12, insufficientSample: false, median: 0.035, p25: 0.01, p75: 0.06, winRate: 0.67 },
+            t20: { sampleN: 12, insufficientSample: false, median: 0.052, p25: 0.015, p75: 0.09, winRate: 0.67 },
+          },
+        }
+      }
+      if (id === 902) {
+        return {
+          id: 902,
+          clusterId: 502,
+          threadId: 12,
+          title: '老旧传闻复述：算力加税',
+          taxonomyCode: 'POLICY.TECH',
+          taxonomyCategory: 'POLICY',
+          taxonomyName: '科技政策',
+          actOrThreat: 'THREAT',
+          credibilityTier: 'T4',
+          credibilityWeight: 0.2,
+          autoBuyAllowed: false,
+          noveltyScore: 25,
+          surpriseScore: 0.1,
+          mechanisms: [],
+          scope: 'sector',
+          horizonType: 'PULSE',
+          decayModel: 'exponential',
+          halfLifeHours: 12,
+          initialMagnitude: 32,
+          preEventCar: null,
+          pricedInRatio: 0.2,
+          regimeAtEvent: 'WARM',
+          humanVerified: false,
+          createdAt: '2026-12-24T00:10:00Z',
+          updatedAt: '2026-12-24T00:20:00Z',
+          currentDecay: {
+            rawDecayed: 18,
+            effectiveImpact: 15,
+            decayFactor: 0.56,
+            pricedInFactor: 0.84,
+            effectiveHalfLifeHours: 12,
+            decayModel: 'exponential',
+            pricedInMissing: false,
+            elapsedHours: 8,
+            expired: false,
+          },
+          leakage: null,
+          narrative: {
+            id: 12,
+            threadKey: 'rumor-repeat',
+            title: '老旧传闻复述：算力加税',
+            taxonomyCode: 'POLICY.TECH',
+            lifecycleStage: 'fading',
+            viralVelocity: 0.4,
+            posteriorProb: 0.25,
+            activeUntil: '2026-12-25T00:00:00Z',
+            eventCount: 9,
+            createdAt: '2026-12-24T00:10:00Z',
+            updatedAt: '2026-12-24T00:20:00Z',
+          },
+          propagations: [],
+          eventStudy: null,
+        }
+      }
+      throw new Error(`unexpected profile id ${id}`)
+    })
+
+    m.queryCausalGraph.mockResolvedValue({
+      asOf: '2026-12-24T01:30:00Z',
+      rootKey: 'macro:lpr',
+      nodes: [
+        { id: 1, nodeKey: 'macro:lpr', nodeType: 'macro', name: 'LPR 下调', aliases: [], validFrom: '', validTo: null },
+        { id: 2, nodeKey: 'sector:broker', nodeType: 'sector', name: '券商', aliases: [], validFrom: '', validTo: null },
+      ],
+      edges: [
+        {
+          id: 77,
+          srcNodeId: 1,
+          dstNodeId: 2,
+          srcKey: 'macro:lpr',
+          dstKey: 'sector:broker',
+          srcName: 'LPR 下调',
+          dstName: '券商',
+          relationType: 'erp_valuation',
+          polarity: 1,
+          weight: 0.82,
+          lagDays: 1,
+          source: 'seed',
+          confidence: 0.9,
+          validFrom: '',
+          validTo: null,
+          recordedAt: '',
+        },
+      ],
+      propagations: [],
+    })
+
+    m.listPolicyDiffs.mockResolvedValue({
+      total: 1,
+      diffs: [
+        {
+          id: 9,
+          sourceDocId: 2,
+          prevDocId: 1,
+          hawkishDovishDelta: -0.35,
+          currStanceScore: -0.4,
+          prevStanceScore: -0.05,
+          addedPhrases: ['适度宽松', '加强超常规逆周期调节'],
+          removedPhrases: ['稳健中性'],
+          changedPairs: [{ removed: '保持流动性合理充裕', added: '保持流动性充裕', similarity: 0.86 }],
+          pathSurpriseNote: '措辞明显转鸽，强化流动性宽松预期。',
+          createdAt: '2026-12-24T01:00:00Z',
+        },
+      ],
+    })
+
+    m.getHoldingShock.mockResolvedValue({
+      asOf: '2026-12-24T01:30:00Z',
+      book: '',
+      holdingCount: 2,
+      exposedHoldingCount: 1,
+      portfolioNetShock: 18.5,
+      items: [
+        {
+          symbol: '600030.SH',
+          name: '中信证券',
+          book: 'sim',
+          quantity: 1000,
+          marketValue: 26500,
+          netShockScore: 18.5,
+          shockLabel: 'bullish',
+          riskFlags: [],
+          drivers: [
+            {
+              profileId: 901,
+              clusterId: 501,
+              eventTitle: '央行超预期下调 LPR 15BP',
+              taxonomyCode: 'MACRO.RATE',
+              actOrThreat: 'ACT',
+              credibilityTier: 'T1',
+              autoBuyAllowed: true,
+              matchType: 'sector',
+              hopCount: 1,
+              direction: 1,
+              decayedShock: 18.5,
+              targetNodeName: '券商',
+              leakageWarning: true,
+            },
+            {
+              profileId: 902,
+              clusterId: 502,
+              eventTitle: '老旧传闻复述：算力加税',
+              taxonomyCode: 'POLICY.TECH',
+              actOrThreat: 'THREAT',
+              credibilityTier: 'T4',
+              autoBuyAllowed: false,
+              matchType: 'direct',
+              hopCount: 0,
+              direction: -1,
+              decayedShock: -2.0,
+              targetNodeName: '算力',
+              leakageWarning: false,
+            },
+          ],
+        },
+        {
+          symbol: '600519.SH',
+          name: '贵州茅台',
+          book: 'sim',
+          quantity: 100,
+          marketValue: 150000,
+          netShockScore: null,
+          shockLabel: 'unexposed',
+          riskFlags: [],
+          drivers: [],
+        },
+      ],
+    })
+
+    m.calibrateEventImpact.mockImplementation(async () => ({
+      ...(await m.getEventImpact(901)),
+      pricedInRatio: 0.95,
+      humanVerified: true,
+    }))
+
+    m.overrideCausalEdge.mockResolvedValue({
+      id: 88,
+      srcNodeId: 1,
+      dstNodeId: 3,
+      srcKey: 'macro:lpr',
+      dstKey: 'sector:bank',
+      srcName: 'LPR 下调',
+      dstName: '银行',
+      relationType: 'nim_compression',
+      polarity: -1,
+      weight: 0.3,
+      lagDays: 2,
+      source: 'human',
+      confidence: 1,
+      validFrom: '',
+      validTo: null,
+      recordedAt: '',
+    })
+
+    m.listLhbSeatProfiles.mockResolvedValue({
+      count: 4,
+      items: [
+        {
+          seatName: '机构专用',
+          seatTag: 'institution',
+          winRateT1: 0.65,
+          avgPremiumT1: 0.029,
+          sampleCnt: 38,
+          updatedAt: '2026-12-24T01:30:00Z',
+        },
+        {
+          seatName: '国泰君安南京太平南路营业部',
+          seatTag: 'hot_money',
+          winRateT1: 0.59,
+          avgPremiumT1: 0.036,
+          sampleCnt: 22,
+          updatedAt: '2026-12-24T01:30:00Z',
+        },
+        {
+          seatName: '中金上海分公司',
+          seatTag: 'quant',
+          winRateT1: 0.41,
+          avgPremiumT1: -0.018,
+          sampleCnt: 54,
+          updatedAt: '2026-12-24T01:30:00Z',
+        },
+        {
+          seatName: '东财拉萨团结路第二营业部',
+          seatTag: 'lasa',
+          winRateT1: null,
+          avgPremiumT1: null,
+          sampleCnt: 16,
+          updatedAt: '2026-12-24T01:30:00Z',
+        },
+      ],
+    })
+  })
+
+  it('渲染三栏 Bento（叙事雷达+政策Diff / 因果图谱+龙虎榜四维席位 / CAR+持仓冲击），含后验概率条与陷阱预警', async () => {
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: {
+            props: ['edges', 'title'],
+            template:
+              '<div class="stub-causal-graph" :data-title="title" :data-edge-88-weight="edges.find(e => e.id === 88)?.weight" @click="$emit(\'override-edge\', { edge: { id: 88, srcName: \'LPR 下调\', dstName: \'银行\' }, patch: { weight: 0.3 } })" />',
+            emits: ['override-edge', 'select-node', 'update:max-hops'],
+          },
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // 确认只用真实的 driver.profileId (901 / 902) 调用 getEventImpact，绝不传 NarrativeThread.id (11 / 12 / 13)
+    const calledIds = m.getEventImpact.mock.calls.map((c) => c[0])
+    expect(calledIds).toEqual(expect.arrayContaining([901, 902]))
+    expect(calledIds).not.toContain(11)
+    expect(calledIds).not.toContain(12)
+    expect(calledIds).not.toContain(13)
+
+    const txt = w.text()
+    // 三栏 Bento 结构校验
+    expect(w.find('.bento-col--left').exists()).toBe(true)
+    expect(w.find('.bento-col--center').exists()).toBe(true)
+    expect(w.find('.bento-col--right').exists()).toBe(true)
+
+    expect(txt).toContain('央行超预期下调 LPR 15BP')
+    expect(txt).toContain('实锤 GPRA')
+    expect(txt).toContain('T1')
+    expect(txt).toContain('后验 P(H|E)')
+    expect(txt).toContain('86%')
+    expect(txt).toContain('泄密 >60%')
+    expect(txt).toContain('68%')
+
+    // 低新颖度重复折叠计数（限定检查叙事雷达面板内部）
+    const radarEl = w.find('.radar')
+    expect(radarEl.text()).toContain('已折叠低新颖度重复叙事')
+    expect(radarEl.text()).not.toContain('老旧传闻复述：算力加税')
+    await w.find('.radar__fold-toggle').trigger('click')
+    expect(radarEl.text()).toContain('老旧传闻复述：算力加税')
+
+    // 政策语义 Diff 左右分栏芯片
+    expect(w.find('.pdiff__side-by-side').exists()).toBe(true)
+    expect(w.text()).toContain('+ 适度宽松')
+    expect(w.text()).toContain('− 稳健中性')
+
+    // 龙虎榜四维席位生态画像表（全量拉取 4 维，本地筛选不擦除其余维度与陷阱预警）
+    expect(m.listLhbSeatProfiles).toHaveBeenCalledWith(expect.objectContaining({ limit: 120 }))
+    const lhbEl = w.find('.lhb-card')
+    expect(lhbEl.exists()).toBe(true)
+    expect(lhbEl.text()).toContain('机构专用')
+    expect(lhbEl.text()).toContain('顶级游资')
+    expect(lhbEl.text()).toContain('高频量化席位')
+    expect(lhbEl.text()).toContain('拉萨散户天团')
+    expect(lhbEl.text()).toContain('量化核按钮')
+    expect(lhbEl.text()).toContain('拉萨接盘')
+    expect(lhbEl.text()).toContain('+2.90%')
+    expect(lhbEl.text()).toContain('-1.80%')
+
+    // 图谱标题保持精简防溢出，当前叙事在下方焦点条展示
+    const graphStubCheck = w.find('.stub-causal-graph')
+    expect(graphStubCheck.attributes('data-title')).toBe('因果传导图谱')
+    expect(w.find('.graph-focus-strip').text()).toContain('央行超预期下调 LPR 15BP')
+
+    // 持仓冲击透视：跳数语义为「1跳」「直连」，绝不与事件研究/席位次日窗口「T+1」混淆
+    const shockEl = w.find('.shock')
+    expect(shockEl.text()).toContain('600030')
+    expect(shockEl.text()).toContain('利好暴露')
+    expect(shockEl.text()).toContain('+18.5')
+    expect(shockEl.text()).toContain('1跳')
+    expect(shockEl.text()).toContain('直连')
+    expect(shockEl.text()).not.toContain('T+1')
+    expect(shockEl.text()).toContain('未暴露持仓')
+
+    // 来自 propagations 的边 #88 初始权重 0.72，右键覆写后立即 upsert 至 0.3
+    const graphStub = w.find('.stub-causal-graph')
+    expect(graphStub.attributes('data-edge-88-weight')).toBe('0.72')
+    await graphStub.trigger('click')
+    await flushPromises()
+    expect(m.overrideCausalEdge).toHaveBeenCalledWith(
+      88,
+      expect.objectContaining({ weight: 0.3, actor: 'trader1' }),
+    )
+    expect(graphStub.attributes('data-edge-88-weight')).toBe('0.3')
+  })
+
+  it('已关联画像的叙事一键校准调用 calibrateEventImpact；无画像编号的叙事禁用校准且不发出非法 analyze 请求', async () => {
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: true,
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const calButtons = w.findAll('.ncard__cal-btn')
+    // 第一张（有 profileId=901）可点击，第二张（unlinked-thread，无 profileId/clusterId）禁用
+    expect(calButtons[0]!.attributes('disabled')).toBeUndefined()
+    expect(calButtons[1]!.attributes('disabled')).toBeDefined()
+
+    await calButtons[0]!.trigger('click')
+    await flushPromises()
+
+    const pricedInBtn = w.findAll('.nt-ctx__item').find((b) => b.text().includes('标为已定价'))
+    expect(pricedInBtn).toBeTruthy()
+    await pricedInBtn!.trigger('click')
+    await flushPromises()
+
+    expect(m.calibrateEventImpact).toHaveBeenCalledWith(
+      901,
+      expect.objectContaining({
+        priced_in_ratio: 0.95,
+        actor: 'trader1',
+        reason_code: 'human_mark_priced_in',
+      }),
+    )
+    expect(m.analyzeEventImpact).not.toHaveBeenCalled()
+    expect(w.text()).toContain('已校准')
+  })
+
+  it('后端离线时收口为顶栏 1 条统一状态与「全部重连」，零虚线 .nt-offline-state 框与零无限骨架屏', async () => {
+    const netErr = new TypeError('Failed to fetch')
+    m.listNarratives.mockRejectedValue(netErr)
+    m.queryCausalGraph.mockRejectedValue(netErr)
+    m.listPolicyDiffs.mockRejectedValue(netErr)
+    m.getHoldingShock.mockRejectedValue(netErr)
+    m.listLhbSeatProfiles.mockRejectedValue(netErr)
+
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // 零无限骨架屏残留 & 零冗余虚线 .nt-offline-state 框
+    expect(w.findAll('.nt-skel').length).toBe(0)
+    expect(w.findAll('.nt-offline-state').length).toBe(0)
+
+    // 顶栏单一统一离线状态胶囊 + 单一「全部重连」按钮
+    const hubConn = w.find('.hub-conn')
+    expect(hubConn.exists()).toBe(true)
+    expect(hubConn.text()).toContain('后端离线 · 5/5 已收敛')
+    const reconnectBtns = w.findAll('.hub-reconnect-btn')
+    expect(reconnectBtns).toHaveLength(1)
+    expect(reconnectBtns[0]!.text()).toContain('全部重连')
+
+    // 卡片内部零重复「重新连接」按钮，均呈细线空态与 —
+    expect(w.find('.bento-grid').text()).not.toContain('重新连接')
+    expect(w.text()).toContain('暂无数据 · 离线')
+
+    const shockEl = w.find('.shock')
+    expect(shockEl.text()).toContain('暂无数据 · 离线')
+    expect(shockEl.text()).toContain('—')
+
+    const lhbEl = w.find('.lhb-card')
+    expect(lhbEl.text()).toContain('暂无数据 · 离线')
+    expect(lhbEl.text()).toContain('—')
+
+    // 点击唯一「全部重连」统一刷新全部 5 路因果与席位接口
+    m.listNarratives.mockClear()
+    m.queryCausalGraph.mockClear()
+    m.listPolicyDiffs.mockClear()
+    m.getHoldingShock.mockClear()
+    m.listLhbSeatProfiles.mockClear()
+    await reconnectBtns[0]!.trigger('click')
+    await flushPromises()
+    expect(m.listNarratives).toHaveBeenCalledTimes(1)
+    expect(m.queryCausalGraph).toHaveBeenCalledTimes(1)
+    expect(m.listPolicyDiffs).toHaveBeenCalledTimes(1)
+    expect(m.getHoldingShock).toHaveBeenCalledTimes(1)
+    expect(m.listLhbSeatProfiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('龙虎榜按「机构」筛选时仅过滤表格行，完整保留四维生态概览、量化/拉萨陷阱预警与顶栏预警计数', async () => {
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: true,
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(m.listLhbSeatProfiles).toHaveBeenCalledTimes(1)
+    const alertCountBefore = w.find('.hub-alert-btn .mono').text()
+    expect(alertCountBefore).toBe('3')
+
+    // 点击「机构专用」维度卡片进行过滤
+    const dimBtns = w.findAll('.lhb-dim')
+    expect(dimBtns).toHaveLength(4)
+    await dimBtns[0]!.trigger('click')
+    await flushPromises()
+
+    // 绝不带 tag 重拉覆写全量数据
+    expect(m.listLhbSeatProfiles).toHaveBeenCalledTimes(1)
+
+    // 表格仅剩机构专用 1 行，不含中金/拉萨行
+    const tableBody = w.find('.lhb-card tbody').text()
+    expect(tableBody).toContain('机构专用')
+    expect(tableBody).not.toContain('中金上海分公司')
+    expect(tableBody).not.toContain('东财拉萨团结路第二营业部')
+
+    // 4 个维度概览卡、陷阱预警胶囊与顶栏诊断预警计数全部完好保留
+    expect(dimBtns[0]!.text()).toContain('1')
+    expect(dimBtns[1]!.text()).toContain('1')
+    expect(dimBtns[2]!.text()).toContain('1')
+    expect(dimBtns[3]!.text()).toContain('1')
+    expect(w.find('.lhb-traps').text()).toContain('量化主导陷阱')
+    expect(w.find('.lhb-traps').text()).toContain('拉萨天团预警')
+    expect(w.find('.hub-alert-btn .mono').text()).toBe('3')
+  })
+
+  it('接口首条为低新颖度折叠叙事时，仍自动选中 I(t) 最高的主栏叙事作为初始焦点', async () => {
+    // 故意把低新颖度折叠项（rumor-repeat）排在 API 返回第 0 位
+    m.listNarratives.mockResolvedValueOnce({
+      total: 2,
+      narratives: [
+        {
+          id: 12,
+          threadKey: 'rumor-repeat',
+          title: '老旧传闻复述：算力加税',
+          taxonomyCode: 'POLICY.TECH',
+          lifecycleStage: 'fading',
+          viralVelocity: 0.4,
+          posteriorProb: 0.25,
+          activeUntil: '2026-12-25T00:00:00Z',
+          eventCount: 9,
+          createdAt: '2026-12-24T00:10:00Z',
+          updatedAt: '2026-12-24T00:20:00Z',
+        },
+        {
+          id: 11,
+          threadKey: 'macro-rate-cut',
+          title: '央行超预期下调 LPR 15BP',
+          taxonomyCode: 'MACRO.RATE',
+          lifecycleStage: 'accelerating',
+          viralVelocity: 2.8,
+          posteriorProb: 0.86,
+          activeUntil: '2026-12-30T00:00:00Z',
+          eventCount: 4,
+          createdAt: '2026-12-24T01:00:00Z',
+          updatedAt: '2026-12-24T01:30:00Z',
+        },
+      ],
+    })
+
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: true,
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(w.find('.graph-focus-strip').text()).toContain('央行超预期下调 LPR 15BP')
+    expect(w.find('.ncard.is-selected').text()).toContain('央行超预期下调 LPR 15BP')
+  })
+
+  it('深度遥测与交互：扩散速度/快捷筛选、路径检视器、CAR 窗口非对称比、四象限切换、发散冲击贡献与政策相似度展开', async () => {
+    // 政策 Diff 构造 4 条逐句改写以检验展开/收起
+    m.listPolicyDiffs.mockResolvedValueOnce({
+      total: 1,
+      diffs: [
+        {
+          id: 9,
+          sourceDocId: 2,
+          prevDocId: 1,
+          hawkishDovishDelta: -0.35,
+          currStanceScore: -0.4,
+          prevStanceScore: -0.05,
+          addedPhrases: ['适度宽松'],
+          removedPhrases: ['稳健中性'],
+          changedPairs: [
+            { removed: '保持流动性合理充裕', added: '保持流动性充裕', similarity: 0.86 },
+            { removed: '句2旧', added: '句2新', similarity: 0.72 },
+            { removed: '句3旧', added: '句3新', similarity: 0.68 },
+            { removed: '句4旧', added: '句4新', similarity: 0.54 },
+          ],
+          pathSurpriseNote: '措辞明显转鸽。',
+          createdAt: '2026-12-24T01:00:00Z',
+        },
+      ],
+    })
+
+    // 因果图谱混入一个不相关种子孤立根（macro:oil -> sector:ship），验证默认聚焦子图自动隔离
+    m.queryCausalGraph.mockResolvedValueOnce({
+      asOf: '2026-12-24T01:30:00Z',
+      rootKey: 'macro:lpr',
+      nodes: [
+        { id: 1, nodeKey: 'macro:lpr', nodeType: 'macro', name: 'LPR 下调', aliases: [], validFrom: '', validTo: null },
+        { id: 2, nodeKey: 'sector:broker', nodeType: 'sector', name: '券商', aliases: [], validFrom: '', validTo: null },
+        { id: 9, nodeKey: 'macro:oil', nodeType: 'macro', name: '原油暴涨', aliases: [], validFrom: '', validTo: null },
+        { id: 10, nodeKey: 'sector:ship', nodeType: 'sector', name: '航运', aliases: [], validFrom: '', validTo: null },
+      ],
+      edges: [
+        {
+          id: 77,
+          srcNodeId: 1,
+          dstNodeId: 2,
+          srcKey: 'macro:lpr',
+          dstKey: 'sector:broker',
+          srcName: 'LPR 下调',
+          dstName: '券商',
+          relationType: 'erp_valuation',
+          polarity: 1,
+          weight: 0.82,
+          lagDays: 1,
+          source: 'seed',
+          confidence: 0.9,
+          validFrom: '',
+          validTo: null,
+          recordedAt: '',
+        },
+        {
+          id: 78,
+          srcNodeId: 9,
+          dstNodeId: 10,
+          srcKey: 'macro:oil',
+          dstKey: 'sector:ship',
+          srcName: '原油暴涨',
+          dstName: '航运',
+          relationType: 'freight_up',
+          polarity: 1,
+          weight: 0.7,
+          lagDays: 1,
+          source: 'seed',
+          confidence: 0.8,
+          validFrom: '',
+          validTo: null,
+          recordedAt: '',
+        },
+      ],
+      propagations: [],
+    })
+
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: {
+            props: ['nodes', 'height', 'readonly'],
+            template:
+              '<div class="stub-graph" :data-height="height" :data-readonly="String(readonly)" :data-node-count="nodes.length" @click="$emit(\'select-node\', { id: 3, nodeKey: \'sector:bank\', nodeType: \'sector\', name: \'银行\', aliases: [], validFrom: \'\', validTo: null })" />',
+            emits: ['select-node', 'select-edge', 'select-path', 'override-edge', 'update:max-hops'],
+          },
+          NtCarBoxplot: {
+            props: ['height'],
+            template:
+              '<div class="stub-car" :data-height="height" @click="$emit(\'select-horizon\', \'t5\')" />',
+            emits: ['select-horizon'],
+          },
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // 1) NarrativeRadarPanel 展示 viralVelocity & eventCount 芯片 + 快捷筛选
+    const radarEl = w.find('.radar')
+    expect(radarEl.text()).toContain('2.8x/h')
+    expect(radarEl.text()).toContain('4源')
+    const filterBtns = radarEl.findAll('.radar__filter-pill')
+    expect(filterBtns.map((b) => b.text())).toEqual(['全部', 'GPRA实锤', '泄密>60%', '禁T4'])
+    await filterBtns[1]!.trigger('click') // GPRA实锤
+    expect(radarEl.findAll('.ncard')).toHaveLength(1)
+    await filterBtns[0]!.trigger('click') // 恢复全部
+
+    // 2) NtCausalGraph 接收 height="100%" / readonly="false" 且隔离无关孤立种子根（3 个连通节点而非 5 个）
+    const graphStub = w.find('.stub-graph')
+    expect(graphStub.attributes('data-height')).toBe('100%')
+    expect(graphStub.attributes('data-readonly')).toBe('false')
+    expect(graphStub.attributes('data-node-count')).toBe('3')
+    expect(w.find('.graph-scope-btn').text()).toContain('全量图谱')
+    await w.find('.graph-scope-btn').trigger('click')
+    expect(graphStub.attributes('data-node-count')).toBe('5')
+
+    // 点击节点呼出内联因果路径检视器
+    await graphStub.trigger('click')
+    const inspector = w.find('.graph-inspector')
+    expect(inspector.exists()).toBe(true)
+    expect(inspector.text()).toContain('LPR 下调 → 银行')
+    expect(inspector.text()).toContain('权 0.72')
+    expect(inspector.text()).toContain('滞 2d')
+
+    // 3) NtCarBoxplot 接收 height="100%" 并联动 @select-horizon 展示非对称比
+    const carStub = w.find('.stub-car')
+    expect(carStub.attributes('data-height')).toBe('100%')
+    await carStub.trigger('click')
+    const horizonStrip = w.find('.car-horizon-strip')
+    expect(horizonStrip.exists()).toBe(true)
+    expect(horizonStrip.text()).toContain('T+5')
+    expect(horizonStrip.text()).toContain('N=12')
+    expect(horizonStrip.text()).toContain('非对称 6.00x')
+
+    // 4) PolicySemanticDiffCard 渲染 similarity 徽标与 >3 条展开/收起按钮
+    const pdiffEl = w.find('.pdiff')
+    expect(pdiffEl.text()).toContain('86% 相似')
+    expect(pdiffEl.findAll('.pdiff__pair')).toHaveLength(3)
+    await pdiffEl.find('.pdiff__pairs-toggle').trigger('click')
+    expect(pdiffEl.findAll('.pdiff__pair')).toHaveLength(4)
+    expect(pdiffEl.text()).toContain('54% 相似')
+
+    // 5) LhbSeatEcologyCard 展示期望边际列并支持切换四象限视图
+    const lhbEl = w.find('.lhb-card')
+    expect(lhbEl.text()).toContain('期望边际')
+    await lhbEl.find('.lhb-view-toggle').trigger('click')
+    expect(lhbEl.find('.lhb-quad__svg').exists()).toBe(true)
+    expect(lhbEl.findAll('.lhb-quad__dot')).toHaveLength(3)
+
+    // 6) HoldingShockCard 居中零轴发散冲击条 + 市值加权冲击贡献 + 点击驱动反选叙事
+    const shockEl = w.find('.shock')
+    expect(shockEl.find('.shock__meter-zero').exists()).toBe(true)
+    expect(shockEl.find('.shock__meter-bar--right').exists()).toBe(true)
+    expect(shockEl.text()).toContain('贡献 +2.8')
+    const driverBtn = shockEl.findAll('.shock__driver')[1]! // 第二个驱动：老旧传闻复述
+    await driverBtn.trigger('click')
+    await flushPromises()
+    expect(w.find('.graph-focus-strip').text()).toContain('老旧传闻复述：算力加税')
+  })
+
+  it('瞬态离线刷新保留已有持仓与席位缓存并标注「离线缓存」，绝不误清空已拉取数据', async () => {
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: true,
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(w.find('.shock').text()).toContain('600030')
+    expect(w.find('.lhb-card').text()).toContain('机构专用')
+
+    // 模拟随后发生瞬态网络断连
+    const netErr = new TypeError('Failed to fetch')
+    m.listNarratives.mockRejectedValue(netErr)
+    m.queryCausalGraph.mockRejectedValue(netErr)
+    m.listPolicyDiffs.mockRejectedValue(netErr)
+    m.getHoldingShock.mockRejectedValue(netErr)
+    m.listLhbSeatProfiles.mockRejectedValue(netErr)
+
+    await w.find('button[aria-label="刷新因果情报工作台"]').trigger('click')
+    await flushPromises()
+
+    // 持仓冲击与龙虎榜席位保留缓存数据，同时头部展示「离线缓存」徽标，且零虚线盒
+    expect(w.findAll('.nt-offline-state')).toHaveLength(0)
+    expect(w.find('.shock').text()).toContain('离线缓存')
+    expect(w.find('.shock').text()).toContain('600030')
+    expect(w.find('.lhb-card').text()).toContain('离线缓存')
+    expect(w.find('.lhb-card').text()).toContain('机构专用')
+  })
+})

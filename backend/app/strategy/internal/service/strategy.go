@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	v1 "server/api/strategy/v1"
@@ -45,6 +46,18 @@ func parseDay(s string) (time.Time, error) {
 	t, err := time.ParseInLocation("2006-01-02", s, tradecal.Shanghai())
 	if err != nil {
 		return time.Time{}, kerrors.BadRequest("BAD_REQUEST", "trade_date 应为 YYYY-MM-DD")
+	}
+	return t, nil
+}
+
+// parseDayField 和 parseDay 一样，只是错误里带字段名。
+func parseDayField(s, field string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.ParseInLocation("2006-01-02", s, tradecal.Shanghai())
+	if err != nil {
+		return time.Time{}, kerrors.BadRequest("BAD_REQUEST", field+" 应为 YYYY-MM-DD")
 	}
 	return t, nil
 }
@@ -107,13 +120,22 @@ func (s *StrategyService) ListSignals(ctx context.Context, req *v1.ListSignalsRe
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.uc.ListSignals(ctx, biz.SignalFilter{
+	from, err := parseDayField(req.GetStartDate(), "start_date")
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseDayField(req.GetEndDate(), "end_date")
+	if err != nil {
+		return nil, err
+	}
+	list, hasMore, err := s.uc.ListSignals(ctx, biz.SignalFilter{
 		Day: day, Status: biz.Status(req.GetStatus()), Side: req.GetSide(), Limit: int(req.GetLimit()),
+		From: from, To: to, Offset: int(req.GetOffset()), Symbol: strings.TrimSpace(req.GetSymbol()),
 	})
 	if err != nil {
 		return nil, toErr(err)
 	}
-	reply := &v1.ListSignalsReply{Items: make([]*v1.Signal, len(list))}
+	reply := &v1.ListSignalsReply{Items: make([]*v1.Signal, len(list)), HasMore: hasMore}
 	for i, sig := range list {
 		reply.Items[i] = toPB(sig)
 	}

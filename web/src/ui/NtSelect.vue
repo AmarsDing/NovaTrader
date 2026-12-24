@@ -52,26 +52,38 @@ function onChange(event: Event) {
 
 .nt-select select {
   appearance: none;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 28px 0 12px;
-  font-size: var(--nt-fs-panel);
+  height: var(--nt-ctl-h, 32px);
+  min-height: var(--nt-ctl-h, 32px);
+  padding: 0 26px 0 10px;
+  font-size: var(--nt-fs-body);
+  font-variant-numeric: tabular-nums;
   color: var(--nt-text-1);
   background-color: var(--nt-field-bg, var(--nt-bg-0));
   background-image:
     linear-gradient(45deg, transparent 50%, var(--nt-field-chevron, var(--nt-accent)) 50%),
     linear-gradient(135deg, var(--nt-field-chevron, var(--nt-accent)) 50%, transparent 50%);
   background-position:
-    calc(100% - 15px) 52%,
-    calc(100% - 10px) 52%;
+    calc(100% - 14px) 52%,
+    calc(100% - 9px) 52%;
   background-size:
     5px 5px,
     5px 5px;
   background-repeat: no-repeat;
-  border: 1px solid var(--nt-field-border, var(--nt-border-2));
-  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
+  border: 1px solid var(--nt-field-border, var(--nt-border-1));
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-m));
   cursor: pointer;
-  transition: border-color var(--nt-transition);
+  transition:
+    border-color var(--nt-transition),
+    box-shadow var(--nt-transition);
+}
+
+.nt-select select option {
+  background: var(--nt-bg-1);
+  color: var(--nt-text-1);
+}
+
+.nt-select select:hover:not(:disabled) {
+  border-color: var(--nt-border-2);
 }
 
 .nt-select select:disabled {
@@ -79,14 +91,10 @@ function onChange(event: Event) {
   cursor: not-allowed;
 }
 
-.nt-select select:focus {
-  border-color: var(--nt-accent);
-  box-shadow: none;
-}
-
+.nt-select select:focus,
 .nt-select select:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  border-color: var(--nt-accent);
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 </style>

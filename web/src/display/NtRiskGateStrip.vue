@@ -1,7 +1,9 @@
 <script setup lang="ts">
 /**
- * 紧凑 5 道风控硬闸门灯带（V2）：
- * 取代旧版挤占 70% 下单区高度的巨型阻塞卡片；每道闸门 1 枚状态灯，点击展开精确规则原因与跳转入口。
+ * 紧凑 5 道风控硬闸门灯带（V3 像素级收敛）：
+ * 默认以等宽 5 格单行药丸灯带（~32px）嵌入执行舱，短标（情绪/单股/买次/熔断/准入）在 330px 内零裁剪；
+ * 常规/预警态（如 SIM 通道提示）默认折叠详情条以释放 900px 首屏空间，点击任意灯位可展开/收起；
+ * 仅硬阻断（block）时自动展开精确规则原因与一键处理入口（Fail-Closed）。
  */
 import { computed, ref } from 'vue'
 
@@ -13,18 +15,69 @@ export interface RiskGateLamp {
   panel?: string
 }
 
-const props = defineProps<{
-  gates: RiskGateLamp[]
-}>()
+const COMPACT_LABELS: Record<string, string> = {
+  cap: '情绪',
+  single: '单股',
+  buys: '买次',
+  kill: '熔断',
+  channel: '准入',
+  情绪仓位: '情绪',
+  单股上限: '单股',
+  日内买次: '买次',
+  熔断状态: '熔断',
+  通道准入: '准入',
+}
+
+const props = withDefaults(
+  defineProps<{
+    gates: RiskGateLamp[]
+    /** 紧凑单行药丸灯带（默认 true，适配 CommandDeck 900px 首屏不裁剪；传 false 还原 5 格大瓷砖布局）。 */
+    compact?: boolean
+  }>(),
+  {
+    compact: true,
+  },
+)
 
 const emit = defineEmits<{ (e: 'inspect', panel: string): void }>()
 
 const activeId = ref('')
+const userToggled = ref<boolean | null>(null)
+
+const blockGate = computed<RiskGateLamp | null>(
+  () => props.gates.find((g) => g.status === 'block') ?? null,
+)
+
+const priorityGate = computed<RiskGateLamp | null>(
+  () => blockGate.value ?? props.gates.find((g) => g.status === 'warn') ?? null,
+)
 
 const activeGate = computed<RiskGateLamp | null>(() => {
   if (activeId.value) return props.gates.find((g) => g.id === activeId.value) ?? null
-  return props.gates.find((g) => g.status === 'block') ?? props.gates.find((g) => g.status === 'warn') ?? props.gates[0] ?? null
+  return priorityGate.value ?? props.gates[0] ?? null
 })
+
+/** 紧凑态：仅硬阻断（block）自动展开，全绿/未知/预警（如 SIM 通道）默认折叠；点击任意灯位可展开/收起。 */
+const detailVisible = computed(() => {
+  if (!activeGate.value) return false
+  if (!props.compact) return true
+  if (userToggled.value !== null) return userToggled.value
+  return blockGate.value !== null
+})
+
+function onGateClick(gate: RiskGateLamp) {
+  if (props.compact && activeGate.value?.id === gate.id && detailVisible.value) {
+    userToggled.value = false
+    return
+  }
+  activeId.value = gate.id
+  userToggled.value = true
+}
+
+function lampLabel(gate: RiskGateLamp): string {
+  if (!props.compact) return gate.name
+  return COMPACT_LABELS[gate.id] ?? COMPACT_LABELS[gate.name] ?? gate.name
+}
 
 function glyph(status: RiskGateLamp['status']): string {
   if (status === 'ok') return '✓'
@@ -35,27 +88,33 @@ function glyph(status: RiskGateLamp['status']): string {
 </script>
 
 <template>
-  <div class="gate-box">
-    <div class="gate-head">
+  <div class="gate-box" :class="{ 'gate-box--compact': compact }">
+    <div v-if="!compact" class="gate-head">
       <span class="gate-title">5 道风控硬闸门</span>
       <span class="gate-hint">点灯位查阈值</span>
     </div>
 
-    <div class="gate-grid">
-      <button
-        v-for="gate in gates"
-        :key="gate.id"
-        type="button"
-        class="lamp"
-        :class="[`lamp--${gate.status}`, { active: activeGate?.id === gate.id }]"
-        @click="activeId = gate.id"
-      >
-        <span class="lamp__glyph mono">{{ glyph(gate.status) }}</span>
-        <span class="lamp__name">{{ gate.name }}</span>
-      </button>
+    <div class="gate-strip" :class="{ 'gate-grid': !compact }">
+      <span v-if="compact" class="gate-strip__tag" title="5 道风控硬闸门（点灯位展开详情）">风控</span>
+      <div class="gate-pills" :class="{ 'gate-pills--grid': !compact }">
+        <button
+          v-for="gate in gates"
+          :key="gate.id"
+          type="button"
+          class="lamp"
+          :class="[`lamp--${gate.status}`, { active: detailVisible && activeGate?.id === gate.id }]"
+          :title="`${gate.name}：${gate.detail}`"
+          :aria-label="`${gate.name}：${gate.detail}`"
+          :aria-expanded="detailVisible && activeGate?.id === gate.id"
+          @click="onGateClick(gate)"
+        >
+          <span class="lamp__glyph mono">{{ glyph(gate.status) }}</span>
+          <span class="lamp__name">{{ lampLabel(gate) }}</span>
+        </button>
+      </div>
     </div>
 
-    <div v-if="activeGate" class="gate-detail">
+    <div v-if="detailVisible && activeGate" class="gate-detail">
       <span class="gate-detail__text">
         <strong>{{ activeGate.name }}：</strong>{{ activeGate.detail }}
       </span>
@@ -76,10 +135,15 @@ function glyph(status: RiskGateLamp['status']): string {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px;
+  padding: 10px 12px;
   border-radius: var(--nt-radius-m);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-bg);
+}
+
+.gate-box--compact {
+  gap: 4px;
+  padding: 4px 6px;
 }
 
 .gate-head {
@@ -101,33 +165,87 @@ function glyph(status: RiskGateLamp['status']): string {
   color: var(--nt-text-3);
 }
 
-.gate-grid {
+.gate-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gate-strip.gate-grid {
+  display: block;
+}
+
+.gate-strip__tag {
+  flex-shrink: 0;
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.gate-pills {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.gate-pills--grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
+  overflow: visible;
 }
 
 .lamp {
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 2px;
-  padding: 8px 4px;
-  border-radius: var(--nt-radius-s);
+  flex: 1 1 0;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: var(--nt-radius-pill);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-inset);
   color: var(--nt-text-2);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
-  transition: border-color var(--nt-transition), background var(--nt-transition);
+  transition:
+    border-color var(--nt-transition),
+    background var(--nt-transition);
+}
+
+.gate-pills--grid .lamp {
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  gap: 2px;
+  padding: 8px 4px;
+  border-radius: var(--nt-radius-s);
+}
+
+.lamp:hover {
+  background: var(--nt-bg-2);
 }
 
 .lamp.active {
   background: var(--nt-bg-3);
+  color: var(--nt-text-1);
+}
+
+.lamp:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
 }
 
 .lamp--ok {
-  border-color: var(--nt-success);
+  border-color: color-mix(in srgb, var(--nt-success) 55%, var(--nt-border-1));
 }
 
 .lamp--ok .lamp__glyph {
@@ -136,6 +254,7 @@ function glyph(status: RiskGateLamp['status']): string {
 
 .lamp--warn {
   border-color: var(--nt-warn);
+  background: var(--nt-warn-soft);
 }
 
 .lamp--warn .lamp__glyph {
@@ -144,6 +263,7 @@ function glyph(status: RiskGateLamp['status']): string {
 
 .lamp--block {
   border-color: var(--nt-danger);
+  background: var(--nt-danger-soft);
 }
 
 .lamp--block .lamp__glyph {
@@ -155,13 +275,20 @@ function glyph(status: RiskGateLamp['status']): string {
 }
 
 .lamp__glyph {
-  font-size: var(--nt-fs-body);
+  flex-shrink: 0;
+  font-size: var(--nt-fs-micro);
   font-weight: 700;
+  line-height: 1;
+}
+
+.gate-pills--grid .lamp__glyph {
+  font-size: var(--nt-fs-body);
   line-height: 1.1;
 }
 
 .lamp__name {
   font-size: var(--nt-fs-micro);
+  line-height: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -172,11 +299,19 @@ function glyph(status: RiskGateLamp['status']): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--nt-border-1);
-  font-size: var(--nt-fs-caption);
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--nt-border-0);
+  font-size: var(--nt-fs-micro);
+  line-height: 1.3;
   color: var(--nt-text-2);
+}
+
+.gate-detail__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .gate-detail__text strong {
@@ -185,13 +320,14 @@ function glyph(status: RiskGateLamp['status']): string {
 
 .gate-link {
   flex-shrink: 0;
-  padding: 2px 8px;
+  padding: 1px 8px;
   border-radius: var(--nt-radius-pill);
   border: 1px solid var(--nt-accent-border);
   background: var(--nt-accent-soft);
   color: var(--nt-accent);
   font: inherit;
   font-size: var(--nt-fs-micro);
+  white-space: nowrap;
   cursor: pointer;
 }
 

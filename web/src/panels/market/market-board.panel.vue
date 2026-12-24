@@ -21,9 +21,12 @@ import NtTrendStrength from '@/display/NtTrendStrength.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
+import NtHint from '@/ui/NtHint.vue'
+import NtIcon from '@/ui/NtIcon.vue'
 import NtEmotionPath from '@/viz/NtEmotionPath.vue'
 import { useSymbolStore } from '@/stores/symbol'
 import { getWorkbench } from '@/workspace/inject'
+import { pnlClass } from '@/utils/format'
 import { SESSION_TEXT, sessionOf } from '@/utils/time'
 import { serverNow } from '@/utils/server-clock'
 import { useMarketBoard } from './useMarketBoard'
@@ -50,7 +53,11 @@ const {
   breadthFailed,
   limitsReady,
   limitsFailed,
+  styleScissors,
   fastError,
+  offline,
+  offlineReason,
+  hasAnyData,
   loading,
   gainers,
   losers,
@@ -61,6 +68,13 @@ const {
   stop,
   refreshAll,
 } = useMarketBoard()
+
+const showUnifiedOffline = computed(() => offline.value && !hasAnyData.value)
+
+function formatScissorVal(val: number, unit: 'pct' | 'x'): string {
+  if (unit === 'x') return `${val.toFixed(2)}×`
+  return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
+}
 
 /** 时段钟走服务端钟秒针（StatusBar 同法）：computed 无响应依赖会冻在挂载时刻，
  *  时段徽注必须随钟走（30s 一跳，跨 9:15/9:30/11:30/13:00/15:00 边界的滞后 ≤30s）。 */
@@ -106,19 +120,44 @@ function onLeaderSelect(symbol: string) {
 <template>
   <div class="board">
     <header class="nt-head">
-      <div>
+      <div class="board__title-row">
         <h1 class="nt-title">市场看板 <span class="board__session">{{ sessionText }}</span></h1>
-        <p class="nt-note">指数 / 情绪 / 广度 / 梯队 / 板块 / 异动一屏总览；点击板块或异动行直达个股行情。</p>
+        <NtHint text="指数 / 情绪 / 广度 / 梯队 / 板块 / 异动一屏总览；点击板块或异动行直达个股行情。" placement="bottom" />
       </div>
       <div class="board__actions">
         <NtFreshness label="情绪" :at="sentimentAsOfMs" :stale-after-ms="60000" />
-        <NtButton size="sm" :loading="loading" @click="refreshAll">刷新</NtButton>
+        <NtButton size="sm" :loading="loading" @click="refreshAll(true)">刷新</NtButton>
       </div>
     </header>
 
-    <NtErrorGuide :error="fastError" context="看板读面" retry="重试" :retry-loading="loading" @retry="refreshAll" />
+    <div v-if="showUnifiedOffline" class="board__offline">
+      <div class="nt-offline-state" role="status" aria-live="polite">
+        <span class="nt-offline-state__badge">
+          <NtIcon name="warning" :size="12" />
+          <span>后端离线</span>
+        </span>
+        <div class="nt-offline-state__title">市场看板数据服务暂不可达</div>
+        <div class="nt-offline-state__meta">
+          {{ offlineReason || '后端服务 admin（2001）离线或不可达' }} · 缺失指标严格以 — 表达
+        </div>
+        <NtButton size="sm" variant="primary" icon="refresh" :loading="loading" @click="refreshAll(true)">
+          重新连接
+        </NtButton>
+      </div>
+    </div>
 
-    <main class="board__grid">
+    <template v-else>
+      <div v-if="offline" class="board__stale-bar" role="status" aria-live="polite">
+        <span class="nt-offline-state__badge">
+          <NtIcon name="warning" :size="12" />
+          <span>连接中断</span>
+        </span>
+        <span>{{ offlineReason || '后端暂不可达' }} · 保留上次有效快照</span>
+        <NtButton size="sm" variant="quiet" icon="refresh" :loading="loading" @click="refreshAll(true)">重连</NtButton>
+      </div>
+      <NtErrorGuide v-else :error="fastError" context="看板读面" retry="重试" :retry-loading="loading" @retry="refreshAll(true)" />
+
+      <main class="board__grid">
       <!-- 指数卡墙：三卡子网格，自身即卡片层（不套 .nt-panel，避免双层背板） -->
       <section class="board__idx" role="region" aria-label="三大指数">
         <NtIndexCards :indices="indices" :loading="!indicesReady && !indicesFailed" />
@@ -137,6 +176,15 @@ function onLeaderSelect(symbol: string) {
           :decline="sentiment?.decline ?? null"
           :loading="!sentimentReady && !sentimentFailed"
         />
+        <div v-if="styleScissors.length" class="style-scissors" aria-label="风格剪刀差广度">
+          <div v-for="item in styleScissors" :key="item.key" class="style-scissors__item">
+            <span class="style-scissors__label">{{ item.label }}</span>
+            <b
+              class="style-scissors__val"
+              :class="item.unit === 'pct' ? pnlClass(item.value) : ''"
+            >{{ formatScissorVal(item.value, item.unit) }}</b>
+          </div>
+        </div>
       </section>
 
       <section class="nt-panel board__emo" role="region" aria-label="盘中情绪路径">
@@ -195,7 +243,8 @@ function onLeaderSelect(symbol: string) {
           @select="onLeaderSelect"
         />
       </section>
-    </main>
+      </main>
+    </template>
   </div>
 </template>
 
@@ -210,11 +259,73 @@ function onLeaderSelect(symbol: string) {
   gap: 12px;
 }
 
+.board__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .board__session {
   margin-left: 8px;
   font-size: var(--nt-fs-caption);
   font-weight: 400;
   color: var(--nt-text-3);
+}
+
+.board__offline {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--nt-sp-4);
+}
+
+.board__stale-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-1);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.style-scissors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nt-border-1);
+}
+
+.style-scissors__item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--nt-fs-micro);
+}
+
+.style-scissors__label {
+  color: var(--nt-text-3);
+}
+
+.style-scissors__val {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.style-scissors__val.up {
+  color: var(--nt-up);
+}
+
+.style-scissors__val.down {
+  color: var(--nt-down);
 }
 
 .board__actions {

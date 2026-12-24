@@ -16,6 +16,8 @@ type Tx struct {
 	AccountSnapshot *AccountSnapshotClient
 	// AgentDecision is the client for interacting with the AgentDecision builders.
 	AgentDecision *AgentDecisionClient
+	// AlertIncident is the client for interacting with the AlertIncident builders.
+	AlertIncident *AlertIncidentClient
 	// AlertRule is the client for interacting with the AlertRule builders.
 	AlertRule *AlertRuleClient
 	// AuditLog is the client for interacting with the AuditLog builders.
@@ -28,6 +30,12 @@ type Tx struct {
 	BacktestTask *BacktestTaskClient
 	// BacktestTrade is the client for interacting with the BacktestTrade builders.
 	BacktestTrade *BacktestTradeClient
+	// BrainRunCheckpoint is the client for interacting with the BrainRunCheckpoint builders.
+	BrainRunCheckpoint *BrainRunCheckpointClient
+	// CausalGraphEdge is the client for interacting with the CausalGraphEdge builders.
+	CausalGraphEdge *CausalGraphEdgeClient
+	// CausalGraphNode is the client for interacting with the CausalGraphNode builders.
+	CausalGraphNode *CausalGraphNodeClient
 	// CollectCursor is the client for interacting with the CollectCursor builders.
 	CollectCursor *CollectCursorClient
 	// ConfigHead is the client for interacting with the ConfigHead builders.
@@ -42,6 +50,8 @@ type Tx struct {
 	DatasetManifest *DatasetManifestClient
 	// DatasetRecord is the client for interacting with the DatasetRecord builders.
 	DatasetRecord *DatasetRecordClient
+	// DayPlan is the client for interacting with the DayPlan builders.
+	DayPlan *DayPlanClient
 	// DecisionPlan is the client for interacting with the DecisionPlan builders.
 	DecisionPlan *DecisionPlanClient
 	// EmotionDayFrozen is the client for interacting with the EmotionDayFrozen builders.
@@ -50,16 +60,26 @@ type Tx struct {
 	EquityUnlock *EquityUnlockClient
 	// EtfShare is the client for interacting with the EtfShare builders.
 	EtfShare *EtfShareClient
+	// EventCalendar is the client for interacting with the EventCalendar builders.
+	EventCalendar *EventCalendarClient
 	// EventDisposition is the client for interacting with the EventDisposition builders.
 	EventDisposition *EventDispositionClient
+	// EventImpactProfile is the client for interacting with the EventImpactProfile builders.
+	EventImpactProfile *EventImpactProfileClient
+	// EventPropagationHit is the client for interacting with the EventPropagationHit builders.
+	EventPropagationHit *EventPropagationHitClient
 	// ExecutionIntent is the client for interacting with the ExecutionIntent builders.
 	ExecutionIntent *ExecutionIntentClient
+	// ExitRule is the client for interacting with the ExitRule builders.
+	ExitRule *ExitRuleClient
 	// FinanceReport is the client for interacting with the FinanceReport builders.
 	FinanceReport *FinanceReportClient
 	// HotRank is the client for interacting with the HotRank builders.
 	HotRank *HotRankClient
 	// HsgtTop10 is the client for interacting with the HsgtTop10 builders.
 	HsgtTop10 *HsgtTop10Client
+	// HumanOverrideLog is the client for interacting with the HumanOverrideLog builders.
+	HumanOverrideLog *HumanOverrideLogClient
 	// IntelCluster is the client for interacting with the IntelCluster builders.
 	IntelCluster *IntelClusterClient
 	// IntelFact is the client for interacting with the IntelFact builders.
@@ -78,12 +98,16 @@ type Tx struct {
 	KbDocument *KbDocumentClient
 	// LhbSeat is the client for interacting with the LhbSeat builders.
 	LhbSeat *LhbSeatClient
+	// LhbSeatProfile is the client for interacting with the LhbSeatProfile builders.
+	LhbSeatProfile *LhbSeatProfileClient
 	// LimitBoard is the client for interacting with the LimitBoard builders.
 	LimitBoard *LimitBoardClient
 	// LimitPool is the client for interacting with the LimitPool builders.
 	LimitPool *LimitPoolClient
 	// LimitPremium is the client for interacting with the LimitPremium builders.
 	LimitPremium *LimitPremiumClient
+	// LimitReason is the client for interacting with the LimitReason builders.
+	LimitReason *LimitReasonClient
 	// LlmCallLog is the client for interacting with the LlmCallLog builders.
 	LlmCallLog *LlmCallLogClient
 	// MacroSeries is the client for interacting with the MacroSeries builders.
@@ -96,12 +120,16 @@ type Tx struct {
 	MarketBreadth *MarketBreadthClient
 	// MarketData is the client for interacting with the MarketData builders.
 	MarketData *MarketDataClient
+	// MarketRegimeSnapshot is the client for interacting with the MarketRegimeSnapshot builders.
+	MarketRegimeSnapshot *MarketRegimeSnapshotClient
 	// MarketSentiment is the client for interacting with the MarketSentiment builders.
 	MarketSentiment *MarketSentimentClient
 	// MoneyFlow is the client for interacting with the MoneyFlow builders.
 	MoneyFlow *MoneyFlowClient
 	// MorningBriefing is the client for interacting with the MorningBriefing builders.
 	MorningBriefing *MorningBriefingClient
+	// NarrativeThread is the client for interacting with the NarrativeThread builders.
+	NarrativeThread *NarrativeThreadClient
 	// NewsSentiment is the client for interacting with the NewsSentiment builders.
 	NewsSentiment *NewsSentimentClient
 	// NotifyMessage is the client for interacting with the NotifyMessage builders.
@@ -118,6 +146,8 @@ type Tx struct {
 	PaperRunSample *PaperRunSampleClient
 	// ParamProposal is the client for interacting with the ParamProposal builders.
 	ParamProposal *ParamProposalClient
+	// PolicyDiffRecord is the client for interacting with the PolicyDiffRecord builders.
+	PolicyDiffRecord *PolicyDiffRecordClient
 	// Position is the client for interacting with the Position builders.
 	Position *PositionClient
 	// PredictionCheck is the client for interacting with the PredictionCheck builders.
@@ -152,12 +182,16 @@ type Tx struct {
 	SimBarCursor *SimBarCursorClient
 	// SourceHealth is the client for interacting with the SourceHealth builders.
 	SourceHealth *SourceHealthClient
+	// SourceStateLog is the client for interacting with the SourceStateLog builders.
+	SourceStateLog *SourceStateLogClient
 	// StockAlias is the client for interacting with the StockAlias builders.
 	StockAlias *StockAliasClient
 	// StockBasic is the client for interacting with the StockBasic builders.
 	StockBasic *StockBasicClient
 	// StockBlacklist is the client for interacting with the StockBlacklist builders.
 	StockBlacklist *StockBlacklistClient
+	// StockDriverAttribution is the client for interacting with the StockDriverAttribution builders.
+	StockDriverAttribution *StockDriverAttributionClient
 	// StockFactor is the client for interacting with the StockFactor builders.
 	StockFactor *StockFactorClient
 	// StockNameHistory is the client for interacting with the StockNameHistory builders.
@@ -186,6 +220,10 @@ type Tx struct {
 	TradeOrder *TradeOrderClient
 	// TradeSignal is the client for interacting with the TradeSignal builders.
 	TradeSignal *TradeSignalClient
+	// TradeTag is the client for interacting with the TradeTag builders.
+	TradeTag *TradeTagClient
+	// WorkspaceUserPref is the client for interacting with the WorkspaceUserPref builders.
+	WorkspaceUserPref *WorkspaceUserPrefClient
 
 	// lazily loaded.
 	client     *Client
@@ -319,12 +357,16 @@ func (tx *Tx) Client() *Client {
 func (tx *Tx) init() {
 	tx.AccountSnapshot = NewAccountSnapshotClient(tx.config)
 	tx.AgentDecision = NewAgentDecisionClient(tx.config)
+	tx.AlertIncident = NewAlertIncidentClient(tx.config)
 	tx.AlertRule = NewAlertRuleClient(tx.config)
 	tx.AuditLog = NewAuditLogClient(tx.config)
 	tx.BackfillJob = NewBackfillJobClient(tx.config)
 	tx.BacktestReport = NewBacktestReportClient(tx.config)
 	tx.BacktestTask = NewBacktestTaskClient(tx.config)
 	tx.BacktestTrade = NewBacktestTradeClient(tx.config)
+	tx.BrainRunCheckpoint = NewBrainRunCheckpointClient(tx.config)
+	tx.CausalGraphEdge = NewCausalGraphEdgeClient(tx.config)
+	tx.CausalGraphNode = NewCausalGraphNodeClient(tx.config)
 	tx.CollectCursor = NewCollectCursorClient(tx.config)
 	tx.ConfigHead = NewConfigHeadClient(tx.config)
 	tx.ConfigReceipt = NewConfigReceiptClient(tx.config)
@@ -332,15 +374,21 @@ func (tx *Tx) init() {
 	tx.DataQualityIssue = NewDataQualityIssueClient(tx.config)
 	tx.DatasetManifest = NewDatasetManifestClient(tx.config)
 	tx.DatasetRecord = NewDatasetRecordClient(tx.config)
+	tx.DayPlan = NewDayPlanClient(tx.config)
 	tx.DecisionPlan = NewDecisionPlanClient(tx.config)
 	tx.EmotionDayFrozen = NewEmotionDayFrozenClient(tx.config)
 	tx.EquityUnlock = NewEquityUnlockClient(tx.config)
 	tx.EtfShare = NewEtfShareClient(tx.config)
+	tx.EventCalendar = NewEventCalendarClient(tx.config)
 	tx.EventDisposition = NewEventDispositionClient(tx.config)
+	tx.EventImpactProfile = NewEventImpactProfileClient(tx.config)
+	tx.EventPropagationHit = NewEventPropagationHitClient(tx.config)
 	tx.ExecutionIntent = NewExecutionIntentClient(tx.config)
+	tx.ExitRule = NewExitRuleClient(tx.config)
 	tx.FinanceReport = NewFinanceReportClient(tx.config)
 	tx.HotRank = NewHotRankClient(tx.config)
 	tx.HsgtTop10 = NewHsgtTop10Client(tx.config)
+	tx.HumanOverrideLog = NewHumanOverrideLogClient(tx.config)
 	tx.IntelCluster = NewIntelClusterClient(tx.config)
 	tx.IntelFact = NewIntelFactClient(tx.config)
 	tx.IntelLink = NewIntelLinkClient(tx.config)
@@ -350,18 +398,22 @@ func (tx *Tx) init() {
 	tx.KbChunk = NewKbChunkClient(tx.config)
 	tx.KbDocument = NewKbDocumentClient(tx.config)
 	tx.LhbSeat = NewLhbSeatClient(tx.config)
+	tx.LhbSeatProfile = NewLhbSeatProfileClient(tx.config)
 	tx.LimitBoard = NewLimitBoardClient(tx.config)
 	tx.LimitPool = NewLimitPoolClient(tx.config)
 	tx.LimitPremium = NewLimitPremiumClient(tx.config)
+	tx.LimitReason = NewLimitReasonClient(tx.config)
 	tx.LlmCallLog = NewLlmCallLogClient(tx.config)
 	tx.MacroSeries = NewMacroSeriesClient(tx.config)
 	tx.MarginDetail = NewMarginDetailClient(tx.config)
 	tx.MarginMarket = NewMarginMarketClient(tx.config)
 	tx.MarketBreadth = NewMarketBreadthClient(tx.config)
 	tx.MarketData = NewMarketDataClient(tx.config)
+	tx.MarketRegimeSnapshot = NewMarketRegimeSnapshotClient(tx.config)
 	tx.MarketSentiment = NewMarketSentimentClient(tx.config)
 	tx.MoneyFlow = NewMoneyFlowClient(tx.config)
 	tx.MorningBriefing = NewMorningBriefingClient(tx.config)
+	tx.NarrativeThread = NewNarrativeThreadClient(tx.config)
 	tx.NewsSentiment = NewNewsSentimentClient(tx.config)
 	tx.NotifyMessage = NewNotifyMessageClient(tx.config)
 	tx.OrderTrail = NewOrderTrailClient(tx.config)
@@ -370,6 +422,7 @@ func (tx *Tx) init() {
 	tx.OverseasQuote = NewOverseasQuoteClient(tx.config)
 	tx.PaperRunSample = NewPaperRunSampleClient(tx.config)
 	tx.ParamProposal = NewParamProposalClient(tx.config)
+	tx.PolicyDiffRecord = NewPolicyDiffRecordClient(tx.config)
 	tx.Position = NewPositionClient(tx.config)
 	tx.PredictionCheck = NewPredictionCheckClient(tx.config)
 	tx.RawResponse = NewRawResponseClient(tx.config)
@@ -387,9 +440,11 @@ func (tx *Tx) init() {
 	tx.SignalEvent = NewSignalEventClient(tx.config)
 	tx.SimBarCursor = NewSimBarCursorClient(tx.config)
 	tx.SourceHealth = NewSourceHealthClient(tx.config)
+	tx.SourceStateLog = NewSourceStateLogClient(tx.config)
 	tx.StockAlias = NewStockAliasClient(tx.config)
 	tx.StockBasic = NewStockBasicClient(tx.config)
 	tx.StockBlacklist = NewStockBlacklistClient(tx.config)
+	tx.StockDriverAttribution = NewStockDriverAttributionClient(tx.config)
 	tx.StockFactor = NewStockFactorClient(tx.config)
 	tx.StockNameHistory = NewStockNameHistoryClient(tx.config)
 	tx.StrategyCandidate = NewStrategyCandidateClient(tx.config)
@@ -404,6 +459,8 @@ func (tx *Tx) init() {
 	tx.TradeLedgerLock = NewTradeLedgerLockClient(tx.config)
 	tx.TradeOrder = NewTradeOrderClient(tx.config)
 	tx.TradeSignal = NewTradeSignalClient(tx.config)
+	tx.TradeTag = NewTradeTagClient(tx.config)
+	tx.WorkspaceUserPref = NewWorkspaceUserPrefClient(tx.config)
 }
 
 // txDriver wraps the given dialect.Tx with a nop dialect.Driver implementation.

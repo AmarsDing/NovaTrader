@@ -27,7 +27,10 @@ import (
 	"server/pkg/symbol"
 )
 
-const Protocol = "novatrader-qmt-v1"
+const (
+	Protocol = "novatrader-qmt-v1"
+	Channel  = "qmt"
+)
 
 // ErrTransportUnknown 表示委托请求已发出但传输结局未知：必须按原 ClientID 只读查询，禁止重发。
 var ErrTransportUnknown = errors.New("broker qmt: transport unknown; query original client_id, do not resubmit")
@@ -62,37 +65,81 @@ type Client struct {
 
 // Health 描述 MiniQMT 边车与极速柜台连接状态。
 type Health struct {
-	Protocol        string  `json:"protocol"`
-	Mode            string  `json:"mode"` // LIVE / SIM / DRYRUN
-	AccountID       string  `json:"account_id"`
-	Connected       bool    `json:"connected"`
-	TerminalReady   bool    `json:"terminal_ready"`
-	CanOpenLive     bool    `json:"can_open_live"`
-	LatencyMS       float64 `json:"latency_ms"`
-	Reason          string  `json:"reason,omitempty"`
+	Protocol         string  `json:"protocol"`
+	Mode             string  `json:"mode"` // LIVE / SIM / DRYRUN
+	AccountID        string  `json:"account_id"`
+	Connected        bool    `json:"connected"`
+	TerminalReady    bool    `json:"terminal_ready"`
+	CanOpenLive      bool    `json:"can_open_live"`
+	LatencyMS        float64 `json:"latency_ms"`
+	TransportUnknown int     `json:"transport_unknown,omitempty"`
+	EventSeq         int64   `json:"event_seq,omitempty"`
+	Reason           string  `json:"reason,omitempty"`
 }
 
-// OrderReceipt 是 MiniQMT 网关返回的委托受理回执。
+// OrderReceipt 是 MiniQMT 网关返回的委托受理回执与当日委托条目。
 type OrderReceipt struct {
-	ClientID     string `json:"client_id"`
-	BrokerOrder  string `json:"broker_order_id"`
-	State        string `json:"state"` // PENDING/ACKNOWLEDGED/PARTIAL/FILLED/CANCELLED/REJECTED/UNKNOWN
-	Duplicate    bool   `json:"duplicate"`
-	BrokerACK    bool   `json:"broker_ack"`
-	FilledVolume int    `json:"filled_volume"`
+	ClientID     string  `json:"client_id"`
+	BrokerOrder  string  `json:"broker_order_id"`
+	Symbol       string  `json:"symbol,omitempty"`
+	Side         string  `json:"side,omitempty"`
+	Price        float64 `json:"price,omitempty"`
+	Volume       int     `json:"volume,omitempty"`
+	PriceType    string  `json:"price_type,omitempty"`
+	State        string  `json:"state"` // PENDING/ACKNOWLEDGED/CANCELLING/PARTIAL/FILLED/CANCELLED/REJECTED/UNKNOWN
+	Duplicate    bool    `json:"duplicate"`
+	BrokerACK    bool    `json:"broker_ack"`
+	FilledVolume int     `json:"filled_volume"`
 	FilledAmount float64 `json:"filled_amount"`
-	Reason       string `json:"reason,omitempty"`
+	Reason       string  `json:"reason,omitempty"`
 }
 
-// AccountSnapshot 描述 MiniQMT 实时资金与持仓快照。
+// TradeReceipt 描述 MiniQMT 返回的单笔成交明细。
+type TradeReceipt struct {
+	ExecID      string  `json:"exec_id"`
+	ClientID    string  `json:"client_id"`
+	BrokerOrder string  `json:"broker_order_id"`
+	Symbol      string  `json:"symbol"`
+	Side        string  `json:"side"`
+	Volume      int     `json:"volume"`
+	Price       float64 `json:"price"`
+	Amount      float64 `json:"amount"`
+	TradedTime  float64 `json:"traded_time"`
+}
+
+// CancelReceipt 描述 MiniQMT 撤单请求回执。
+type CancelReceipt struct {
+	ClientID  string `json:"client_id"`
+	Cancelled bool   `json:"cancelled"`
+	State     string `json:"state"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// BrokerEvent 描述网关异步回调队列（on_stock_order/trade/order_error/cancel_error 等）产出的单条事件。
+type BrokerEvent struct {
+	Seq     int64           `json:"seq"`
+	Type    string          `json:"type"` // order / trade / order_error / cancel_error / connected / disconnected
+	TS      float64         `json:"ts"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// EventPollResult 是 /v1/events/poll 的游标拉取结果。
+type EventPollResult struct {
+	Events  []BrokerEvent `json:"events"`
+	NextSeq int64         `json:"next_seq"`
+	Dropped int           `json:"dropped"`
+}
+
+// AccountSnapshot 描述 MiniQMT 实时资金、持仓、当日委托与成交快照。
 type AccountSnapshot struct {
-	AccountID string              `json:"account_id"`
-	Balance   float64             `json:"balance"`
-	Available float64             `json:"available"`
-	Frozen    float64             `json:"frozen"`
-	Positions []brokerif.Position `json:"positions"`
-	Orders    []OrderReceipt      `json:"orders"`
-	ObservedAt float64            `json:"observed_at"`
+	AccountID  string              `json:"account_id"`
+	Balance    float64             `json:"balance"`
+	Available  float64             `json:"available"`
+	Frozen     float64             `json:"frozen"`
+	Positions  []brokerif.Position `json:"positions"`
+	Orders     []OrderReceipt      `json:"orders"`
+	Trades     []TradeReceipt      `json:"trades,omitempty"`
+	ObservedAt float64             `json:"observed_at"`
 }
 
 // New 构造 MiniQMT 通道客户端。
@@ -172,8 +219,9 @@ func New(cfg Config) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) Account() string { return c.account }
-func (c *Client) Close()          { c.http.CloseIdleConnections() }
+func (c *Client) Account() string     { return c.account }
+func (c *Client) ChannelName() string { return Channel }
+func (c *Client) Close()              { c.http.CloseIdleConnections() }
 
 // Submit 实现 brokerif.Adapter：提交委托并返回柜台委托编号。
 func (c *Client) Submit(ctx context.Context, order brokerif.Order) (string, error) {
@@ -246,22 +294,34 @@ func (c *Client) SubmitOrder(ctx context.Context, order brokerif.Order) (OrderRe
 
 // Cancel 实现 brokerif.Adapter：按 client_id 撤单。
 func (c *Client) Cancel(ctx context.Context, clientID string) error {
-	if !safeClientID.MatchString(clientID) {
-		return errors.New("broker qmt: invalid client_id")
-	}
-	var out struct {
-		Cancelled bool   `json:"cancelled"`
-		State     string `json:"state"`
-		Reason    string `json:"reason"`
-	}
-	if err := c.call(ctx, http.MethodPost, "/v1/qmt/cancels", map[string]any{"client_id": clientID}, &out, true); err != nil {
+	out, err := c.CancelOrder(ctx, clientID)
+	if err != nil {
 		return err
 	}
 	if !out.Cancelled {
 		return fmt.Errorf("broker qmt: cancel not executed (state=%s %s)", out.State, out.Reason)
 	}
-	c.noteOK()
 	return nil
+}
+
+// CancelOrder 按 client_id 撤单并返回完整回执（网络/5xx 不确定错误归入 ErrTransportUnknown，禁止盲目重发）。
+func (c *Client) CancelOrder(ctx context.Context, clientID string) (CancelReceipt, error) {
+	if !safeClientID.MatchString(clientID) {
+		return CancelReceipt{}, errors.New("broker qmt: invalid client_id")
+	}
+	var out CancelReceipt
+	if err := c.call(ctx, http.MethodPost, "/v1/qmt/cancels", map[string]any{"client_id": clientID}, &out, true); err != nil {
+		return CancelReceipt{}, err
+	}
+	if out.ClientID == "" {
+		out.ClientID = clientID
+	}
+	if out.ClientID != clientID {
+		c.noteFail()
+		return CancelReceipt{}, fmt.Errorf("%w: cancel client_id echo mismatch", ErrTransportUnknown)
+	}
+	c.noteOK()
+	return out, nil
 }
 
 // Positions 实现 brokerif.Adapter：读取最新实时持仓。
@@ -299,6 +359,39 @@ func (c *Client) QueryOrder(ctx context.Context, clientID string) (OrderReceipt,
 	if out.ClientID != clientID {
 		c.noteFail()
 		return OrderReceipt{}, errors.New("broker qmt: query client_id mismatch")
+	}
+	c.noteOK()
+	return out, nil
+}
+
+// QueryOrders 只读拉取当日全量委托列表（用于启动与盘中三方对账）。
+func (c *Client) QueryOrders(ctx context.Context) ([]OrderReceipt, error) {
+	var out struct {
+		Orders []OrderReceipt `json:"orders"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/qmt/orders", nil, &out, false); err != nil {
+		return nil, err
+	}
+	c.noteOK()
+	return out.Orders, nil
+}
+
+// PollEvents 按游标拉取 MiniQMT 异步回调事件队列（/v1/events/poll）。
+// 重试同一 sinceSeq 幂等安全，不会丢事件。
+func (c *Client) PollEvents(ctx context.Context, sinceSeq int64, limit int) (EventPollResult, error) {
+	if sinceSeq < 0 {
+		return EventPollResult{}, errors.New("broker qmt: since_seq must be non-negative")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	path := fmt.Sprintf("/v1/events/poll?since_seq=%d&limit=%d", sinceSeq, limit)
+	var out EventPollResult
+	if err := c.call(ctx, http.MethodGet, path, nil, &out, false); err != nil {
+		return EventPollResult{}, err
 	}
 	c.noteOK()
 	return out, nil

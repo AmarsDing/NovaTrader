@@ -43,3 +43,31 @@ func AuctionFactors(in AuctionInput) Values {
 	out["auction_limit_up"] = limitUp
 	return out
 }
+
+// AuctionMicroFactors 把集合竞价微结构分析结果中已取到的派生指标转成可落库因子键值对。
+// 严格遵循「没取到 ≠ 0」：nil 指针不写入 map，避免落库伪 0。
+func AuctionMicroFactors(a CallAuctionAnalysis) Values {
+	out := Values{}
+	if a.WithdrawTrapRatio != nil {
+		out["withdraw_trap_ratio"] = *a.WithdrawTrapRatio
+	}
+	if a.BidDepthWithdrawRatio != nil {
+		out["bid_depth_withdraw_ratio"] = *a.BidDepthWithdrawRatio
+	}
+	if a.AskWithdrawRatio != nil {
+		out["ask_withdraw_ratio"] = *a.AskWithdrawRatio
+	}
+	if a.IndicativeGapDrop != nil {
+		out["indicative_gap_drop"] = *a.IndicativeGapDrop
+	}
+	if a.RampSlope != nil {
+		out["ramp_slope"] = *a.RampSlope
+	}
+	if a.GapSurprise != nil {
+		out["gap_surprise"] = *a.GapSurprise
+	}
+	if a.WeakToStrongScore != nil {
+		out["weak_to_strong_score"] = *a.WeakToStrongScore
+	}
+	return out
+}

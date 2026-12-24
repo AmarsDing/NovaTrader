@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"server/pkg/ashare"
 	"server/pkg/events"
 	"server/pkg/market"
 	"server/pkg/metrics"
@@ -47,6 +48,8 @@ type Usecase struct {
 	impulseOn time.Time
 	weights   market.SectorWeights
 	heat      []market.SectorHeat
+	prevHeat  []market.SectorHeat
+	prev2Heat []market.SectorHeat
 	heatAt    time.Time
 }
 
@@ -140,7 +143,7 @@ func (u *Usecase) Warmup(ctx context.Context, now time.Time) error {
 	}
 	u.mu.Lock()
 	u.engine, u.adj, u.members, u.names, u.weights = eng, adj, members, names, weights
-	u.heat, u.heatAt = nil, time.Time{}
+	u.heat, u.prevHeat, u.prev2Heat, u.heatAt = nil, nil, nil, time.Time{}
 	if !sameDate(u.impulseOn, day) {
 		u.impulse = map[string]float64{}
 	}
@@ -248,6 +251,7 @@ func (u *Usecase) Refresh(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("refresh: snapshots: %w", err)
 	}
 	up := eng.Process(snaps, now)
+	u.recordLiveMicroSnapshots(eng, snaps, up, now)
 	mRounds.Inc()
 	for i := 0; i < up.Expired; i++ {
 		mExpired.Inc()
@@ -275,7 +279,7 @@ func (u *Usecase) Refresh(ctx context.Context, now time.Time) error {
 			u.log.Errorf("save intraday alerts: %v", err)
 		}
 	}
-	u.publish(ctx, eng, up, bars, now)
+	u.publish(ctx, eng, up, bars, snaps, now)
 	return nil
 }
 
@@ -283,6 +287,43 @@ func (u *Usecase) adjMap() map[string]float64 {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	return u.adj
+}
+
+// recordLiveMicroSnapshots 在每轮 Refresh 时自动为微结构环形缓存写入实时帧：
+// 1) 09:15-09:29 集合竞价全市场 A 股快照全量入队，确保 09:25/09:26 看板无需外部轮询即可计算撤单诱多与斜率；
+// 2) 连续竞价阶段对观察池（watch）及本轮触发涨跌停/异动的活跃标的入队，确保 SymbolMicrostructure 首查即有多帧 L2 历史。
+func (u *Usecase) recordLiveMicroSnapshots(eng *market.Engine, snaps []market.Snapshot, up market.Update, now time.Time) {
+	if len(snaps) == 0 {
+		return
+	}
+	watch := u.watch.Symbols(now)
+	active := make(map[string]struct{}, len(watch)+len(up.Limits)+len(up.Alerts))
+	for _, sym := range watch {
+		active[sym] = struct{}{}
+	}
+	for _, ev := range up.Limits {
+		active[ev.Symbol] = struct{}{}
+	}
+	for _, a := range up.Alerts {
+		active[a.Symbol] = struct{}{}
+	}
+	day := eng.Day()
+	for i := range snaps {
+		s := snaps[i]
+		if !ashare.IsAStock(s.Symbol) || !sameDate(s.Time, day) || s.Expired(now, u.cfg.StaleAfter) {
+			continue
+		}
+		sh := s.Time.In(tradecal.Shanghai())
+		sec := sh.Hour()*3600 + sh.Minute()*60 + sh.Second()
+		isAuction := sec >= 9*3600+15*60 && sec <= 9*3600+29*60+59
+		if isAuction {
+			u.RecordMicroSnapshot(s)
+			continue
+		}
+		if _, ok := active[s.Symbol]; ok {
+			u.RecordMicroSnapshot(s)
+		}
+	}
 }
 
 func (u *Usecase) saveChangedBoards(ctx context.Context, eng *market.Engine, evs []market.LimitEvent) error {
@@ -299,7 +340,23 @@ func (u *Usecase) saveChangedBoards(ctx context.Context, eng *market.Engine, evs
 	return u.repo.SaveBoards(ctx, boards)
 }
 
-func (u *Usecase) publish(ctx context.Context, eng *market.Engine, up market.Update, bars []market.Bar, now time.Time) {
+// SubjectMarketDepth 是定向推给活跃订阅池（含 ui_lease）的精简五档盘口帧主题（普通 NATS，不落盘）。
+const SubjectMarketDepth = "market.depth"
+
+// DepthFrame 是定向推送给 ui_lease / trade 观察标的的精简五档盘口快照。
+type DepthFrame struct {
+	Symbol   string       `json:"symbol"`
+	Last     float64      `json:"last"`
+	PreClose float64      `json:"pre_close"`
+	Volume   int64        `json:"volume"`
+	Amount   float64      `json:"amount"`
+	Bid      [][2]float64 `json:"bid"`
+	Ask      [][2]float64 `json:"ask"`
+	AsOf     time.Time    `json:"as_of"`
+	Stale    bool         `json:"stale"`
+}
+
+func (u *Usecase) publish(ctx context.Context, eng *market.Engine, up market.Update, bars []market.Bar, snaps []market.Snapshot, now time.Time) {
 	send := func(subject string, payload any) {
 		if err := u.pub.Publish(ctx, subject, payload); err != nil {
 			u.log.Warnf("publish %s: %v", subject, err)
@@ -327,6 +384,31 @@ func (u *Usecase) publish(ctx context.Context, eng *market.Engine, up market.Upd
 			// 载荷带帧级 freq（W3 bar 双端比对）：引擎固定产 1m 收盘 bar（持久化同口径见 repo SaveBars SetFreq("1m")），
 			// 网关 coalesce/订阅收窄与前端行级过滤都吃这口，空 freq 会把分钟帧漏进日线视图。
 			send(events.SubjectMarketBar, map[string]any{"bars": wb, "freq": "1m"})
+		}
+		// 定向为观察池（trade + ui_lease）推送精简五档盘口快照，支撑活跃非持仓股实时看盘。
+		var depths []DepthFrame
+		for _, sp := range snaps {
+			if _, ok := in[sp.Symbol]; !ok || sp.Last <= 0 {
+				continue
+			}
+			asOf := sp.FreshnessTime()
+			if asOf.IsZero() {
+				asOf = now
+			}
+			depths = append(depths, DepthFrame{
+				Symbol:   sp.Symbol,
+				Last:     sp.Last,
+				PreClose: sp.PreClose,
+				Volume:   sp.Volume,
+				Amount:   sp.Amount,
+				Bid:      levels5(sp.Bid),
+				Ask:      levels5(sp.Ask),
+				AsOf:     asOf,
+				Stale:    sp.Stale,
+			})
+		}
+		if len(depths) > 0 {
+			send(SubjectMarketDepth, map[string]any{"as_of": now, "depths": depths})
 		}
 		var changed []string
 		for _, s := range up.Changed {
@@ -357,6 +439,11 @@ func (u *Usecase) SectorHeatLive(now time.Time) []market.SectorHeat {
 	u.mu.RUnlock()
 	h := market.RankSectors(members, eng.MemberDays(), impulse, weights)
 	u.mu.Lock()
+	if len(u.heat) > 0 {
+		u.prev2Heat = u.prevHeat
+		u.prevHeat = u.heat
+	}
+	h = market.ApplySectorRotationDelta(h, u.prevHeat, u.prev2Heat)
 	u.heat, u.heatAt = h, now
 	u.mu.Unlock()
 	return h
@@ -405,10 +492,15 @@ func (u *Usecase) persistCross(ctx context.Context, eng *market.Engine, kind str
 	if err := u.repo.SaveSectorHeat(ctx, eng.Day(), asOf, heat); err != nil {
 		return fmt.Errorf("%s sector heat: %w", kind, err)
 	}
+	if _, err := u.ComputeAndSaveRegime(ctx, asOf); err != nil {
+		u.log.Warnf("%s regime snapshot: %v", kind, err)
+	}
 	return nil
 }
 
-// Auction 在 09:25 撮合后落竞价因子，as_of = 09:25。
+// Auction 在 09:25 撮合后落竞价因子，as_of = 09:25，并同步持久化集合竞价微结构因子
+// （withdraw_trap_ratio / ask_withdraw_ratio / ramp_slope / gap_surprise / weak_to_strong_score），
+// 避免历史 CallAuctionBoard 查询永久退化。
 func (u *Usecase) Auction(ctx context.Context, now time.Time) error {
 	eng, err := u.ensureEngine(ctx, now)
 	if err != nil || eng == nil {
@@ -418,11 +510,84 @@ func (u *Usecase) Auction(ctx context.Context, now time.Time) error {
 		u.log.Warnf("auction refresh: %v", err)
 	}
 	rows := eng.AuctionCross()
+	u.enrichAuctionMicroFactors(ctx, eng, rows)
 	asOf := eng.Day().Add(9*time.Hour + 25*time.Minute)
 	for i := range rows {
 		rows[i].AsOf = asOf
 	}
 	return u.repo.SaveFactors(ctx, eng.Day(), KindAuction, rows)
+}
+
+func (u *Usecase) enrichAuctionMicroFactors(ctx context.Context, eng *market.Engine, rows []market.FactorRow) {
+	if len(rows) == 0 {
+		return
+	}
+	day := eng.Day()
+	cached := u.auctionSnapshotsOn(day)
+	prevPhase := eng.PrevPhase()
+	var prevBoards map[string]market.LimitBoard
+	var prevBars map[string]market.DayBar
+	if u.cal != nil {
+		if prevDay, err := u.cal.PrevOpen(day); err == nil {
+			if bs, berr := u.repo.Boards(ctx, prevDay, market.DirUp, ""); berr == nil {
+				prevBoards = make(map[string]market.LimitBoard, len(bs))
+				for _, b := range bs {
+					prevBoards[b.Symbol] = b
+				}
+			}
+			if db, derr := u.repo.DailyBarsOn(ctx, prevDay); derr == nil {
+				prevBars = db
+			}
+		}
+	}
+	for i := range rows {
+		sym := rows[i].Symbol
+		info, _ := eng.StockInfoOf(sym)
+		prevBoard, hasPrevBoard := prevBoards[sym]
+		prevBar, hasPrevBar := prevBars[sym]
+		prevCon := info.PrevConsecutive
+		if prevCon == 0 && hasPrevBoard && prevBoard.Status == market.StatusSealed {
+			prevCon = prevBoard.Consecutive
+		}
+		sealType := inferPrevSealType(prevBoard, hasPrevBoard, prevBar, hasPrevBar, prevCon)
+		var prevTurnover *float64
+		if hasPrevBar && info.FloatShare > 0 && prevBar.Volume > 0 {
+			tr := float64(prevBar.Volume) / float64(info.FloatShare) * 100.0
+			prevTurnover = &tr
+		}
+		limitRatio, _ := ashare.RatioOn(sym, info.ST, day)
+		preClose := prevBar.Close
+		var upLimit float64
+		if preClose > 0 && limitRatio > 0 {
+			upLimit, _ = ashare.Limit(preClose, limitRatio)
+		}
+		in := market.CallAuctionMicroInput{
+			Symbol:           sym,
+			Name:             info.Name,
+			PreClose:         preClose,
+			UpLimit:          upLimit,
+			LimitRatio:       limitRatio,
+			PrevPhase:        prevPhase,
+			PrevAmount:       info.PrevAmount,
+			PrevSealType:     sealType,
+			PrevTurnover:     prevTurnover,
+			PrevConsecutive:  prevCon,
+			PrevOpenCount:    prevBoard.OpenCount,
+			Snapshots:        cached[sym],
+			AuctionPct:       auctionFloatPtr(rows[i].Values, "auction_pct"),
+			AuctionAmount:    auctionFloatPtr(rows[i].Values, "auction_amount"),
+			AuctionTurnover:  auctionFloatPtr(rows[i].Values, "auction_turnover"),
+			AuctionVolRatio:  auctionFloatPtr(rows[i].Values, "auction_vol_ratio"),
+			AuctionUnmatched: auctionFloatPtr(rows[i].Values, "auction_unmatched"),
+		}
+		analysis := market.AnalyzeCallAuction(in)
+		if rows[i].Values == nil {
+			rows[i].Values = market.Values{}
+		}
+		for k, v := range market.AuctionMicroFactors(analysis) {
+			rows[i].Values[k] = v
+		}
+	}
 }
 
 // Close 收盘定稿：合成日线（不覆盖 M01 已写的）、收盘因子、涨跌停、情绪、板块，as_of = 15:00。

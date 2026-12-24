@@ -616,12 +616,51 @@ func (r *repo) Timeline(ctx context.Context, code string, since, until time.Time
 	if err != nil {
 		return nil, err
 	}
+	firsts, err := r.clusterFirsts(ctx, clusterIDs)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*biz.ItemView, 0, len(rows))
 	for _, row := range rows {
 		v := toView(row, false)
 		v.Links = links[row.ID]
 		v.ClusterSize = sizes[v.ClusterID]
+		if f, ok := firsts[v.ClusterID]; ok {
+			v.FirstPublishTime, v.FirstSource = f.at, f.source
+		}
 		out = append(out, v)
+	}
+	return out, nil
+}
+
+type clusterFirst struct {
+	at     time.Time
+	source string
+}
+
+// clusterFirsts 取每个簇里发布时间最早的一条（E-07 首发时间）。被过滤和重复的条目也算，
+// 它们同样说明这件事最早什么时候、从哪里出来。
+func (r *repo) clusterFirsts(ctx context.Context, ids []int) (map[int]clusterFirst, error) {
+	out := map[int]clusterFirst{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.client.NewsSentiment.Query().
+		Where(newssentiment.ClusterIDIn(ids...)).
+		Select(newssentiment.FieldClusterID, newssentiment.FieldPublishTime, newssentiment.FieldReceivedAt, newssentiment.FieldSource).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.ClusterID == nil {
+			continue
+		}
+		at := publishTime(row)
+		cur, ok := out[*row.ClusterID]
+		if !ok || at.Before(cur.at) {
+			out[*row.ClusterID] = clusterFirst{at: at, source: deref(row.Source)}
+		}
 	}
 	return out, nil
 }

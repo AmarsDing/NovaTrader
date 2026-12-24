@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -184,6 +187,276 @@ func (t *Tavily) Intel(ctx context.Context, kind string, q biz.IntelQuery) ([]bi
 		for _, r := range out.Results {
 			items = append(items, biz.Intel{Source: biz.SourceTavily, SourceID: hashID(r.URL), Kind: biz.KindNews, Title: r.Title,
 				Content: r.Content, URL: r.URL, PublishTime: feedTime(r.PublishedDate)})
+		}
+	}
+	return items, nil
+}
+
+const defaultBochaEndpoint = "https://api.bochaai.com/v1/web-search"
+
+// Bocha 是博查（Bocha）中文财经搜索 API 适配器，作为 Tavily 之外的新闻备源。
+// 未配置 API key 或查询词时返回 biz.Unavailable，由流水线安静跳过；缺失字段不伪造零值。
+type Bocha struct {
+	hc       *httpc
+	endpoint string
+	key      string
+	queries  []string
+}
+
+func NewBocha(endpoint, key string, queries []string, opt HTTPOptions) *Bocha {
+	if opt.Concurrency <= 0 {
+		opt.Concurrency = 2
+	}
+	return &Bocha{
+		endpoint: strings.TrimSpace(endpoint),
+		key:      strings.TrimSpace(key),
+		queries:  queries,
+		hc:       newHTTPC(biz.SourceBocha, opt, nil),
+	}
+}
+
+func (b *Bocha) Name() string { return biz.SourceBocha }
+
+func (b *Bocha) resolveConfig(ctx context.Context) (endpoint, key string, queries []string) {
+	endpoint = strings.TrimSpace(appcfg.Get(ctx, "app.ds.bocha.url"))
+	if endpoint == "" {
+		endpoint = b.endpoint
+	}
+	if endpoint == "" {
+		endpoint = defaultBochaEndpoint
+	}
+	key = strings.TrimSpace(appcfg.Get(ctx, "app.ds.bocha.token"))
+	if key == "" {
+		key = b.key
+	}
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("BOCHA_API_KEY"))
+	}
+	queries = b.queries
+	if raw := strings.TrimSpace(appcfg.Get(ctx, "app.ds.bocha.feeds")); raw != "" {
+		queries = splitList(raw)
+	}
+	return endpoint, key, queries
+}
+
+func (b *Bocha) Intel(ctx context.Context, kind string, q biz.IntelQuery) ([]biz.Intel, error) {
+	if kind != biz.KindNews {
+		return nil, biz.ErrUnsupported
+	}
+	endpoint, key, queries := b.resolveConfig(ctx)
+	if key == "" {
+		return nil, biz.Unavailable(biz.SourceBocha, "未配置 Bocha API key（配置页 app.ds.bocha.token / BOCHA_API_KEY / datahub.sources.bocha.token）")
+	}
+	if len(queries) == 0 {
+		return nil, biz.Unavailable(biz.SourceBocha, "未配置 Bocha 查询词（配置页 app.ds.bocha.feeds / datahub.sources.bocha.feeds）")
+	}
+	count := 20
+	if q.Limit > 0 && q.Limit < count {
+		count = q.Limit
+	}
+	var items []biz.Intel
+	for _, query := range queries {
+		payload, err := json.Marshal(struct {
+			Query     string `json:"query"`
+			Freshness string `json:"freshness"`
+			Summary   bool   `json:"summary"`
+			Count     int    `json:"count"`
+		}{
+			Query:     query,
+			Freshness: "oneDay",
+			Summary:   true,
+			Count:     count,
+		})
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key)
+		body, err := b.hc.do(ctx, req)
+		if err != nil {
+			var he *httpError
+			if errors.As(err, &he) && (he.Status == 401 || he.Status == 403 || he.Status == 429) {
+				return nil, biz.Unavailable(biz.SourceBocha, "API key 无效或额度受限（HTTP %d）", he.Status)
+			}
+			return nil, err
+		}
+		var out struct {
+			Data struct {
+				WebPages struct {
+					Value []struct {
+						Name          string `json:"name"`
+						URL           string `json:"url"`
+						Snippet       string `json:"snippet"`
+						Summary       string `json:"summary"`
+						DatePublished string `json:"datePublished"`
+					} `json:"value"`
+				} `json:"webPages"`
+			} `json:"data"`
+			Results []struct {
+				Title         string `json:"title"`
+				URL           string `json:"url"`
+				Content       string `json:"content"`
+				PublishedDate string `json:"published_date"`
+			} `json:"results"`
+		}
+		if err := decodeJSON(biz.SourceBocha, body, &out); err != nil {
+			return nil, err
+		}
+		for _, r := range out.Data.WebPages.Value {
+			if strings.TrimSpace(r.URL) == "" || strings.TrimSpace(r.Name) == "" {
+				continue
+			}
+			content := strings.TrimSpace(r.Summary)
+			if content == "" {
+				content = strings.TrimSpace(r.Snippet)
+			}
+			items = append(items, biz.Intel{
+				Source:      biz.SourceBocha,
+				SourceID:    hashID(r.URL),
+				Kind:        biz.KindNews,
+				Title:       plain(r.Name),
+				Content:     plain(content),
+				URL:         strings.TrimSpace(r.URL),
+				PublishTime: feedTime(r.DatePublished),
+			})
+		}
+		for _, r := range out.Results {
+			if strings.TrimSpace(r.URL) == "" || strings.TrimSpace(r.Title) == "" {
+				continue
+			}
+			items = append(items, biz.Intel{
+				Source:      biz.SourceBocha,
+				SourceID:    hashID(r.URL),
+				Kind:        biz.KindNews,
+				Title:       plain(r.Title),
+				Content:     plain(r.Content),
+				URL:         strings.TrimSpace(r.URL),
+				PublishTime: feedTime(r.PublishedDate),
+			})
+		}
+	}
+	return items, nil
+}
+
+// SearXNG 是自托管 SearXNG JSON 搜索 API 适配器，作为私有化新闻搜索降级备源。
+// 未配置服务地址或查询词时返回 biz.Unavailable，由流水线安静跳过；缺失字段不伪造零值。
+type SearXNG struct {
+	hc      *httpc
+	baseURL string
+	token   string
+	queries []string
+}
+
+func NewSearXNG(baseURL, token string, queries []string, opt HTTPOptions) *SearXNG {
+	if opt.Concurrency <= 0 {
+		opt.Concurrency = 2
+	}
+	return &SearXNG{
+		baseURL: strings.TrimSpace(baseURL),
+		token:   strings.TrimSpace(token),
+		queries: queries,
+		hc:      newHTTPC(biz.SourceSearXNG, opt, map[string]string{"User-Agent": "Mozilla/5.0 NovaTrader"}),
+	}
+}
+
+func (s *SearXNG) Name() string { return biz.SourceSearXNG }
+
+func (s *SearXNG) resolveConfig(ctx context.Context) (baseURL, token string, queries []string) {
+	baseURL = strings.TrimSpace(appcfg.Get(ctx, "app.ds.searxng.url"))
+	if baseURL == "" {
+		baseURL = s.baseURL
+	}
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("SEARXNG_URL"))
+	}
+	token = strings.TrimSpace(appcfg.Get(ctx, "app.ds.searxng.token"))
+	if token == "" {
+		token = s.token
+	}
+	queries = s.queries
+	if raw := strings.TrimSpace(appcfg.Get(ctx, "app.ds.searxng.feeds")); raw != "" {
+		queries = splitList(raw)
+	}
+	return strings.TrimRight(baseURL, "/"), token, queries
+}
+
+func (s *SearXNG) Intel(ctx context.Context, kind string, q biz.IntelQuery) ([]biz.Intel, error) {
+	if kind != biz.KindNews {
+		return nil, biz.ErrUnsupported
+	}
+	baseURL, token, queries := s.resolveConfig(ctx)
+	if baseURL == "" {
+		return nil, biz.Unavailable(biz.SourceSearXNG, "未配置自托管 SearXNG 地址（配置页 app.ds.searxng.url / SEARXNG_URL / datahub.sources.searxng.url）")
+	}
+	if len(queries) == 0 {
+		return nil, biz.Unavailable(biz.SourceSearXNG, "未配置 SearXNG 查询词（配置页 app.ds.searxng.feeds / datahub.sources.searxng.feeds）")
+	}
+	searchEndpoint := baseURL
+	if !strings.HasSuffix(searchEndpoint, "/search") {
+		searchEndpoint += "/search"
+	}
+	var items []biz.Intel
+	for _, query := range queries {
+		u, err := url.Parse(searchEndpoint)
+		if err != nil {
+			return nil, biz.Unavailable(biz.SourceSearXNG, "SearXNG 地址非法：%v", err)
+		}
+		params := u.Query()
+		params.Set("q", query)
+		params.Set("format", "json")
+		params.Set("categories", "news")
+		params.Set("time_range", "day")
+		u.RawQuery = params.Encode()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		body, err := s.hc.do(ctx, req)
+		if err != nil {
+			var he *httpError
+			if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
+				return nil, biz.Unavailable(biz.SourceSearXNG, "SearXNG 鉴权失败（HTTP %d）", he.Status)
+			}
+			return nil, err
+		}
+		var out struct {
+			Results []struct {
+				Title         string `json:"title"`
+				URL           string `json:"url"`
+				Content       string `json:"content"`
+				PublishedDate string `json:"publishedDate"`
+				Pubdate       string `json:"pubdate"`
+			} `json:"results"`
+		}
+		if err := decodeJSON(biz.SourceSearXNG, body, &out); err != nil {
+			return nil, err
+		}
+		for _, r := range out.Results {
+			if strings.TrimSpace(r.URL) == "" || strings.TrimSpace(r.Title) == "" {
+				continue
+			}
+			pub := r.PublishedDate
+			if pub == "" {
+				pub = r.Pubdate
+			}
+			items = append(items, biz.Intel{
+				Source:      biz.SourceSearXNG,
+				SourceID:    hashID(r.URL),
+				Kind:        biz.KindNews,
+				Title:       plain(r.Title),
+				Content:     plain(r.Content),
+				URL:         strings.TrimSpace(r.URL),
+				PublishTime: feedTime(pub),
+			})
 		}
 	}
 	return items, nil

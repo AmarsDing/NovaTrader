@@ -43,6 +43,13 @@ func NewHTTPServer(c *conf.Brain, svc *service.BrainService, logger log.Logger) 
 		_ = metrics.Write(w)
 	})
 	v1.RegisterBrainHTTPServer(srv, svc)
+	// 独立 SSE 思维链流式端点与 Checkpoint 断点控制（同时挂载 /api/brain 与 /v1/brain 兼容直连和 admin 网关反代）。
+	for _, prefix := range []string{"/api/brain", "/v1/brain"} {
+		srv.HandleFunc(prefix+"/analyze/stream", svc.AnalyzeStreamHTTP())
+		srv.HandleFunc(prefix+"/ask/stream", svc.AskStreamHTTP())
+		srv.HandleFunc(prefix+"/checkpoints", svc.CheckpointsListHTTP())
+		srv.HandlePrefix(prefix+"/checkpoints/", svc.CheckpointActionHTTP())
+	}
 	observe.RegisterHTTP(srv, observe.ForService("brain"))
 	return srv
 }

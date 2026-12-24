@@ -28,6 +28,7 @@ import NtButton from '@/ui/NtButton.vue'
 import ConditionalPlans from './ConditionalPlans.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtFreshness from '@/ui/NtFreshness.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtFunnel, { type FunnelStage } from '@/display/NtFunnel.vue'
 import NtSignalTimeline from '@/display/NtSignalTimeline.vue'
@@ -368,15 +369,13 @@ watch(
 
 <template>
   <div class="nt-page">
-    <header class="nt-head">
-      <div>
+    <header class="nt-head sig-head">
+      <div class="sig-head__left">
         <h1 class="nt-title">信号中枢</h1>
-        <p class="nt-note">
-          先读行动计划，再核对四维与证据。策略评分不是胜率，提交前重新校验价格、数量与风控。
-          <span v-if="rows.length">有效 {{ activeCount }} / 共 {{ rows.length }}</span>
-        </p>
+        <NtHint text="先读行动计划，再核对四维与证据。策略评分不是胜率，提交前重新校验价格、数量与风控。" />
+        <NtBadge v-if="rows.length" tone="neutral" class="mono">有效 {{ activeCount }} / 共 {{ rows.length }}</NtBadge>
       </div>
-      <NtButton :loading="loading" @click="load">刷新</NtButton>
+      <NtButton size="sm" :loading="loading" @click="load">刷新</NtButton>
     </header>
 
     <div class="filters">
@@ -476,6 +475,23 @@ watch(
 </template>
 
 <style scoped>
+.sig-head {
+  align-items: center;
+}
+
+.sig-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .filters {
   display: flex;
   gap: 8px;
@@ -494,7 +510,7 @@ watch(
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -514,10 +530,11 @@ watch(
   box-shadow: var(--nt-glow-accent);
 }
 
-/* 已过期/已平仓：置灰，不再可执行。 */
+/* 已过期/已平仓：置灰退场，保持曜石 1px 实线发丝框，不再可执行。 */
 .card.stale {
   background: var(--nt-bg-0);
-  border-style: dashed;
+  border: 1px solid var(--nt-border-1);
+  opacity: 0.78;
 }
 
 .tm {

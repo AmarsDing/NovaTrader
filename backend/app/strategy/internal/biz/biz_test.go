@@ -492,11 +492,12 @@ func TestScanCreatesSignal(t *testing.T) {
 	if rule < 85 || rule > 88 {
 		t.Fatalf("rule score %.2f", rule)
 	}
-	near(t, "final", sig.FinalScore, 0.4*rule+0.6*80, 1e-9)
-	if sig.AIScore == nil || *sig.AIScore != 80 || sig.AIDegraded || sig.HighValue {
+	// V2 FuseV2: firstboard × WARM 适配乘数 = 1.05, MetaScore = 0.4*rule + 0.6*80 ≈ 82.68 → Final ≈ 86.814 (>=85 高价值)
+	near(t, "final", sig.FinalScore, 1.05*(0.4*rule+0.6*80), 1e-9)
+	if sig.AIScore == nil || *sig.AIScore != 80 || sig.AIDegraded || !sig.HighValue {
 		t.Fatalf("ai fields %+v", sig)
 	}
-	near(t, "position", sig.PositionPct, 0.03, 1e-9)
+	near(t, "position", sig.PositionPct, 0.05, 1e-9)
 	if sig.Strategy != rules.NameFirstBoard || sig.Side != rules.SideBuy || sig.Status != StatusPending {
 		t.Fatalf("signal %+v", sig)
 	}
@@ -539,7 +540,8 @@ func TestScanDegraded(t *testing.T) {
 			if !sig.AIDegraded || sig.AIScore != nil || !sig.HighValue {
 				t.Fatalf("signal %+v", sig)
 			}
-			near(t, "final", sig.FinalScore, sig.RuleScore, 1e-9)
+			// V2 FuseV2: AI 降级时 MetaScore = rule，再乘 M(firstboard, WARM)=1.05
+			near(t, "final", sig.FinalScore, 1.05*sig.RuleScore, 1e-9)
 			near(t, "position", sig.PositionPct, 0.05, 1e-9)
 		})
 	}

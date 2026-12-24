@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 影子·自省·进化·准入面板（M07）。
- * 四个 tab：影子统计、自省记录、进化提案（owner 审批）、模拟盘 20 交易日准入检查表。
+ * 影子·自省·进化·准入·赛马面板（M07 + W4-E）。
+ * 五个 tab：影子统计、赛马与归因（Live Arena + Override Alpha）、自省记录、进化提案（owner 审批）、模拟盘 20 交易日准入检查表。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import {
@@ -14,15 +14,24 @@ import {
   rejectProposal,
   runIntrospection,
   type Admission,
-  type StrategyMeta,
   type Introspection,
   type Proposal,
   type ShadowStats,
+  type StrategyMeta,
 } from '@/api/backtest'
+import type { OverrideAlphaReport } from '@/api/hitl'
+import { exportNav } from '@/api/nav'
+import { getRegimeHistory, type RegimeSnapshot } from '@/api/regime'
+import { getScoreVsPnl, type ScoreVsPnl } from '@/api/strategy'
 import { useAuthStore } from '@/stores/auth'
+import { useSymbolStore } from '@/stores/symbol'
+import { navDayCache, navStats } from '@/view/review-depth'
+import { formatDate } from '@/utils/time'
+import { serverNow } from '@/utils/server-clock'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSelect from '@/ui/NtSelect.vue'
 import NtStatCard from '@/display/NtStatCard.vue'
@@ -30,18 +39,26 @@ import NtTabs from '@/ui/NtTabs.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import NtTimeline, { type TimelineEntry } from '@/display/NtTimeline.vue'
 import { statusOf } from '@/ui/status-map'
+import { withOfflineSettlement } from '@/utils/offline-guard'
 import { clock, intText, messageOf, pnlClass, ratioPct } from '@/utils/format'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
+import InstitutionalMetricsStrip from '@/workspace/cockpit/review/InstitutionalMetricsStrip.vue'
+import LiveArenaBoard from '@/workspace/cockpit/review/LiveArenaBoard.vue'
+import OverrideAlphaCard from '@/workspace/cockpit/review/OverrideAlphaCard.vue'
+import { buildInstitutionalSnapshot } from '@/workspace/cockpit/review/review-metrics'
 
 const auth = useAuthStore()
+const symbolStore = useSymbolStore()
 
-// W3-2 面板偏好持久化：键版勿改，旧档自然失效。
+// W3-2 面板偏好持久化：键版勿改，扩展 arena 页签兼容旧档。
 const PREFS_KEY = 'nt.prefs.evolution.v1'
-const PREFS_ALLOW = { tab: ['shadow', 'intro', 'proposal', 'admission'], strategy: '*' } as const
+const PREFS_ALLOW = { tab: ['shadow', 'arena', 'intro', 'proposal', 'admission'], strategy: '*' } as const
 const prefs = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW)
 
 const tab = ref(prefs.tab ?? 'shadow')
 const loading = ref(false)
+const offline = ref(false)
+const offlineReason = ref('')
 const error = ref('')
 
 const shadow = ref<ShadowStats | null>(null)
@@ -50,9 +67,59 @@ const proposals = ref<Proposal[]>([])
 const admission = ref<Admission | null>(null)
 const strategies = ref<StrategyMeta[]>([])
 const strategy = ref(prefs.strategy ?? '')
+const overrideAlpha = ref<OverrideAlphaReport | null>(null)
+const regimeHistory = ref<RegimeSnapshot[]>([])
+const navDays = ref<Array<{ date: string; ret: number | null }>>([])
+const scoreVsPnl = ref<ScoreVsPnl | null>(null)
 
 const running = ref(false)
 const actingId = ref('')
+
+const institutionalSnapshot = computed(() =>
+  buildInstitutionalSnapshot({
+    shadow: shadow.value,
+    scoreVsPnl: scoreVsPnl.value,
+    overrideAlpha: overrideAlpha.value,
+    regimeHistory: regimeHistory.value,
+    navDays: navDays.value,
+  }),
+)
+
+function inspectArenaSymbol(code: string) {
+  if (code) symbolStore.setSymbol(code, 'evolution-arena')
+}
+
+async function loadInstitutionalExtras(force = false) {
+  const today = formatDate(serverNow())
+  const start = formatDate(new Date(serverNow() - 90 * 86_400_000))
+  const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
+  const loadNav = async () => {
+    if (!force && navDayCache.day === today && navDayCache.data.length) {
+      return navStats(navDayCache.data).days
+    }
+    const r = await exportNav({ account: 'SIM', start_date: start, end_date: today, frequency: '1d' })
+    const pts = r.report.points.map((p) => ({ date: p.date, equity: p.equity }))
+    navDayCache.day = today
+    navDayCache.data = pts
+    return navStats(pts).days
+  }
+
+  const [regRes, navRes, scoreRes] = await Promise.all([
+    withOfflineSettlement(() => getRegimeHistory({ days: 90 }), opts),
+    withOfflineSettlement(() => loadNav(), opts),
+    withOfflineSettlement(() => getScoreVsPnl(200), opts),
+  ])
+  if (regRes.ok) regimeHistory.value = regRes.data.items
+  if (navRes.ok) navDays.value = navRes.data
+  if (scoreRes.ok) scoreVsPnl.value = scoreRes.data
+}
+
+const admissionProgressPct = computed<number | null>(() => {
+  const days = admission.value?.tradingDays
+  const req = admission.value?.requiredDays ?? 20
+  if (days == null || req <= 0) return null
+  return Math.max(0, Math.min(100, Math.round((days / req) * 100)))
+})
 
 /* 影子统计：horizons（持有窗口）与 buckets（分数桶）两张表，都是比率口径。 */
 interface HorizonRow extends Record<string, unknown> {
@@ -93,7 +160,6 @@ const introEntries = computed<TimelineEntry[]>(() =>
     time: r.tradeDate || clock(r.createdAt),
     title: `${r.book || '—'} · 窗口 ${r.windowDays ?? '—'} 日 · 样本 ${r.sampleCount ?? '—'} · 胜率 ${ratioPct(r.winRate)} · 漏选 ${r.missedCount ?? 0}`,
     body: r.note || r.triggerReason || '',
-    /* 触发章词取自 alert 册（§7.1，一字锁定）；tone 走 NtTimeline 自枚举（含 up/down），与册 warn 同值。 */
     tag: r.triggered ? statusOf('alert.triggered').text : '',
     tone: r.triggered ? 'warn' : 'neutral',
   })),
@@ -110,11 +176,7 @@ const proposalColumns: NtTableColumn<ProposalRow>[] = [
 ]
 const proposalRows = computed(() => proposals.value as unknown as ProposalRow[])
 
-/* ---------- 批次 A7：提案 diff 与审批理由（盲签→明签） ---------- */
-
-/** 待审提案（只给 pending 出操作；rolled_back 等终态不再复活审批入口——旧实现把 rolled_back 也当可批，本批收正）。 */
 const pendingProposals = computed(() => proposals.value.filter((p) => p.status === 'pending'))
-/** 每条待审提案的审批理由（必填，写进审计）。 */
 const decideReasons = ref<Record<string, string>>({})
 
 interface ParamDiffRow {
@@ -129,7 +191,6 @@ const diffColumns: NtTableColumn<ParamDiffRow>[] = [
   { key: 'base', title: '当前值', align: 'right', mono: true },
   { key: 'next', title: '提案值', align: 'right', mono: true },
 ]
-/** 参数 diff：baseParams/params 键并集；新增显「新增」、删除显「删除」，同值不高亮。 */
 function diffRowsOf(p: Proposal): ParamDiffRow[] {
   const keys = [...new Set([...Object.keys(p.baseParams), ...Object.keys(p.params)])].sort()
   return keys.map((key) => {
@@ -150,7 +211,6 @@ const metricColumns: NtTableColumn<MetricDiffRow>[] = [
   { key: 'base', title: '基线', align: 'right', mono: true },
   { key: 'next', title: '提案', align: 'right', mono: true },
 ]
-/** 指标对比：Struct 透传只读——数值保留至多 4 位小数，非数值原样字符串；不猜比率/百分点口径。 */
 function metricText(v: unknown): string {
   if (typeof v === 'number' && Number.isFinite(v)) return Math.abs(v) >= 100 ? v.toFixed(2) : String(Number(v.toFixed(4)))
   if (v == null) return '—'
@@ -163,8 +223,6 @@ function metricRowsOf(p: Proposal): MetricDiffRow[] {
     .filter((row) => row.base !== '—' || row.next !== '—')
 }
 
-/** 审批章文案/tone 出自 evolution 册（§7.1，一字锁定）：已批准/已拒绝/待审；
- *  册外值原样回显、tone 取待审同系 warn（不自封文案）。 */
 function proposalStatus(status: string | null | undefined) {
   if (status === 'approved') return statusOf('evolution.approved')
   if (status === 'rejected') return statusOf('evolution.rejected')
@@ -172,31 +230,51 @@ function proposalStatus(status: string | null | undefined) {
   return { text: status, tone: 'warn' as const }
 }
 
-async function loadAll() {
+async function loadAll(force = false) {
   loading.value = true
   error.value = ''
+  const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
   try {
     if (!strategies.value.length) {
-      try {
-        strategies.value = await listStrategies()
+      const stratRes = await withOfflineSettlement(() => listStrategies(), opts)
+      if (stratRes.ok) {
+        strategies.value = stratRes.data
         if (!strategy.value && strategies.value[0]) strategy.value = strategies.value[0].name
-      } catch (err) {
-        error.value = messageOf(err)
+      } else if (stratRes.offline) {
+        offline.value = true
+        offlineReason.value = stratRes.reason
+        return
+      } else {
+        error.value = stratRes.reason
       }
     }
-    const [s, i, p, a] = await Promise.allSettled([
-      getShadowStats(),
-      listIntrospections(),
-      listProposals(),
-      strategy.value ? getAdmission(strategy.value) : Promise.resolve(null),
+    void loadInstitutionalExtras(force)
+    const [s, i, p, a] = await Promise.all([
+      withOfflineSettlement(() => getShadowStats(), opts),
+      withOfflineSettlement(() => listIntrospections(), opts),
+      withOfflineSettlement(() => listProposals(), opts),
+      strategy.value
+        ? withOfflineSettlement(() => getAdmission(strategy.value), opts)
+        : Promise.resolve({ ok: true as const, status: 'ready' as const, data: null, offline: false as const, timedOut: false as const, error: null, reason: '' }),
     ])
-    if (s.status === 'fulfilled') shadow.value = s.value
-    if (i.status === 'fulfilled') introspections.value = i.value
-    if (p.status === 'fulfilled') proposals.value = p.value
-    if (a.status === 'fulfilled') admission.value = a.value
-    const first = [s, i, p].find((r) => r.status === 'rejected')
-    if (first && first.status === 'rejected') error.value = messageOf(first.reason)
-    else if (a.status === 'rejected') error.value = messageOf(a.reason)
+    if (s.ok) shadow.value = s.data
+    if (i.ok) introspections.value = i.data
+    if (p.ok) proposals.value = p.data
+    if (a.ok) admission.value = a.data
+
+    const anyOk = s.ok || i.ok || p.ok || (strategy.value ? a.ok : false)
+    const allOffline = !anyOk && s.offline && i.offline && p.offline
+    if (allOffline) {
+      offline.value = true
+      offlineReason.value = s.reason || i.reason || p.reason
+      return
+    }
+    if (anyOk) {
+      offline.value = false
+      offlineReason.value = ''
+    }
+    const firstErr = [s, i, p, a].find((res) => !res.ok && !res.offline)
+    if (firstErr && !firstErr.ok) error.value = firstErr.reason
   } finally {
     loading.value = false
   }
@@ -218,7 +296,6 @@ async function runIntro() {
 
 async function decide(id: string, action: 'approve' | 'reject') {
   if (auth.isViewer()) return
-  /* 批次 A7：审批理由必填——盲签收正为明签，理由写进提案 reason 字段随审计留痕。 */
   const reason = (decideReasons.value[id] ?? '').trim()
   if (!reason) {
     error.value = '请先填写审批理由（必填，写入审计）'
@@ -243,14 +320,10 @@ watch(strategy, (value, previous) => {
   if (value && value !== previous) void loadAll()
 })
 
-// 每次写整档（含未变字段），单字段变化不丢兄弟字段。
 watch([tab, strategy], () =>
   savePanelPrefs(PREFS_KEY, PREFS_ALLOW, { tab: tab.value, strategy: strategy.value }),
 )
 
-// 动态字段兜底：存档策略不在当前名单即回首项（默认语义同 loadAll 初次回填），陈旧档不卡死 select。
-// flush:'sync' 锁序：loadAll 内名单回填后同步纠偏，同轮 getAdmission 读到的就是纠偏值——
-// 默认 'pre' 节奏下首轮 loadAll 会拿陈旧 strategy 先发 getAdmission（残留报错）并与纠偏触发的二次 loadAll 竞速。
 watch(
   strategies,
   (list) => {
@@ -261,29 +334,41 @@ watch(
   { flush: 'sync' },
 )
 
-onMounted(loadAll)
+onMounted(() => void loadAll(false))
 </script>
 
 <template>
   <div class="nt-page">
-    <header class="nt-head">
-      <div>
-        <h1 class="nt-title">影子 · 自省 · 进化 · 准入</h1>
-        <p class="nt-note">
-          模拟盘
-          <b>{{ admission?.tradingDays ?? '—' }}</b>
-          / {{ admission?.requiredDays ?? 20 }} 交易日
-          <!-- 准入就绪章词/tone 取自 evolution.admitted 册（§7.1，一字锁定）：已达准入 success。 -->
-          <NtBadge v-if="admission?.ready" :tone="statusOf('evolution.admitted').tone" dot>{{ statusOf('evolution.admitted').text }}</NtBadge>
-        </p>
+    <header class="nt-head evo-head">
+      <div class="evo-head__left">
+        <h1 class="nt-title">影子 · 赛马 · 进化 · 准入</h1>
+        <NtHint text="策略 7 阶段生命周期治理：影子单后验、Live Arena 多策略/模型赛马、Override Alpha 人机归因、自省与进化提案审批，以及连续 20 个真实交易日模拟盘准入闸门。" />
+        <NtBadge v-if="offline" tone="warn">离线待同步</NtBadge>
+        <NtBadge v-else tone="neutral">
+          SIM <span class="mono">{{ admission?.tradingDays ?? '—' }}/{{ admission?.requiredDays ?? 20 }}d</span>
+        </NtBadge>
+        <NtBadge v-if="admission?.ready" :tone="statusOf('evolution.admitted').tone" dot>
+          {{ statusOf('evolution.admitted').text }}
+        </NtBadge>
       </div>
-      <NtButton size="sm" :loading="loading" @click="loadAll">刷新</NtButton>
+      <div class="evo-head__actions">
+        <NtButton size="sm" :loading="loading" @click="loadAll(true)">{{ offline ? '手动重试' : '刷新' }}</NtButton>
+      </div>
     </header>
+
+    <div v-if="offline" class="nt-offline-state evo-offline">
+      <div class="evo-offline__info">
+        <span class="nt-offline-state__badge">离线待同步</span>
+        <span class="nt-offline-state__meta">{{ offlineReason || '后端 admin 未连接，影子统计、自省与准入状态暂显示 —' }}</span>
+      </div>
+      <NtButton size="sm" variant="quiet" :loading="loading" @click="loadAll(true)">手动重试</NtButton>
+    </div>
 
     <NtTabs
       v-model="tab"
       :items="[
         { value: 'shadow', label: '影子统计' },
+        { value: 'arena', label: '赛马与归因' },
         { value: 'intro', label: '自省' },
         { value: 'proposal', label: '提案' },
         { value: 'admission', label: '准入' },
@@ -326,6 +411,15 @@ onMounted(loadAll)
           <span :class="pnlClass(row.avgT5)">{{ ratioPct(row.avgT5) }}</span>
         </template>
       </NtTable>
+
+      <div class="evo-inst">
+        <InstitutionalMetricsStrip :snapshot="institutionalSnapshot" :offline="offline" compact title="28 项机构级指标 & Regime 矩阵" />
+      </div>
+    </section>
+
+    <section v-show="tab === 'arena'" class="nt-panel evo-arena">
+      <LiveArenaBoard compact @inspect-symbol="inspectArenaSymbol" />
+      <OverrideAlphaCard compact @loaded="(rep) => { overrideAlpha = rep }" />
     </section>
 
     <section v-show="tab === 'intro'" class="nt-panel">
@@ -347,7 +441,6 @@ onMounted(loadAll)
         </template>
       </NtTable>
 
-      <!-- 批次 A7：待审提案卡——参数 diff + 指标对比 + 理由必填（盲签→明签）。 -->
       <template v-if="pendingProposals.length">
         <h3 class="sub">待审批 · {{ pendingProposals.length }} 条</h3>
         <article v-for="p in pendingProposals" :key="p.id" class="pending__card">
@@ -399,14 +492,33 @@ onMounted(loadAll)
     </section>
 
     <section v-show="tab === 'admission'" class="nt-panel">
-      <h2 class="nt-panel__title">准入检查表</h2>
-      <NtSelect
-        v-if="strategies.length"
-        v-model="strategy"
-        label="策略"
-        :options="strategies.map((item) => ({ value: item.name, label: item.title || item.name }))"
-      />
-      <p class="nt-note">模拟盘连续满 {{ admission?.requiredDays ?? 20 }} 个交易日且全部项通过才允许半自动实盘。</p>
+      <div class="adm-bar">
+        <div class="adm-bar__left">
+          <h2 class="nt-panel__title">准入检查表</h2>
+          <NtHint text="模拟盘连续满 20 个真实交易日且全部检查项通过，方允许开放 L2 半自动实盘准入。" />
+        </div>
+        <NtSelect
+          v-if="strategies.length"
+          v-model="strategy"
+          label="策略"
+          :options="strategies.map((item) => ({ value: item.name, label: item.title || item.name }))"
+        />
+      </div>
+
+      <div class="adm-progress">
+        <div class="adm-progress__top">
+          <span>20 交易日模拟盘准入进度</span>
+          <span class="mono">{{ admission?.tradingDays ?? '—' }} / {{ admission?.requiredDays ?? 20 }} 日（{{ admissionProgressPct != null ? `${admissionProgressPct}%` : '—' }}）</span>
+        </div>
+        <div class="adm-progress__track">
+          <div
+            class="adm-progress__fill"
+            :class="{ 'adm-progress__fill--ready': admission?.ready }"
+            :style="{ width: admissionProgressPct != null ? `${admissionProgressPct}%` : '0%' }"
+          />
+        </div>
+      </div>
+
       <ol v-if="admission?.items.length" class="checks">
         <li v-for="item in admission.items" :key="item.key" class="checks__item" :class="{ fail: item.status === 'fail' }">
           <span class="checks__verdict">{{ item.status === 'pass' ? '✓' : item.status === 'unknown' ? '·' : '✗' }}</span>
@@ -420,13 +532,58 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
+.evo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  flex-wrap: nowrap;
+}
+
+.evo-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.evo-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.evo-inst {
+  margin-top: 16px;
+}
+
+.evo-offline {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.evo-offline__info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.evo-arena {
+  display: grid;
+  gap: 16px;
+}
+
 .sub {
   margin: 16px 0 0;
   font-size: var(--nt-fs-body);
   font-weight: 600;
 }
 
-/* 批次 A7：待审提案卡——diff 两栏栅格 + 理由必填行。 */
 .pending__card {
   margin-top: 12px;
   display: grid;
@@ -496,10 +653,60 @@ onMounted(loadAll)
   width: 100%;
 }
 
-/* diff 变更格高亮走 accent——参数改动无涨跌语义，不用 up/down 色。 */
 .diff-changed {
   color: var(--nt-accent);
   font-weight: 600;
+}
+
+.adm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.adm-bar__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.adm-progress {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: var(--nt-radius-m);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-data-bg);
+  display: grid;
+  gap: 6px;
+}
+
+.adm-progress__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-2);
+}
+
+.adm-progress__track {
+  height: 6px;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-bg-0);
+  overflow: hidden;
+}
+
+.adm-progress__fill {
+  height: 100%;
+  background: var(--nt-accent);
+  border-radius: var(--nt-radius-pill);
+  transition: width var(--nt-dur-2, 200ms) var(--nt-ease, ease);
+}
+
+.adm-progress__fill--ready {
+  background: var(--nt-success);
 }
 
 .checks {
@@ -542,5 +749,15 @@ onMounted(loadAll)
 .checks__detail {
   color: var(--nt-text-3);
   font-size: var(--nt-fs-caption);
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:global(:root[data-motion='reduced']) .adm-progress__fill,
+:global(:root[data-visual-quality='eco']) .adm-progress__fill {
+  transition: none;
 }
 </style>

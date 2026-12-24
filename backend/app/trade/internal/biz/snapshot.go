@@ -36,9 +36,15 @@ func (e *Engine) accountSnapshot(ctx context.Context, book string) (AccountView,
 		Reconciliation: accountstate.Reconciliation{Status: "matched", AsOf: now},
 	}
 	if book == BookLive {
-		// There is no connected broker ledger yet. Never label synthetic initial
-		// cash or a local position comparison as a reconciled LIVE account.
-		s.Reconciliation.Status, s.Reconciliation.Reason = "unavailable", "实盘柜台账户及对账尚未接入"
+		if e.set.BrokerConnected && e.liveStartupReconciled && !cash.OpenHalted {
+			s.Reconciliation.Status, s.Reconciliation.Reason = "matched", ""
+			if !e.liveLastReconciledAt.IsZero() {
+				s.Reconciliation.AsOf = e.liveLastReconciledAt
+			}
+		} else {
+			// 未连接柜台或尚未通过启动三方对账前，绝不把本地账本标为已对账。
+			s.Reconciliation.Status, s.Reconciliation.Reason = "unavailable", "实盘柜台账户及启动对账尚未就绪"
+		}
 	}
 	if cash.OpenHalted {
 		s.Reconciliation.Status, s.Reconciliation.Reason = "blocked", cash.HaltReason
@@ -125,7 +131,7 @@ func (e *Engine) exitAnchors(ctx context.Context, book string) map[string]exitAn
 
 func reserving(o Order) bool {
 	switch o.Status {
-	case StatusPending, StatusSubmitted, StatusPartial, "submitting", "cancel_pending", "unknown":
+	case StatusPending, StatusSubmitted, StatusPartial, StatusCancelling, "submitting", "cancel_pending", "unknown":
 		return true
 	default:
 		return false

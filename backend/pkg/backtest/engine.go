@@ -32,7 +32,7 @@ type symData struct {
 	listDate time.Time
 }
 
-// dayView 是一只股票当天不变的部分：复权后的已收盘日线、ST、涨跌停价。
+// dayView 是一只股票当天不变的部分：复权后的已收盘日线、ST、涨跌停价、以及无前瞻的 20 日均额/波动率。
 type dayView struct {
 	bars     []rules.Bar
 	name     string
@@ -41,6 +41,8 @@ type dayView struct {
 	up, down float64
 	today    *DayBar
 	agg      *rules.Bar
+	adv20    float64
+	vol20    float64
 }
 
 type order struct {
@@ -81,19 +83,21 @@ type engine struct {
 	view    map[string]*dayView
 	pending map[string]*order
 
-	dayIdx   int
-	today    time.Time
-	orders   []OrderLog
-	trades   []Trade
-	rounds   []Round
-	oid      int
-	roundSeq int
-	rejects  map[string]int
-	equity   []EquityPoint
-	warn     []string
-	warned   map[string]bool
-	data0    hash.Hash
-	cutoff   time.Time
+	dayIdx    int
+	today     time.Time
+	orders    []OrderLog
+	trades    []Trade
+	rounds    []Round
+	tcaOrders []TCAOrder
+	barsTotal int64
+	oid       int
+	roundSeq  int
+	rejects   map[string]int
+	equity    []EquityPoint
+	warn      []string
+	warned    map[string]bool
+	data0     hash.Hash
+	cutoff    time.Time
 }
 
 // Run 执行一次回测。progress 可为 nil。
@@ -320,7 +324,17 @@ func (e *engine) prepareDay(d time.Time) error {
 		if e.newListing(sd, d) {
 			up, down = 0, 0
 		}
-		e.view[sym] = &dayView{bars: bars[:len(bars):len(bars)], name: name, st: st, alive: alive, up: up, down: down, today: today}
+		e.view[sym] = &dayView{
+			bars:  bars[:len(bars):len(bars)],
+			name:  name,
+			st:    st,
+			alive: alive,
+			up:    up,
+			down:  down,
+			today: today,
+			adv20: rollingADV20(sd.bars[:sd.cur]),
+			vol20: rollingVol20(bars),
+		}
 		if _, ok := e.last[sym]; !ok || !held {
 			e.last[sym] = prev.Close
 		}
@@ -539,6 +553,7 @@ func (e *engine) runMinutes(ctx context.Context, d time.Time) error {
 			if v == nil {
 				continue
 			}
+			e.barsTotal++
 			if v.agg == nil {
 				v.agg = &rules.Bar{Time: d, Open: b.Open, High: b.High, Low: b.Low}
 			}
@@ -645,10 +660,63 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 	if o.side == rules.SideSell {
 		side = brokerif.Sell
 	}
+	rule := e.rule
+	if e.cfg.QueueFill != nil {
+		qf := *e.cfg.QueueFill
+		if qf.Seed == 0 {
+			qf.Seed = e.cfg.Seed
+		}
+		qf.DayKey = t.Format("2006-01-02T15:04")
+		rule.QueueFill = &qf
+	}
+	if e.cfg.Impact != nil {
+		imp := *e.cfg.Impact
+		if imp.ADVYuan <= 0 && v.adv20 > 0 {
+			imp.ADVYuan = v.adv20
+		}
+		if imp.DailyVol <= 0 && v.vol20 > 0 {
+			imp.DailyVol = v.vol20
+		}
+		rule.Impact = &imp
+	}
+
+	decisionPx := o.snapshot.Last()
+	if decisionPx <= 0 {
+		decisionPx = q.Open
+	}
+	closePx := q.Open
+	if v.today != nil && v.today.Close > 0 {
+		closePx = v.today.Close
+	}
+	var advPtr *float64
+	if v.adv20 > 0 {
+		a := v.adv20
+		advPtr = &a
+	}
+	var barVolPtr *int64
+	if q.Volume > 0 {
+		bv := q.Volume
+		barVolPtr = &bv
+	}
+
 	pos := e.acct.Book.Position(o.symbol)
-	f := sim.Match(o.symbol, side, o.qty, pos.Available, o.limit, q, e.rule)
+	f := sim.Match(o.symbol, side, o.qty, pos.Available, o.limit, q, rule)
 	if f.Qty == 0 {
 		e.rejects[f.Reason]++
+		if decisionPx > 0 && closePx > 0 && o.qty > 0 {
+			e.tcaOrders = append(e.tcaOrders, TCAOrder{
+				Symbol:        o.symbol,
+				Side:          o.side,
+				TargetQty:     o.qty,
+				FilledQty:     0,
+				DecisionPrice: decisionPx,
+				ArrivalPrice:  q.Open,
+				ClosePrice:    closePx,
+				ExplicitFees:  0,
+				ADVYuan:       advPtr,
+				BarVolume:     barVolPtr,
+			})
+		}
 		return
 	}
 	e.oid++
@@ -672,7 +740,24 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		}
 		h.round.BuyAmount += ex.Amount
 		h.round.Fees += ex.Fee
-		e.trades = append(e.trades, Trade{Seq: len(e.trades) + 1, Symbol: o.symbol, Side: rules.SideBuy, Time: t, Price: ex.Price, Qty: ex.Qty, Amount: ex.Amount, Fee: ex.Fee, Reason: o.reason, RoundID: h.round.ID})
+		e.trades = append(e.trades, Trade{
+			Seq: len(e.trades) + 1, Symbol: o.symbol, Side: rules.SideBuy, Time: t,
+			Price: ex.Price, Qty: ex.Qty, Amount: ex.Amount, Fee: ex.Fee, Reason: o.reason, RoundID: h.round.ID,
+			ArrivalPrice: q.Open, ImpactBps: f.ImpactBps,
+		})
+		e.tcaOrders = append(e.tcaOrders, TCAOrder{
+			Symbol:        o.symbol,
+			Side:          rules.SideBuy,
+			TargetQty:     o.qty,
+			FilledQty:     ex.Qty,
+			DecisionPrice: decisionPx,
+			ArrivalPrice:  q.Open,
+			AvgExecPrice:  ex.Price,
+			ClosePrice:    closePx,
+			ExplicitFees:  ex.Fee,
+			ADVYuan:       advPtr,
+			BarVolume:     barVolPtr,
+		})
 		e.last[o.symbol] = ex.Price
 		return
 	}
@@ -684,7 +769,24 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 	h := e.hold[o.symbol]
 	h.round.SellAmount += ex.Amount
 	h.round.Fees += ex.Fee
-	tr := Trade{Seq: len(e.trades) + 1, Symbol: o.symbol, Side: rules.SideSell, Time: t, Price: ex.Price, Qty: ex.Qty, Amount: ex.Amount, Fee: ex.Fee, Reason: o.reason, RoundID: h.round.ID}
+	tr := Trade{
+		Seq: len(e.trades) + 1, Symbol: o.symbol, Side: rules.SideSell, Time: t,
+		Price: ex.Price, Qty: ex.Qty, Amount: ex.Amount, Fee: ex.Fee, Reason: o.reason, RoundID: h.round.ID,
+		ArrivalPrice: q.Open, ImpactBps: f.ImpactBps,
+	}
+	e.tcaOrders = append(e.tcaOrders, TCAOrder{
+		Symbol:        o.symbol,
+		Side:          rules.SideSell,
+		TargetQty:     o.qty,
+		FilledQty:     ex.Qty,
+		DecisionPrice: decisionPx,
+		ArrivalPrice:  q.Open,
+		AvgExecPrice:  ex.Price,
+		ClosePrice:    closePx,
+		ExplicitFees:  ex.Fee,
+		ADVYuan:       advPtr,
+		BarVolume:     barVolPtr,
+	})
 	if e.acct.Book.Position(o.symbol).Quantity == 0 {
 		r := h.round
 		r.CloseTime = t
@@ -700,6 +802,56 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 	}
 	e.trades = append(e.trades, tr)
 	e.last[o.symbol] = ex.Price
+}
+
+// rollingADV20 计算截至前一交易日（不含当日，严守无前瞻）的近 20 日日均成交额（元）。
+func rollingADV20(bars []DayBar) float64 {
+	n := len(bars)
+	if n == 0 {
+		return 0
+	}
+	start := n - 20
+	if start < 0 {
+		start = 0
+	}
+	sum, cnt := 0.0, 0
+	for _, b := range bars[start:] {
+		amt := b.Amount
+		if amt <= 0 && b.Close > 0 && b.Volume > 0 {
+			amt = b.Close * float64(b.Volume)
+		}
+		if amt > 0 {
+			sum += amt
+			cnt++
+		}
+	}
+	if cnt == 0 {
+		return 0
+	}
+	return sum / float64(cnt)
+}
+
+// rollingVol20 计算复权日线近 20 个收益率的样本标准差 sigma_20d。
+func rollingVol20(bars []rules.Bar) float64 {
+	n := len(bars)
+	if n < 3 {
+		return 0
+	}
+	start := n - 21
+	if start < 0 {
+		start = 0
+	}
+	rets := make([]float64, 0, n-start-1)
+	for i := start + 1; i < n; i++ {
+		if bars[i-1].Close > 0 && bars[i].Close > 0 {
+			rets = append(rets, bars[i].Close/bars[i-1].Close-1)
+		}
+	}
+	if len(rets) < 2 {
+		return 0
+	}
+	_, sd := meanStd(rets)
+	return sd
 }
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
@@ -754,6 +906,9 @@ func (e *engine) closeDay(d time.Time) {
 	for sym, v := range e.view {
 		if v.today != nil {
 			e.last[sym] = v.today.Close
+			if e.cfg.Freq == Freq1d {
+				e.barsTotal++
+			}
 		}
 	}
 	e.equity = append(e.equity, EquityPoint{Day: d, Equity: round2(e.equityNow()), Cash: round2(e.acct.Cash)})
@@ -771,6 +926,8 @@ func (e *engine) result() *Result {
 		Warnings:   e.warn,
 		DataHash:   hex.EncodeToString(e.data0.Sum(nil)),
 		DataCutoff: e.cutoff,
+		TCAOrders:  e.tcaOrders,
+		BarsTotal:  e.barsTotal,
 	}
 	for _, n := range e.rejects {
 		res.Rejects += n

@@ -126,6 +126,10 @@ import {
   laneBadge,
   laneRemainText,
   objectionsOf,
+  riskRewardOf,
+  riskRewardValue,
+  sortDeskTickets,
+  sortSectorRoleMembers,
   splitReasons,
   ticketRisk,
   signalBook,
@@ -821,5 +825,47 @@ describe('决策台票卡与竞价条（集成）', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+})
+
+describe('CommandDeck 扫描器排序与中值盈亏比一致性', () => {
+  it('riskRewardValue 与 riskRewardOf 共享入场区间中值公式，缺腿返回 null / —', () => {
+    const ticket = { entryLow: 10, entryHigh: 12, stop: 9, take: 17 }
+    // mid = 11, risk = 2, reward = 6 -> 3.0R
+    expect(riskRewardValue(ticket)).toBeCloseTo(3.0, 5)
+    expect(riskRewardOf(ticket)).toBe('3.0R')
+    expect(riskRewardValue({ entryLow: null, entryHigh: 12, stop: 9, take: 17 })).toBeNull()
+    expect(riskRewardOf({ entryLow: null, entryHigh: 12, stop: 9, take: 17 })).toBe('—')
+  })
+
+  it('sortDeskTickets 默认保护性卖出置顶，显式重排按中值 R:R / 分数排序', () => {
+    const { pending } = buildTickets([
+      signal({ id: 'buy-hi', side: 'buy', score: 95, entry: 100, entryLow: 98, entryHigh: 102, stop: 95, take: 115 }),
+      signal({ id: 'sell-1', side: 'sell', score: 50, entry: 50, entryLow: 49, entryHigh: 51, stop: 48, take: 52 }),
+      signal({ id: 'buy-rr', side: 'buy', score: 75, entry: 10, entryLow: 10, entryHigh: 12, stop: 9, take: 21 }),
+    ])
+    // 默认：sell-1 置顶，随后按分数降序
+    expect(sortDeskTickets(pending, 'score', false).map((t) => t.id)).toEqual(['sell-1', 'buy-hi', 'buy-rr'])
+    // 显式按 score 排序
+    expect(sortDeskTickets(pending, 'score', true).map((t) => t.id)).toEqual(['buy-hi', 'buy-rr', 'sell-1'])
+    // 显式按 rr 排序：buy-rr (5.0R) > buy-hi (3.0R) > sell-1 (1.0R)
+    expect(sortDeskTickets(pending, 'rr', true).map((t) => t.id)).toEqual(['buy-rr', 'buy-hi', 'sell-1'])
+  })
+
+  it('sortSectorRoleMembers 按 SpaceLeader → TurnoverLeader → CapacityCore → Follower 与 TE 降序', () => {
+    const sorted = sortSectorRoleMembers([
+      { symbol: '000001.SZ', role: 'Follower', contagionTe: 0.9 },
+      { symbol: '600519.SH', role: 'CapacityCore', contagionTe: 0.3 },
+      { symbol: '002475.SZ', role: 'TurnoverLeader', contagionTe: 0.2 },
+      { symbol: '002230.SZ', role: 'TurnoverLeader', contagionTe: 0.5 },
+      { symbol: '300750.SZ', role: 'SpaceLeader', contagionTe: 0.4 },
+    ])
+    expect(sorted.map((m) => m.symbol)).toEqual([
+      '300750.SZ',
+      '002230.SZ',
+      '002475.SZ',
+      '600519.SH',
+      '000001.SZ',
+    ])
   })
 })

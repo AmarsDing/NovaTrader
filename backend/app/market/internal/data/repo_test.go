@@ -261,11 +261,18 @@ func TestSectorsAndFlows(t *testing.T) {
 
 	prev := pgDay(testDay.AddDate(0, 0, -1))
 	for _, f := range []struct {
-		sym string
-		day time.Time
-		net float64
-	}{{"600519.SH", prev, 1}, {"600519.SH", pgDay(testDay), 2}, {"000001.SZ", prev, 9}} {
-		if err := client.MoneyFlow.Create().SetSymbol(f.sym).SetTradeDate(f.day).SetMainNet(f.net).Exec(ctx); err != nil {
+		sym                                          string
+		day                                          time.Time
+		net, superNet, bigNet, midNet, smallNet      float64
+	}{
+		{"600519.SH", prev, 1, 0.6, 0.4, -0.2, -0.8},
+		{"600519.SH", pgDay(testDay), 2, 1.5, 0.5, -0.3, -1.7},
+		{"000001.SZ", prev, 9, 5, 4, -1, -8},
+	} {
+		if err := client.MoneyFlow.Create().
+			SetSymbol(f.sym).SetTradeDate(f.day).
+			SetMainNet(f.net).SetSuperNet(f.superNet).SetBigNet(f.bigNet).SetMidNet(f.midNet).SetSmallNet(f.smallNet).
+			Exec(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -273,8 +280,12 @@ func TestSectorsAndFlows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(flows) != 1 || len(flows["600519.SH"]) != 2 || flows["600519.SH"][1].MainNet != 2 {
+	if len(flows) != 1 || len(flows["600519.SH"]) != 2 {
 		t.Fatalf("flows = %v", flows)
+	}
+	todayFlow := flows["600519.SH"][1]
+	if todayFlow.MainNet != 2 || todayFlow.SuperNet != 1.5 || todayFlow.BigNet != 0.5 || todayFlow.MidNet != -0.3 || todayFlow.SmallNet != -1.7 || !todayFlow.HasBreakdown {
+		t.Fatalf("money flow breakdown not exposed: %+v", todayFlow)
 	}
 }
 

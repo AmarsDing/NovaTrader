@@ -75,16 +75,23 @@ type EvolveSpec struct {
 }
 
 type Summary struct {
-	TotalReturn   float64
-	AnnualReturn  float64
-	MaxDrawdown   float64
-	Sharpe        float64
-	WinRate       float64
-	ProfitFactor  float64
-	Rounds        int
-	LookaheadPass *bool
-	OOSDecay      bool
-	FillsHash     string
+	TotalReturn    float64
+	AnnualReturn   float64
+	MaxDrawdown    float64
+	Sharpe         float64
+	WinRate        float64
+	ProfitFactor   float64
+	Rounds         int
+	LookaheadPass  *bool
+	OOSDecay       bool
+	FillsHash      string
+	ReturnP2_5     *float64
+	ReturnP97_5    *float64
+	DrawdownP2_5   *float64
+	DrawdownP95    *float64
+	DrawdownP97_5  *float64
+	DrawdownP99    *float64
+	DrawdownCVaR95 *float64
 }
 
 type Task struct {

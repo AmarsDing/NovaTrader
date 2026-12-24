@@ -1,19 +1,59 @@
 <script setup lang="ts">
 /**
  * 投委会多空博弈分裂条（融合 TradingAgents-CN 多空辩论 + 长桥分裂拔河条 + FinRobot 规则/AI硬隔离）。
- * 纯展示件：只消费 DeskTicket 的 votes / objections / degraded，不引入 store/router。
+ * 增强：支持点击展开红蓝对抗 3-Tab 面板（NtDebatePanel），保持向后兼容既有 props 与 point-dim 事件。
+ * 纯展示件：不引入 store/router。
  */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { DimVote } from '@/view/decision-desk'
+import NtDebatePanel, { type DebateBundle, type DebateCitation } from './NtDebatePanel.vue'
 
-const props = defineProps<{
-  votes: DimVote[]
-  objections: string[]
-  degraded: boolean
-  focusDim?: string
+const props = withDefaults(
+  defineProps<{
+    votes: DimVote[]
+    objections: string[]
+    degraded: boolean
+    focusDim?: string
+    /** 允许点击拔河条或展开钮打开红蓝对抗详情；传入 debate 时自动启用。 */
+    expandable?: boolean
+    /** 受控展开态；未传入时由组件内部管理。 */
+    expanded?: boolean
+    /** 可选的红蓝对抗 3-Tab 数据，展开后直接渲染 NtDebatePanel。 */
+    debate?: DebateBundle | null
+  }>(),
+  {
+    focusDim: '',
+    expandable: false,
+    expanded: undefined,
+    debate: null,
+  },
+)
+
+const emit = defineEmits<{
+  (e: 'point-dim', key: string): void
+  (e: 'update:expanded', value: boolean): void
+  (e: 'toggle-expand', value: boolean): void
+  (e: 'select-citation', citation: DebateCitation): void
 }>()
 
-const emit = defineEmits<{ (e: 'point-dim', key: string): void }>()
+const innerExpanded = ref(false)
+watch(
+  () => props.expanded,
+  (val) => {
+    if (typeof val === 'boolean') innerExpanded.value = val
+  },
+)
+
+const canExpand = computed(() => Boolean(props.expandable || props.debate))
+const isExpanded = computed(() => (typeof props.expanded === 'boolean' ? props.expanded : innerExpanded.value))
+
+function toggleExpand() {
+  if (!canExpand.value) return
+  const next = !isExpanded.value
+  innerExpanded.value = next
+  emit('update:expanded', next)
+  emit('toggle-expand', next)
+}
 
 const validScores = computed(() => props.votes.map((v) => v.score).filter((n): n is number => n != null))
 
@@ -33,13 +73,34 @@ function kindOf(key: string): '规则' | 'AI' {
   <div class="debate-box">
     <div class="debate-head">
       <span class="debate-title">✦ 投委会四维博弈</span>
-      <span v-if="degraded" class="debate-status warn">模型降级 · 仅规则分</span>
-      <span v-else-if="objections.length" class="debate-status warn">存在 {{ objections.length }} 项异议</span>
-      <span v-else-if="bullPct != null" class="debate-status ok">四维方向一致</span>
-      <span v-else class="debate-status muted">四维未调用</span>
+      <div class="debate-head__right">
+        <span v-if="degraded" class="debate-status warn">模型降级 · 仅规则分</span>
+        <span v-else-if="objections.length" class="debate-status warn">存在 {{ objections.length }} 项异议</span>
+        <span v-else-if="bullPct != null" class="debate-status ok">四维方向一致</span>
+        <span v-else class="debate-status muted">四维未调用</span>
+
+        <button
+          v-if="canExpand"
+          type="button"
+          class="debate-expand-btn"
+          :aria-expanded="isExpanded"
+          @click="toggleExpand"
+        >
+          {{ isExpanded ? '收起辩论 ▲' : '展开辩论 ▼' }}
+        </button>
+      </div>
     </div>
 
-    <div class="split-row mono">
+    <div
+      class="split-row mono"
+      :class="{ 'is-clickable': canExpand }"
+      :role="canExpand ? 'button' : undefined"
+      :tabindex="canExpand ? 0 : undefined"
+      :aria-expanded="canExpand ? isExpanded : undefined"
+      @click="toggleExpand"
+      @keydown.enter.prevent="toggleExpand"
+      @keydown.space.prevent="toggleExpand"
+    >
       <span class="split-bull">{{ bullPct != null ? `多 ${bullPct}%` : '多 —' }}</span>
       <div class="split-track" role="img" :aria-label="bullPct != null ? `多方共振 ${bullPct}%` : '暂无评分'">
         <span class="split-track__bull" :style="{ width: `${bullPct ?? 50}%` }" />
@@ -78,6 +139,19 @@ function kindOf(key: string): '规则' | 'AI' {
         </span>
       </button>
     </div>
+
+    <div v-if="canExpand && isExpanded" class="debate-drawer">
+      <slot name="detail">
+        <NtDebatePanel
+          :bull="debate?.bull ?? null"
+          :bear="debate?.bear ?? null"
+          :judge="debate?.judge ?? null"
+          :degraded="degraded"
+          embedded
+          @select-citation="emit('select-citation', $event)"
+        />
+      </slot>
+    </div>
   </div>
 </template>
 
@@ -97,16 +171,27 @@ function kindOf(key: string): '规则' | 'AI' {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 24px;
   font-size: var(--nt-fs-caption);
+  flex-wrap: nowrap;
+}
+
+.debate-head__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .debate-title {
   font-weight: 600;
   color: var(--nt-ai);
+  white-space: nowrap;
 }
 
 .debate-status {
   font-size: var(--nt-fs-micro);
+  white-space: nowrap;
 }
 
 .debate-status.ok {
@@ -121,11 +206,56 @@ function kindOf(key: string): '规则' | 'AI' {
   color: var(--nt-text-3);
 }
 
+.debate-expand-btn {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background var(--nt-transition),
+    border-color var(--nt-transition),
+    color var(--nt-transition);
+}
+
+.debate-expand-btn:hover {
+  background: var(--nt-bg-3);
+  border-color: var(--nt-border-2);
+  color: var(--nt-text-1);
+}
+
+.debate-expand-btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
 .split-row {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: var(--nt-fs-caption);
+  border-radius: var(--nt-radius-s);
+}
+
+.split-row.is-clickable {
+  padding: 2px 4px;
+  margin: -2px -4px;
+  cursor: pointer;
+  transition: background var(--nt-transition);
+}
+
+.split-row.is-clickable:hover {
+  background: var(--nt-bg-2);
+}
+
+.split-row.is-clickable:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .split-bull {
@@ -180,6 +310,11 @@ function kindOf(key: string): '规则' | 'AI' {
 
 .dim-item:hover {
   border-color: var(--nt-border-2);
+}
+
+.dim-item:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .dim-item.against {
@@ -259,6 +394,10 @@ function kindOf(key: string): '规则' | 'AI' {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.debate-drawer {
+  padding-top: 4px;
 }
 
 .mono {

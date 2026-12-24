@@ -3,6 +3,8 @@ package data
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -98,6 +100,32 @@ func NewBus(c *conf.Nats) (*events.Bus, func(), error) {
 	return bus, bus.Close, nil
 }
 
+const snapMetaKey = "snap:meta"
+
+// snapMeta 对应 datahub 写入 Redis snap:meta 的 O(1) 批次陈旧标记。
+type snapMeta struct {
+	Stale           bool       `json:"stale"`
+	StaleSince      *time.Time `json:"stale_since,omitempty"`
+	GenerationEpoch int64      `json:"generation_epoch,omitempty"`
+}
+
+func applyMetaStale(snap *market.Snapshot, meta snapMeta) {
+	if snap == nil || snap.Stale || !meta.Stale {
+		return
+	}
+	if meta.StaleSince == nil || meta.StaleSince.IsZero() || snap.AsOf.IsZero() || !snap.AsOf.After(*meta.StaleSince) {
+		snap.Stale = true
+	}
+}
+
+func parseMeta(cmd *redis.StringCmd) snapMeta {
+	var m snapMeta
+	if b, err := cmd.Bytes(); err == nil && len(b) > 0 {
+		_ = json.Unmarshal(b, &m)
+	}
+	return m
+}
+
 // Snapshots 读 Redis snap:latest。
 type Snapshots struct {
 	rdb *redis.Client
@@ -108,12 +136,94 @@ func NewSnapshots(rdb *redis.Client, logger log.Logger) *Snapshots {
 	return &Snapshots{rdb: rdb, log: log.NewHelper(logger)}
 }
 
-// All 读全部快照。解析失败的单条跳过并记日志，不让一条坏数据拖垮整轮。
-func (s *Snapshots) All(ctx context.Context) ([]market.Snapshot, error) {
-	m, err := s.rdb.HGetAll(ctx, market.SnapshotKey).Result()
+// GetOne O(1) 单键读取 snap:latest（HGET）并叠加 snap:meta 陈旧态。
+// 键不存在返回 (nil, nil)（没取到 != 0）。
+func (s *Snapshots) GetOne(ctx context.Context, symbol string) (*market.Snapshot, error) {
+	pipe := s.rdb.Pipeline()
+	valCmd := pipe.HGet(ctx, market.SnapshotKey, symbol)
+	metaCmd := pipe.Get(ctx, snapMetaKey)
+	_, err := pipe.Exec(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	raw, err := valCmd.Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
+	snap, err := market.ParseSnapshot(raw)
+	if err != nil {
+		s.log.Warnf("snap:latest[%s]: malformed entry: %v", symbol, err)
+		return nil, nil
+	}
+	applyMetaStale(&snap, parseMeta(metaCmd))
+	return &snap, nil
+}
+
+// GetMany 批量读取 snap:latest（HMGET）并叠加 snap:meta 陈旧态。
+// 缺失或损坏的键自动跳过（缺席即缺数）。
+func (s *Snapshots) GetMany(ctx context.Context, symbols []string) ([]market.Snapshot, error) {
+	if len(symbols) == 0 {
+		return nil, nil
+	}
+	pipe := s.rdb.Pipeline()
+	valsCmd := pipe.HMGet(ctx, market.SnapshotKey, symbols...)
+	metaCmd := pipe.Get(ctx, snapMetaKey)
+	_, err := pipe.Exec(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	vals, err := valsCmd.Result()
+	if err != nil {
+		return nil, err
+	}
+	meta := parseMeta(metaCmd)
+	out := make([]market.Snapshot, 0, len(vals))
+	bad := 0
+	for _, v := range vals {
+		if v == nil {
+			continue
+		}
+		var raw []byte
+		switch x := v.(type) {
+		case string:
+			raw = []byte(x)
+		case []byte:
+			raw = x
+		default:
+			bad++
+			continue
+		}
+		snap, perr := market.ParseSnapshot(raw)
+		if perr != nil {
+			bad++
+			continue
+		}
+		applyMetaStale(&snap, meta)
+		out = append(out, snap)
+	}
+	if bad > 0 {
+		s.log.Warnf("snap:latest HMGET: %d malformed entries skipped", bad)
+	}
+	return out, nil
+}
+
+// All 读全部快照并叠加 snap:meta 陈旧态。解析失败的单条跳过并记日志，不让一条坏数据拖垮整轮。
+func (s *Snapshots) All(ctx context.Context) ([]market.Snapshot, error) {
+	pipe := s.rdb.Pipeline()
+	allCmd := pipe.HGetAll(ctx, market.SnapshotKey)
+	metaCmd := pipe.Get(ctx, snapMetaKey)
+	_, err := pipe.Exec(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	m, err := allCmd.Result()
+	if err != nil {
+		return nil, err
+	}
+	meta := parseMeta(metaCmd)
 	out := make([]market.Snapshot, 0, len(m))
 	bad := 0
 	for _, raw := range m {
@@ -122,6 +232,7 @@ func (s *Snapshots) All(ctx context.Context) ([]market.Snapshot, error) {
 			bad++
 			continue
 		}
+		applyMetaStale(&snap, meta)
 		out = append(out, snap)
 	}
 	if bad > 0 {

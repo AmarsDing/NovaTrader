@@ -40,6 +40,12 @@ func (s *TradeService) GetChannelStatus(context.Context, *v1.GetChannelStatusReq
 			Channel: "sim", Status: string(status), Since: rfc3339(since),
 		})
 	}
+	if s.live != nil && s.live.QMTTracker != nil {
+		status, since := s.live.QMTTracker.Current()
+		out.Channels = append(out.Channels, &v1.ChannelStatus{
+			Channel: "qmt", Status: string(status), Since: rfc3339(since),
+		})
+	}
 	if s.live != nil && s.live.Tracker != nil {
 		status, since := s.live.Tracker.Current()
 		out.Channels = append(out.Channels, &v1.ChannelStatus{

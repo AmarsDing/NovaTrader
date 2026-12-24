@@ -63,6 +63,10 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 </template>
 
 <style scoped>
+.nt-ladder {
+  min-width: 0;
+}
+
 .nt-ladder__cols {
   display: flex;
   gap: 8px;
@@ -71,15 +75,18 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
 }
 
 .nt-ladder__tier {
-  min-width: 132px;
-  background: var(--nt-bg-1);
+  flex: 1 0 144px;
+  min-width: 140px;
+  background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  /* U4 左轨道：1px accent inset（page.css inset 轨道先例收窄档），零常驻渐变 tint。 */
-  box-shadow: inset 1px 0 var(--nt-accent);
+  overflow: hidden;
+  /* U4 左轨道：2px accent inset，零常驻渐变 tint。 */
+  box-shadow: inset 2px 0 0 var(--nt-accent);
+  transition: background-color var(--nt-transition);
 }
 
-/* U4 hover 提亮：走 bg 阶层（bg-1→bg-2）一步抬升，禁 glow/禁 tint。 */
+/* U4 hover 提亮：走 bg 阶层一步抬升，禁 glow/禁 tint。 */
 .nt-ladder__tier:hover {
   background: var(--nt-bg-2);
 }
@@ -88,35 +95,51 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding: 8px 12px;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  background: var(--nt-bg-1);
   border-bottom: 1px solid var(--nt-border-1);
 }
 
 .nt-ladder__head b {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-panel);
   color: var(--nt-up);
+  white-space: nowrap;
 }
 
 .nt-ladder__head span {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
+  text-align: right;
+  white-space: nowrap;
 }
 
 .nt-ladder__stocks {
   list-style: none;
   margin: 0;
-  padding: 8px 12px 8px 12px; /* 右列等宽：左 padding +2px 抵消轨道内缩，防名称贴轨 */
+  padding: 4px 10px 4px 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 
 .nt-ladder__stock {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 8px;
+  min-width: 0;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-1);
+}
+
+.nt-ladder__stock:last-child {
+  border-bottom: 0;
 }
 
 .nt-ladder__stock.broken {
@@ -129,15 +152,18 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   flex-direction: column;
   align-items: flex-end;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
   flex: none;
+  text-align: right;
 }
 
 .nt-ladder__seal {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  text-align: right;
   color: var(--nt-text-2);
+  white-space: nowrap;
 }
 
 /* 首封时间：封单额下弱一档（打板带队顺序的辅读数，不抢金额）。 */
@@ -145,12 +171,17 @@ defineProps<{ tiers: LadderTier[]; empty?: string }>()
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
+  text-align: right;
   color: var(--nt-text-3);
+  white-space: nowrap;
 }
 
 .nt-ladder__empty {
   margin: 0;
-  padding: 16px;
+  padding: 12px 14px;
+  background: var(--nt-data-inset);
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-m);
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }

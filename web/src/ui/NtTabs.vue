@@ -33,18 +33,27 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string | number): voi
 .nt-tabs {
   display: flex;
   gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--nt-border-1);
+}
+
+.nt-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .nt-tabs__item {
   position: relative;
   min-height: 32px;
-  padding: 0 16px;
+  padding: 0 14px;
   font-size: var(--nt-fs-panel);
   font-weight: 500;
   color: var(--nt-text-2);
   background: transparent;
   border: none;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: color var(--nt-transition);
 }

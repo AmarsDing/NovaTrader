@@ -24,7 +24,7 @@ func bar(d time.Time, lo, hi, close float64) Bar {
 func newSignalEnv(signals []SignalRow, bars []Bar) (*Usecase, *fakeReviews) {
 	rv := &fakeReviews{signals: signals}
 	mk := &fakeMarket{bars: bars}
-	uc := NewUsecase(NewSettings(nil), nil, mk, nil, nil, rv, stubLlmCalls{}, nil, nil, log.DefaultLogger)
+	uc := NewUsecase(NewSettings(nil), nil, mk, nil, nil, rv, stubLlmCalls{}, nil, nil, nil, log.DefaultLogger)
 	return uc, rv
 }
 

@@ -164,4 +164,91 @@ describe('NtPipelineTopology 多源数据管线拓扑', () => {
     expect(datahubDomainLabel('block_trade')).toBe('大宗交易')
     expect(datahubDomainLabel('finance')).toBe('财务数据')
   })
+
+  it('按运行态动态着色边（serving / standby / half_open / tripped）并支持 hubOffline 紧凑离线态', () => {
+    const wOffline = mount(NtPipelineTopology, {
+      props: { catalog: null, sources: [], hubOffline: true, offlineReason: '连接超时' },
+    })
+    expect(wOffline.find('.topo-empty-state.is-compact').exists()).toBe(true)
+    expect(wOffline.text()).toContain('DATAHUB OFFLINE')
+    expect(wOffline.text()).toContain('连接超时')
+
+    const w = mount(NtPipelineTopology, {
+      props: {
+        catalog: {
+          version: 1,
+          generatedAt: '',
+          servicesNote: '',
+          sources: ['primary_src', 'standby_src', 'half_src', 'tripped_src'].map((id) => ({
+            id,
+            registered: true,
+            domains: ['snapshot'],
+            feeTier: 'free' as const,
+            feeNote: '',
+            official: false,
+            requires: 'none' as const,
+            via: 'go_direct',
+            notes: '',
+            riskNote: '',
+          })),
+          domains: [
+            {
+              name: 'snapshot',
+              defaultChain: ['primary_src', 'standby_src', 'half_src', 'tripped_src'],
+              candidates: ['primary_src', 'standby_src', 'half_src', 'tripped_src'],
+            },
+          ],
+        },
+        sources: [
+          {
+            id: 'snapshot:primary_src',
+            name: 'primary_src',
+            kind: 'snapshot',
+            domain: 'snapshot',
+            enabled: true,
+            active: true,
+            status: 'closed',
+            detail: '',
+            lastAt: new Date().toISOString(),
+          },
+          {
+            id: 'snapshot:standby_src',
+            name: 'standby_src',
+            kind: 'snapshot',
+            domain: 'snapshot',
+            enabled: true,
+            active: false,
+            status: 'closed',
+            detail: '',
+            lastAt: new Date().toISOString(),
+          },
+          {
+            id: 'snapshot:half_src',
+            name: 'half_src',
+            kind: 'snapshot',
+            domain: 'snapshot',
+            enabled: true,
+            status: 'half_open',
+            detail: '',
+            lastAt: new Date().toISOString(),
+          },
+          {
+            id: 'snapshot:tripped_src',
+            name: 'tripped_src',
+            kind: 'snapshot',
+            domain: 'snapshot',
+            enabled: true,
+            status: 'open',
+            detail: 'circuit open',
+            lastAt: new Date().toISOString(),
+          },
+        ],
+      },
+    })
+
+    const edgeStates = w.findAll('path.edge:not(.edge--eng)').map((el) => el.attributes('data-edge-state'))
+    expect(edgeStates).toEqual(['serving', 'standby', 'half_open', 'tripped'])
+    // snapshot 在 IMPACT_MAP 中覆盖 market / brain / risk 三引擎
+    expect(w.findAll('path.edge--eng')).toHaveLength(3)
+  })
 })

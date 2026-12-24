@@ -19,8 +19,8 @@ services:
     cpus: "4.0"
     networks: [nt-net, teamwork]
     ports:
-      - "${ADMIN_HTTP_PORT:-22001}:2001"
-      - "${ADMIN_WS_PORT:-22003}:2003"
+      - "${APP_BIND:-127.0.0.1}:${ADMIN_HTTP_PORT:-9420}:2001"
+      - "${APP_BIND:-127.0.0.1}:${ADMIN_WS_PORT:-9421}:2003"
     environment:
       TZ: Asia/Shanghai
       TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
@@ -72,7 +72,7 @@ services:
     entrypoint: ["/app/bin/ntmcp"]
     command: ["-conf", "/app/configs"]
     ports:
-      - "${NTMCP_PORT:-9303}:9303"
+      - "127.0.0.1:${NTMCP_PORT:-9422}:9303"
     environment:
       TZ: Asia/Shanghai
       NT_MCP_TOKEN: ${NT_MCP_TOKEN:-}
@@ -108,14 +108,14 @@ services:
     cpus: "0.5"
     networks: [nt-net]
     ports:
-      - "${WEB_PORT:-9302}:80"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-9410}:80"
     environment:
       TZ: Asia/Shanghai
       # D-03：运行期端点注入，由 web-entrypoint.sh 生成 /config.js；
       # 与 app 暴露的宿主端口保持一致，前端首屏不再回退 2001。
       NT_DEFAULT_HOST: ${NT_DEFAULT_HOST:-127.0.0.1}
-      NT_DEFAULT_HTTP_PORT: ${ADMIN_HTTP_PORT:-22001}
-      NT_DEFAULT_WS_PORT: ${ADMIN_WS_PORT:-22003}
+      NT_DEFAULT_HTTP_PORT: ${ADMIN_HTTP_PORT:-9420}
+      NT_DEFAULT_WS_PORT: ${ADMIN_WS_PORT:-9421}
     depends_on:
       app: { condition: service_healthy }
     logging:

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -344,6 +345,7 @@ type AutoSignal struct {
 	Symbol     string
 	Strategy   string
 	SignalType string
+	Sector     string
 	FinalScore float64
 	AIDegraded bool
 }
@@ -366,6 +368,22 @@ func (e *Engine) AutoConsume(ctx context.Context, s AutoSignal, gates AutoGates)
 	}
 	if len(gates.Templates) == 0 {
 		gates.Templates = DefaultAutoGates().Templates
+	}
+	if e.hitl != nil {
+		aut := e.hitl.GetAutonomy()
+		if aut.Level == AutonomyL0 {
+			return AutoOutcome{Skipped: "autonomy_l0"}, nil
+		}
+		if aut.MacroMaxPos <= 0 {
+			return AutoOutcome{Skipped: "macro_max_pos_zero"}, nil
+		}
+		if s.Sector != "" {
+			for _, banned := range aut.BannedSectors {
+				if banned != "" && strings.EqualFold(strings.TrimSpace(banned), strings.TrimSpace(s.Sector)) {
+					return AutoOutcome{Skipped: "banned_sector"}, nil
+				}
+			}
+		}
 	}
 	switch {
 	case s.Book != "" && s.Book != BookPaper:

@@ -46,6 +46,22 @@ func NewCollector(cfg *conf.Datahub, repo *Repo, snap *SnapshotStore, bus biz.Pu
 		}
 		bizCfg.DisabledReasons[biz.SourceTushare] = "未配置 Tushare 令牌（配置页 app.ds.tushare.token / 环境变量 TUSHARE_TOKEN / datahub.sources.tushare.token）"
 	}
+	if strings.TrimSpace(opt.token(biz.SourceBocha)) == "" &&
+		strings.TrimSpace(appcfg.Get(context.Background(), "app.ds.bocha.token")) == "" &&
+		strings.TrimSpace(os.Getenv("BOCHA_API_KEY")) == "" {
+		if bizCfg.DisabledReasons == nil {
+			bizCfg.DisabledReasons = map[string]string{}
+		}
+		bizCfg.DisabledReasons[biz.SourceBocha] = "未配置 Bocha API 令牌（配置页 app.ds.bocha.token / 环境变量 BOCHA_API_KEY / datahub.sources.bocha.token）"
+	}
+	if strings.TrimSpace(opt.rawURL(biz.SourceSearXNG)) == "" &&
+		strings.TrimSpace(appcfg.Get(context.Background(), "app.ds.searxng.url")) == "" &&
+		strings.TrimSpace(os.Getenv("SEARXNG_URL")) == "" {
+		if bizCfg.DisabledReasons == nil {
+			bizCfg.DisabledReasons = map[string]string{}
+		}
+		bizCfg.DisabledReasons[biz.SourceSearXNG] = "未配置自托管 SearXNG 地址（配置页 app.ds.searxng.url / 环境变量 SEARXNG_URL / datahub.sources.searxng.url）"
+	}
 	p, warnings := biz.NewPipeline(bizCfg, srcs, alert)
 	for _, w := range warnings {
 		opt.log.Warn(w)
@@ -101,6 +117,14 @@ func (o sourceOpts) url(name string) string {
 	return defaultPyworker
 }
 
+// rawURL 只返回该源自身显式配置的 URL，不回落到 pyworker 默认地址。
+func (o sourceOpts) rawURL(name string) string {
+	if s := o.src(name); s != nil {
+		return strings.TrimSpace(s.GetUrl())
+	}
+	return ""
+}
+
 func (o sourceOpts) token(name string) string {
 	s := o.src(name)
 	if s == nil {
@@ -146,6 +170,8 @@ func (o sourceOpts) build() ([]biz.Source, error) {
 		NewTencent(o.httpOpt(biz.SourceTencent), universe),
 		NewCninfo(o.httpOpt(biz.SourceCninfo)),
 		NewTavily(o.token(biz.SourceTavily), o.feeds(biz.SourceTavily), o.httpOpt(biz.SourceTavily)),
+		NewBocha(o.rawURL(biz.SourceBocha), o.token(biz.SourceBocha), o.feeds(biz.SourceBocha), o.httpOpt(biz.SourceBocha)),
+		NewSearXNG(o.rawURL(biz.SourceSearXNG), o.token(biz.SourceSearXNG), o.feeds(biz.SourceSearXNG), o.httpOpt(biz.SourceSearXNG)),
 		NewRSS(o.feeds(biz.SourceRSS), o.httpOpt(biz.SourceRSS)),
 		NewSina7x24(o.feeds(biz.SourceSina7x24), o.httpOpt(biz.SourceSina7x24)),
 	}

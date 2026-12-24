@@ -4,9 +4,10 @@
  * 合同：「{label} {相对年龄}」（超阈染 warn）/「断 · 最后 HH:mm:ss」（warn）/
  * 「{label} v{n}·已生效」（version 优先生效，但不掩盖 cut）/「{label} 时点未知」（text-3 弱化）。
  * 数据纪律：无时间证据绝不冒充 0s/当前时刻；未来时间钳到 0s（时钟微偏不算未知）。
- * 读秒用 serverNow（漂移补偿后的交易时刻口径），1s 自刷新让超阈即时显形。
+ * 读秒复用全局单例 useClockStore()（全站唯一 1s 定时器，杜绝多实例重复 setInterval）。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed } from 'vue'
+import { useClockStore } from '@/stores/clock'
 import { serverNow } from '@/utils/server-clock'
 import { formatClock, formatDate, formatDateTime, formatMinute } from '@/utils/time'
 
@@ -26,16 +27,13 @@ const props = withDefaults(
   { at: null, staleAfterMs: 30000, cut: false, version: null },
 )
 
-const now = ref(serverNow())
-let timer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  timer = setInterval(() => {
-    now.value = serverNow()
-  }, 1000)
-})
-onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-})
+let clock: ReturnType<typeof useClockStore> | null = null
+try {
+  clock = useClockStore()
+} catch {
+  clock = null
+}
+const now = computed(() => (clock ? clock.now : serverNow()))
 
 /** 合法时间证据：有限数值；其余一律视为缺失（数据纪律：没取到 ≠ 0）。 */
 const atMs = computed(() => (typeof props.at === 'number' && Number.isFinite(props.at) ? props.at : null))
@@ -80,8 +78,12 @@ const titleText = computed(() => (atMs.value == null ? '' : formatDateTime(atMs.
 
 <style scoped>
 .nf {
-  font-size: 0.92em;
-  line-height: 1.4;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  font-size: var(--nt-fs-micro);
+  line-height: 1.3;
   color: var(--nt-text-2);
   white-space: nowrap;
 }
@@ -95,6 +97,7 @@ const titleText = computed(() => (atMs.value == null ? '' : formatDateTime(atMs.
 }
 
 .nf__value {
+  font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
 }
 </style>

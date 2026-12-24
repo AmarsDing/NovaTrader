@@ -15,6 +15,7 @@ import (
 	"server/conf"
 	"server/pkg/appcfg"
 	"server/pkg/brokerif"
+	"server/pkg/ems"
 	"server/pkg/events"
 	"server/pkg/market"
 	"server/pkg/observe"
@@ -53,7 +54,16 @@ type Runner struct {
 	// liveUnknownBaseline 是 transport_unknown 告警的边沿基线：只记探测循环一根
 	// goroutine，无需加锁。归零重武装、上升沿才打屏（告警转净纪律，同 U6 族）。
 	liveUnknownBaseline int
-	beater              *registry.Beater
+	// qmtEventSeq 追踪 MiniQMT /v1/events/poll 已入账的最高事件序号。
+	qmtSeqMu        sync.Mutex
+	qmtEventSeq     int64
+	reconcileDaemon *ReconcileDaemon
+	repoQuoteFn     func(context.Context) (biz.RepoQuotes, error)
+	repoSubmitter   biz.RepoOrderSubmitter
+	algoQuoteFn     func(context.Context, string) (ems.Quote, error)
+	lastQuotesMu    sync.RWMutex
+	lastQuotes      map[string]ems.Quote
+	beater          *registry.Beater
 	addr                string
 	id                  string
 	interval            time.Duration
@@ -93,22 +103,112 @@ func NewRunner(c *conf.Trade, e *biz.Engine, ch *brokerif.Tracker, live *LiveCha
 	r.track.Subscribe(func(from, to brokerif.Status, at time.Time) {
 		r.publishChannel("sim", from, to, at)
 	})
-	// emfile 通道（G7 服务端接线）：未配置时 live 为 nil、状态面如实缺席；
-	// 起不来的半件实例已在装配期如实停在 down（装配早于这里的订阅，那一笔不补发事件，
-	// 读面第一次查询即如实返回 down，与「没取到≠0」同口径：如实表达，不回填假事件）。
-	if live != nil && live.Tracker != nil {
+	// 实盘多通道（MiniQMT 主 + emfile 备）：未配置时 live 为 nil、状态面如实缺席；
+	// 配置了但起不来的半件实例已在装配期如实停在 down。
+	if live != nil {
 		r.live = live
-		live.Tracker.Subscribe(func(from, to brokerif.Status, at time.Time) {
-			r.publishChannel("emfile", from, to, at)
-		})
-	}
-	// M13-T03：emfile 客户端可用时把文件单出口挂进引擎（confirm/cancel 两段式
-	// 出口链）。双闸（LiveEnabled 经 data.Settings、BrokerConnected 经核验链置位）
-	// 仍是必经门禁——本接线只提供通道，不放行任何实盘委托。
-	if live != nil && live.Client != nil {
-		e.AttachFileBroker(live.Client)
+		if live.QMTTracker != nil {
+			live.QMTTracker.Subscribe(func(from, to brokerif.Status, at time.Time) {
+				r.publishChannel("qmt", from, to, at)
+			})
+		}
+		if live.Tracker != nil {
+			live.Tracker.Subscribe(func(from, to brokerif.Status, at time.Time) {
+				r.publishChannel("emfile", from, to, at)
+			})
+		}
+		if broker := live.ActiveBroker(); broker != nil {
+			e.AttachLiveBroker(broker)
+		}
+		if e != nil && e.HasStore() {
+			r.reconcileDaemon = r.buildReconcileDaemon(logger)
+		}
 	}
 	return r
+}
+
+func (r *Runner) buildReconcileDaemon(logger log.Logger) *ReconcileDaemon {
+	if r.e == nil {
+		return nil
+	}
+	if r.live != nil && r.live.QMTClient != nil {
+		return NewReconcileDaemon(r.e, NewQMTReconcileSource(r.live.QMTClient), defaultReconcileTrading, logger).
+			WithPreIngest(NewQMTPreIngest(r.live.QMTClient, r.e))
+	}
+	if rs := r.reportSource(); rs != nil {
+		return NewReconcileDaemon(r.e, NewEMFileReconcileSource(rs, r.reportAccount()), defaultReconcileTrading, logger)
+	}
+	return nil
+}
+
+// ConfigureCashRepo 注入 14:52–15:25 尾盘国债逆回购行情提供者与可选实盘下单口。
+func (r *Runner) ConfigureCashRepo(quoteFn func(context.Context) (biz.RepoQuotes, error), submitter biz.RepoOrderSubmitter) {
+	r.repoQuoteFn = quoteFn
+	r.repoSubmitter = submitter
+}
+
+// ConfigureAlgoQuote 注入算法执行器（TWAP/UVWAP/POV/Iceberg/Limit-Sweep）的实时 L1 行情读取口。
+func (r *Runner) ConfigureAlgoQuote(quoteFn func(context.Context, string) (ems.Quote, error)) {
+	r.algoQuoteFn = quoteFn
+}
+
+func (r *Runner) cacheBarQuote(sym string, q ems.Quote) {
+	r.lastQuotesMu.Lock()
+	if r.lastQuotes == nil {
+		r.lastQuotes = map[string]ems.Quote{}
+	}
+	r.lastQuotes[sym] = q
+	r.lastQuotesMu.Unlock()
+}
+
+func (r *Runner) resolveAlgoQuote(ctx context.Context, sym string) (ems.Quote, error) {
+	if r.algoQuoteFn != nil {
+		return r.algoQuoteFn(ctx, sym)
+	}
+	r.lastQuotesMu.RLock()
+	q, ok := r.lastQuotes[sym]
+	r.lastQuotesMu.RUnlock()
+	if !ok {
+		return ems.Quote{}, ems.ErrMissingBenchmark
+	}
+	return q, nil
+}
+
+// TickAlgo 执行一拍活跃算法母单调度（拆单、±2% 价格笼子钳位、冰山补单、扫单重报价）。
+func (r *Runner) TickAlgo(ctx context.Context) ([]biz.Order, error) {
+	if r.e == nil || r.e.Algo() == nil {
+		return nil, nil
+	}
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	return r.e.Algo().Tick(ctx, now, r.resolveAlgoQuote)
+}
+
+// algoLoop 按 1 秒节拍驱动引擎内所有活跃的算法母单。
+func (r *Runner) algoLoop(ctx context.Context) {
+	if r.e == nil || r.e.Algo() == nil {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if c.Err() != nil {
+				cancel()
+				return
+			}
+			if _, err := r.TickAlgo(c); err != nil && c.Err() == nil {
+				r.log.Warnf("algo tick: %v", err)
+			}
+			cancel()
+		}
+	}
 }
 
 // Channel 暴露 sim 执行通道的状态机，供状态读面与测试订阅（G7）。
@@ -205,7 +305,7 @@ func (r *Runner) Start(ctx context.Context) error {
 		r.beginStop()
 		return context.Canceled
 	}
-	for _, run := range []func(context.Context){r.loop, r.evidenceLoop, r.watchLoop, r.liveProbeLoop, r.reportLoop, r.beatLoop} {
+	for _, run := range []func(context.Context){r.loop, r.evidenceLoop, r.watchLoop, r.liveProbeLoop, r.reportLoop, r.reconcileLoop, r.cashRepoLoop, r.algoLoop, r.beatLoop} {
 		r.wg.Add(1)
 		go func(run func(context.Context)) {
 			defer r.wg.Done()
@@ -220,12 +320,10 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// liveProbeLoop 是 emfile 通道的健康心跳：按 LiveChannel.Interval 节拍探测 broker-gw，
-// 成败由 remote.Client 按 Observer 口径折算进 LiveChannel.Tracker（与 sim 同一份状态机、
-// 同一份 publishChannel 纪律）。未配置（nil）或配置不合法的半件实例（Client 为 nil）
-// 直接返回不占循环——前者状态面如实缺席，后者已在装配期如实停在 down。
+// liveProbeLoop 是实盘通道（MiniQMT 主 + emfile 备）的健康心跳：按 LiveChannel.Interval
+// 节拍探测网关，成败折算进各自 Tracker。两路均未装配时直接返回不占循环。
 func (r *Runner) liveProbeLoop(ctx context.Context) {
-	if r.live == nil || r.live.Client == nil {
+	if r.live == nil || !r.live.HasAnyClient() {
 		return
 	}
 	ticker := time.NewTicker(r.live.Interval())
@@ -241,32 +339,162 @@ func (r *Runner) liveProbeLoop(ctx context.Context) {
 	}
 }
 
-// probeLive 做一次健康探测并折算 LIVE 通道闸（M13-T05）：探测成功置位
-// BrokerConnected，任何失败立即回落 false（fail-closed）——闸只由这条核验链
-// 驱动，无配置/界面旁路；引擎未装配（测试裸 Runner）时探测记账照旧、不翻闸。
+// probeLive 做一次实盘多通道健康探测并折算 LIVE 通道闸（MiniQMT 主 / emfile 备任一健康
+// 且通过启动三方对账才允许开闸 BrokerConnected=true；探测失败或启动对账未通过一律 fail-closed）。
 func (r *Runner) probeLive(ctx context.Context) {
-	if ctx.Err() != nil || r.live == nil || r.live.Client == nil {
+	if ctx.Err() != nil || r.live == nil || !r.live.HasAnyClient() {
 		return
 	}
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	done := observe.ForService("trade").Op("live_probe").Begin()
-	health, err := r.live.Probe(c)
-	if err != nil {
-		observe.FinishError(done, err)
+
+	anyHealthy := false
+	unknownTotal := 0
+	unknownChannel := ""
+	var lastErr error
+
+	if r.live.QMTClient != nil {
+		qh, qerr := r.live.ProbeQMT(c)
+		if qerr != nil {
+			lastErr = qerr
+			if c.Err() == nil {
+				r.log.Warnf("qmt probe: %v", qerr)
+			}
+		} else {
+			anyHealthy = true
+			if qh.TransportUnknown > 0 {
+				unknownChannel = biz.ChannelQMT
+			}
+			unknownTotal += qh.TransportUnknown
+		}
+	}
+	if r.live.Client != nil {
+		eh, eerr := r.live.Probe(c)
+		if eerr != nil {
+			lastErr = eerr
+			if c.Err() == nil {
+				r.log.Warnf("emfile probe: %v", eerr)
+			}
+		} else {
+			anyHealthy = true
+			if eh.TransportUnknown > 0 && unknownChannel == "" {
+				unknownChannel = biz.ChannelEMFile
+			}
+			unknownTotal += eh.TransportUnknown
+		}
+	}
+
+	if !anyHealthy {
+		observe.FinishError(done, lastErr)
 		if r.e != nil {
 			r.e.SetBrokerConnected(false)
 		}
-		if c.Err() == nil {
-			r.log.Warnf("emfile probe: %v", err)
-		}
 		return
+	}
+	// 启动对账闸门：装配了持久化账本与对账守护时，必须在首次连接/断线重连后先通过
+	// 启动三方对账（Matched && !OpenHalted），绝不在启动对账完成前抢先放开 BrokerConnected=true。
+	if r.e != nil && r.e.HasStore() && !r.e.LiveStartupReconciled() {
+		daemon := r.reconcileDaemon
+		if daemon == nil {
+			daemon = r.buildReconcileDaemon(log.DefaultLogger)
+			r.reconcileDaemon = daemon
+		}
+		if daemon != nil {
+			res, rerr := daemon.ReconcileStartup(c)
+			if rerr != nil || !res.Matched || res.OpenHalted {
+				observe.FinishError(done, rerr)
+				r.e.SetBrokerConnected(false)
+				if c.Err() == nil {
+					r.log.Warnf("live startup reconcile blocked gate: matched=%v halted=%v err=%v", res.Matched, res.OpenHalted, rerr)
+				}
+				return
+			}
+		}
 	}
 	done(observe.Succeeded)
 	if r.e != nil {
 		r.e.SetBrokerConnected(true)
 	}
-	r.noteLiveUnknown(health.TransportUnknown)
+	r.noteLiveUnknownForChannel(unknownChannel, unknownTotal)
+}
+
+// reconcileLoop 运行 5–10 秒盘中三方对账守护（优先 MiniQMT，次选 emfile）。
+// 启动对账优先由 probeLive 门控完成，盘中循环持续校核持仓/资金/活动单/成交。
+func (r *Runner) reconcileLoop(ctx context.Context) {
+	daemon := r.reconcileDaemon
+	if daemon == nil {
+		daemon = r.buildReconcileDaemon(log.DefaultLogger)
+		r.reconcileDaemon = daemon
+	}
+	if daemon == nil || r.e == nil {
+		return
+	}
+	daemon.Run(ctx)
+}
+
+// TickCashRepo 执行一拍 14:52–15:25 尾盘自动国债逆回购检查（DryRun/SIM 默认安全）。
+func (r *Runner) TickCashRepo(ctx context.Context, quotes biz.RepoQuotes) (biz.RepoPlanResult, error) {
+	if r.e == nil || r.e.CashRepo() == nil {
+		return biz.RepoPlanResult{}, nil
+	}
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	cfg := r.e.CashRepo().Config()
+	if !cfg.Enabled || !r.e.CashRepo().IsInRepoWindow(now) {
+		return biz.RepoPlanResult{SkippedReason: "outside_repo_window"}, nil
+	}
+	acct, err := r.e.Account(ctx, cfg.Account)
+	if err != nil {
+		return biz.RepoPlanResult{}, err
+	}
+	return r.e.CashRepo().Execute(ctx, now, acct.Cash, quotes, r.repoSubmitter)
+}
+
+// cashRepoLoop 在盘尾 14:52–15:25 按分钟节拍驱动自动国债逆回购管理器。
+// 未注入行情提供者时保持静默，不虚构利率（「没取到 ≠ 0」）。
+func (r *Runner) cashRepoLoop(ctx context.Context) {
+	if r.e == nil || r.e.CashRepo() == nil || r.repoQuoteFn == nil {
+		return
+	}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	step := func() {
+		now := time.Now()
+		if r.now != nil {
+			now = r.now()
+		}
+		if !r.e.CashRepo().IsInRepoWindow(now) {
+			return
+		}
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		quotes, err := r.repoQuoteFn(c)
+		if err != nil {
+			r.log.Warnf("cash repo quotes unavailable: %v", err)
+			return
+		}
+		res, err := r.TickCashRepo(c, quotes)
+		if err != nil {
+			r.log.Warnf("cash repo tick failed: %v", err)
+			return
+		}
+		if res.Executed || len(res.Legs) > 0 {
+			r.log.Infof("cash repo %s dry_run=%v executed=%v legs=%d notional=%.2f est_net=%.2f",
+				res.Account, res.DryRun, res.Executed, len(res.Legs), res.TotalNotional, res.TotalNetProfit)
+		}
+	}
+	step()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			step()
+		}
+	}
 }
 
 // noteLiveUnknown 是 transport_unknown 的告警边沿纪律（D7）：回执滞留 PREPARED/UNKNOWN
@@ -274,6 +502,10 @@ func (r *Runner) probeLive(ctx context.Context) {
 // 计数上升沿才告警（M10 再按 dedup_key 合并同义重复），计数归零重新武装——同源
 // 滞留数不变不重复打屏，恢复后新发能再次提醒。
 func (r *Runner) noteLiveUnknown(unknown int) {
+	r.noteLiveUnknownForChannel("", unknown)
+}
+
+func (r *Runner) noteLiveUnknownForChannel(channel string, unknown int) {
 	if unknown <= 0 {
 		r.liveUnknownBaseline = 0
 		return
@@ -282,25 +514,35 @@ func (r *Runner) noteLiveUnknown(unknown int) {
 		return
 	}
 	r.liveUnknownBaseline = unknown
-	r.publishLiveUnknown(unknown)
+	r.publishLiveUnknown(channel, unknown)
 }
 
 // publishLiveUnknown 把 transport_unknown 上升沿投递到 notify.request（L2=warn，
-// category=trade 与 alert-levels.ts levelOf 对齐）。与 publishChannel 同一链路纪律：
-// OpenTrace 幂等开根链、5s 发布上限、失败只记日志不反压探测循环。
-func (r *Runner) publishLiveUnknown(unknown int) {
+// category=trade 与 alert-levels.ts levelOf 对齐）。按通道准确文案区分 MiniQMT 与东财文件单。
+func (r *Runner) publishLiveUnknown(channel string, unknown int) {
 	if r.publish == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = events.OpenTrace(ctx)
+	title := "实盘通道传输回执未知"
+	body := fmt.Sprintf("实盘网关报告 %d 笔委托/撤单回执处于 UNKNOWN：是否已被柜台执行结局未知。"+
+		"严禁重发同一单号；请先只读查询原委托并核对成交回报。", unknown)
+	if channel == biz.ChannelQMT {
+		title = "MiniQMT 传输回执未知"
+		body = fmt.Sprintf("MiniQMT 网关报告 %d 笔委托/撤单回执处于 UNKNOWN：是否已被柜台执行结局未知。"+
+			"严禁重发同一 ClientOrderID；请只读查询原委托并核对成交回报。", unknown)
+	} else if channel == biz.ChannelEMFile || channel == "" {
+		title = "东财文件单传输回执未知"
+		body = fmt.Sprintf("broker-gw 报告 %d 笔委托/撤单回执处于 PREPARED/UNKNOWN：文件是否被量化终端执行结局未知。"+
+			"严禁重发同一 SID；先上机核对成交回报，再按原 SID 只读查询。", unknown)
+	}
 	env, err := events.NewWithContext(ctx, "trade", events.SubjectNotifyRequest, map[string]any{
-		"level":    "warn",
-		"category": "trade",
-		"title":    "东财文件单传输回执未知",
-		"body": fmt.Sprintf("broker-gw 报告 %d 笔委托/撤单回执处于 PREPARED/UNKNOWN：文件是否被量化终端执行结局未知。"+
-			"严禁重发同一 SID；先上机核对成交回报，再按原 SID 只读查询。", unknown),
+		"level":     "warn",
+		"category":  "trade",
+		"title":     title,
+		"body":      body,
 		"dedup_key": "trade:live-transport-unknown",
 	})
 	if err != nil {
@@ -655,6 +897,14 @@ func (r *Runner) onBars(msg *nats.Msg) {
 			done(observe.Rejected)
 			continue
 		}
+		r.cacheBarQuote(b.Symbol, ems.Quote{
+			Symbol:    b.Symbol,
+			Last:      b.Close,
+			LimitUp:   up,
+			LimitDown: down,
+			MinuteVol: b.Volume,
+			At:        b.Time,
+		})
 		applied, err := r.e.ApplySourceBar(events.ContextWithEnvelope(ctx, env), "SIM", b.Symbol, biz.Quote{
 			Time: b.Time,
 			Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume,
@@ -669,6 +919,15 @@ func (r *Runner) onBars(msg *nats.Msg) {
 		}
 		if err != nil {
 			r.log.Warnf("apply %s: %v", b.Symbol, err)
+			continue
+		}
+		// 业务深度方案 E-08：这根线撮合完，再看这只票的卖出条件（移动止损、炸板即卖、定时卖出）。
+		// 触发后下的卖单只会被之后的分钟线撮合。
+		if exitErr := r.e.EvalExitRules(ctx, b.Symbol, biz.Quote{
+			Time: b.Time, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume,
+			LimitUp: up, LimitDown: down,
+		}, now); exitErr != nil {
+			r.log.Warnf("exit rules %s: %v", b.Symbol, exitErr)
 		}
 	}
 }
@@ -722,6 +981,7 @@ func (r *Runner) onExit(msg *nats.Msg) {
 		Volume:        body.Volume,
 		Source:        "watch",
 		Operator:      "risk",
+		ForceExit:     true,
 		// A protection trigger such as "stop_loss" is not a strategy signal ID.
 		// Its original event remains the causal source of this exit order.
 	})
@@ -825,6 +1085,9 @@ func (r *Runner) loop(ctx context.Context) {
 			if c.Err() == nil {
 				if err := observedTradeCall("confirm_expiry", func() error { return r.e.ExpireConfirms(c) }); err != nil && c.Err() == nil {
 					r.log.Warnf("confirm: %v", err)
+				}
+				if r.e.HITL() != nil {
+					r.e.HITL().ExpireTimeouts(c)
 				}
 			}
 			if c.Err() == nil {

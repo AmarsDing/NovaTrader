@@ -290,12 +290,12 @@ func TestPriceMainBoard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ATR = (13×0.2 + 1.0) / 14；止盈 11.45+3×ATR=12.22 超过涨停 12.10，被夹住。
+	// ATR = (13×0.2 + 1.0) / 14；止盈 11.45+3×ATR=12.22 为跨日目标价，严禁被截断到当日涨停 12.10。
 	near(t, "atr", lv.ATR, 3.6/14, 1e-9)
 	if lv.LimitUp != 12.10 || lv.LimitDown != 9.90 {
 		t.Fatalf("limits %v %v", lv.LimitUp, lv.LimitDown)
 	}
-	if lv.Entry != 11.45 || lv.EntryLow != 11.39 || lv.EntryHigh != 11.51 || lv.StopLoss != 10.94 || lv.TakeProfit != 12.10 {
+	if lv.Entry != 11.45 || lv.EntryLow != 11.39 || lv.EntryHigh != 11.51 || lv.StopLoss != 10.94 || lv.TakeProfit != 12.22 {
 		t.Fatalf("levels=%+v", lv)
 	}
 }
@@ -320,7 +320,7 @@ func TestPriceMaxStopAndBoards(t *testing.T) {
 		t.Fatalf("stop loss %.4f exceeds 7%%", loss)
 	}
 
-	// 主板 ST 在 2026-07-06 之前是 5%，之后与主板一样是 10%。
+	// 主板 ST 在 2026-07-06 之前是 5%（涨停 11.55），11.45 近涨停允许 EntryHigh=up 且跨日止盈 >= entry*1.15=13.17。
 	s = firstBoardSnap()
 	s.ST = true
 	s.AsOf = time.Date(2026, 6, 1, 10, 0, 0, 0, asOf.Location())
@@ -328,7 +328,7 @@ func TestPriceMaxStopAndBoards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lv.LimitUp != 11.55 || lv.TakeProfit != 11.55 || lv.EntryHigh != 11.51 {
+	if lv.LimitUp != 11.55 || lv.EntryHigh != 11.55 || lv.TakeProfit != 13.17 {
 		t.Fatalf("ST levels=%+v", lv)
 	}
 	s.AsOf = asOf
@@ -336,8 +336,17 @@ func TestPriceMaxStopAndBoards(t *testing.T) {
 		t.Fatalf("ST after 2026-07-06 limit up=%v", lv.LimitUp)
 	}
 
-	if _, err := p.Buy(firstBoardSnap(), 12.10); !errors.Is(err, ErrLevels) {
-		t.Fatalf("entry at limit up must collapse, err=%v", err)
+	// 近/达涨停价时允许 EntryHigh=up 且跨日 TakeProfit=max(entry+TakeATR*atr, entry*1.15)，不再误报 ErrLevels。
+	lv, err = p.Buy(firstBoardSnap(), 12.10)
+	if err != nil {
+		t.Fatalf("near/at limit up should compute cross-day take profit, err=%v", err)
+	}
+	if lv.EntryHigh != 12.10 || lv.TakeProfit != 13.92 {
+		t.Fatalf("at limit up levels=%+v", lv)
+	}
+	// 跌停价处止损与入场下沿塌缩，必须返回 ErrLevels。
+	if _, err := p.Buy(firstBoardSnap(), 9.90); !errors.Is(err, ErrLevels) {
+		t.Fatalf("entry at limit down must collapse, err=%v", err)
 	}
 	short := firstBoardSnap()
 	short.Bars = short.Bars[len(short.Bars)-10:]

@@ -1,6 +1,9 @@
 /**
- * A 股多周期重采样与分时均价线（VWAP）纯函数计算。
- * 无需新增后端接口：由 1m 聚合生成分时 / 5m / 15m / 30m / 60m，由 1d 聚合生成周线（1w）。
+ * A 股多周期重采样、分时均价线（VWAP）与全周期增量聚合器（BarAggregator）。
+ *
+ * - 一次性批处理：`resampleBars(raw, freq)` / `computeIntradayVwap(dayBars)`（100% 兼容存量调用）；
+ * - 实时流式增量：`createBarAggregator(freq)` 从实时 incoming 1m/1d bar 原地更新最后一根 K 线与分时 VWAP，
+ *   不克隆整条 bars/vwap 数组，并正确处理同一分钟内反复刷新的实时 tick（不重复累加量额）。
  */
 import type { Bar } from '@/api/market'
 import { parseTime } from '@/utils/time'
@@ -82,7 +85,7 @@ function ashare60mBucketKey(ms: number): string {
   return `${day}#${slot}`
 }
 
-/** ISO 周键（YYYY-Www）：将同一交易周的日线合并为周 K。 */
+/** ISO 周键（YYYY-Www）：将同一交易周的日线或分钟线合并为周 K。 */
 function isoWeekKey(dayStr: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dayStr)
   if (!m) return dayStr
@@ -90,7 +93,7 @@ function isoWeekKey(dayStr: string): string {
   const dayNum = dt.getUTCDay() || 7
   dt.setUTCDate(dt.getUTCDate() + 4 - dayNum)
   const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1))
-  const weekNo = Math.ceil((((dt.getTime() - yearStart.getTime()) / 86400_000) + 1) / 7)
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400_000 + 1) / 7)
   return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`
 }
 
@@ -128,6 +131,22 @@ function mergeGroup(group: Bar[], time: string): Bar {
   }
 }
 
+function computeVwapValue(close: number, cumAmt: number, cumVol: number, cumWeighted: number): number {
+  let vwap: number
+  if (cumAmt > 0 && cumVol > 0) {
+    vwap = cumAmt / cumVol
+    // 若数据源成交额单位为万元或成交量单位为手导致量纲偏离现价 >20 倍，自动回落为价×量加权均价
+    if (vwap > close * 20 || vwap < close / 20) {
+      vwap = cumWeighted / cumVol
+    }
+  } else if (cumVol > 0) {
+    vwap = cumWeighted / cumVol
+  } else {
+    vwap = close
+  }
+  return Math.round(vwap * 1000) / 1000
+}
+
 /** 计算单日分时均价线（VWAP）：优先累计成交额/累计成交量，缺额时用收盘价×量加权。 */
 export function computeIntradayVwap(dayBars: Bar[]): VwapPoint[] {
   const out: VwapPoint[] = []
@@ -141,19 +160,7 @@ export function computeIntradayVwap(dayBars: Bar[]): VwapPoint[] {
     cumVol += vol
     cumAmt += amt
     cumWeighted += b.close * vol
-    let vwap: number
-    if (cumAmt > 0 && cumVol > 0) {
-      vwap = cumAmt / cumVol
-      // 若数据源成交额单位为万元或成交量单位为手导致量纲偏离现价 >20 倍，自动回落为价×量加权均价
-      if (vwap > b.close * 20 || vwap < b.close / 20) {
-        vwap = cumWeighted / cumVol
-      }
-    } else if (cumVol > 0) {
-      vwap = cumWeighted / cumVol
-    } else {
-      vwap = b.close
-    }
-    out.push({ time: String(b.time), value: Math.round(vwap * 1000) / 1000 })
+    out.push({ time: String(b.time), value: computeVwapValue(b.close, cumAmt, cumVol, cumWeighted) })
   }
   return out
 }
@@ -223,4 +230,342 @@ export function resampleBars(raw: Bar[], freq: ChartFreq): ResampledChartData {
     return mergeGroup(g, String(g[0]!.time))
   })
   return { bars: resampled, vwap: [] }
+}
+
+/* ---------- 增量流式 BarAggregator（原地更新，零全量克隆） ---------- */
+
+export interface BarAggregateUpdate {
+  /** append=新开桶；update=原地刷新最后一根；reset=分时跨日重置；ignore=无效或乱序旧 bar。 */
+  action: 'append' | 'update' | 'reset' | 'ignore'
+  bar: Bar | null
+  vwapPoint: VwapPoint | null
+  /** 内部维护的数组引用（原地变更，不克隆）。 */
+  bars: Bar[]
+  vwap: VwapPoint[]
+}
+
+export interface BarAggregator {
+  readonly freq: ChartFreq
+  seed(raw: Bar[]): ResampledChartData
+  push(incoming: Bar): BarAggregateUpdate
+  snapshot(): ResampledChartData
+  reset(): void
+}
+
+interface BucketBase {
+  open: number | null
+  high: number | null
+  low: number | null
+  close: number | null
+  volume: number
+  amount: number
+  hasVol: boolean
+  hasAmt: boolean
+}
+
+function emptyBase(): BucketBase {
+  return {
+    open: null,
+    high: null,
+    low: null,
+    close: null,
+    volume: 0,
+    amount: 0,
+    hasVol: false,
+    hasAmt: false,
+  }
+}
+
+function commitBarToBase(base: BucketBase, b: Bar): void {
+  if (base.open == null && b.open != null) base.open = b.open
+  if (b.high != null) base.high = base.high == null ? b.high : Math.max(base.high, b.high)
+  if (b.low != null) base.low = base.low == null ? b.low : Math.min(base.low, b.low)
+  if (b.close != null) base.close = b.close
+  if (b.volume != null) {
+    base.volume += b.volume
+    base.hasVol = true
+  }
+  if (b.amount != null) {
+    base.amount += b.amount
+    base.hasAmt = true
+  }
+}
+
+function writeCombinedBar(target: Bar, base: BucketBase, cur: Bar, time: string): void {
+  target.time = time
+  target.open = base.open != null ? base.open : cur.open
+  target.high =
+    base.high == null ? cur.high : cur.high == null ? base.high : Math.max(base.high, cur.high)
+  target.low =
+    base.low == null ? cur.low : cur.low == null ? base.low : Math.min(base.low, cur.low)
+  target.close = cur.close != null ? cur.close : base.close
+  if (base.hasVol || cur.volume != null) {
+    target.volume = (base.hasVol ? base.volume : 0) + (cur.volume ?? 0)
+  } else {
+    target.volume = null
+  }
+  if (base.hasAmt || cur.amount != null) {
+    target.amount = (base.hasAmt ? base.amount : 0) + (cur.amount ?? 0)
+  } else {
+    target.amount = null
+  }
+}
+
+function cloneBar(b: Bar): Bar {
+  return {
+    time: String(b.time),
+    open: b.open,
+    high: b.high,
+    low: b.low,
+    close: b.close,
+    volume: b.volume,
+    amount: b.amount,
+  }
+}
+
+function bucketOf(freq: ChartFreq, bar: Bar): { key: string; ms: number | null } | null {
+  const timeStr = String(bar.time ?? '').trim()
+  if (!timeStr) return null
+  if (freq === '1w') {
+    const day = shanghaiDayKey(timeStr)
+    if (!day) return null
+    const dt = parseTime(timeStr)
+    return { key: isoWeekKey(day), ms: dt ? dt.getTime() : null }
+  }
+  if (freq === '1d') {
+    const day = shanghaiDayKey(timeStr)
+    if (!day) return null
+    const dt = parseTime(timeStr)
+    return { key: day, ms: dt ? dt.getTime() : null }
+  }
+  const dt = parseTime(timeStr)
+  if (!dt) return null
+  const ms = dt.getTime()
+  if (freq === '60m') {
+    return { key: ashare60mBucketKey(ms), ms }
+  }
+  if (freq === '5m' || freq === '15m' || freq === '30m') {
+    const spanMs = (freq === '5m' ? 5 : freq === '15m' ? 15 : 30) * 60_000
+    const bucketStart = Math.floor(ms / spanMs) * spanMs
+    // 固定宽度十进制串保证字符串比较与数值比较同序。
+    return { key: String(bucketStart).padStart(16, '0'), ms }
+  }
+  // 1m / ts：每根原始 1m bar 各自成桶，以毫秒键保证严格时序。
+  return { key: String(ms).padStart(16, '0'), ms }
+}
+
+/**
+ * 创建全周期增量聚合器：
+ * - `ts`：只保留最新上海交易日并原地流式更新分时 K 线与 VWAP；
+ * - `1m` / `1d`：原地更新最后一根同时间戳 bar 或追加新 bar；
+ * - `5m` / `15m` / `30m` / `60m` / `1w`：从实时 incoming 1m（或 1d）bar 原地聚合更新最后一根桶 K 线，
+ *   绝不克隆整个数组，且支持同一分钟内多次刷新不重复累加量额。
+ */
+export function createBarAggregator(freq: ChartFreq): BarAggregator {
+  const bars: Bar[] = []
+  const vwap: VwapPoint[] = []
+
+  // 分时 VWAP 累计状态（记录除最后一根外的基数 + 最后一根状态）
+  let tsDayKey = ''
+  let tsBaseAmt = 0
+  let tsBaseVol = 0
+  let tsBaseWeighted = 0
+  let tsLastBar: Bar | null = null
+  let tsLastMs: number | null = null
+  let tsLastHasVwap = false
+
+  // 多周期桶状态（bucketBase = 桶内已定稿源 bar 汇总；lastSource = 桶内最新一根源 bar）
+  let currentBucketKey = ''
+  let lastSourceKey = ''
+  let lastSourceMs: number | null = null
+  let bucketBase: BucketBase = emptyBase()
+  let lastSourceBar: Bar | null = null
+
+  function reset(): void {
+    bars.length = 0
+    vwap.length = 0
+    tsDayKey = ''
+    tsBaseAmt = 0
+    tsBaseVol = 0
+    tsBaseWeighted = 0
+    tsLastBar = null
+    tsLastMs = null
+    tsLastHasVwap = false
+    currentBucketKey = ''
+    lastSourceKey = ''
+    lastSourceMs = null
+    bucketBase = emptyBase()
+    lastSourceBar = null
+  }
+
+  function commitTsLastToBase(): void {
+    if (!tsLastBar || tsLastBar.close == null || tsLastBar.close <= 0) return
+    const vol = tsLastBar.volume != null && tsLastBar.volume > 0 ? tsLastBar.volume : 0
+    const amt = tsLastBar.amount != null && tsLastBar.amount > 0 ? tsLastBar.amount : 0
+    tsBaseVol += vol
+    tsBaseAmt += amt
+    tsBaseWeighted += tsLastBar.close * vol
+  }
+
+  function pushTs(incoming: Bar): BarAggregateUpdate {
+    const timeStr = String(incoming.time ?? '').trim()
+    const dayKey = shanghaiDayKey(timeStr)
+    if (!dayKey) return { action: 'ignore', bar: null, vwapPoint: null, bars, vwap }
+    const dt = parseTime(timeStr)
+    const ms = dt ? dt.getTime() : null
+
+    if (tsDayKey && dayKey < tsDayKey) {
+      return { action: 'ignore', bar: null, vwapPoint: null, bars, vwap }
+    }
+
+    let action: 'append' | 'update' | 'reset' = 'append'
+    if (tsDayKey && dayKey > tsDayKey) {
+      bars.length = 0
+      vwap.length = 0
+      tsBaseAmt = 0
+      tsBaseVol = 0
+      tsBaseWeighted = 0
+      tsLastBar = null
+      tsLastMs = null
+      tsLastHasVwap = false
+      action = 'reset'
+    }
+    tsDayKey = dayKey
+
+    const sameMinute =
+      tsLastBar !== null &&
+      ((ms !== null && tsLastMs !== null && ms === tsLastMs) || timeStr === String(tsLastBar.time))
+
+    if (!sameMinute && ms !== null && tsLastMs !== null && ms < tsLastMs) {
+      return { action: 'ignore', bar: null, vwapPoint: null, bars, vwap }
+    }
+
+    const nextBar = cloneBar(incoming)
+    let activeBar: Bar
+    if (sameMinute && bars.length > 0) {
+      action = 'update'
+      activeBar = bars[bars.length - 1]!
+      activeBar.time = nextBar.time
+      activeBar.open = nextBar.open
+      activeBar.high = nextBar.high
+      activeBar.low = nextBar.low
+      activeBar.close = nextBar.close
+      activeBar.volume = nextBar.volume
+      activeBar.amount = nextBar.amount
+    } else {
+      commitTsLastToBase()
+      activeBar = nextBar
+      bars.push(activeBar)
+    }
+
+    tsLastBar = cloneBar(incoming)
+    tsLastMs = ms
+
+    let vwapPoint: VwapPoint | null = null
+    if (incoming.close != null && incoming.close > 0) {
+      const vol = incoming.volume != null && incoming.volume > 0 ? incoming.volume : 0
+      const amt = incoming.amount != null && incoming.amount > 0 ? incoming.amount : 0
+      const value = computeVwapValue(
+        incoming.close,
+        tsBaseAmt + amt,
+        tsBaseVol + vol,
+        tsBaseWeighted + incoming.close * vol,
+      )
+      if (sameMinute && tsLastHasVwap && vwap.length > 0) {
+        const pt = vwap[vwap.length - 1]!
+        pt.time = timeStr
+        pt.value = value
+        vwapPoint = pt
+      } else {
+        vwapPoint = { time: timeStr, value }
+        vwap.push(vwapPoint)
+        tsLastHasVwap = true
+      }
+    } else if (sameMinute && tsLastHasVwap && vwap.length > 0) {
+      vwap.pop()
+      tsLastHasVwap = false
+    } else if (!sameMinute) {
+      tsLastHasVwap = false
+    }
+
+    return { action, bar: activeBar, vwapPoint, bars, vwap }
+  }
+
+  function pushBucketed(incoming: Bar): BarAggregateUpdate {
+    const info = bucketOf(freq, incoming)
+    if (!info) return { action: 'ignore', bar: null, vwapPoint: null, bars, vwap }
+
+    const { key: bucketKey, ms } = info
+    const srcKey = ms !== null ? String(ms) : String(incoming.time)
+
+    // 乱序旧桶直接忽略
+    if (currentBucketKey && bucketKey < currentBucketKey) {
+      return { action: 'ignore', bar: null, vwapPoint: null, bars, vwap }
+    }
+
+    // 首次或进入新桶：原地 append 一根新桶 K 线
+    if (!currentBucketKey || bucketKey > currentBucketKey) {
+      currentBucketKey = bucketKey
+      bucketBase = emptyBase()
+      lastSourceBar = cloneBar(incoming)
+      lastSourceKey = srcKey
+      lastSourceMs = ms
+      const created = cloneBar(incoming)
+      bars.push(created)
+      return { action: 'append', bar: created, vwapPoint: null, bars, vwap }
+    }
+
+    // 同桶内：判断是否乱序旧源 bar
+    if (ms !== null && lastSourceMs !== null && ms < lastSourceMs) {
+      return { action: 'ignore', bar: null, vwapPoint: null, bars, vwap }
+    }
+
+    const active = bars[bars.length - 1]!
+    const nextSource = cloneBar(incoming)
+    const sameSource = srcKey === lastSourceKey
+
+    if (!sameSource && lastSourceBar) {
+      // 新一根源 bar 进入同一个高周期桶：把上一根源 bar 定稿进 bucketBase
+      commitBarToBase(bucketBase, lastSourceBar)
+    }
+
+    lastSourceBar = nextSource
+    lastSourceKey = srcKey
+    lastSourceMs = ms
+
+    // 周线（1w）与日线（1d）展示最新一根时间；5m/15m/30m/60m 保持桶首根时间（与 resampleBars 严格一致）。
+    const bucketTime = freq === '1w' || freq === '1d' || freq === '1m' ? nextSource.time : String(active.time)
+    writeCombinedBar(active, bucketBase, nextSource, bucketTime)
+
+    return { action: 'update', bar: active, vwapPoint: null, bars, vwap }
+  }
+
+  function push(incoming: Bar): BarAggregateUpdate {
+    return freq === 'ts' ? pushTs(incoming) : pushBucketed(incoming)
+  }
+
+  function seed(raw: Bar[]): ResampledChartData {
+    reset()
+    if (!raw.length) return { bars, vwap }
+    if (freq === 'ts') {
+      const lastDay = shanghaiDayKey(String(raw[raw.length - 1]!.time))
+      const todayBars = lastDay ? raw.filter((b) => shanghaiDayKey(String(b.time)) === lastDay) : raw
+      for (const b of todayBars) pushTs(b)
+      return { bars, vwap }
+    }
+    for (const b of raw) pushBucketed(b)
+    return { bars, vwap }
+  }
+
+  function snapshot(): ResampledChartData {
+    return { bars, vwap }
+  }
+
+  return {
+    freq,
+    seed,
+    push,
+    snapshot,
+    reset,
+  }
 }

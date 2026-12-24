@@ -166,6 +166,20 @@ func (_c *SectorHeatCreate) SetNillableLeaderReason(v *string) *SectorHeatCreate
 	return _c
 }
 
+// SetCoreSymbol sets the "core_symbol" field.
+func (_c *SectorHeatCreate) SetCoreSymbol(v string) *SectorHeatCreate {
+	_c.mutation.SetCoreSymbol(v)
+	return _c
+}
+
+// SetNillableCoreSymbol sets the "core_symbol" field if the given value is not nil.
+func (_c *SectorHeatCreate) SetNillableCoreSymbol(v *string) *SectorHeatCreate {
+	if v != nil {
+		_c.SetCoreSymbol(*v)
+	}
+	return _c
+}
+
 // SetOverseasImpulse sets the "overseas_impulse" field.
 func (_c *SectorHeatCreate) SetOverseasImpulse(v float64) *SectorHeatCreate {
 	_c.mutation.SetOverseasImpulse(v)
@@ -251,6 +265,10 @@ func (_c *SectorHeatCreate) defaults() {
 		v := sectorheat.DefaultLeaderReason
 		_c.mutation.SetLeaderReason(v)
 	}
+	if _, ok := _c.mutation.CoreSymbol(); !ok {
+		v := sectorheat.DefaultCoreSymbol
+		_c.mutation.SetCoreSymbol(v)
+	}
 	if _, ok := _c.mutation.OverseasImpulse(); !ok {
 		v := sectorheat.DefaultOverseasImpulse
 		_c.mutation.SetOverseasImpulse(v)
@@ -308,6 +326,14 @@ func (_c *SectorHeatCreate) check() error {
 	if v, ok := _c.mutation.LeaderReason(); ok {
 		if err := sectorheat.LeaderReasonValidator(v); err != nil {
 			return &ValidationError{Name: "leader_reason", err: fmt.Errorf(`ent: validator failed for field "SectorHeat.leader_reason": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.CoreSymbol(); !ok {
+		return &ValidationError{Name: "core_symbol", err: errors.New(`ent: missing required field "SectorHeat.core_symbol"`)}
+	}
+	if v, ok := _c.mutation.CoreSymbol(); ok {
+		if err := sectorheat.CoreSymbolValidator(v); err != nil {
+			return &ValidationError{Name: "core_symbol", err: fmt.Errorf(`ent: validator failed for field "SectorHeat.core_symbol": %w`, err)}
 		}
 	}
 	if _, ok := _c.mutation.OverseasImpulse(); !ok {
@@ -387,6 +413,10 @@ func (_c *SectorHeatCreate) createSpec() (*SectorHeat, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.LeaderReason(); ok {
 		_spec.SetField(sectorheat.FieldLeaderReason, field.TypeString, value)
 		_node.LeaderReason = value
+	}
+	if value, ok := _c.mutation.CoreSymbol(); ok {
+		_spec.SetField(sectorheat.FieldCoreSymbol, field.TypeString, value)
+		_node.CoreSymbol = value
 	}
 	if value, ok := _c.mutation.OverseasImpulse(); ok {
 		_spec.SetField(sectorheat.FieldOverseasImpulse, field.TypeFloat64, value)
@@ -627,6 +657,18 @@ func (u *SectorHeatUpsert) SetLeaderReason(v string) *SectorHeatUpsert {
 // UpdateLeaderReason sets the "leader_reason" field to the value that was provided on create.
 func (u *SectorHeatUpsert) UpdateLeaderReason() *SectorHeatUpsert {
 	u.SetExcluded(sectorheat.FieldLeaderReason)
+	return u
+}
+
+// SetCoreSymbol sets the "core_symbol" field.
+func (u *SectorHeatUpsert) SetCoreSymbol(v string) *SectorHeatUpsert {
+	u.Set(sectorheat.FieldCoreSymbol, v)
+	return u
+}
+
+// UpdateCoreSymbol sets the "core_symbol" field to the value that was provided on create.
+func (u *SectorHeatUpsert) UpdateCoreSymbol() *SectorHeatUpsert {
+	u.SetExcluded(sectorheat.FieldCoreSymbol)
 	return u
 }
 
@@ -902,6 +944,20 @@ func (u *SectorHeatUpsertOne) SetLeaderReason(v string) *SectorHeatUpsertOne {
 func (u *SectorHeatUpsertOne) UpdateLeaderReason() *SectorHeatUpsertOne {
 	return u.Update(func(s *SectorHeatUpsert) {
 		s.UpdateLeaderReason()
+	})
+}
+
+// SetCoreSymbol sets the "core_symbol" field.
+func (u *SectorHeatUpsertOne) SetCoreSymbol(v string) *SectorHeatUpsertOne {
+	return u.Update(func(s *SectorHeatUpsert) {
+		s.SetCoreSymbol(v)
+	})
+}
+
+// UpdateCoreSymbol sets the "core_symbol" field to the value that was provided on create.
+func (u *SectorHeatUpsertOne) UpdateCoreSymbol() *SectorHeatUpsertOne {
+	return u.Update(func(s *SectorHeatUpsert) {
+		s.UpdateCoreSymbol()
 	})
 }
 
@@ -1344,6 +1400,20 @@ func (u *SectorHeatUpsertBulk) SetLeaderReason(v string) *SectorHeatUpsertBulk {
 func (u *SectorHeatUpsertBulk) UpdateLeaderReason() *SectorHeatUpsertBulk {
 	return u.Update(func(s *SectorHeatUpsert) {
 		s.UpdateLeaderReason()
+	})
+}
+
+// SetCoreSymbol sets the "core_symbol" field.
+func (u *SectorHeatUpsertBulk) SetCoreSymbol(v string) *SectorHeatUpsertBulk {
+	return u.Update(func(s *SectorHeatUpsert) {
+		s.SetCoreSymbol(v)
+	})
+}
+
+// UpdateCoreSymbol sets the "core_symbol" field to the value that was provided on create.
+func (u *SectorHeatUpsertBulk) UpdateCoreSymbol() *SectorHeatUpsertBulk {
+	return u.Update(func(s *SectorHeatUpsert) {
+		s.UpdateCoreSymbol()
 	})
 }
 

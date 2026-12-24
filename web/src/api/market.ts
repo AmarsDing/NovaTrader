@@ -1,9 +1,19 @@
 import { request } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 import { useSecurityStore, type SecurityBasicPatch } from '@/stores/security'
-import type { Bar, LimitBoard, MarketIndicator, SectorRow, Sentiment, SentimentView } from './types/market'
+import type { Bar, LimitBoard, MarketIndicator, SectorRow as BaseSectorRow, Sentiment, SentimentView } from './types/market'
 
-export type { Bar, LimitBoard, MarketIndicator, SectorRow, Sentiment, SentimentView }
+export interface SectorRow extends BaseSectorRow {
+  upLimitRatio?: number | null
+  amountShare?: number | null
+  heatDelta?: number | null
+  rankDelta?: number | null
+  amountShareDelta?: number | null
+  upLimitRatioDelta?: number | null
+  rotationAccel?: number | null
+}
+
+export type { Bar, LimitBoard, MarketIndicator, Sentiment, SentimentView }
 
 /* ---------- 名称字典（方案 §6.2 填充路 2/3 + 附录 B-5） ---------- */
 
@@ -144,22 +154,41 @@ export async function getSentiment(): Promise<SentimentView> {
 
 export async function listSectors(top = 8): Promise<SectorRow[]> {
   const data = await request('/api/market/sectors', { query: { top } })
-  return asList(data, 'sectors').map((raw) => ({
-    code: pick<string>(raw, 'sectorCode', 'sector_code') || '',
-    name: pick<string>(raw, 'name') || pick<string>(raw, 'sectorCode', 'sector_code') || '',
-    rank: num(pick(raw, 'rank')),
-    heat: num(pick(raw, 'heat')),
-    avgPct: num(pick(raw, 'avgPct', 'avg_pct')),
-    overseas: num(pick(raw, 'overseasImpulse', 'overseas_impulse')),
-    leader: pick<string>(raw, 'leaderSymbol', 'leader_symbol') || '',
-    /* 批次 A9：proto SectorHeat 全量接线（曾丢弃）——涨停数/上涨占比/成交额/成员数/龙头理由。 */
-    upLimitCount: num(pick(raw, 'upLimitCount', 'up_limit_count')),
-    advanceRatio: num(pick(raw, 'advanceRatio', 'advance_ratio')),
-    amount: num(pick(raw, 'amount')),
-    memberCount: num(pick(raw, 'memberCount', 'member_count')),
-    leaderReason: pick<string>(raw, 'leaderReason', 'leader_reason') || '',
-    asOf: pick<string>(raw, 'asOf', 'as_of') || '',
-  }))
+  return asList(data, 'sectors').map((raw) => {
+    const upLimitRatio = num(pick(raw, 'upLimitRatio', 'up_limit_ratio'))
+    const amountShare = num(pick(raw, 'amountShare', 'amount_share'))
+    const heatDelta = num(pick(raw, 'heatDelta', 'heat_delta'))
+    const rankDelta = num(pick(raw, 'rankDelta', 'rank_delta'))
+    const amountShareDelta = num(pick(raw, 'amountShareDelta', 'amount_share_delta'))
+    const upLimitRatioDelta = num(pick(raw, 'upLimitRatioDelta', 'up_limit_ratio_delta'))
+    const rotationAccel = num(pick(raw, 'rotationAccel', 'rotation_accel'))
+    return {
+      code: pick<string>(raw, 'sectorCode', 'sector_code') || '',
+      name: pick<string>(raw, 'name') || pick<string>(raw, 'sectorCode', 'sector_code') || '',
+      rank: num(pick(raw, 'rank')),
+      heat: num(pick(raw, 'heat')),
+      avgPct: num(pick(raw, 'avgPct', 'avg_pct')),
+      overseas: num(pick(raw, 'overseasImpulse', 'overseas_impulse')),
+      leader: pick<string>(raw, 'leaderSymbol', 'leader_symbol') || '',
+      /* 批次 A9：proto SectorHeat 全量接线（曾丢弃）——涨停数/上涨占比/成交额/成员数/龙头理由。 */
+      upLimitCount: num(pick(raw, 'upLimitCount', 'up_limit_count')),
+      advanceRatio: num(pick(raw, 'advanceRatio', 'advance_ratio')),
+      amount: num(pick(raw, 'amount')),
+      memberCount: num(pick(raw, 'memberCount', 'member_count')),
+      leaderReason: pick<string>(raw, 'leaderReason', 'leader_reason') || '',
+      core: pick<string>(raw, 'coreSymbol', 'core_symbol') || '',
+      topStreak: num(pick(raw, 'topStreak', 'top_streak')),
+      topStreakCapped: !!pick(raw, 'topStreakCapped', 'top_streak_capped'),
+      ...(upLimitRatio !== null ? { upLimitRatio } : {}),
+      ...(amountShare !== null ? { amountShare } : {}),
+      ...(heatDelta !== null ? { heatDelta } : {}),
+      ...(rankDelta !== null ? { rankDelta } : {}),
+      ...(amountShareDelta !== null ? { amountShareDelta } : {}),
+      ...(upLimitRatioDelta !== null ? { upLimitRatioDelta } : {}),
+      ...(rotationAccel !== null ? { rotationAccel } : {}),
+      asOf: pick<string>(raw, 'asOf', 'as_of') || '',
+    }
+  })
 }
 
 /** 情绪快照全量（M02 §6）：五阶段 + 计数 + 系数 + 风险等级。 */
@@ -187,9 +216,9 @@ export async function getSentimentDetail(): Promise<Sentiment> {
   }
 }
 
-/** 涨跌停列表（M02 §5）：direction = UP / DOWN。 */
-export async function listLimits(direction: 'UP' | 'DOWN' = 'UP'): Promise<LimitBoard[]> {
-  const data = await request('/api/market/limits', { query: { direction } })
+/** 涨跌停列表（M02 §5）：direction = UP / DOWN；tradeDate 空为当日（盘前回看上一交易日时传日期）。 */
+export async function listLimits(direction: 'UP' | 'DOWN' = 'UP', tradeDate = ''): Promise<LimitBoard[]> {
+  const data = await request('/api/market/limits', { query: { direction, trade_date: tradeDate || undefined } })
   return asList(data, 'boards', 'limits', 'items').map((raw) => ({
     symbol: pick<string>(raw, 'symbol') || '',
     tradeDate: pick<string>(raw, 'tradeDate', 'trade_date') || '',
@@ -588,6 +617,8 @@ export interface QuoteView {
   /** 附录 B-2（optional）：52 周高/低前复权口径窗口值；服务端窗口不足不返回 → null 显「—」（数据纪律，禁虚构）。 */
   high52w: number | null
   low52w: number | null
+  /** 量比（E-06）：每分钟成交量相对前 5 日日均的倍数；前 5 日日线不全或还没成交时为 null。 */
+  volumeRatio: number | null
   /** snap=盘中快照；1d=最近日线回退；空=无数据。 */
   source: string
   asOf: string
@@ -670,6 +701,7 @@ export async function getQuote(symbol: string): Promise<QuoteView> {
     noLimit: !!(raw.noLimit ?? raw.no_limit),
     // B-2 optional 缺窗不序列化：num() 返 null 直落「—」，不走 ?? 0（0=「未知」口径会把 structural 缺窗冒充成行情零值）。
     high52w: num(pick(raw, 'high52w', 'high_52w')),
+    volumeRatio: num(pick(raw, 'volumeRatio', 'volume_ratio')),
     low52w: num(pick(raw, 'low52w', 'low_52w')),
     source: pick<string>(raw, 'source') || '',
     asOf: pick<string>(raw, 'asOf', 'as_of') || '',
@@ -817,4 +849,186 @@ export async function getChipDistribution(symbol: string): Promise<ChipDistribut
     windowStart: pick<string>(raw, 'windowStart', 'window_start') || '',
     windowEnd: pick<string>(raw, 'windowEnd', 'window_end') || '',
   }
+}
+
+/* ---------- 业务深度方案 D3（只读）：研报预期 / 财务排雷 / AH 溢价 ----------
+ * 三个接口后端早已上线（market.proto GetReportEstimates / GetFinanceBrief / GetAHPremium），此前前端零调用。
+ * 「没取到≠0」：proto optional 字段缺省一律 null，不落 0。 */
+
+export interface ReportEstimateRow {
+  publishDate: string
+  org: string
+  estYear: number
+  eps: number | null
+  pe: number | null
+  aimLow: number | null
+  aimHigh: number | null
+  rating: string
+  lastRating: string
+  researcher: string
+}
+
+export interface ReportEstimates {
+  symbol: string
+  found: boolean
+  rows: ReportEstimateRow[]
+  days: number
+  windowStart: string
+  asOf: string
+}
+
+export async function getReportEstimates(symbol: string, days = 90): Promise<ReportEstimates> {
+  const data = await request('/api/market/report-estimates', { query: { symbol, days } })
+  const raw = (data ?? {}) as RawRecord
+  return {
+    symbol: pick<string>(raw, 'symbol') || symbol,
+    found: !!raw.found,
+    rows: asList<RawRecord>(raw, 'rows').map((r) => ({
+      publishDate: pick<string>(r, 'publishDate', 'publish_date') || '',
+      org: pick<string>(r, 'orgSname', 'org_sname') || '',
+      estYear: num(pick(r, 'estYear', 'est_year')) ?? 0,
+      eps: num(pick(r, 'eps')),
+      pe: num(pick(r, 'pe')),
+      aimLow: num(pick(r, 'aimPriceLow', 'aim_price_low')),
+      aimHigh: num(pick(r, 'aimPriceHigh', 'aim_price_high')),
+      rating: pick<string>(r, 'rating') || '',
+      lastRating: pick<string>(r, 'lastRating', 'last_rating') || '',
+      researcher: pick<string>(r, 'researcher') || '',
+    })),
+    days: num(pick(raw, 'days')) ?? 0,
+    windowStart: pick<string>(raw, 'windowStart', 'window_start') || '',
+    asOf: pick<string>(raw, 'asOf', 'as_of') || '',
+  }
+}
+
+export interface FinanceBriefRow {
+  endDate: string
+  /** forecast 业绩预告 / express 业绩快报 / indicator 财务指标 */
+  kind: string
+  annDate: string
+  forecastType: string
+  netProfit: number | null
+  /** 百分点：12.5 = +12.5% */
+  netProfitYoy: number | null
+  summary: string
+  source: string
+}
+
+export interface FinanceBrief {
+  symbol: string
+  found: boolean
+  rows: FinanceBriefRow[]
+}
+
+export async function getFinanceBrief(symbol: string, periods = 4): Promise<FinanceBrief> {
+  const data = await request('/api/market/finance-brief', { query: { symbol, periods } })
+  const raw = (data ?? {}) as RawRecord
+  return {
+    symbol: pick<string>(raw, 'symbol') || symbol,
+    found: !!raw.found,
+    rows: asList<RawRecord>(raw, 'rows').map((r) => ({
+      endDate: pick<string>(r, 'endDate', 'end_date') || '',
+      kind: pick<string>(r, 'kind') || '',
+      annDate: pick<string>(r, 'annDate', 'ann_date') || '',
+      forecastType: pick<string>(r, 'forecastType', 'forecast_type') || '',
+      netProfit: num(pick(r, 'netProfit', 'net_profit')),
+      netProfitYoy: num(pick(r, 'netProfitYoy', 'net_profit_yoy')),
+      summary: pick<string>(r, 'summary') || '',
+      source: pick<string>(r, 'source') || '',
+    })),
+  }
+}
+
+export interface AHPremium {
+  /** ok / no_pair / missing / pair_error / source_error */
+  status: string
+  reason: string
+  hCode: string
+  hName: string
+  aPrice: number | null
+  hPrice: number | null
+  hkdcny: number | null
+  ratio: number | null
+  /** 百分点：正 = A 股贵 */
+  premiumPct: number | null
+  aTime: string
+  hTime: string
+  asOf: string
+}
+
+export async function getAHPremium(symbol: string): Promise<AHPremium> {
+  const data = await request('/api/market/ah-premium', { query: { symbol } })
+  const raw = (data ?? {}) as RawRecord
+  return {
+    status: pick<string>(raw, 'status') || '',
+    reason: pick<string>(raw, 'reason') || '',
+    hCode: pick<string>(raw, 'hCode', 'h_code') || '',
+    hName: pick<string>(raw, 'hName', 'h_name') || '',
+    aPrice: num(pick(raw, 'aPrice', 'a_price')),
+    hPrice: num(pick(raw, 'hPrice', 'h_price')),
+    hkdcny: num(pick(raw, 'hkdcny')),
+    ratio: num(pick(raw, 'ahRatio', 'ah_ratio')),
+    premiumPct: num(pick(raw, 'premiumPct', 'premium_pct')),
+    aTime: pick<string>(raw, 'aTime', 'a_time') || '',
+    hTime: pick<string>(raw, 'hTime', 'h_time') || '',
+    asOf: pick<string>(raw, 'asOf', 'as_of') || '',
+  }
+}
+
+/* ── 监管风险（业务深度方案 N-06） ─────────────────────────────────────── */
+
+export interface RegRiskDay {
+  tradeDate: string
+  /** 个股、基准涨跌幅与偏离值，均为百分点（3.2 表示 3.2%） */
+  pct: number | null
+  benchPct: number | null
+  dev: number | null
+  /** 这一天的基准是同板块等权近似 */
+  proxy: boolean
+}
+
+export interface RegRisk {
+  symbol: string
+  board: string
+  st: boolean
+  /** 3 日累计偏离的异常波动阈值，百分点 */
+  threshold: number | null
+  dev3: number | null
+  dev10: number | null
+  nextUp: number | null
+  nextDown: number | null
+  /** normal / near / abnormal / severe / unknown */
+  status: string
+  /** index / board_equal_weight / mixed；空为没有可用基准 */
+  benchmark: string
+  benchmarkCode: string
+  days: RegRiskDay[]
+}
+
+export function normalizeRegRisk(raw: unknown): RegRisk {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
+  return {
+    symbol: pick<string>(r, 'symbol') || '',
+    board: pick<string>(r, 'board') || '',
+    st: !!pick(r, 'st'),
+    threshold: num(pick(r, 'threshold')),
+    dev3: num(pick(r, 'dev3')),
+    dev10: num(pick(r, 'dev10')),
+    nextUp: num(pick(r, 'nextUp', 'next_up')),
+    nextDown: num(pick(r, 'nextDown', 'next_down')),
+    status: pick<string>(r, 'status') || 'unknown',
+    benchmark: pick<string>(r, 'benchmark') || '',
+    benchmarkCode: pick<string>(r, 'benchmarkCode', 'benchmark_code') || '',
+    days: asList<RawRecord>(r, 'days').map((d) => ({
+      tradeDate: pick<string>(d, 'tradeDate', 'trade_date') || '',
+      pct: num(pick(d, 'pct')),
+      benchPct: num(pick(d, 'benchPct', 'bench_pct')),
+      dev: num(pick(d, 'dev')),
+      proxy: !!pick(d, 'proxy'),
+    })),
+  }
+}
+
+export async function getRegRisk(symbol: string): Promise<RegRisk> {
+  return normalizeRegRisk(await request('/api/market/reg-risk', { query: { symbol } }))
 }

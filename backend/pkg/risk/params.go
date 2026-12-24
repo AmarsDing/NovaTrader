@@ -20,10 +20,18 @@ const KeyPrefix = "risk."
 // ReloadConfig/trade 预览对配置合法性的判定。
 const drillKeyPrefix = KeyPrefix + "drill."
 
-// 程序化交易高频认定线：每秒申报撤单 300 笔、每日 20000 笔。速度参数必须低于这两条线。
+// 程序化交易高频认定线与 2025.07 证监会/交易所合规红线及组合风控默认参数。
 const (
-	HFTPerSecond = 300
-	HFTPerDay    = 20000
+	HFTPerSecond                    = 300
+	HFTPerDay                       = 20000
+	CancelRatioMinOrders            = 20
+	DefaultMaxCancelRatio           = 0.40
+	DefaultMinOrderRestSec          = 3
+	DefaultMaxMinuteParticipation   = 0.05
+	DefaultMaxStockHHI              = 0.15
+	DefaultMaxSectorHHI             = 0.25
+	DefaultMaxPortfolioCVaR         = 0.025
+	DefaultMinSevereAnomalyHeadroom = 0.04
 )
 
 // Params 是风控参数。默认值见设计文档第 3、4 节。
@@ -40,9 +48,12 @@ type Params struct {
 	MaxDailyBuys     int
 	MinTurnover      float64
 	MaxParticipation float64
-	MaxOrdersPerSec  int
-	MaxOrdersPerDay  int
-	DailyLossPct     float64
+	MaxOrdersPerSec        int
+	MaxOrdersPerDay        int
+	MaxCancelRatio         float64
+	MinOrderRestSec        int
+	MaxMinuteParticipation float64
+	DailyLossPct           float64
 	IndexDropPct     float64
 	BurstRateMax     float64
 	PhaseScale       map[string]float64
@@ -74,6 +85,19 @@ type Params struct {
 	ProtectionLock       time.Duration
 	ProtectionCooldown   time.Duration
 
+	// R17 危机流动性四级降仓与公司行动避雷器配置。
+	Crisis     CrisisConfig
+	CorpAction CorpActionConfig
+
+	// R18 组合集中度 HHI 上限（0 表示关闭）；R19 组合日度 95% CVaR 预算上限（0 表示关闭）。
+	MaxStockHHI      float64
+	MaxSectorHHI     float64
+	MaxPortfolioCVaR float64
+
+	// R03 A 股严重异常波动（10日+100% / 30日+200%）买入剩余空间红线与按标的注入的实时余量表。
+	MinSevereAnomalyHeadroom float64
+	SevereAnomaly            map[string]SevereAnomalyState
+
 	Fee ashare.Fee
 }
 
@@ -90,9 +114,12 @@ func Defaults() Params {
 		MaxDailyBuys:        10,
 		MinTurnover:         50_000_000,
 		MaxParticipation:    0.01,
-		MaxOrdersPerSec:     5,
-		MaxOrdersPerDay:     1000,
-		DailyLossPct:        0.02,
+		MaxOrdersPerSec:        5,
+		MaxOrdersPerDay:        1000,
+		MaxCancelRatio:         DefaultMaxCancelRatio,
+		MinOrderRestSec:        DefaultMinOrderRestSec,
+		MaxMinuteParticipation: DefaultMaxMinuteParticipation,
+		DailyLossPct:           0.02,
 		IndexDropPct:        0.02,
 		BurstRateMax:        0.5,
 		PhaseScale:          map[string]float64{"ICE": 0.2, "RECOVER": 0.5, "WARM": 0.8, "HOT": 1.0, "FADE": 0.3, "": 0.5},
@@ -114,7 +141,13 @@ func Defaults() Params {
 		ProtectionLossStreak: 0,
 		ProtectionLock:       time.Hour,
 		ProtectionCooldown:   0,
-		Fee:                  ashare.DefaultFee(),
+		Crisis:                   DefaultCrisisConfig(),
+		CorpAction:               DefaultCorpActionConfig(),
+		MaxStockHHI:              DefaultMaxStockHHI,
+		MaxSectorHHI:             DefaultMaxSectorHHI,
+		MaxPortfolioCVaR:         DefaultMaxPortfolioCVaR,
+		MinSevereAnomalyHeadroom: DefaultMinSevereAnomalyHeadroom,
+		Fee:                      ashare.DefaultFee(),
 	}
 }
 
@@ -172,8 +205,11 @@ var fields = map[string]paramField{
 	"max_daily_buys":     intField(func(p *Params) *int { return &p.MaxDailyBuys }, 0, 1000),
 	"min_turnover":       floatField(func(p *Params) *float64 { return &p.MinTurnover }, 0, 1e12),
 	"max_participation":  floatField(func(p *Params) *float64 { return &p.MaxParticipation }, 0, 1),
-	"max_orders_per_sec": intField(func(p *Params) *int { return &p.MaxOrdersPerSec }, 1, HFTPerSecond-1),
-	"max_orders_per_day": intField(func(p *Params) *int { return &p.MaxOrdersPerDay }, 1, HFTPerDay-1),
+	"max_orders_per_sec":       intField(func(p *Params) *int { return &p.MaxOrdersPerSec }, 1, HFTPerSecond-1),
+	"max_orders_per_day":       intField(func(p *Params) *int { return &p.MaxOrdersPerDay }, 1, HFTPerDay-1),
+	"max_cancel_ratio":         floatField(func(p *Params) *float64 { return &p.MaxCancelRatio }, 0.01, 1),
+	"min_order_rest_sec":       intField(func(p *Params) *int { return &p.MinOrderRestSec }, 1, 300),
+	"max_minute_participation": floatField(func(p *Params) *float64 { return &p.MaxMinuteParticipation }, 0.001, 1),
 	"daily_loss_pct":     floatField(func(p *Params) *float64 { return &p.DailyLossPct }, 0, 1),
 	"index_drop_pct":     floatField(func(p *Params) *float64 { return &p.IndexDropPct }, 0, 1),
 	"burst_rate_max":     floatField(func(p *Params) *float64 { return &p.BurstRateMax }, 0, 1),
@@ -231,9 +267,13 @@ var fields = map[string]paramField{
 	"reject_alert_min":          intField(func(p *Params) *int { return &p.RejectAlertMin }, 0, 10000),
 	"reject_alert_rate":         floatField(func(p *Params) *float64 { return &p.RejectAlertRate }, 0, 1),
 	"reject_alert_cooldown_sec": durField(func(p *Params) *time.Duration { return &p.RejectAlertCooldown }, time.Second, 60, 86400),
-	"protection_loss_streak":    intField(func(p *Params) *int { return &p.ProtectionLossStreak }, 0, 20),
-	"protection_lock_min":       durField(func(p *Params) *time.Duration { return &p.ProtectionLock }, time.Minute, 1, 1440),
-	"protection_cooldown_min":   durField(func(p *Params) *time.Duration { return &p.ProtectionCooldown }, time.Minute, 0, 1440),
+	"protection_loss_streak":      intField(func(p *Params) *int { return &p.ProtectionLossStreak }, 0, 20),
+	"protection_lock_min":         durField(func(p *Params) *time.Duration { return &p.ProtectionLock }, time.Minute, 1, 1440),
+	"protection_cooldown_min":     durField(func(p *Params) *time.Duration { return &p.ProtectionCooldown }, time.Minute, 0, 1440),
+	"max_stock_hhi":               floatField(func(p *Params) *float64 { return &p.MaxStockHHI }, 0, 1),
+	"max_sector_hhi":              floatField(func(p *Params) *float64 { return &p.MaxSectorHHI }, 0, 1),
+	"max_portfolio_cvar":          floatField(func(p *Params) *float64 { return &p.MaxPortfolioCVaR }, 0, 1),
+	"min_severe_anomaly_headroom": floatField(func(p *Params) *float64 { return &p.MinSevereAnomalyHeadroom }, 0, 1),
 }
 
 // Keys 返回全部参数名（不带前缀），已排序。
@@ -315,6 +355,12 @@ func (p Params) Clone() Params {
 	q.RiskScale = make(map[int]float64, len(p.RiskScale))
 	for k, v := range p.RiskScale {
 		q.RiskScale[k] = v
+	}
+	if len(p.SevereAnomaly) > 0 {
+		q.SevereAnomaly = make(map[string]SevereAnomalyState, len(p.SevereAnomaly))
+		for k, v := range p.SevereAnomaly {
+			q.SevereAnomaly[k] = v
+		}
 	}
 	return q
 }

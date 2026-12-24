@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -93,6 +94,15 @@ type Engine struct {
 	checks       []risk.CheckMark
 	rejectAlert  time.Time
 	protections  *protections
+
+	// R17 危机流动性四级降仓守卫、R03 公司行动避雷器/严重异动/近10日低点，以及 R19 组合收益矩阵。
+	crisis           *risk.CrisisLiquidityGuard
+	corpActions      *risk.CorporateActionGuard
+	corpActionActive bool
+	low10d           map[string]float64
+	severeAnomaly    map[string]risk.SevereAnomalyState
+	assetReturns     map[string][]float64
+	assetVol         map[string]float64
 }
 
 func NewEngine(repo Repo, quotes QuoteSource, audit Auditor, pub Publisher, logger log.Logger) *Engine {
@@ -115,6 +125,12 @@ func NewEngine(repo Repo, quotes QuoteSource, audit Auditor, pub Publisher, logg
 		news:          map[string]string{},
 		exits:         map[string]time.Time{},
 		protections:   newProtections(),
+		crisis:        risk.NewCrisisLiquidityGuard(risk.DefaultCrisisConfig()),
+		corpActions:   risk.NewCorporateActionGuard(risk.DefaultCorpActionConfig()),
+		low10d:        map[string]float64{},
+		severeAnomaly: map[string]risk.SevereAnomalyState{},
+		assetReturns:  map[string][]float64{},
+		assetVol:      map[string]float64{},
 	}
 	e.session = func(t time.Time) tradecal.Session {
 		s, err := e.cal.SessionAt(t)
@@ -285,15 +301,31 @@ func (e *Engine) input(o risk.Order, now time.Time, snap Snapshot, haveSnap bool
 		q := e.toQuote(snap, now)
 		in.Quote = &q
 	}
+	symKey, hasSym := normSymbol(o.Symbol)
 	if r := e.rates[o.Account]; r != nil {
-		in.Counters.LastSecond, in.Counters.Today = r.Counts(now)
+		in.Counters.LastSecond, in.Counters.Today, in.Counters.OrdersToday, in.Counters.CancelsToday = r.ComplianceCounts(now)
+		if hasSym {
+			in.Counters.SymbolMinuteVolume, in.Counters.SymbolMinuteAmount = r.SymbolMinuteCounts(symKey, now)
+		}
 	}
 	in.Counters.BuysToday = e.buys[o.Account]
+	if e.crisis != nil {
+		st := e.crisis.State()
+		in.Crisis = &st
+	}
+	if hasSym && e.corpActions != nil {
+		if info, ok := e.corpActions.Get(symKey); ok {
+			cp := info
+			in.CorporateAction = &cp
+		} else if e.corpActionActive {
+			in.CorporateAction = &risk.CorporateActionInfo{Symbol: symKey, DataVerified: false}
+		}
+	}
 	// R16：保护锁定的可见状态（只挡自动买单，规则内判放行口径）。保护锁按 Tongdaxin
 	// 形式（600519.SH）建键，与信号闭合侧一致；这里把订单代码归一化后再查，避免上层
 	// 传入 sh600519 之类的别名形式漏查（risk.Check 内部同样归一化）。
-	if sym, err := symbol.Parse(o.Symbol); err == nil {
-		if v := e.protections.view(bookOfAccount(o.Account), sym.Tongdaxin(), now); v.Locked {
+	if hasSym {
+		if v := e.protections.view(bookOfAccount(o.Account), symKey, now); v.Locked {
 			in.Protection = v
 		}
 	}
@@ -306,15 +338,23 @@ func (e *Engine) input(o risk.Order, now time.Time, snap Snapshot, haveSnap bool
 	return in, e.paramsWithBlacklist()
 }
 
-// paramsWithBlacklist 把 stock_blacklist 内存集并入参数黑名单，R03 的判定集 = 两源并集。
-// 内存集为空时直接复用 e.params，不开销拷贝。调用方持有读锁。
+// paramsWithBlacklist 把 stock_blacklist 内存集与严重异动快照并入参数副本。
+// 两者均为空时直接复用 e.params，不开销拷贝。调用方持有读锁。
 func (e *Engine) paramsWithBlacklist() risk.Params {
-	if len(e.blacklist) == 0 {
+	if len(e.blacklist) == 0 && len(e.severeAnomaly) == 0 {
 		return e.params
 	}
 	p := e.params.Clone()
 	for s := range e.blacklist {
 		p.Blacklist[s] = true
+	}
+	if len(e.severeAnomaly) > 0 {
+		if p.SevereAnomaly == nil {
+			p.SevereAnomaly = make(map[string]risk.SevereAnomalyState, len(e.severeAnomaly))
+		}
+		for s, st := range e.severeAnomaly {
+			p.SevereAnomaly[s] = st
+		}
 	}
 	return p
 }
@@ -336,10 +376,38 @@ func (e *Engine) toQuote(s Snapshot, now time.Time) risk.Quote {
 		ListedDays: e.listedDays(ref.ListDate, now),
 		Time:       (market.Snapshot{Time: s.Time, AsOf: s.AsOf}).FreshnessTime(),
 	}
+	if low, ok := e.resolveLow10DLocked(s.Symbol, s.Last); ok {
+		q.Low10D = &low
+	}
 	if s.Stale || s.Time.After(now.Add(time.Minute)) || s.AsOf.After(now.Add(time.Minute)) {
 		q.Time = time.Time{}
 	}
 	return q
+}
+
+// resolveLow10DLocked 解析单只标的的近 10 日最低价（严守「没取到 ≠ 0」：无有效数据返回 false）。
+// 调用方持有读锁或写锁。
+func (e *Engine) resolveLow10DLocked(rawSym string, liveLast float64) (float64, bool) {
+	sym, ok := normSymbol(rawSym)
+	if !ok {
+		sym = strings.ToUpper(strings.TrimSpace(rawSym))
+	}
+	var low float64
+	has := false
+	if v, found := e.low10d[sym]; found && v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+		low, has = v, true
+	}
+	if e.corpActions != nil {
+		if info, found := e.corpActions.Get(sym); found && info.Low10D != nil && *info.Low10D > 0 && !math.IsNaN(*info.Low10D) && !math.IsInf(*info.Low10D, 0) {
+			if !has || *info.Low10D < low {
+				low, has = *info.Low10D, true
+			}
+		}
+	}
+	if has && liveLast > 0 && !math.IsNaN(liveLast) && !math.IsInf(liveLast, 0) && liveLast < low {
+		low = liveLast
+	}
+	return low, has
 }
 
 // listedDays 数上市以来的交易日（含上市当日），只数到 30；不知道上市日返回 0。
@@ -367,9 +435,16 @@ func (e *Engine) commit(in risk.Input, d risk.Decision, now time.Time) {
 	defer e.mu.Unlock()
 	o := in.Order
 	if r := e.rates[o.Account]; r != nil {
-		r.Record(now)
+		if o.IsCancel {
+			r.RecordCancel(now)
+		} else {
+			r.RecordOrder(now)
+			if d.Volume > 0 {
+				r.RecordSymbolOrder(o.Symbol, d.Volume, o.Price*float64(d.Volume), now)
+			}
+		}
 	}
-	if o.Side != risk.Buy {
+	if o.Side != risk.Buy || o.IsCancel {
 		return
 	}
 	e.buys[o.Account]++
@@ -416,7 +491,7 @@ func (e *Engine) storeQuotes(m map[string]Snapshot) {
 	}
 }
 
-// rollDay 在换日时清掉当日计数、熔断锁存、利空标记和盯盘冷却。
+// rollDay 在换日时清掉当日计数、熔断锁存、利空标记、高点水位线和盯盘冷却。
 func (e *Engine) rollDay(now time.Time) {
 	key := e.dayKey(now)
 	e.mu.Lock()
@@ -427,6 +502,7 @@ func (e *Engine) rollDay(now time.Time) {
 	e.day = key
 	e.buys = map[risk.AccountType]int{}
 	e.breakers = map[risk.AccountType]string{}
+	e.highs = map[string]float64{}
 	e.news = map[string]string{}
 	e.exits = map[string]time.Time{}
 }
@@ -498,6 +574,17 @@ func (e *Engine) installAccount(ctx context.Context, p AccountPayload, restore b
 	}
 	e.accounts[p.AccountType] = acct
 	e.accountStates[p.AccountType] = p
+	// 清理该账本已清仓（Quantity == 0 或已不在持仓表）的标的旧高点水位线，避免再次买入后继承陈旧峰值误触发移动止盈。
+	highPrefix := string(p.AccountType) + "|"
+	for k := range e.highs {
+		if !strings.HasPrefix(k, highPrefix) {
+			continue
+		}
+		sym := strings.TrimPrefix(k, highPrefix)
+		if h, ok := acct.Holdings[sym]; !ok || h.Quantity <= 0 {
+			delete(e.highs, k)
+		}
+	}
 	observed := make(map[string]bool, len(p.ObservedOrders))
 	for _, id := range p.ObservedOrders {
 		observed[id] = true
@@ -522,7 +609,7 @@ func (e *Engine) installAccount(ctx context.Context, p AccountPayload, restore b
 	return nil
 }
 
-// OnOrderAction 把撤单计入速度上限。申报在 Check 放行时已经计过。
+// OnOrderAction 把撤单计入速度上限与当日撤单计数（R14 2025.07 撤单率分子）。申报在 Check 放行时已经计过。
 func (e *Engine) OnOrderAction(p OrderActionPayload) {
 	if p.Action != "cancel" {
 		return
@@ -531,8 +618,223 @@ func (e *Engine) OnOrderAction(p OrderActionPayload) {
 	r := e.rates[p.AccountType]
 	e.mu.RUnlock()
 	if r != nil {
-		r.Record(e.now())
+		r.RecordCancel(e.now())
 	}
+}
+
+// CheckCancel 执行独立撤单合规校验（R14 2025.07：速度上限 + 撤单率 ≤40% + 最小挂单留存 ≥3s）。
+// 放行时计入 RecordCancel；保护性止损与 KillSwitch 显式豁免最小留存与撤单率拦截。
+func (e *Engine) CheckCancel(ctx context.Context, account risk.AccountType, placedAt time.Time, protectiveStop bool) (risk.Decision, time.Duration) {
+	start := time.Now()
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+	now := e.now()
+	e.rollDay(now)
+
+	if account != risk.SIM && account != risk.LIVE {
+		return risk.Reject(risk.RuleInvalid, fmt.Sprintf("账户类型无效 %q", account)), time.Since(start)
+	}
+	if !e.ready.Load() {
+		return risk.Reject(risk.RuleInvalid, "风控尚未从库里恢复状态"), time.Since(start)
+	}
+	if ctx.Err() != nil {
+		return risk.Reject(risk.RuleInvalid, "风控超时"), time.Since(start)
+	}
+
+	e.mu.RLock()
+	p := e.params
+	killActive := e.kill.Active
+	var counters risk.Counters
+	if r := e.rates[account]; r != nil {
+		counters.LastSecond, counters.Today, counters.OrdersToday, counters.CancelsToday = r.ComplianceCounts(now)
+	}
+	counters.BuysToday = e.buys[account]
+	e.mu.RUnlock()
+
+	d := risk.CheckCancel(risk.CancelInput{
+		Now:            now,
+		PlacedAt:       placedAt,
+		ProtectiveStop: protectiveStop,
+		KillSwitch:     killActive,
+		Counters:       counters,
+	}, p)
+	if d.Approved {
+		e.mu.RLock()
+		r := e.rates[account]
+		e.mu.RUnlock()
+		if r != nil {
+			r.RecordCancel(now)
+		}
+	}
+	return d, time.Since(start)
+}
+
+// UpdateCorporateAction 写入或更新单只标的的公司行动快照（R03）。
+func (e *Engine) UpdateCorporateAction(info risk.CorporateActionInfo) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.corpActions == nil {
+		e.corpActions = risk.NewCorporateActionGuard(e.params.CorpAction)
+	}
+	e.corpActions.Update(info)
+}
+
+// ReplaceCorporateActions 原子替换全量公司行动快照并开启缺失标的 Fail-Closed 校验。
+func (e *Engine) ReplaceCorporateActions(list []risk.CorporateActionInfo) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.corpActions == nil {
+		e.corpActions = risk.NewCorporateActionGuard(e.params.CorpAction)
+	}
+	e.corpActions.ReplaceAll(list)
+	e.corpActionActive = true
+}
+
+// SetCorporateActionEnforced 控制未命中公司行动表的标的是否默认 Fail-Closed 拦截买单。
+func (e *Engine) SetCorporateActionEnforced(enforced bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.corpActionActive = enforced
+}
+
+// UpdateLow10D 写入单只标的近 10 个交易日最低价（用于面值退市校验，<=0 忽略以防 0 污染）。
+func (e *Engine) UpdateLow10D(rawSym string, low10d float64) {
+	if low10d <= 0 || math.IsNaN(low10d) || math.IsInf(low10d, 0) {
+		return
+	}
+	sym, ok := normSymbol(rawSym)
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.low10d[sym] = low10d
+}
+
+// SetLow10D 原子替换全量近 10 个交易日最低价映射。
+func (e *Engine) SetLow10D(lows map[string]float64) {
+	next := make(map[string]float64, len(lows))
+	for k, v := range lows {
+		if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		if sym, ok := normSymbol(k); ok {
+			next[sym] = v
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.low10d = next
+}
+
+// OnCrisisMetricsIntraday 盘中实时输入 R17 四项危机流动性指标（只允许降仓升级，绝不在盘中放松）。
+func (e *Engine) OnCrisisMetricsIntraday(m risk.CrisisMetrics) risk.CrisisState {
+	now := e.now()
+	e.mu.RLock()
+	g := e.crisis
+	e.mu.RUnlock()
+	if g == nil {
+		return risk.CrisisState{Tier: risk.CrisisNormal, EffectiveMaxPos: 1.0, UpdatedAt: now}
+	}
+	return g.EvaluateIntraday(m, now)
+}
+
+// OnCrisisDayClose 收盘后输入 R17 指标并推进严格右侧恢复状态机。
+func (e *Engine) OnCrisisDayClose(tradingDay string, m risk.CrisisMetrics) risk.CrisisState {
+	now := e.now()
+	e.mu.RLock()
+	g := e.crisis
+	e.mu.RUnlock()
+	if g == nil {
+		return risk.CrisisState{Tier: risk.CrisisNormal, EffectiveMaxPos: 1.0, UpdatedAt: now}
+	}
+	return g.EvaluateDayClose(tradingDay, m, now)
+}
+
+// CrisisState 返回当前 R17 危机流动性守卫的只读状态快照。
+func (e *Engine) CrisisState() risk.CrisisState {
+	e.mu.RLock()
+	g := e.crisis
+	e.mu.RUnlock()
+	if g == nil {
+		return risk.CrisisState{Tier: risk.CrisisNormal, EffectiveMaxPos: 1.0}
+	}
+	return g.State()
+}
+
+// ResetCrisis 人工或合规流程重置 R17 危机状态到常态。
+func (e *Engine) ResetCrisis() risk.CrisisState {
+	now := e.now()
+	e.mu.RLock()
+	g := e.crisis
+	e.mu.RUnlock()
+	if g == nil {
+		return risk.CrisisState{Tier: risk.CrisisNormal, EffectiveMaxPos: 1.0, UpdatedAt: now}
+	}
+	return g.Reset(now)
+}
+
+// UpdateSevereAnomaly 写入单只标的的严重异常波动余量快照（10日+100% / 30日+200%）。
+func (e *Engine) UpdateSevereAnomaly(rawSym string, st risk.SevereAnomalyState) {
+	sym, ok := normSymbol(rawSym)
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.severeAnomaly[sym] = st
+}
+
+// ReplaceSevereAnomaly 原子替换严重异常波动余量表。
+func (e *Engine) ReplaceSevereAnomaly(m map[string]risk.SevereAnomalyState) {
+	next := make(map[string]risk.SevereAnomalyState, len(m))
+	for k, st := range m {
+		if sym, ok := normSymbol(k); ok {
+			next[sym] = st
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.severeAnomaly = next
+}
+
+// UpdateAssetReturns 写入单只标的的历史日收益率序列（按时间升序，供 R19 实时 VaR/CVaR 计算）。
+func (e *Engine) UpdateAssetReturns(rawSym string, rets []float64) {
+	sym, ok := normSymbol(rawSym)
+	if !ok {
+		return
+	}
+	cp := append([]float64(nil), rets...)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.assetReturns[sym] = cp
+}
+
+// ReplaceAssetReturns 原子替换历史日收益率矩阵。
+func (e *Engine) ReplaceAssetReturns(m map[string][]float64) {
+	next := make(map[string][]float64, len(m))
+	for k, v := range m {
+		if sym, ok := normSymbol(k); ok {
+			next[sym] = append([]float64(nil), v...)
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.assetReturns = next
+}
+
+// UpdateAssetVolatility 写入单只标的的单日波动率覆盖（供缺少历史序列时的 R19 参数法兜底）。
+func (e *Engine) UpdateAssetVolatility(rawSym string, dailyVol float64) {
+	if dailyVol <= 0 || math.IsNaN(dailyVol) || math.IsInf(dailyVol, 0) {
+		return
+	}
+	sym, ok := normSymbol(rawSym)
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.assetVol[sym] = dailyVol
 }
 
 // OnSignalClosed 消费 strategy.signal.updated 终态事件，驱动 R16 保护锁定（借法

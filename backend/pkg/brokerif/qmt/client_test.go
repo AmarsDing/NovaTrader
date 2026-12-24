@@ -47,9 +47,30 @@ func newMockQMTTransport(account string) http.RoundTripper {
 				Connected: true, TerminalReady: true, CanOpenLive: false, LatencyMS: 3.2,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/qmt/snapshot":
+			list := make([]OrderReceipt, 0, len(orders))
+			for _, o := range orders {
+				list = append(list, o)
+			}
 			return reply(AccountSnapshot{
 				AccountID: account, Balance: 500000, Available: 300000, Frozen: 0,
 				Positions: []brokerif.Position{{Symbol: "830799.BJ", Quantity: 305, Available: 305, AvgCost: 12.5}},
+				Orders:    list,
+				Trades:    []TradeReceipt{{ExecID: "ex-1", ClientID: "ord-bj-1", BrokerOrder: "qmt-ord-bj-1", Symbol: "830799.BJ", Side: "buy", Volume: 105, Price: 12.8, Amount: 1344}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/qmt/orders":
+			list := make([]OrderReceipt, 0, len(orders))
+			for _, o := range orders {
+				list = append(list, o)
+			}
+			return reply(map[string]any{"orders": list})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/events/poll":
+			return reply(EventPollResult{
+				Events: []BrokerEvent{
+					{Seq: 1, Type: "order", TS: 1761093600, Payload: json.RawMessage(`{"client_id":"ord-bj-1","state":"ACKNOWLEDGED"}`)},
+					{Seq: 2, Type: "trade", TS: 1761093601, Payload: json.RawMessage(`{"exec_id":"ex-1","client_id":"ord-bj-1","volume":105}`)},
+				},
+				NextSeq: 2,
+				Dropped: 0,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/qmt/orders":
 			var body struct {
@@ -128,6 +149,25 @@ func TestQMTClientRoundTripAndBSE(t *testing.T) {
 	if err != nil || len(pos) != 1 || pos[0].Symbol != "830799.BJ" || pos[0].Quantity != 305 {
 		t.Fatalf("positions failed: %+v err=%v", pos, err)
 	}
+	if cli.ChannelName() != Channel {
+		t.Fatalf("channel name = %q, want %q", cli.ChannelName(), Channel)
+	}
+	ords, err := cli.QueryOrders(ctx)
+	if err != nil || len(ords) != 1 || ords[0].ClientID != "ord-bj-1" {
+		t.Fatalf("query orders failed: %+v err=%v", ords, err)
+	}
+	qOrd, err := cli.QueryOrder(ctx, "ord-bj-1")
+	if err != nil || qOrd.BrokerOrder != "qmt-ord-bj-1" {
+		t.Fatalf("query order failed: %+v err=%v", qOrd, err)
+	}
+	evs, err := cli.PollEvents(ctx, 0, 50)
+	if err != nil || len(evs.Events) != 2 || evs.NextSeq != 2 {
+		t.Fatalf("poll events failed: %+v err=%v", evs, err)
+	}
+	snap, err := cli.Snapshot(ctx)
+	if err != nil || len(snap.Orders) != 1 || len(snap.Trades) != 1 {
+		t.Fatalf("snapshot orders/trades failed: %+v err=%v", snap, err)
+	}
 }
 
 func TestQMTRejectsNonLoopbackHTTPAndMarks5xxUnknown(t *testing.T) {
@@ -154,5 +194,31 @@ func TestQMTRejectsNonLoopbackHTTPAndMarks5xxUnknown(t *testing.T) {
 	})
 	if !IsTransportUnknown(err) {
 		t.Fatalf("5xx submit must be ErrTransportUnknown, got %v", err)
+	}
+	// Cancel 5xx must also return ErrTransportUnknown (never silently retry)
+	if err := cli.Cancel(context.Background(), "ord-503"); !IsTransportUnknown(err) {
+		t.Fatalf("5xx cancel must be ErrTransportUnknown, got %v", err)
+	}
+	// Identity conflict on duplicate client_id with different params must be ErrTransportUnknown
+	cliConflict, err := New(Config{
+		URL:           "http://127.0.0.1:18100",
+		AccountID:     "ACC01",
+		AllowLoopback: true,
+		Transport: rtFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusConflict,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":"IDENTITY_CONFLICT"}`))),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cliConflict.SubmitOrder(context.Background(), brokerif.Order{
+		ClientID: "ord-dup", Symbol: "600519.SH", Side: brokerif.Buy, Price: 1500, Volume: 200,
+	})
+	if !IsTransportUnknown(err) {
+		t.Fatalf("IDENTITY_CONFLICT must be ErrTransportUnknown, got %v", err)
 	}
 }

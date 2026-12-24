@@ -37,6 +37,12 @@ const (
 	// MissShape 是 B9 形态前置归因：近窗相对基线明显走弱（fading），不配 AI 券。
 	// 先于 AITopN 截断执行（见漏斗 eligible 闸段注释）。
 	MissShape = "miss_shape"
+	// MissVeto 是 V2 硬排雷一票否决闸门拦截（死亡换手/席位毒性/异动空间不足/昨日一字不及预期/板块拥挤炸板/合规硬雷）。
+	MissVeto = "veto_blocked"
+	// MissStageBlocked 是 V2 策略 × 情绪 5×5 矩阵硬禁入（如退潮期禁入 auction_strong/leader_relay）。
+	MissStageBlocked = "stage_blocked"
+	// MissOverlayBlocked 是 V2 双轴状态机外盘/系统性冲击 CrisisShock 强制禁入。
+	MissOverlayBlocked = "overlay_blocked"
 )
 
 // 扫描取数缺失标记（数据纪律「没取到≠0」，M13-T01）。出现在 ScanReport.Missing
@@ -58,16 +64,17 @@ type ScanRequest struct {
 
 // ScanReport 是一次扫描的统计，写日志和给客户端看。
 type ScanReport struct {
-	TraceID   string
-	Pool      string
-	Universe  int
-	Dropped   map[string]int
-	Matched   int
-	Ranked    int
-	AICalls   int
-	Degraded  int
-	Signals   []int
-	Misses    map[string]int
+	TraceID     string
+	Pool        string
+	Universe    int
+	Dropped     map[string]int
+	Matched     int
+	Ranked      int
+	AICalls     int
+	Degraded    int
+	VetoBlocked int
+	Signals     []int
+	Misses      map[string]int
 	// Missing 是本轮上游取数缺失标记（MissSentiment 等），显式表达「没取到」。
 	Missing   []string
 	Elapsed   time.Duration
@@ -75,11 +82,13 @@ type ScanReport struct {
 }
 
 type scored struct {
-	cand  rules.Candidate
-	row   *Candidate
-	final float64
-	ai    *AnalyzeOutput
-	degr  bool
+	cand    rules.Candidate
+	row     *Candidate
+	final   float64
+	fuse    rules.FuseResult
+	ai      *AnalyzeOutput
+	degr    bool
+	roleTag string
 }
 
 // Scan 跑一次漏斗。盘前池只记录候选；盘中才出买入信号。同一时刻只跑一个扫描，避免重复出信号。
@@ -108,14 +117,18 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 		return nil, err
 	}
 	rep.Universe = len(snaps)
-	// M13-T01：情绪阶段挂到快照上再进漏斗。取不到是显式缺失（sentiment_missing），
-	// Stage 留空 → Fuse 系数按 1.0，恒 WARM 的旧编造口径已去除。
+	// M13-T01 + V2：情绪阶段、双轴 Overlay 与事件衰减冲击挂到快照上再进漏斗。
+	// 取不到是显式缺失（sentiment_missing），Stage/Overlay 留空 → FuseV2 系数按 1.0，恒 WARM 的旧编造口径已去除。
 	uc.attachStage(ctx, snaps, req.AsOf, rep)
+	uc.attachOverlay(ctx, snaps, req.AsOf)
+	uc.attachEventImpacts(ctx, snaps, req.AsOf)
 	black, err := uc.blacklist.Active(ctx, req.AsOf)
 	if err != nil {
 		return nil, fmt.Errorf("strategy: blacklist: %w", err)
 	}
 	res := rules.Screen(ctx, snaps, p.Strategies, p.Funnel, func(s string) bool { return black[s] })
+	// V2：对已通过漏斗的少量候选补充严重异动停牌剩余空间（reg_next_up_headroom），供 FuseV2 Veto 闸门与归因使用。
+	uc.attachRegHeadroom(ctx, res.Ranked)
 	rep.Dropped, rep.Matched, rep.Ranked = res.Dropped, res.Matched, len(res.Ranked)
 
 	rows := make([]*Candidate, len(res.Ranked))
@@ -211,16 +224,50 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 			v := out.Score
 			ai = &v
 		}
-		final, degraded := p.Fuse.Fuse(c.Score, ai, c.Snapshot.Stage)
-		if degraded {
+		// V2 乘性-加性融合：FinalScore = ∏Veto × M(Strategy, Stage, Overlay) × MetaScore
+		// 传入来自 Screen() 跨截面 WinsorizeMAD + ZScore 的多因子合成结果 c.Composite。
+		fuseRes := p.Fuse.FuseV2(rules.FuseInput{
+			Snapshot:  c.Snapshot,
+			Strategy:  c.Strategy.Name(),
+			RuleScore: c.Score,
+			AIScore:   ai,
+			Composite: c.Composite,
+			Overlay:   c.Snapshot.Overlay,
+		})
+		if fuseRes.Degraded {
 			rep.Degraded++
 		}
+		final := fuseRes.FinalScore
 		row.Stage, row.AIScore, row.FinalScore = StageAIScored, ai, &final
-		if ok, _ := p.Fuse.Selected(final); !ok {
+
+		// 对每一只已评估候选落盘 stock_driver_attributions（含 Veto 拦截/未达阈值/入选），
+		// 确保前端 NtAttributionWaterfall 可追溯每一次 Veto 红牌与双向 SHAP 贡献。
+		attr := BuildAttributionFromFuse(c, fuseRes, out, req.AsOf)
+		if uc.attributions != nil {
+			if _, aerr := uc.SaveAttribution(ctx, attr); aerr != nil {
+				uc.log.Warnf("strategy: save attribution %s: %v", c.Snapshot.Symbol, aerr)
+			}
+		}
+
+		switch {
+		case !fuseRes.VetoPassed:
+			row.MissReason = MissVeto
+			rep.VetoBlocked++
+			continue
+		case fuseRes.OverlayBlocked:
+			row.MissReason = MissOverlayBlocked
+			continue
+		case fuseRes.StageBlocked:
+			row.MissReason = MissStageBlocked
+			continue
+		case !fuseRes.Selected:
 			row.MissReason = MissBelow
 			continue
 		}
-		picks = append(picks, scored{cand: c, row: row, final: final, ai: out, degr: degraded})
+		picks = append(picks, scored{
+			cand: c, row: row, final: final, fuse: fuseRes,
+			ai: out, degr: fuseRes.Degraded, roleTag: attr.RoleTag,
+		})
 	}
 	sort.SliceStable(picks, func(a, b int) bool { return picks[a].final > picks[b].final })
 
@@ -251,6 +298,9 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 }
 
 func (uc *Usecase) loadParams(ctx context.Context) Params {
+	if uc == nil || uc.params == nil {
+		return LoadParams(nil, nil)
+	}
 	if repo, ok := uc.params.(interface {
 		ConfigSnapshot(context.Context) (params.Snapshot, error)
 		RecordConfig(context.Context, int, string) error
@@ -398,6 +448,25 @@ func analyzeInput(c rules.Candidate, trace string, asOf time.Time) AnalyzeInput 
 			Fact{ID: "F:m06_amount", Label: "今日成交额", Value: s.Today.Amount, Unit: "元", Dim: "capital"},
 		)
 	}
+	for _, spec := range []struct {
+		key, id, label, unit, dim string
+	}{
+		{rules.FactorGapSurprise, "F:m06_gap_surprise", "开盘预期差", "", "technical"},
+		{rules.FactorOFIZ, "F:m06_ofi_z", "订单流失衡OFI-Z", "", "capital"},
+		{rules.FactorVPINPct, "F:m06_vpin_pct", "VPIN成交毒性分位", "", "capital"},
+		{rules.FactorLHBQuantRatio, "F:m06_lhb_quant", "龙虎榜量化席位占比", "", "capital"},
+		{rules.FactorLHBLasaRatio, "F:m06_lhb_lasa", "龙虎榜拉萨席位占比", "", "capital"},
+		{rules.FactorRegNextUpHeadroom, "F:m06_reg_headroom", "严重异动停牌剩余空间", "", "technical"},
+		{rules.FactorSectorLimitCount, "F:m06_sector_limits", "所属题材涨停家数", "只", "sector"},
+		{rules.FactorSectorCrowdingPct, "F:m06_sector_crowding", "板块拥挤度分位", "", "sector"},
+		{rules.FactorKronosUpProb, "F:m06_kronos_up", "Kronos上涨概率", "", "technical"},
+		{rules.FactorKronosVolAmp, "F:m06_kronos_vol", "Kronos波动放大倍数", "", "technical"},
+		{FactorEventDecayedImpact, "F:m06_event_impact", "事件衰减冲击I(t)", "", "news"},
+	} {
+		if v, ok := s.Factor(spec.key); ok {
+			facts = append(facts, Fact{ID: spec.id, Label: spec.label, Value: v, Unit: spec.unit, Dim: spec.dim})
+		}
+	}
 	return AnalyzeInput{
 		Symbol: s.Symbol, Name: s.Name, TraceID: trace, RuleScore: c.Score,
 		Stage: s.Stage, AsOf: asOf, Facts: facts,
@@ -415,15 +484,18 @@ func (uc *Usecase) buildBuy(ctx context.Context, pk scored, p Params, asOf, day 
 		uc.log.Infof("skip %s: %v", c.Snapshot.Symbol, err)
 		return nil, false
 	}
-	_, high := p.Fuse.Selected(pk.final)
+	high := pk.fuse.HighValue
+	if !high && pk.fuse.FinalScore == 0 {
+		_, high = p.Fuse.Selected(pk.final)
+	}
 	sig := &Signal{
 		Book: uc.cfg.Book, Time: asOf, TradeDate: day, Symbol: c.Snapshot.Symbol, Name: c.Snapshot.Name,
 		Side: rules.SideBuy, Strategy: c.Strategy.Name(), VersionID: p.VersionID,
 		Entry: lv.Entry, EntryLow: lv.EntryLow, EntryHigh: lv.EntryHigh,
 		StopLoss: lv.StopLoss, TakeProfit: lv.TakeProfit, ATR: lv.ATR,
-		PositionPct: p.Price.PositionPct(high), ValidUntil: validUntil(asOf, p.TTL), HoldDaysMax: plan.HoldDays,
+		PositionPct: p.Price.PositionPctVolTarget(high, lv.ATR, lv.Entry, p.Price.TargetDailyVol), ValidUntil: validUntil(asOf, p.TTL), HoldDaysMax: plan.HoldDays,
 		RuleScore: c.Score, AIScore: pk.row.AIScore, FinalScore: pk.final,
-		AIDegraded: pk.degr, HighValue: high, Reason: plan.Reason,
+		AIDegraded: pk.degr, HighValue: high, RoleTag: pk.roleTag, Reason: plan.Reason,
 		Status: StatusPending, TraceID: trace,
 	}
 	if out := pk.ai; out != nil && !out.Degraded {

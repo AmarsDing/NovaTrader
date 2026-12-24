@@ -60,4 +60,33 @@ describe('buildEmotionPathOption', () => {
     const legend = option.legend as { data: string[] }
     expect(legend.data).toEqual(['涨停', '跌停', '炸板'])
   })
+
+  it('compact 模式 grid.left 加宽至 34，提供富文本 tooltip 与阶段 markArea 底色带', () => {
+    const richPoints = [
+      point('2026-11-08T09:25:00+08:00', true, 12),
+      { ...point('2026-11-08T09:35:00+08:00', false, 108), phase: 'WARM', brokenRate: 0.145, maxHeight: 5, scoreCoef: 1.0 },
+      { ...point('2026-11-08T10:00:00+08:00', false, 126), phase: 'HOT', brokenRate: 0.08, maxHeight: 6, scoreCoef: 1.05 },
+    ]
+    const option = buildEmotionPathOption(richPoints, palette, { compact: true, phaseMarks: true })
+    const grid = option.grid as { left: number }
+    expect(grid.left).toBe(34)
+
+    const series = option.series as Array<{
+      name: string
+      markArea?: { data: unknown[] }
+    }>
+    expect(series.map((s) => s.name)).toEqual(['涨停', '跌停', '炸板', '竞价'])
+    expect(series[0]!.markArea?.data.length).toBeGreaterThan(0)
+
+    const tooltip = option.tooltip as { formatter: (params: unknown) => string }
+    const tip = tooltip.formatter([{ dataIndex: 1 }])
+    expect(tip).toContain('升温')
+    expect(tip).toContain('108')
+    expect(tip).toContain('14.5%')
+    expect(tip).toContain('5板')
+    expect(tip).toContain('1.00')
+
+    const auctionTip = tooltip.formatter([{ dataIndex: 0 }])
+    expect(auctionTip).toContain('集合竞价')
+  })
 })

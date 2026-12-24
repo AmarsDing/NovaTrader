@@ -21,21 +21,24 @@ var (
 )
 
 const (
-	StatusRejected  = "rejected"
-	StatusPending   = "pending_confirm" // 实盘风控通过后，等客户端确认
-	StatusSubmitted = "submitted"
-	StatusPartial   = "partial"
-	StatusFilled    = "filled"
-	StatusCancelled = "cancelled"
+	StatusRejected   = "rejected"
+	StatusPending    = "pending_confirm" // 实盘风控通过后，等客户端确认
+	StatusSubmitted  = "submitted"
+	StatusPartial    = "partial"
+	StatusCancelling = "cancelling" // 撤单已发出，等待柜台终态 CANCELLED 回执后才允许追价重报
+	StatusFilled     = "filled"
+	StatusCancelled  = "cancelled"
 )
 
 // ConfirmWindow 是实盘委托等待确认的时间，和桌面确认窗一致。
 const ConfirmWindow = 30 * time.Second
 
 const (
-	BookPaper  = "paper"
-	BookLive   = "live"
-	ChannelSim = "sim"
+	BookPaper     = "paper"
+	BookLive      = "live"
+	ChannelSim    = "sim"
+	ChannelQMT    = "qmt"
+	ChannelEMFile = "eastmoney-file"
 )
 
 // Checker 是风控端口。返回错误时按拒绝处理，不提交委托。

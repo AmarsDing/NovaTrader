@@ -28,24 +28,29 @@ func badRequest(format string, args ...any) error {
 }
 
 type Usecase struct {
-	cfg       Settings
-	llm       LLM
-	market    MarketRepo
-	decisions DecisionRepo
-	briefings BriefingRepo
-	reviews   ReviewRepo
-	llmCalls  LlmCallRepo
-	progress  Progress
-	knowledge KnowledgeClient // M13-T09：M04 知识库检索；nil = 未配置，kb 段按 kb_missing 处理
-	cal       *tradecal.Calendar
-	log       *log.Helper
-	now       func() time.Time
+	cfg         Settings
+	llm         LLM
+	market      MarketRepo
+	decisions   DecisionRepo
+	briefings   BriefingRepo
+	reviews     ReviewRepo
+	llmCalls    LlmCallRepo
+	checkpoints CheckpointRepo
+	progress    Progress
+	knowledge   KnowledgeClient // M13-T09：M04 知识库检索；nil = 未配置，kb 段按 kb_missing 处理
+	runs        *runRegistry
+	cal         *tradecal.Calendar
+	log         *log.Helper
+	now         func() time.Time
 }
 
-func NewUsecase(cfg Settings, l LLM, market MarketRepo, decisions DecisionRepo, briefings BriefingRepo, reviews ReviewRepo, llmCalls LlmCallRepo, progress Progress, knowledge KnowledgeClient, logger log.Logger) *Usecase {
+func NewUsecase(cfg Settings, l LLM, market MarketRepo, decisions DecisionRepo, briefings BriefingRepo, reviews ReviewRepo, llmCalls LlmCallRepo, checkpoints CheckpointRepo, progress Progress, knowledge KnowledgeClient, logger log.Logger) *Usecase {
+	if checkpoints == nil {
+		checkpoints = NewMemCheckpointRepo()
+	}
 	return &Usecase{
-		cfg: cfg, llm: l, market: market, decisions: decisions, briefings: briefings, reviews: reviews, llmCalls: llmCalls, progress: progress, knowledge: knowledge,
-		cal: tradecal.Default, log: log.NewHelper(log.With(logger, "module", "brain/biz")), now: time.Now,
+		cfg: cfg, llm: l, market: market, decisions: decisions, briefings: briefings, reviews: reviews, llmCalls: llmCalls, checkpoints: checkpoints, progress: progress, knowledge: knowledge,
+		runs: newRunRegistry(), cal: tradecal.Default, log: log.NewHelper(log.With(logger, "module", "brain/biz")), now: time.Now,
 	}
 }
 

@@ -415,7 +415,7 @@ func (r *Repo) SaveSectorHeat(ctx context.Context, day, asOf time.Time, rows []m
 				SetSectorCode(h.SectorCode).SetTradeDate(d).SetAsOf(asOf).
 				SetRank(h.Rank).SetHeat(h.Heat).SetAvgPct(h.AvgPct).SetUpLimitCount(h.UpLimitCount).
 				SetAdvanceRatio(h.AdvanceRatio).SetAmount(h.Amount).SetMemberCount(h.MemberCount).
-				SetLeaderSymbol(h.LeaderSymbol).SetLeaderReason(h.LeaderReason).
+				SetLeaderSymbol(h.LeaderSymbol).SetLeaderReason(h.LeaderReason).SetCoreSymbol(h.CoreSymbol).
 				SetOverseasImpulse(h.OverseasImpulse))
 		}
 		return r.db.SectorHeat.CreateBulk(creates...).
@@ -505,7 +505,17 @@ func (r *Repo) MoneyFlows(ctx context.Context, day time.Time, n int) (map[string
 	}
 	by := map[string][]item{}
 	for _, row := range rows {
-		by[row.Symbol] = append(by[row.Symbol], item{day: row.TradeDate, flow: market.Flow{MainNet: row.MainNet}})
+		by[row.Symbol] = append(by[row.Symbol], item{
+			day: row.TradeDate,
+			flow: market.Flow{
+				MainNet:      row.MainNet,
+				SuperNet:     row.SuperNet,
+				BigNet:       row.BigNet,
+				MidNet:       row.MidNet,
+				SmallNet:     row.SmallNet,
+				HasBreakdown: true,
+			},
+		})
 	}
 	out := make(map[string][]market.Flow, len(by))
 	for sym, items := range by {
@@ -795,10 +805,29 @@ func (r *Repo) SectorHeatAt(ctx context.Context, day, asOf time.Time, top int) (
 			SectorCode: h.SectorCode, Rank: h.Rank, Heat: h.Heat, AvgPct: h.AvgPct,
 			UpLimitCount: h.UpLimitCount, AdvanceRatio: h.AdvanceRatio, Amount: h.Amount,
 			MemberCount: h.MemberCount, LeaderSymbol: h.LeaderSymbol, LeaderReason: h.LeaderReason,
-			OverseasImpulse: h.OverseasImpulse,
+			CoreSymbol: h.CoreSymbol, OverseasImpulse: h.OverseasImpulse,
 		})
 	}
 	return out, nil
+}
+
+// SectorTopOn 取 day 当天最后一个截面里排名前 top 的板块代码。当天没有截面时 found 为 false。
+// 08:50 那行只有外围冲击、没有排名，排除 rank=0 的行。
+func (r *Repo) SectorTopOn(ctx context.Context, day time.Time, top int) (codes []string, found bool, err error) {
+	d := pgDay(day)
+	latest, err := r.db.SectorHeat.Query().Where(
+		sectorheat.TradeDateEQ(d), sectorheat.RankGT(0),
+	).Order(sectorheat.ByAsOf(entsql.OrderDesc())).First(ctx)
+	if ent.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	codes, err = r.db.SectorHeat.Query().Where(
+		sectorheat.TradeDateEQ(d), sectorheat.AsOfEQ(latest.AsOf), sectorheat.RankGT(0), sectorheat.RankLTE(top),
+	).Order(sectorheat.ByRank()).Select(sectorheat.FieldSectorCode).Strings(ctx)
+	return codes, true, err
 }
 
 // BarsMulti 一次读多码 [start,end] 全部 K 线：symbol 分组、各自时间升序。
@@ -863,6 +892,27 @@ func (r *Repo) FinanceBriefRows(ctx context.Context, symbol string, periods int)
 			item.NetProfitYoY = &v
 		}
 		out = append(out, item)
+	}
+	return out, nil
+}
+
+// DailyPctCross 取某个交易日全部股票的日涨跌幅（百分点），给监管风险的板块等权基准用（N-06）。
+// 只用带昨收的行；缺昨收或价格无效的股票不进结果。
+func (r *Repo) DailyPctCross(ctx context.Context, day time.Time) (map[string]float64, error) {
+	start := market.DateOf(day)
+	rows, err := r.db.MarketData.Query().Where(
+		marketdata.FreqEQ("1d"), marketdata.BarTimeGTE(start), marketdata.BarTimeLT(start.Add(24*time.Hour)),
+	).Select(marketdata.FieldSymbol, marketdata.FieldClose, marketdata.FieldPreClose).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]float64, len(rows))
+	for _, row := range rows {
+		c, p := f64(row.Close), f64(row.PreClose)
+		if c <= 0 || p <= 0 {
+			continue
+		}
+		out[row.Symbol] = (c/p - 1) * 100
 	}
 	return out, nil
 }

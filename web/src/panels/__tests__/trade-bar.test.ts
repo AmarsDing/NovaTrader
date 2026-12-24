@@ -18,6 +18,7 @@ import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtTabs from '@/ui/NtTabs.vue'
 import { useSymbolStore } from '@/stores/symbol'
+import { resetReachabilityState } from '@/utils/offline-guard'
 import { stagePanelParams } from '@/workspace/panel-bus'
 
 const mock = vi.hoisted(() => ({
@@ -38,7 +39,7 @@ const mock = vi.hoisted(() => ({
     accountOk: true, positionsOk: true, checkedAt: 0, snapshot: null as { account: string } | null,
     positions: [] as unknown[], refresh: vi.fn(),
   },
-  riskStore: { ready: true, killActive: false, checkedAt: 0, refresh: vi.fn() },
+  riskStore: { ready: true, mode: 'L1', killActive: false, checkedAt: 0, refresh: vi.fn() },
   admissionStore: { liveEnabled: false, ensureFresh: vi.fn(), startPolling: vi.fn() },
   tradeStore: {
     orders: [] as { id: string; account: string; symbol: string; side: string; status: string; price: number | null; volume: number | null; filled: number | null; reason: string }[],
@@ -51,10 +52,11 @@ vi.mock('@/api/risk', () => ({ previewOrder: mock.preview }))
 vi.mock('@/api/market', () => ({ getQuote: vi.fn().mockResolvedValue({ found: false }) }))
 vi.mock('@/api/ops', () => ({ getOpsReadiness: mock.readiness }))
 vi.mock('@/api/alert-rules', () => ({ createAlertRule: mock.createRule }))
+vi.mock('@/api/trade', () => ({ placeOrder: mock.place, getOrder: vi.fn() }))
 vi.mock('@/stores/confirm', () => ({ askConfirm: mock.confirm }))
 vi.mock('@/utils/notify', () => ({ deskNotify: mock.notify }))
 vi.mock('@/ui/useToast', () => ({ useToast: () => mock.toast }))
-vi.mock('@/ws/hub', () => ({ isLive: () => mock.live }))
+vi.mock('@/ws/hub', () => ({ isLive: () => mock.live, link: { health: 'ok', ws: 'open', sync: 'ready', error: '' } }))
 vi.mock('@/workspace/inject', () => ({ getWorkbench: mock.workbench }))
 vi.mock('@/stores/account', () => ({ useAccountStore: () => mock.accountStore }))
 vi.mock('@/stores/admission', () => ({ useAdmissionStore: () => mock.admissionStore }))
@@ -67,13 +69,24 @@ const PREVIEW_OK = { approved: true, blockRule: '', reason: '', volume: 100, adj
 let wrapper: VueWrapper | undefined
 
 async function mountPanel() {
-  wrapper = shallowMount(TradeBar, { global: { renderStubDefaultSlot: true } })
+  wrapper = shallowMount(TradeBar, {
+    global: {
+      renderStubDefaultSlot: true,
+      stubs: { OrderTicketCore: false },
+    },
+  })
   await flushPromises()
   return wrapper
 }
 
 async function setInput(index: number, value: string) {
-  wrapper!.findAllComponents(NtInput)[index]!.vm.$emit('update:modelValue', value)
+  if (index === 0) {
+    wrapper!.findAllComponents(NtInput)[0]!.vm.$emit('update:modelValue', value)
+  } else if (index === 1) {
+    await wrapper!.find('input[aria-label="委托价格"]').setValue(value)
+  } else {
+    await wrapper!.find('input[aria-label="委托数量"]').setValue(value)
+  }
   await wrapper!.vm.$nextTick()
 }
 
@@ -101,6 +114,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.useFakeTimers()
   vi.resetAllMocks()
+  resetReachabilityState()
   // W3-2 偏好持久化：用例间清档，防前一用例的页签存档影响挂载初值（断言本身不改）。
   localStorage.clear()
   // jsdom 版本保底：面板用 crypto.randomUUID 生成两段编号，缺了就用可控替身。
@@ -116,7 +130,7 @@ beforeEach(() => {
     accountOk: true, positionsOk: true, checkedAt: Date.now(), snapshot: { account: 'SIM' } as { account: string } | null,
     positions: [] as unknown[], refresh: vi.fn(),
   })
-  mock.riskStore = reactive({ ready: true, killActive: false, checkedAt: Date.now(), refresh: vi.fn() })
+  mock.riskStore = reactive({ ready: true, mode: 'L1', killActive: false, checkedAt: Date.now(), refresh: vi.fn() })
   // FE-T4：LIVE 可选性走 admission 信封——默认未授权（单测各自翻闸验放开路径）。
   mock.admissionStore = reactive({ liveEnabled: false, ensureFresh: vi.fn(), startPolling: vi.fn() })
   mock.tradeStore.orders = []
@@ -125,7 +139,7 @@ beforeEach(() => {
   mock.preview.mockResolvedValue({ ...PREVIEW_OK })
   // FE-T1 确认弹层默认放行（LIVE 链路用例覆写拒绝/超时路径）。
   mock.confirm.mockResolvedValue('ok')
-  mock.place.mockResolvedValue({ id: 'manual-1', status: 'submitted' })
+  mock.place.mockImplementation(async (draft: { clientOrderId: string }) => ({ id: draft.clientOrderId, status: 'submitted' }))
   mock.createRule.mockResolvedValue([])
   // W3b.b 拦截位：默认全就绪不现身卡；单测各自覆写未就绪场景。
   mock.readiness.mockResolvedValue({ asOf: '', ready: true, gates: [], blockers: [] })
@@ -192,7 +206,7 @@ describe('trade bar（视频落地 P0）', () => {
     await submitForm()
     expect(mock.place).toHaveBeenCalledTimes(1)
     expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('委托结果未知（网络异常）')
-    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('交易（JY）面板核对')
+    expect(wrapper!.findComponent(NtErrorGuide).props('error')).toContain('请先核对原单')
     expect(mock.notify).toHaveBeenCalledWith('委托结果待核', expect.stringContaining('manual-'), 'warn')
   })
 
@@ -431,7 +445,7 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(buttonWith('提交委托')!.props('disabled')).toBe(false)
     // 主板余股 50 股全清卖出
     mock.accountStore.positions = [{ symbol: '600519.SH', quantity: 50, available: 50, avgCost: 100, lastPrice: 110 }]
-    await wrapper!.findAll('.tb-side')[1]!.trigger('click')
+    await wrapper!.findAll('.otc__side-btn')[1]!.trigger('click')
     await setInput(0, '600519.SH')
     await setInput(1, '110')
     await setInput(2, '50')
@@ -460,33 +474,33 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     await fillForm()
     await flushPromises()
     // R 区仅买单显（模板 v-if side==='buy'，默认 buy）。
-    const rrGroup = () => wrapper!.find('.ticket__rr')
+    const rrGroup = () => wrapper!.find('.otc__rr')
     expect(rrGroup().exists()).toBe(true)
-    // 勾止盈+止损（组件 v-if 出 NtInput stub，update:modelValue 走 v-model）。
-    const tpCheck = wrapper!.findAll('.rr-cell input[type="checkbox"]')[0]!
-    const slCheck = wrapper!.findAll('.rr-cell input[type="checkbox"]')[1]!
+    // 勾止盈+止损。
+    const tpCheck = wrapper!.findAll('.otc__rr-cell input[type="checkbox"]')[0]!
+    const slCheck = wrapper!.findAll('.otc__rr-cell input[type="checkbox"]')[1]!
     await tpCheck.setValue(true)
     await slCheck.setValue(true)
     await wrapper!.vm.$nextTick()
     // 止盈 10%、止损 20% → R=|10/20|=0.5 <1 → warn。
-    const tpInput = wrapper!.findAllComponents(NtInput).filter((c) => c.classes().includes('rr-input'))[0]!
-    const slInput = wrapper!.findAllComponents(NtInput).filter((c) => c.classes().includes('rr-input'))[1]!
-    tpInput.vm.$emit('update:modelValue', '10')
-    slInput.vm.$emit('update:modelValue', '20')
+    const tpInput = wrapper!.findAll('input.otc__rr-in')[0]!
+    const slInput = wrapper!.findAll('input.otc__rr-in')[1]!
+    await tpInput.setValue('10')
+    await slInput.setValue('20')
     await wrapper!.vm.$nextTick()
-    const rrVal = wrapper!.find('.rr-value')
+    const rrVal = wrapper!.find('.otc__rr-val')
     expect(rrVal.exists()).toBe(true)
     expect(rrVal.text()).toContain('R 0.5')
-    expect(rrVal.classes()).toContain('rr-value--warn')
+    expect(rrVal.classes()).toContain('is-warn')
     // 反向：止盈 20%、止损 10% → R=2.0 不警告。
-    tpInput.vm.$emit('update:modelValue', '20')
-    slInput.vm.$emit('update:modelValue', '10')
+    await tpInput.setValue('20')
+    await slInput.setValue('10')
     await wrapper!.vm.$nextTick()
-    const rrVal2 = wrapper!.find('.rr-value')
+    const rrVal2 = wrapper!.find('.otc__rr-val')
     expect(rrVal2.text()).toContain('R 2.0')
-    expect(rrVal2.classes()).not.toContain('rr-value--warn')
-    // 卖单侧 R 区整组消失（shallowMount 下原生 button 可直接触发）。
-    await wrapper!.findAll('.tb-side')[1]!.trigger('click')
+    expect(rrVal2.classes()).not.toContain('is-warn')
+    // 卖单侧 R 区整组消失。
+    await wrapper!.findAll('.otc__side-btn')[1]!.trigger('click')
     await wrapper!.vm.$nextTick()
     expect(rrGroup().exists()).toBe(false)
   })
@@ -510,10 +524,9 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(sellDraft).toMatchObject({ side: 'sell', price: 118.5, volume: 200, symbol: '600519.SH' })
     expect(mock.toast.success).toHaveBeenCalledWith('反手卖单已受理', expect.stringContaining('200'))
     // 第二步：表单预填买同价同量，submitHint 引导核对。
-    const inputs = wrapper!.findAllComponents(NtInput)
-    expect(inputs[0]!.props('modelValue')).toBe('600519.SH')
-    expect(inputs[1]!.props('modelValue')).toBe('118.50')
-    expect(inputs[2]!.props('modelValue')).toBe('200')
+    expect(wrapper!.findAllComponents(NtInput)[0]!.props('modelValue')).toBe('600519.SH')
+    expect((wrapper!.find('input[aria-label="委托价格"]').element as HTMLInputElement).value).toBe('118.50')
+    expect((wrapper!.find('input[aria-label="委托数量"]').element as HTMLInputElement).value).toBe('200')
     expect(wrapper!.text()).toContain('反手卖单已受理；买单已预填（同价同量），请核对后提交')
     // 卖单失败 → 不落预填，错误进 submitError。
     mock.place.mockRejectedValueOnce(new Error('柜台拒单'))
@@ -553,15 +566,15 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     await fillForm()
     await flushPromises()
     // 勾止盈 10% + 止损 5%。
-    const tpCheck = wrapper!.findAll('.rr-cell input[type="checkbox"]')[0]!
-    const slCheck = wrapper!.findAll('.rr-cell input[type="checkbox"]')[1]!
+    const tpCheck = wrapper!.findAll('.otc__rr-cell input[type="checkbox"]')[0]!
+    const slCheck = wrapper!.findAll('.otc__rr-cell input[type="checkbox"]')[1]!
     await tpCheck.setValue(true)
     await slCheck.setValue(true)
     await wrapper!.vm.$nextTick()
-    const tpInput = wrapper!.findAllComponents(NtInput).filter((c) => c.classes().includes('rr-input'))[0]!
-    const slInput = wrapper!.findAllComponents(NtInput).filter((c) => c.classes().includes('rr-input'))[1]!
-    tpInput.vm.$emit('update:modelValue', '10')
-    slInput.vm.$emit('update:modelValue', '5')
+    const tpInput = wrapper!.findAll('input.otc__rr-in')[0]!
+    const slInput = wrapper!.findAll('input.otc__rr-in')[1]!
+    await tpInput.setValue('10')
+    await slInput.setValue('5')
     await wrapper!.vm.$nextTick()
     await submitForm()
     expect(mock.place).toHaveBeenCalledTimes(1)
@@ -579,13 +592,13 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     await fillForm()
     await flushPromises()
     // 买单先勾（R 区可见）再切卖——卖单提交不应建规则。
-    const tpCheck = wrapper!.findAll('.rr-cell input[type="checkbox"]')[0]!
+    const tpCheck = wrapper!.findAll('.otc__rr-cell input[type="checkbox"]')[0]!
     await tpCheck.setValue(true)
     await wrapper!.vm.$nextTick()
-    const tpInput = wrapper!.findAllComponents(NtInput).filter((c) => c.classes().includes('rr-input'))[0]!
-    tpInput.vm.$emit('update:modelValue', '10')
+    const tpInput = wrapper!.findAll('input.otc__rr-in')[0]!
+    await tpInput.setValue('10')
     await wrapper!.vm.$nextTick()
-    await wrapper!.findAll('.tb-side')[1]!.trigger('click')
+    await wrapper!.findAll('.otc__side-btn')[1]!.trigger('click')
     await wrapper!.vm.$nextTick()
     await submitForm()
     expect(mock.place).toHaveBeenCalledTimes(1)
@@ -597,11 +610,11 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     await mountPanel()
     await fillForm()
     await flushPromises()
-    const tpCheck = wrapper!.findAll('.rr-cell input[type="checkbox"]')[0]!
+    const tpCheck = wrapper!.findAll('.otc__rr-cell input[type="checkbox"]')[0]!
     await tpCheck.setValue(true)
     await wrapper!.vm.$nextTick()
-    const tpInput = wrapper!.findAllComponents(NtInput).filter((c) => c.classes().includes('rr-input'))[0]!
-    tpInput.vm.$emit('update:modelValue', '10')
+    const tpInput = wrapper!.findAll('input.otc__rr-in')[0]!
+    await tpInput.setValue('10')
     await wrapper!.vm.$nextTick()
     await submitForm()
     // 主单仍受理 + 跳当前委托页；联动失败不静默——toast 告知「你以为有保护其实没有」。
@@ -610,5 +623,61 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect(wrapper!.findComponent(NtTabs).props('modelValue')).toBe('open')
     expect(wrapper!.findComponent(NtErrorGuide).exists()).toBe(false)
     expect(mock.toast.warn).toHaveBeenCalledWith('止盈告警未建成', expect.stringContaining('600519.SH'))
+  })
+
+  it('持仓页：展示 A 股扣费净浮盈 tooltip（股票含印花税 / ETF 免征）与 T+1 冻结股数', async () => {
+    mock.accountStore.positions = [
+      { symbol: '600519.SH', quantity: 300, available: 100, avgCost: 100, lastPrice: 110 },
+      { symbol: '510300.SH', quantity: 1000, available: 0, avgCost: 3.8, lastPrice: 4.0 },
+    ]
+    await mountPanel()
+    wrapper!.findComponent(NtTabs).vm.$emit('update:modelValue', 'hold')
+    await wrapper!.vm.$nextTick()
+
+    const rows = wrapper!.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+
+    // 股票：毛浮盈 +3000，含印花税 0.05% 与今买锁 200 股
+    const stockPnlTd = rows[0]!.findAll('td')[5]!
+    expect(stockPnlTd.attributes('title')).toContain('毛浮盈 +3,000.00')
+    expect(stockPnlTd.attributes('title')).toContain('印花税 16.50')
+    expect(stockPnlTd.attributes('title')).toContain('扣费净浮盈')
+    expect(rows[0]!.findAll('td')[7]!.text()).toBe('100 (锁200)')
+
+    // ETF：免征印花税，available=0 显示 T+1 锁 1000
+    const etfPnlTd = rows[1]!.findAll('td')[5]!
+    expect(etfPnlTd.attributes('title')).toContain('印花税 0.00（免征）')
+    expect(rows[1]!.findAll('td')[7]!.text()).toBe('T+1 锁 1000')
+  })
+
+  it('离线收敛：账本/就绪网络不可达时通过 withOfflineSettlement 在非下单页收敛显示离线提示', async () => {
+    const netErr = Object.assign(new Error('无法连接 admin（2001）'), { status: 0 })
+    mock.readiness.mockRejectedValue(netErr)
+    mock.accountStore.refresh.mockRejectedValue(netErr)
+    mock.tradeStore.refresh.mockRejectedValue(netErr)
+    mock.riskStore.refresh.mockRejectedValue(netErr)
+    await mountPanel()
+    wrapper!.findComponent(NtTabs).vm.$emit('update:modelValue', 'open')
+    await wrapper!.vm.$nextTick()
+    expect(wrapper!.find('.tb__offline').exists()).toBe(true)
+    expect(wrapper!.find('.tb__offline').text()).toContain('后端账本离线收敛')
+  })
+
+  it('OrderTicketCore 可选算法模式（TWAP / 冰山）：开启后展示拆单参数并随试算/委托透传', async () => {
+    await mountPanel()
+    await fillForm()
+    const twapBtn = wrapper!.findAll('.otc__algo-btn').find((b) => b.text() === 'TWAP')!
+    await twapBtn.trigger('click')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(wrapper!.find('.otc__algo-params').exists()).toBe(true)
+    const lastPreview = mock.preview.mock.calls.at(-1)![0] as { algo_mode?: string }
+    expect(lastPreview.algo_mode).toBe('twap')
+
+    await submitForm()
+    expect(mock.place).toHaveBeenCalledTimes(1)
+    const draft = mock.place.mock.calls[0]![0] as { algoMode?: string; algoParams?: { durationMin: number; slices: number } }
+    expect(draft.algoMode).toBe('twap')
+    expect(draft.algoParams).toEqual({ durationMin: 15, slices: 5 })
   })
 })

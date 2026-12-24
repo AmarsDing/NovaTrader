@@ -77,13 +77,21 @@ func (s *IntelService) Timeline(ctx context.Context, req *v1.TimelineRequest) (*
 }
 
 func (s *IntelService) HotWords(ctx context.Context, req *v1.HotWordsRequest) (*v1.HotWordsReply, error) {
-	words, err := s.uc.HotWords(ctx, time.Duration(req.GetWindowMinutes())*time.Minute, int(req.GetLimit()), req.GetType())
+	window := time.Duration(req.GetWindowMinutes()) * time.Minute
+	words, err := s.uc.HotWords(ctx, window, int(req.GetLimit()), req.GetType())
 	if err != nil {
+		return nil, mapErr(err)
+	}
+	if words, err = s.uc.HotWordSeries(ctx, words, window, int(req.GetBuckets())); err != nil {
 		return nil, mapErr(err)
 	}
 	out := &v1.HotWordsReply{Items: make([]*v1.HotWord, 0, len(words))}
 	for _, w := range words {
-		out.Items = append(out.Items, &v1.HotWord{Type: w.Type, Target: w.Target, Count: int32(w.Count), PrevCount: int32(w.PrevCount), Score: w.Score})
+		item := &v1.HotWord{Type: w.Type, Target: w.Target, Count: int32(w.Count), PrevCount: int32(w.PrevCount), Score: w.Score}
+		for _, c := range w.Series {
+			item.Series = append(item.Series, int32(c))
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out, nil
 }
@@ -136,6 +144,10 @@ func toItem(v *biz.ItemView) *v1.Item {
 		EventType: v.EventType, Sentiment: v.Sentiment, Importance: int32(v.Importance),
 		HalfLifeMinutes: int32(v.HalfLifeMinutes), EffectiveSentiment: v.Effective, Scorer: v.Scorer,
 		Degraded: v.Degraded, Status: v.Status, Reason: v.Reason, ClusterSize: int32(v.ClusterSize),
+		SourceTier: biz.SourceTier(v.Kind, v.Source), FirstSource: v.FirstSource,
+	}
+	if !v.FirstPublishTime.IsZero() {
+		out.FirstPublishTime = formatTime(v.FirstPublishTime)
 	}
 	for _, l := range v.Links {
 		out.Links = append(out.Links, &v1.Link{Type: l.TargetType, Target: l.Target, Confidence: l.Confidence, Method: l.Method, Matched: l.Matched})

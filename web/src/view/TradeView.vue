@@ -1,36 +1,41 @@
 <script setup lang="ts">
+/**
+ * 全量交易中心（TradeView · 曜石 Obsidian）：
+ * - 委托单完全收敛至全站唯一 <OrderTicketCore mode="full">（零重复表单/试算/确认逻辑）；
+ * - 持仓 / 委托 / 成交三表全面升级至 NtTable 虚拟滚动 + 跳变闪烁 + 列显隐持久化；
+ * - 持仓行双击（row-dblclick）一键预填反向卖单至 OrderTicketCore；
+ * - 活动委托行右键（NtContextMenu）支持：撤单 / 改价重下 / 查看 F10 基本面 / CSV 导出。
+ */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { askConfirm } from '@/stores/confirm'
-import { useAccountStore } from '@/stores/account'
-import { useAdmissionStore } from '@/stores/admission'
-import { useAuthStore } from '@/stores/auth'
-import { useRiskStore } from '@/stores/risk'
-import { getAccount } from '@/api/trade'
-import { getRiskState, previewOrder, type PreviewBody, type PreviewReply, type RiskStateView } from '@/api/risk'
-import { getSignal } from '@/api/signals'
-import { onPush, onResync } from '@/ws/hub'
-import { createPageRefresh } from './page-refresh'
-import SymbolName from '@/display/SymbolName.vue'
+import { getRiskState, type RiskStateView } from '@/api/risk'
 import {
   cancelOrder,
+  getAccount,
   getChannelStatus,
-  getOrder,
   listFills,
   listOrders,
   listPositions,
-  placeOrder,
+  type AccountSnapshot,
   type ChannelStatus,
   type Fill,
   type Order,
   type Position,
-  type AccountSnapshot,
-  type OrderDraft,
 } from '@/api/trade'
+import { router } from '@/router'
+import { useAccountStore } from '@/stores/account'
+import { useAdmissionStore } from '@/stores/admission'
+import { useAuthStore } from '@/stores/auth'
+import { useF10Store } from '@/stores/f10'
+import { useRiskStore } from '@/stores/risk'
+import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
+import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
-import NtInput from '@/ui/NtInput.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtSelect from '@/ui/NtSelect.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
+import { useToast } from '@/ui/useToast'
+import { downloadCsv } from '@/utils/csv'
 import {
   amount,
   canCancelOrder,
@@ -43,21 +48,24 @@ import {
   sideLabel,
   signed,
 } from '@/utils/format'
-import { formatDateTime } from '@/utils/time'
-import { serverNow } from '@/utils/server-clock'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
-import { router } from '@/router'
+import { serverNow } from '@/utils/server-clock'
+import { formatDate, formatDateTime } from '@/utils/time'
+import OrderTicketCore from '@/widgets/OrderTicketCore.vue'
 import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
+import { onPush, onResync } from '@/ws/hub'
 import { PAPER_DAYS_REQUIRED } from './decision-desk'
+import { createPageRefresh } from './page-refresh'
 import PaperAdmission from './PaperAdmission.vue'
-import { draftPrice, normalizeBook, pendingTradeKey, readPendingTrade, signalContextOf, signalDraftBlock, type SignalDraftContext } from './trade-draft'
+import { draftPrice, normalizeBook, signalContextOf, type SignalDraftContext } from './trade-draft'
 
 const auth = useAuthStore()
 const accountStore = useAccountStore()
 const riskStore = useRiskStore()
-/** FE-T4：LIVE 可选性只认 admission 信封单源（总闸 liveEnabled fail-closed），删前端 liveAllowed 硬编码。 */
 const admission = useAdmissionStore()
+const toast = useToast()
 
+const ticketRef = ref<InstanceType<typeof OrderTicketCore> | null>(null)
 const account = ref('SIM')
 const positions = ref<Position[]>([])
 const orders = ref<Order[]>([])
@@ -65,75 +73,33 @@ const fills = ref<Fill[]>([])
 const error = ref('')
 const hint = ref('')
 const loading = ref(false)
-const submitting = ref(false)
 const accountSnapshot = ref<AccountSnapshot | null>(null)
 const riskSnapshot = ref<RiskStateView | null>(null)
-// G7 执行通道状态（sim）：读取失败或清单为空一律按「状态未知」呈现，绝不沿用上一次的值虚报。
 const channelStatus = ref<ChannelStatus | null>(null)
 const positionsOk = ref(false)
 const ordersOk = ref(false)
 const fillsOk = ref(false)
 const readAt = ref(0)
-/** 提交链路的新鲜度闸门/信号有效期判定同一时钟（P2-10 服务端钟，未校准回退本地）。 */
-const clockMs = ref(serverNow())
 const signalContext = ref<SignalDraftContext | null>(null)
-/** 已核实的本会话信号委托；列表短暂延迟不能使同一计划再次提交。 */
-const acknowledgedSignals = reactive(new Set<string>())
-/** 请求结果不明时先用原ID查回报，不能点第二次生成另一张单。 */
-const uncertainDraft = ref<OrderDraft | null>(null)
-const journalError = ref('')
-const journalKey = pendingTradeKey(auth.operatorName)
-try {
-  uncertainDraft.value = readPendingTrade(localStorage, journalKey)
-} catch {
-  journalError.value = '待核对委托记录无法读取，暂不能提交新委托'
-}
+
 let readSequence = 0
 let disposed = false
 let contextVersion = 0
 const refreshKey = () => `${account.value}:${contextVersion}`
 const refreshes = createPageRefresh({ key: refreshKey, read: readPage, pushIntervalMs: 0 })
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let clockTimer: ReturnType<typeof setInterval> | null = null
 
-/** 只清除自己已核实的记录，另一面板写入的待核对委托继续保留。 */
-function settleJournal(clientOrderId: string) {
-  const pending = readPendingTrade(localStorage, journalKey)
-  if (pending?.clientOrderId === clientOrderId) localStorage.removeItem(journalKey)
-  uncertainDraft.value = readPendingTrade(localStorage, journalKey)
-}
-
-function rememberSignalOrder(draft: OrderDraft, order: Order) {
-  if (draft.signalId && ((order.filled != null && order.filled > 0) || !['rejected', 'cancelled', 'canceled', 'expired'].includes(order.status.toLowerCase()))) {
-    acknowledgedSignals.add(`${normalizeBook(draft.account)}:${draft.signalId}`)
-  }
-}
-// W3-2 面板偏好持久化：键版勿改，旧档自然失效。
-// 只入「可撤/全部」浏览筛选；account 账本、journal、方向表单属执行语义不入档（安全闸）。
 const PREFS_KEY = 'nt.prefs.view.trade.v1'
 const PREFS_ALLOW = { orderFilter: ['open', 'all'] } as const
-const orderFilter = ref<'open' | 'all'>((loadPanelPrefs(PREFS_KEY, PREFS_ALLOW).orderFilter as 'open' | 'all' | undefined) ?? 'open')
+const orderFilter = ref<'open' | 'all'>(
+  (loadPanelPrefs(PREFS_KEY, PREFS_ALLOW).orderFilter as 'open' | 'all' | undefined) ?? 'open',
+)
 watch([orderFilter], () => savePanelPrefs(PREFS_KEY, PREFS_ALLOW, { orderFilter: orderFilter.value }))
-const touched = ref(false)
+
 const cancelAllBusy = ref(false)
-/** 一键全撤第一步：再点一次才执行（8 秒内有效）。 */
 const cancelAllArmed = ref(false)
 let cancelAllTimer: ReturnType<typeof setTimeout> | null = null
-const form = reactive<{ symbol: string; side: 'buy' | 'sell'; price: string; volume: string }>({
-  symbol: '',
-  side: 'buy',
-  price: '',
-  volume: '',
-})
 
-/** G7 干跑试算：表单合法后自动预演摘要；提交时仍以一次全新试算为准，不沿用这里的结果。 */
-const preview = ref<PreviewReply | null>(null)
-const previewIssue = ref('')
-let previewTimer: ReturnType<typeof setTimeout> | null = null
-let previewSequence = 0
-
-/** FE-T4（§2.6-T4）：LIVE 可选性统一走 admission 信封——前端不再写死 false，也不自编通道验收口径；
- *  信封取数失败（含从未取到）即 fail-closed 不可选；授权/收回经 PaperAdmission 审计开关留痕。 */
 const liveAllowed = computed(() => admission.liveEnabled)
 const accountOptions = computed(() => [
   { value: 'SIM', label: 'SIM 模拟' },
@@ -145,10 +111,14 @@ const accountOptions = computed(() => [
     disabled: !liveAllowed.value,
   },
 ])
-const sideOptions = [
-  { value: 'buy', label: '买入' },
-  { value: 'sell', label: '卖出' },
-]
+
+const effectiveChannel = computed(() => {
+  if (account.value === 'SIM') return 'sim'
+  const ch = channelStatus.value?.channel?.toLowerCase() || ''
+  return ch && ch !== 'sim' ? ch : 'unknown'
+})
+
+/* ---------- 表格行定义与列配置 ---------- */
 
 interface PosRow extends Record<string, unknown> {
   symbol: string
@@ -160,6 +130,7 @@ interface PosRow extends Record<string, unknown> {
   pnl: number | null
   pnlPct: number | null
 }
+
 interface OrderRow extends Record<string, unknown> {
   id: string
   symbol: string
@@ -168,7 +139,10 @@ interface OrderRow extends Record<string, unknown> {
   price: number | null
   volume: number | null
   filled: number | null
+  reason: string
+  createdAt: string
 }
+
 interface FillRow extends Record<string, unknown> {
   id: string
   time: string
@@ -180,33 +154,33 @@ interface FillRow extends Record<string, unknown> {
 }
 
 const posColumns: NtTableColumn<PosRow>[] = [
-  // P-01 终审补齐：证券列走 SymbolName inline（名称+裸六位、字典缺名显「名称未返回」），顶替裸码按钮
-  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px' },
-  { key: 'quantity', title: '数量', align: 'right' },
-  { key: 'available', title: '可卖', align: 'right' },
-  { key: 'avgCost', title: '成本', align: 'right' },
-  { key: 'lastPrice', title: '现价', align: 'right' },
-  { key: 'marketValue', title: '市值', align: 'right' },
-  { key: 'pnl', title: '浮动盈亏', align: 'right' },
-  { key: 'pnlPct', title: '盈亏%', align: 'right' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px', hideable: false },
+  { key: 'quantity', title: '数量', align: 'right', sortable: true },
+  { key: 'available', title: '可卖', align: 'right', sortable: true },
+  { key: 'avgCost', title: '成本', align: 'right', sortable: true },
+  { key: 'lastPrice', title: '现价', align: 'right', sortable: true, flash: 'price' },
+  { key: 'marketValue', title: '市值', align: 'right', sortable: true },
+  { key: 'pnl', title: '浮动盈亏', align: 'right', sortable: true, flash: 'diff' },
+  { key: 'pnlPct', title: '盈亏%', align: 'right', sortable: true },
 ]
+
 const orderColumns: NtTableColumn<OrderRow>[] = [
-  { key: 'id', title: '编号' },
-  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px' },
-  { key: 'side', title: '方向' },
-  { key: 'status', title: '状态' },
-  // 委托审查高频按价格/数量/成比排序（借法 vnpy 委托监视器 / FreqUI TradeList 列排序）
+  { key: 'id', title: '编号', width: '140px' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px', hideable: false },
+  { key: 'side', title: '方向', width: '64px' },
+  { key: 'status', title: '状态', width: '96px' },
   { key: 'price', title: '价格', align: 'right', sortable: true },
   { key: 'volume', title: '数量', align: 'right', sortable: true },
   { key: 'filled', title: '已成', align: 'right', sortable: true },
-  { key: 'actions', title: '', width: '70px' },
+  { key: 'actions', title: '', width: '72px', hideable: false },
 ]
+
 const fillColumns: NtTableColumn<FillRow>[] = [
-  { key: 'time', title: '时间', sortable: true },
-  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px' },
-  { key: 'side', title: '方向' },
+  { key: 'time', title: '时间', sortable: true, width: '140px' },
+  { key: 'symbol', title: '证券', kind: 'symbol', symbolMode: 'inline', width: '150px', hideable: false },
+  { key: 'side', title: '方向', width: '64px' },
   { key: 'price', title: '价格', align: 'right', sortable: true },
-  { key: 'qty', title: '数量', align: 'right' },
+  { key: 'qty', title: '数量', align: 'right', sortable: true },
   { key: 'amount', title: '金额', align: 'right', sortable: true },
 ]
 
@@ -219,17 +193,27 @@ const posRows = computed<PosRow[]>(() =>
     return { ...p, marketValue, pnl, pnlPct }
   }),
 )
+
 const orderRows = computed<OrderRow[]>(() => {
-  const rows = orders.value.map((o) => ({ ...o, actions: '' }) as OrderRow & { actions: string })
+  const rows = orders.value.map(
+    (o) =>
+      ({
+        ...o,
+        reason: o.reason || '',
+        createdAt: o.createdAt || '',
+        actions: '',
+      }) as OrderRow & { actions: string },
+  )
   if (orderFilter.value === 'open') return rows.filter((row) => canCancelOrder(row.status))
   return rows
 })
+
 const hiddenTerminal = computed(
   () => orderFilter.value === 'open' && orders.value.some((row) => !canCancelOrder(row.status)),
 )
 const openOrders = computed(() => orders.value.filter((row) => canCancelOrder(row.status)))
 const fillRows = computed<FillRow[]>(() => fills.value.map((f) => ({ ...f })))
-/** 当日成交合计（费用字段后端暂无，合计只算成交额）。 */
+
 const fillSummary = computed(() => {
   if (!fills.value.length) return null
   let buy = 0
@@ -242,120 +226,35 @@ const fillSummary = computed(() => {
   return { count: fills.value.length, buy, sell, net: sell - buy }
 })
 
-/** FE-T6：当日盈亏分解条（头部）。已实现/浮动/当日口径均取自账户快照可空字段；
- *  费用段属 BE-06 依赖（trade_fill.fee REST 不透传），不留恒「—」占位（R1 判例：常空列即噪音）。 */
 const pnlDay = computed(() => accountSnapshot.value?.dayPnl ?? null)
 const pnlRealized = computed(() => accountSnapshot.value?.realized ?? null)
 const pnlUnrealized = computed(() => accountSnapshot.value?.unrealized ?? null)
-/** 没取到≠0：null 显「—」，有值带符号（signed 出口已处理负号）。 */
-function pnlText(v: number | null): string {
-  return signed(v)
-}
 
-const priceNum = computed(() => Number(form.price))
-const volumeNum = computed(() => Number(form.volume))
-const symbolOk = computed(() => /^\d{6}\.(SZ|SH|BJ)$/i.test(form.symbol.trim()))
-/** 输码即查（方案 §10-4）：凑满 6 位即在表单回显名称章；字典缺失时 SymbolName 显「名称未返回」提醒二读代码，不阻断下单。 */
-const echoOk = computed(() => /^\d{6}(?:\.(?:SH|SZ|BJ))?$/i.test(form.symbol.trim()))
-const priceOk = computed(() => Number.isFinite(priceNum.value) && priceNum.value > 0)
-const volumeOk = computed(() => Number.isInteger(volumeNum.value) && volumeNum.value >= 100 && volumeNum.value % 100 === 0)
-const signalBlock = computed(() => signalDraftBlock(signalContext.value, { account: account.value, symbol: form.symbol, side: form.side }, clockMs.value))
-const signalOrderBlock = computed(() => {
-  const context = signalContext.value
-  if (!context) return ''
-  const key = `${context.book}:${context.signalId}`
-  if (acknowledgedSignals.has(key)) return '此信号已有已核实委托，请查看原委托与持仓，不能重复执行'
-  const existing = orders.value.find((order) => order.signalId === context.signalId &&
-    (!normalizeBook(order.account) || normalizeBook(order.account) === context.book) &&
-    ((order.filled != null && order.filled > 0) || !['rejected', 'cancelled', 'canceled', 'expired'].includes(order.status.toLowerCase())))
-  return existing ? `此信号已有关联委托 ${existing.id}（${orderStatusLabel(existing.status)}），请先核对原委托` : ''
-})
-const submissionBlock = computed(() => {
-  if (auth.isViewer()) return '当前是查看角色，不能下单'
-  if (journalError.value) return journalError.value
-  if (signalBlock.value) return signalBlock.value
-  if (uncertainDraft.value) return '上一笔委托结果待核对，暂不重复提交'
-  if (signalOrderBlock.value) return signalOrderBlock.value
-  if (!accountSnapshot.value || accountSnapshot.value.cash == null || accountSnapshot.value.equity == null || !positionsOk.value || !ordersOk.value || !riskSnapshot.value || !readAt.value || clockMs.value - readAt.value > 30_000) return '账户、持仓、委托或风控状态未读到最新结果，暂不能提交'
-  if (!['L0', 'L1', 'L2', 'L3'].includes(riskSnapshot.value.mode)) return '运行授权未知，暂不能提交'
-  if (riskSnapshot.value.engineReady === false || riskSnapshot.value.configReady === false) return '风控引擎或配置尚未就绪，暂不能提交'
-  if (normalizeBook(accountSnapshot.value.account) !== normalizeBook(account.value)) return '账户响应与当前账本不一致，暂不能提交'
-  if (form.side === 'buy' && accountSnapshot.value.openHalted) return accountSnapshot.value.haltReason || '账户已停止新开仓'
-  if (form.side === 'buy' && (riskSnapshot.value.killActive || riskSnapshot.value.mode === 'L0')) return '当前只允许处理持仓，不能新买入'
-  /* FE-T4：双真相收编——前端不再写死「通道未验收」独立闸；总闸未开按信封 fail-closed 拦截，
-     通道离线由服务端落单 fail-closed 兜底（回报必带原因），PaperAdmission 单页呈现通道旗标。 */
-  if (account.value === 'LIVE' && !liveAllowed.value) return '实盘准入未放行：总闸未开（见下方准入证据与授权开关）'
-  // G7：表单对应的试算拦截时下按钮一并禁提交（提交时还会以全新试算再拦截一次）。
-  if (preview.value && !preview.value.approved) return `风控试算未放行${preview.value.blockRule ? `（${preview.value.blockRule}）` : ''}：${preview.value.reason || '请调整委托后重试'}`
-  return ''
-})
-const canSubmit = computed(() => !submissionBlock.value && !submitting.value && !loading.value && symbolOk.value && priceOk.value && volumeOk.value)
-const estimate = computed(() => (priceOk.value && volumeNum.value > 0 ? priceNum.value * volumeNum.value : null))
-const buyable = computed(() => {
-  const cash = accountSnapshot.value?.cash
-  if (!priceOk.value || cash == null) return null
-  return Math.floor(cash / priceNum.value / 100) * 100
-})
-/** 持仓里这只票的现价/成本，下单时作参照。 */
-const positionRef = computed(() => {
-  const code = form.symbol.trim().toUpperCase()
-  if (!code) return null
-  return positions.value.find((p) => p.symbol.toUpperCase() === code) ?? null
-})
-/** 试算结果里未放行的规则（展示明细）。 */
-const previewFailed = computed(() => (preview.value?.hits ?? []).filter((hit) => !hit.pass))
-
-// 模拟通道徽标（G7）：信息性提示，不接管提交闸门（闸门是风控试算）。
 const channelPill = computed(() => {
   const c = channelStatus.value
-  if (!c) return { kind: 'unknown', text: '模拟通道：状态未知', title: '通道状态读取失败或服务端未跟踪' }
-  const stamp = formatDateTime(c.since) || c.since // 本地化成上海时刻；解析不了原样展示，绝不编造
+  if (!c) return { tone: 'neutral' as const, text: '通道：未知', title: '通道状态读取失败或服务端未跟踪' }
+  const stamp = formatDateTime(c.since) || c.since
   const since = stamp ? ` · 自 ${stamp}` : ''
   switch (c.status) {
-    case 'connected': return { kind: 'ok', text: '模拟通道：正常', title: `撮合账本心跳正常${since}` }
-    case 'degraded': return { kind: 'warn', text: '模拟通道：降级', title: `快照回路连续失败，未判定断开${since}` }
-    case 'down': return { kind: 'danger', text: '模拟通道：断开', title: `快照回路持续失败${since}` }
-    case 'idle': return { kind: 'dim', text: '模拟通道：未连接', title: `引擎尚未完成首次心跳${since}` }
-    default: return { kind: 'unknown', text: '模拟通道：状态未知', title: `未识别的通道状态 ${c.status || '(空)'}${since}` }
+    case 'connected':
+      return { tone: 'success' as const, text: `${c.channel.toUpperCase()} 正常`, title: `撮合通道心跳正常${since}` }
+    case 'degraded':
+      return { tone: 'warn' as const, text: `${c.channel.toUpperCase()} 降级`, title: `快照回路连续失败${since}` }
+    case 'down':
+      return { tone: 'danger' as const, text: `${c.channel.toUpperCase()} 断开`, title: `通道持续失败${since}` }
+    case 'idle':
+      return { tone: 'neutral' as const, text: `${c.channel.toUpperCase()} 未连接`, title: `引擎尚未首次心跳${since}` }
+    default:
+      return { tone: 'neutral' as const, text: '通道：未知', title: `未识别状态 ${c.status || '(空)'}${since}` }
   }
 })
 
-function previewBodyFor(clientOrderId: string, symbol: string, side: 'buy' | 'sell', px: number, vol: number): PreviewBody {
-  return { client_order_id: clientOrderId, account_type: account.value, symbol, side, price: px, volume: vol, source: 'manual', operator: auth.operatorName }
-}
-
-/** 表单停笔 250ms 后预演一次（预览不落单、不占预约）。序列号丢弃过期响应。 */
-async function runPreview(sequence: number) {
-  const body = previewBodyFor(`preview-${crypto.randomUUID()}`, form.symbol.trim(), form.side, priceNum.value, volumeNum.value)
-  try {
-    const result = await previewOrder(body)
-    if (disposed || sequence !== previewSequence) return
-    previewIssue.value = ''
-    preview.value = result
-  } catch (err) {
-    if (disposed || sequence !== previewSequence) return
-    preview.value = null
-    previewIssue.value = `风控试算暂不可用：${messageOf(err)}；提交时会重新试算`
-  }
-}
-
-watch([() => form.symbol, () => form.side, () => form.price, () => form.volume, account], () => {
-  preview.value = null
-  previewIssue.value = ''
-  previewSequence += 1
-  if (previewTimer) clearTimeout(previewTimer)
-  previewTimer = null
-  if (!symbolOk.value || !priceOk.value || !volumeOk.value) return
-  const sequence = previewSequence
-  previewTimer = setTimeout(() => { void runPreview(sequence) }, 250)
-})
+/* ---------- 账户切换与刷新 ---------- */
 
 watch(
   account,
   (value) => {
     contextVersion += 1
-    // 实盘未达准入时不允许账本停在 LIVE：下拉 option 的 disabled 挡不住 v-model 赋值，
-    // 持久化的 book='LIVE' 会在挂载时写回来，这里统一纠回 SIM。
     if (value === 'LIVE' && !liveAllowed.value) {
       hint.value = '实盘执行权限尚未开放，已切回 SIM；连续运行证据见下方核验'
       account.value = 'SIM'
@@ -375,21 +274,25 @@ watch(
   { immediate: true, flush: 'sync' },
 )
 
-function load() { return refreshes.refresh() }
+function load() {
+  return refreshes.refresh()
+}
+
+async function refreshForSubmit() {
+  await load()
+}
 
 async function readPage(key: string): Promise<boolean> {
   const book = account.value
   const sequence = ++readSequence
-  // FE-T4：随交易读面顺手保持准入信封新鲜（店内置 30s 去重，不因 10s 轮询重复打接口）。
   admission.ensureFresh()
   loading.value = true
   error.value = ''
-  const currentAccount = getAccount(book)
   const [pos, ord, fill, acc, riskRes, chan] = await Promise.allSettled([
     listPositions(book),
     listOrders(book),
     listFills(book),
-    currentAccount,
+    getAccount(book),
     getRiskState(),
     getChannelStatus(),
   ])
@@ -398,163 +301,78 @@ async function readPage(key: string): Promise<boolean> {
   ordersOk.value = ord.status === 'fulfilled'
   fillsOk.value = fill.status === 'fulfilled'
   const channels = chan.status === 'fulfilled' ? chan.value : []
-  channelStatus.value = channels.find((c) => c.channel === 'sim') ?? null
+  channelStatus.value =
+    book === 'SIM'
+      ? (channels.find((c) => c.channel.toLowerCase() === 'sim') ?? null)
+      : (channels.find((c) => {
+          const ch = c.channel.toLowerCase()
+          return ch !== 'sim' && ['qmt', 'miniqmt', 'emfile', 'remote', 'live'].includes(ch)
+        }) ?? null)
   positions.value = pos.status === 'fulfilled' ? pos.value : []
   orders.value = ord.status === 'fulfilled' ? ord.value : []
   fills.value = fill.status === 'fulfilled' ? fill.value : []
-  accountSnapshot.value = acc.status === 'fulfilled' && normalizeBook(acc.value.account) === normalizeBook(book) &&
-    acc.value.equity != null && acc.value.cash != null ? acc.value : null
-  riskSnapshot.value = riskRes.status === 'fulfilled' && ['L0', 'L1', 'L2', 'L3'].includes(riskRes.value.mode) ? riskRes.value : null
+  accountSnapshot.value =
+    acc.status === 'fulfilled' &&
+    normalizeBook(acc.value.account) === normalizeBook(book) &&
+    acc.value.equity != null &&
+    acc.value.cash != null
+      ? acc.value
+      : null
+  riskSnapshot.value =
+    riskRes.status === 'fulfilled' && ['L0', 'L1', 'L2', 'L3'].includes(riskRes.value.mode) ? riskRes.value : null
   readAt.value = serverNow()
-  clockMs.value = serverNow()
-  if (uncertainDraft.value && orders.value.some((order) => order.id === uncertainDraft.value?.clientOrderId)) {
-    try {
-      const foundId = uncertainDraft.value.clientOrderId
-      rememberSignalOrder(uncertainDraft.value, orders.value.find((order) => order.id === foundId)!)
-      settleJournal(foundId)
-      hint.value = `已查到委托 ${foundId}，请查看实际状态`
-    } catch {
-      journalError.value = '已查到委托，但本地核对记录未能清除'
-    }
-  }
+
   const failed = [pos, ord, fill, acc, riskRes].find((item) => item.status === 'rejected')
   if (failed) error.value = messageOf((failed as PromiseRejectedResult).reason)
-  const ready = positionsOk.value && ordersOk.value && fillsOk.value && accountSnapshot.value != null && riskSnapshot.value != null
+  const ready =
+    positionsOk.value && ordersOk.value && fillsOk.value && accountSnapshot.value != null && riskSnapshot.value != null
   if (!ready && !failed) error.value = '账户或风控核心字段未完成核对'
   loading.value = false
   return ready
 }
 
-async function submit() {
-  if (submitting.value || uncertainDraft.value) return
-  hint.value = ''
-  error.value = ''
-  if (auth.isViewer()) {
-    error.value = '当前是查看角色，不能下单'
-    return
-  }
-  touched.value = true
-  if (!symbolOk.value || !priceOk.value || !volumeOk.value) {
-    error.value = '请填写 6 位代码（如 600519.SH）、正限价，以及 100 股整数倍'
-    return
-  }
-  const draft: OrderDraft = {
-    clientOrderId: `manual-${crypto.randomUUID()}`,
-    account: account.value,
-    symbol: form.symbol.trim(),
-    side: form.side,
-    price: priceNum.value,
-    volume: volumeNum.value,
-    source: 'manual',
-    operator: auth.operatorName,
-    signalId: signalContext.value?.signalId,
-    strategyVersion: signalContext.value?.strategyVersionId,
-  }
-  const originalContext = signalContext.value
-  let postStarted = false
-  submitting.value = true
-  try {
-    await load()
-    if (disposed) return
-    if (submissionBlock.value) throw new Error(submissionBlock.value)
-    if (originalContext) {
-      const signal = await getSignal(originalContext.signalId)
-      if (disposed) return
-      if (signal.status.toLowerCase() !== 'approved') throw new Error('信号不再处于可确认状态，请查看最新计划')
-      if (normalizeBook(signal.book) !== originalContext.book || signal.symbol.toUpperCase() !== originalContext.symbol || signal.side !== originalContext.side || signal.strategyVersionId !== originalContext.strategyVersionId) throw new Error('信号身份或策略版本已变化，请重新选择')
-      const blocked = signalDraftBlock({ ...originalContext, validUntil: signal.validUntil }, draft, serverNow())
-      if (blocked) throw new Error(blocked)
-      if (signal.side === 'buy' && (signal.entryLow == null || signal.entryHigh == null || draft.price < signal.entryLow || draft.price > signal.entryHigh)) throw new Error('限价不在当前信号的入场区间，请重新核对计划')
-    }
-    if (draft.account !== account.value || draft.symbol !== form.symbol.trim() || draft.side !== form.side || draft.price !== priceNum.value || draft.volume !== volumeNum.value || originalContext !== signalContext.value) throw new Error('检查期间表单已变化，请重新核对')
-    if (disposed) return
-    clockMs.value = serverNow()
-    if (submissionBlock.value) throw new Error(submissionBlock.value)
-    // G7/FE-T1：确认前先落单前全新试算（同草稿编号，只预演不留痕）——用户确认时必须已看到金额/费用/拦截结果。
-    let pv: PreviewReply
-    try {
-      pv = await previewOrder(previewBodyFor(draft.clientOrderId, draft.symbol, draft.side, draft.price, draft.volume))
-    } catch (err) {
-      throw new Error(`风控试算未返回，暂不能提交：${messageOf(err)}`, { cause: err })
-    }
-    if (disposed) return
-    preview.value = pv
-    previewIssue.value = ''
-    if (!pv.approved) throw new Error(`风控试算未放行${pv.blockRule ? `（${pv.blockRule}）` : ''}：${pv.reason || '未给出原因'}`)
-    if (draft.account !== account.value || draft.symbol !== form.symbol.trim() || draft.side !== form.side || draft.price !== priceNum.value || draft.volume !== volumeNum.value || originalContext !== signalContext.value) throw new Error('试算期间表单已变化，请重新核对')
-    if (disposed) return
-    // FE-T1：确认顺序=表单→试算→确认（弹层带试算摘要与幂等键）→提交；确认期间账本可能漂移，放行后再复核一次。
-    if (draft.account === 'LIVE') {
-      const result = await askConfirm({ ...draft, previewAmount: pv.amount, previewFee: pv.fee, previewCashDelta: pv.cashDelta, previewAdjusted: pv.adjusted, previewVolume: pv.volume }, true)
-      if (result !== 'ok') {
-        hint.value = '实盘确认已作废，委托未提交'
-        return
-      }
-      await load()
-      if (disposed) return
-      if (draft.account !== account.value || draft.symbol !== form.symbol.trim() || draft.side !== form.side || draft.price !== priceNum.value || draft.volume !== volumeNum.value || originalContext !== signalContext.value) throw new Error('确认期间表单或信号已变化，请重新核对')
-      clockMs.value = serverNow()
-      if (submissionBlock.value) throw new Error(submissionBlock.value)
-    }
-    const pending = readPendingTrade(localStorage, journalKey)
-    if (pending) {
-      uncertainDraft.value = pending
-      throw new Error('已有委托结果待核对，未创建新委托')
-    }
-    localStorage.setItem(journalKey, JSON.stringify(draft))
-    uncertainDraft.value = draft
-    postStarted = true
-    const placed = await placeOrder(draft)
-    if (placed.id !== draft.clientOrderId || !placed.status) throw new Error('委托响应缺少对应编号或状态')
-    rememberSignalOrder(draft, placed)
-    settleJournal(draft.clientOrderId)
-    hint.value = `委托：${orderStatusLabel(placed.status)}${placed.reason ? ` · ${placed.reason}` : ''}`
-    await load()
-    await accountStore.refresh()
-  } catch (err) {
-    const status = (err as { status?: number } | null)?.status
-    if (postStarted && status != null && [400, 401, 403, 404, 422].includes(status)) {
-      try {
-        settleJournal(draft.clientOrderId)
-      } catch {
-        journalError.value = '本地核对记录未能清除，请先核对原委托'
-      }
-    }
-    error.value = uncertainDraft.value ? `${messageOf(err)} · 委托结果待核对，请先查原编号` : messageOf(err)
-  } finally {
-    submitting.value = false
-  }
-}
-
-async function reconcileSubmission() {
-  const draft = uncertainDraft.value
-  if (!draft || submitting.value) return
-  submitting.value = true
-  try {
-    const order = await getOrder(draft.clientOrderId)
-    if (order.id !== draft.clientOrderId || !order.status) throw new Error('返回的委托编号或状态无法核实')
-    rememberSignalOrder(draft, order)
-    settleJournal(draft.clientOrderId)
-    hint.value = `已查到原委托：${orderStatusLabel(order.status)}`
-    await load()
-  } catch (err) {
-    error.value = `${messageOf(err)} · 原委托结果仍未核实，未生成新委托`
-  } finally {
-    submitting.value = false
-  }
-}
+/* ---------- 撤单 / 改价 / 导出 CSV / 双击持仓反卖 ---------- */
 
 async function cancel(id: string) {
   error.value = ''
   try {
     await cancelOrder(id)
+    void toast.success('撤单请求已发送', id)
     await load()
   } catch (err) {
     error.value = messageOf(err)
   }
 }
 
-/** 一键全撤：第一次点进入待确认态，8 秒内再点才执行（不用原生 confirm）。 */
+async function modifyOrder(row: OrderRow) {
+  if (auth.isViewer() || !canCancelOrder(row.status)) return
+  const remaining =
+    row.volume != null && row.filled != null && row.filled > 0
+      ? Math.max(0, row.volume - row.filled)
+      : row.volume
+  if (remaining != null && remaining <= 0) {
+    void toast.warn('无可改价剩余股数', `${row.symbol} 已全部成交`)
+    return
+  }
+  error.value = ''
+  try {
+    await cancelOrder(row.id)
+    if (typeof ticketRef.value?.prefill === 'function') {
+      ticketRef.value.prefill({
+        symbol: row.symbol,
+        side: row.side === 'sell' ? 'sell' : 'buy',
+        price: row.price ?? '',
+        volume: remaining ?? '',
+      })
+    }
+    const qtyNote = remaining != null ? `剩余 ${remaining} 股` : ''
+    void toast.info('已撤原单并预填改价单', `${row.symbol} ${qtyNote} 请调整限价后重新风控试算提交`.trim())
+    await load()
+  } catch (err) {
+    error.value = `改价撤原单失败：${messageOf(err)}`
+  }
+}
+
 async function cancelAll() {
   const list = openOrders.value
   if (!list.length) return
@@ -586,42 +404,217 @@ async function cancelAll() {
   await load()
 }
 
-/** 面板参数落表：挂载预填与已挂载时的实时推送共用。只应用 params 里带了的字段。 */
+function prefillReverseSell(row: PosRow) {
+  const qty = row.available != null && row.available > 0 ? row.available : row.quantity
+  if (typeof ticketRef.value?.prefill === 'function') {
+    ticketRef.value.prefill({
+      symbol: row.symbol,
+      side: 'sell',
+      price: row.lastPrice ?? row.avgCost ?? '',
+      volume: qty ?? '',
+    })
+  }
+  const tip =
+    row.available === 0
+      ? `${row.symbol} 当前可卖为 0（T+1 冻结），已预填代码与参考价`
+      : `已预填反向卖单：${row.symbol} ${qty ?? ''} 股 @ ${price(row.lastPrice ?? row.avgCost, row.symbol)}`
+  hint.value = tip
+  void toast.info('已预填反向卖单', tip)
+}
+
+function exportPositionsCsv() {
+  const day = formatDate(serverNow()) || 'today'
+  downloadCsv(`novatrader-positions-${account.value}-${day}.csv`, [
+    {
+      title: `持仓明细 (${account.value})`,
+      header: ['代码', '数量', '可卖', '成本价', '现价', '市值', '浮动盈亏', '盈亏率'],
+      rows: posRows.value.map((r) => [
+        r.symbol,
+        r.quantity,
+        r.available,
+        r.avgCost,
+        r.lastPrice,
+        r.marketValue,
+        r.pnl,
+        r.pnlPct != null ? (r.pnlPct * 100).toFixed(2) + '%' : '',
+      ]),
+    },
+  ])
+}
+
+function exportOrdersCsv() {
+  const day = formatDate(serverNow()) || 'today'
+  downloadCsv(`novatrader-orders-${account.value}-${day}.csv`, [
+    {
+      title: `委托明细 (${account.value})`,
+      header: ['委托编号', '代码', '方向', '状态', '价格', '委托数量', '已成数量', '说明'],
+      rows: orderRows.value.map((r) => [
+        r.id,
+        r.symbol,
+        sideLabel(r.side),
+        orderStatusLabel(r.status),
+        r.price,
+        r.volume,
+        r.filled,
+        r.reason,
+      ]),
+    },
+  ])
+}
+
+function exportFillsCsv() {
+  const day = formatDate(serverNow()) || 'today'
+  downloadCsv(`novatrader-fills-${account.value}-${day}.csv`, [
+    {
+      title: `成交明细 (${account.value})`,
+      header: ['时间', '委托编号', '代码', '方向', '成交价', '成交数量', '成交金额'],
+      rows: fillRows.value.map((r) => [r.time, r.id, r.symbol, sideLabel(r.side), r.price, r.qty, r.amount]),
+    },
+  ])
+}
+
+/* ---------- 统一右键上下文菜单（NtContextMenu） ---------- */
+
+const ctxMenu = reactive<{
+  open: boolean
+  x: number
+  y: number
+  label: string
+  items: NtContextMenuItem[]
+}>({
+  open: false,
+  x: 0,
+  y: 0,
+  label: '上下文操作',
+  items: [],
+})
+
+function openContextMenu(event: MouseEvent, label: string, items: NtContextMenuItem[]) {
+  ctxMenu.x = event.clientX
+  ctxMenu.y = event.clientY
+  ctxMenu.label = label
+  ctxMenu.items = items
+  ctxMenu.open = true
+}
+
+function onPositionContextMenu(row: PosRow, event: MouseEvent) {
+  openContextMenu(event, `${row.symbol} 持仓操作`, [
+    {
+      id: 'pos-sell',
+      label: '预填反向卖单',
+      icon: 'trade',
+      shortcut: '双击',
+      action: () => prefillReverseSell(row),
+    },
+    {
+      id: 'pos-f10',
+      label: '查看 F10 基本面',
+      icon: 'intel',
+      shortcut: 'F10',
+      action: () => useF10Store().openFor(row.symbol, 'quote'),
+    },
+    { id: 'pos-div', divider: true },
+    {
+      id: 'pos-csv',
+      label: '导出持仓 CSV',
+      icon: 'expand',
+      action: exportPositionsCsv,
+    },
+  ])
+}
+
+function onOrderContextMenu(row: OrderRow, event: MouseEvent) {
+  const cancellable = canCancelOrder(row.status) && !auth.isViewer()
+  openContextMenu(event, `${row.symbol} 委托操作`, [
+    {
+      id: 'ord-cancel',
+      label: '撤销此笔委托',
+      icon: 'close',
+      danger: true,
+      disabled: !cancellable,
+      action: () => void cancel(row.id),
+    },
+    {
+      id: 'ord-modify',
+      label: '改价重下（先撤后预填）',
+      icon: 'edit',
+      disabled: !cancellable,
+      action: () => void modifyOrder(row),
+    },
+    {
+      id: 'ord-f10',
+      label: '查看 F10 基本面',
+      icon: 'intel',
+      shortcut: 'F10',
+      action: () => useF10Store().openFor(row.symbol, 'quote'),
+    },
+    { id: 'ord-div', divider: true },
+    {
+      id: 'ord-csv',
+      label: '导出当前委托 CSV',
+      icon: 'expand',
+      action: exportOrdersCsv,
+    },
+  ])
+}
+
+function onFillContextMenu(row: FillRow, event: MouseEvent) {
+  openContextMenu(event, `${row.symbol} 成交操作`, [
+    {
+      id: 'fill-f10',
+      label: '查看 F10 基本面',
+      icon: 'intel',
+      shortcut: 'F10',
+      action: () => useF10Store().openFor(row.symbol, 'quote'),
+    },
+    {
+      id: 'fill-csv',
+      label: '导出成交 CSV',
+      icon: 'expand',
+      action: exportFillsCsv,
+    },
+  ])
+}
+
+/* ---------- 面板参数与 OrderTicketCore 回调 ---------- */
+
 function applyOrderParams(params: Record<string, unknown>) {
   const symbol = params.symbol
   const side = params.side
   const px = params.price
   const nextContext = signalContextOf(params)
-  if (typeof symbol === 'string' && symbol) {
-    const changed = form.symbol.toUpperCase() !== symbol.trim().toUpperCase()
-    form.symbol = symbol.trim().toUpperCase()
-    if (changed || nextContext) {
-      form.price = ''
-      form.volume = ''
-    }
-    signalContext.value = nextContext
-    if (nextContext?.book && nextContext.book !== account.value) account.value = nextContext.book
+  if (nextContext?.book && nextContext.book !== account.value) {
+    account.value = nextContext.book
   }
-  if (side === 'buy' || side === 'sell') form.side = side
-  if (Object.prototype.hasOwnProperty.call(params, 'price')) form.price = draftPrice(px)
+  signalContext.value = nextContext
+  if (typeof ticketRef.value?.prefill === 'function') {
+    ticketRef.value.prefill({
+      symbol: typeof symbol === 'string' && symbol ? symbol.trim().toUpperCase() : undefined,
+      side: side === 'buy' || side === 'sell' ? side : undefined,
+      price: Object.prototype.hasOwnProperty.call(params, 'price') ? draftPrice(px) : undefined,
+      volume: nextContext ? '' : undefined,
+      signalContext: nextContext,
+    })
+  }
 }
 
-watch([() => form.symbol, () => form.side], () => {
-  const context = signalContext.value
-  if (context && (context.symbol !== form.symbol.trim().toUpperCase() || context.side !== form.side)) {
-    signalContext.value = null
-    form.price = ''
-    form.volume = ''
-    hint.value = '证券或方向已修改，已解除原信号关联并清空旧价格；当前为手动委托'
-  }
-})
+function onSubmitted() {
+  void load()
+}
+
+function onReconciled() {
+  void load()
+}
+
+function onSignalCleared(msg: string) {
+  signalContext.value = null
+  hint.value = msg
+}
 
 const offPanelParams = onPanelParams('trade', applyOrderParams)
 
 onMounted(() => {
-  /* FE-T4：LIVE 可选性走 admission 信封——挂载即开 30s 静候档轮询（幂等，PaperAdmission 同店）。 */
   admission.startPolling()
-  // 预填：面板参数优先；路由 query 兜底（面板不在 RouterView 下，勿用 useRoute）。
   const panelParams = consumePanelParams('trade') ?? {}
   const q = router.currentRoute.value.query
   applyOrderParams({
@@ -630,16 +623,17 @@ onMounted(() => {
     side: panelParams.side ?? q.side,
     price: panelParams.price ?? q.price,
   })
-  if (!signalContext.value?.book && (accountStore.book || 'SIM') !== account.value) account.value = accountStore.book
+  if (!signalContext.value?.book && (accountStore.book || 'SIM') !== account.value) {
+    account.value = accountStore.book
+  }
   pollTimer = setInterval(() => {
     if (!document.hidden) void load()
   }, 10_000)
-  clockTimer = setInterval(() => { clockMs.value = serverNow() }, 1000)
   document.addEventListener('visibilitychange', onVisible)
 })
 
 function onVisible() {
-  if (!document.hidden) { clockMs.value = serverNow(); void load() }
+  if (!document.hidden) void load()
 }
 
 const offPush = onPush(async (message) => {
@@ -648,6 +642,7 @@ const offPush = onPush(async (message) => {
   const ready = await load()
   if (!disposed && key === refreshKey() && !ready) throw new Error('交易面板账户或风控状态尚未恢复')
 })
+
 const offResync = onResync(['position', 'alert'], async () => {
   const key = refreshKey()
   const ready = await load()
@@ -657,7 +652,6 @@ const offResync = onResync(['position', 'alert'], async () => {
 onBeforeUnmount(() => {
   disposed = true
   contextVersion += 1
-  previewSequence += 1
   refreshes.dispose()
   readSequence += 1
   offPanelParams()
@@ -665,87 +659,86 @@ onBeforeUnmount(() => {
   offResync()
   document.removeEventListener('visibilitychange', onVisible)
   if (pollTimer) clearInterval(pollTimer)
-  if (clockTimer) clearInterval(clockTimer)
   if (cancelAllTimer) clearTimeout(cancelAllTimer)
-  if (previewTimer) clearTimeout(previewTimer)
 })
 </script>
 
 <template>
-  <div class="nt-page">
-    <header class="nt-head">
-      <div>
-        <h1 class="nt-title">交易</h1>
-        <p class="nt-note">
-          B 买入 · S 卖出 · Shift+K 急停。实盘单先确认。股数按 100 股一手。
-          <span v-if="riskStore.buysToday != null" class="head-meta">今日买入 {{ riskStore.buysToday }}/5</span>
-          <span class="channel-pill" :class="channelPill.kind" :title="channelPill.title">{{ channelPill.text }}</span>
-        </p>
-        <!-- FE-T6：当日盈亏分解条（已实现/浮动/当日口径红涨绿跌；费用段属 BE-06 依赖，不留恒「—」占位） -->
-        <p class="pnl-strip" title="当日盈亏分解：已实现 / 浮动 / 当日口径。费用拆出待后端透传（BE-06）。">
-          <span>当日 <b :class="pnlClass(pnlDay)">{{ pnlText(pnlDay) }}</b></span>
-          <span>已实现 <b :class="pnlClass(pnlRealized)">{{ pnlText(pnlRealized) }}</b></span>
-          <span>浮动 <b :class="pnlClass(pnlUnrealized)">{{ pnlText(pnlUnrealized) }}</b></span>
-        </p>
+  <div class="nt-page trade-view">
+    <header class="tv-head">
+      <div class="tv-head__left">
+        <h1 class="tv-title">交易中心</h1>
+        <NtHint
+          text="Alt+B 买入 · Alt+S 卖出 · Shift+K 急停 · 持仓行双击预填反向卖单 · 活动委托右键撤单/改价/F10/导出 CSV。所有实盘单均走 M08 试算与 30s 倒计时确认。"
+        />
+        <NtBadge v-if="riskStore.buysToday != null" tone="neutral">
+          今日买入 <span class="mono">{{ riskStore.buysToday }}/5</span>
+        </NtBadge>
+        <NtBadge :tone="channelPill.tone" :title="channelPill.title">{{ channelPill.text }}</NtBadge>
+        <div class="pnl-strip mono" title="当日盈亏分解：已实现 / 浮动 / 当日口径">
+          <span>当日 <b :class="pnlClass(pnlDay)">{{ signed(pnlDay) }}</b></span>
+          <span>已实现 <b :class="pnlClass(pnlRealized)">{{ signed(pnlRealized) }}</b></span>
+          <span>浮动 <b :class="pnlClass(pnlUnrealized)">{{ signed(pnlUnrealized) }}</b></span>
+        </div>
       </div>
-      <NtSelect v-model="account" label="账户" :options="accountOptions" />
+      <div class="tv-head__right">
+        <NtSelect v-model="account" label="账户" :options="accountOptions" />
+        <NtButton size="sm" variant="ghost" :loading="loading" @click="load">刷新</NtButton>
+      </div>
     </header>
 
-    <form class="nt-form nt-panel" @submit.prevent="submit">
-      <label>
-        <span>代码</span>
-        <NtInput v-model="form.symbol" placeholder="600519.SH" mono :invalid="touched && !symbolOk" />
-      </label>
-      <div v-if="echoOk" class="symbol-echo" title="名称回显：显「名称未返回」时请人工二读代码，不阻断下单">
-        <!-- 终审走查补齐：下单表单内同名章禁点击跳转（ConfirmSheet 同款纪律），防输码中途误跳侧栏 -->
-        <SymbolName :code="form.symbol" mode="inline" :clickable="false" />
-      </div>
-      <NtSelect v-model="form.side" label="方向" :options="sideOptions" />
-      <label>
-        <span>限价</span>
-        <NtInput v-model="form.price" type="number" mono :invalid="touched && !priceOk" />
-      </label>
-      <label>
-        <span>股数</span>
-        <NtInput v-model="form.volume" type="number" mono :invalid="touched && !volumeOk" />
-      </label>
-      <!-- B2 速修（P0-7）：提交钮 success 绿=卖出向色，买方提交语义颠倒；主行动钮用 primary 冰青，买卖方向由上方方向开关表达——整块买卖重构走 B3 闪电面板攻心版。 -->
-      <NtButton type="submit" variant="primary" :disabled="!canSubmit" :loading="submitting">提交委托</NtButton>
-    </form>
-    <p v-if="signalContext" class="nt-note">信号 {{ signalContext.signalId || '编号未返回' }} · 策略版本 {{ signalContext.strategyVersionId || '未返回' }} · {{ signalContext.book || '账户未返回' }} · 有效至 {{ signalContext.validUntil || '未返回' }}。提交前重新核验，仍须正式风控。</p>
-    <p v-if="submissionBlock" class="nt-note">{{ submissionBlock }}</p>
-    <NtButton v-if="uncertainDraft" size="sm" :loading="submitting" @click="reconcileSubmission">核对原委托结果</NtButton>
-    <p class="quote">
-      可用 {{ amount(accountSnapshot?.cash) }}
-      · 预估 {{ estimate == null ? '—' : amount(estimate) }}
-      · 可买 {{ buyable == null ? '—' : `${buyable} 股` }}
-      <template v-if="positionRef">
-        · 现价 {{ price(positionRef.lastPrice) }} / 成本 {{ price(positionRef.avgCost) }}
-      </template>
-    </p>
-    <section v-if="preview" class="preview" :class="{ blocked: !preview.approved }">
-      <p class="preview-line">
-        <template v-if="preview.approved">风控试算可下</template>
-        <template v-else>风控试算拦截{{ preview.blockRule ? ` ${preview.blockRule}` : '' }}</template>
-        · 金额 {{ amount(preview.amount) }} · 费用 {{ amount(preview.fee) }} · 现金影响 {{ amount(preview.cashDelta) }}
-        <span v-if="preview.approved && preview.adjusted && preview.volume != null" class="shrink">· 缩量放行 {{ preview.volume }} 股</span>
-      </p>
-      <p v-if="!preview.approved && preview.reason" class="preview-reason">{{ preview.reason }}</p>
-      <!-- FE-T5：hits.detail 全显——只看 code+name 答不出「为什么被拦」。 -->
-      <p v-if="previewFailed.length" class="preview-fails">
-        未过规则：<span v-for="hit in previewFailed" :key="hit.code" class="fail">{{ hit.code }} {{ hit.name }}<template v-if="hit.detail">：{{ hit.detail }}</template></span>
-      </p>
+    <section class="nt-panel tv-ticket">
+      <OrderTicketCore
+        ref="ticketRef"
+        mode="full"
+        :book="account"
+        :channel="effectiveChannel"
+        :signal-context="signalContext"
+        :account-snapshot="accountSnapshot"
+        :positions="positions"
+        :positions-ok="positionsOk"
+        :orders="orders"
+        :orders-ok="ordersOk"
+        :risk-snapshot="riskSnapshot"
+        :read-at="readAt"
+        :before-submit-refresh="refreshForSubmit"
+        @submitted="onSubmitted"
+        @reconciled="onReconciled"
+        @signal-cleared="onSignalCleared"
+      />
     </section>
-    <p v-else-if="previewIssue" class="nt-note">{{ previewIssue }}</p>
-    <NtErrorGuide :error="error" />
-    <p v-if="hint" class="nt-note">{{ hint }}</p>
+
+    <NtErrorGuide v-if="error" :error="error" />
+    <p v-if="hint" class="tv-hint" role="status">{{ hint }}</p>
+
     <PaperAdmission />
 
-    <section>
-      <h2 class="nt-panel__title">持仓</h2>
-      <NtTable :columns="posColumns" :rows="posRows" row-key="symbol" :empty="loading ? '读取中…' : positionsOk ? '暂无持仓' : '持仓未返回，不能当作空仓'">
-        <template #cell-avgCost="{ value }">{{ price(value as number | null) }}</template>
-        <template #cell-lastPrice="{ value }">{{ price(value as number | null) }}</template>
+    <!-- 持仓表（虚拟滚动 + 双击反卖 + 右键菜单） -->
+    <section class="tv-sec">
+      <header class="tv-sec__head">
+        <div class="tv-sec__title-wrap">
+          <h2 class="tv-sec__title">持仓</h2>
+          <NtBadge tone="neutral">{{ posRows.length }}</NtBadge>
+          <NtHint text="双击任意持仓行自动向委托单预填反向卖出（默认填入可卖股数与最新价）；右键可查看 F10 或导出 CSV。" />
+        </div>
+        <div class="tv-sec__actions">
+          <NtButton size="sm" variant="ghost" :disabled="!posRows.length" @click="exportPositionsCsv">导出 CSV</NtButton>
+        </div>
+      </header>
+      <NtTable
+        :columns="posColumns"
+        :rows="posRows"
+        row-key="symbol"
+        table-id="trade-positions"
+        virtual
+        height="260px"
+        clickable
+        :empty="loading ? '读取中…' : positionsOk ? '暂无持仓' : '持仓未返回，不能当作空仓'"
+        @row-dblclick="(row) => prefillReverseSell(row)"
+        @row-contextmenu="onPositionContextMenu"
+      >
+        <template #cell-avgCost="{ row, value }">{{ price(value as number | null, row.symbol) }}</template>
+        <template #cell-lastPrice="{ row, value }">{{ price(value as number | null, row.symbol) }}</template>
         <template #cell-marketValue="{ value }">{{ amount(value as number | null) }}</template>
         <template #cell-pnl="{ value }">
           <span :class="pnlClass(value)">{{ pnlSign(value) }}{{ amount(value) }}</span>
@@ -756,79 +749,172 @@ onBeforeUnmount(() => {
       </NtTable>
     </section>
 
-    <section>
-      <h2 class="nt-panel__title">委托</h2>
-      <div class="filters">
-        <button type="button" :class="{ on: orderFilter === 'open' }" @click="orderFilter = 'open'">可撤</button>
-        <button type="button" :class="{ on: orderFilter === 'all' }" @click="orderFilter = 'all'">全部</button>
-        <span v-if="hiddenTerminal" class="nt-note">终态已收起</span>
-        <NtButton
-          v-if="openOrders.length && !auth.isViewer()"
-          size="sm"
-          variant="danger"
-          :loading="cancelAllBusy"
-          class="cancel-all"
-          @click="cancelAll"
-        >
-          {{ cancelAllArmed ? `确认撤销全部 ${openOrders.length} 笔？` : `一键全撤（${openOrders.length}）` }}
-        </NtButton>
-      </div>
+    <!-- 委托表（虚拟滚动 + 右键撤单/改价/F10/CSV） -->
+    <section class="tv-sec">
+      <header class="tv-sec__head">
+        <div class="tv-sec__title-wrap">
+          <h2 class="tv-sec__title">委托</h2>
+          <div class="tv-seg" role="group" aria-label="委托筛选">
+            <button type="button" class="tv-seg__btn" :class="{ 'is-on': orderFilter === 'open' }" @click="orderFilter = 'open'">
+              可撤 <span class="mono">{{ openOrders.length }}</span>
+            </button>
+            <button type="button" class="tv-seg__btn" :class="{ 'is-on': orderFilter === 'all' }" @click="orderFilter = 'all'">
+              全部 <span class="mono">{{ orders.length }}</span>
+            </button>
+          </div>
+          <NtBadge v-if="hiddenTerminal" tone="neutral">终态已收起</NtBadge>
+          <NtHint text="右键活动委托行可快速撤单、改价重下、打开 F10 基本面或导出 CSV。" />
+        </div>
+        <div class="tv-sec__actions">
+          <NtButton size="sm" variant="ghost" :disabled="!orderRows.length" @click="exportOrdersCsv">导出 CSV</NtButton>
+          <NtButton
+            v-if="openOrders.length && !auth.isViewer()"
+            size="sm"
+            variant="danger"
+            :loading="cancelAllBusy"
+            @click="cancelAll"
+          >
+            {{ cancelAllArmed ? `确认全撤 ${openOrders.length} 笔？` : `一键全撤（${openOrders.length}）` }}
+          </NtButton>
+        </div>
+      </header>
       <NtTable
         :columns="orderColumns"
         :rows="orderRows"
         row-key="id"
-        :empty="loading ? '读取中…' : !ordersOk ? '委托未返回，不能当作无委托' : orderFilter === 'open' ? '没有可撤委托' : '暂无委托'"
+        table-id="trade-orders"
+        virtual
+        height="300px"
+        :empty="
+          loading
+            ? '读取中…'
+            : !ordersOk
+              ? '委托未返回，不能当作无委托'
+              : orderFilter === 'open'
+                ? '没有可撤委托'
+                : '暂无委托'
+        "
+        @row-contextmenu="onOrderContextMenu"
       >
         <template #cell-side="{ value }">
           <span :class="value === 'buy' ? 'up' : 'down'">{{ sideLabel(value) }}</span>
         </template>
         <template #cell-status="{ value }">{{ orderStatusLabel(value) }}</template>
-        <template #cell-price="{ value }">{{ price(value as number | null) }}</template>
+        <template #cell-price="{ row, value }">{{ price(value as number | null, row.symbol) }}</template>
         <template #cell-actions="{ row }">
-          <NtButton v-if="canCancelOrder(row.status)" size="sm" @click="cancel(String(row.id))">撤单</NtButton>
+          <NtButton v-if="canCancelOrder(row.status) && !auth.isViewer()" size="sm" variant="ghost" @click="cancel(String(row.id))">
+            撤单
+          </NtButton>
         </template>
       </NtTable>
     </section>
 
-    <section>
-      <h2 class="nt-panel__title">成交</h2>
-      <p v-if="fillSummary" class="nt-note fills-sum">
-        当日成交 {{ fillSummary.count }} 笔 · 买入 {{ amount(fillSummary.buy) }} · 卖出
-        {{ amount(fillSummary.sell) }} · 净额
-        <span :class="pnlClass(fillSummary.net)">{{ pnlSign(fillSummary.net) }}{{ amount(fillSummary.net) }}</span>
-      </p>
-      <NtTable :columns="fillColumns" :rows="fillRows" :empty="loading ? '读取中…' : fillsOk ? '暂无成交明细' : '成交明细未返回'">
+    <!-- 成交表（虚拟滚动 + CSV 导出） -->
+    <section class="tv-sec">
+      <header class="tv-sec__head">
+        <div class="tv-sec__title-wrap">
+          <h2 class="tv-sec__title">成交</h2>
+          <span v-if="fillSummary" class="tv-fill-sum mono">
+            {{ fillSummary.count }} 笔 · 买 {{ amount(fillSummary.buy) }} · 卖 {{ amount(fillSummary.sell) }} · 净额
+            <strong :class="pnlClass(fillSummary.net)">{{ pnlSign(fillSummary.net) }}{{ amount(fillSummary.net) }}</strong>
+          </span>
+        </div>
+        <div class="tv-sec__actions">
+          <NtButton size="sm" variant="ghost" :disabled="!fillRows.length" @click="exportFillsCsv">导出 CSV</NtButton>
+        </div>
+      </header>
+      <NtTable
+        :columns="fillColumns"
+        :rows="fillRows"
+        row-key="id"
+        table-id="trade-fills"
+        virtual
+        height="240px"
+        :empty="loading ? '读取中…' : fillsOk ? '暂无成交明细' : '成交明细未返回'"
+        @row-contextmenu="onFillContextMenu"
+      >
         <template #cell-side="{ value }">
           <span :class="value === 'buy' ? 'up' : 'down'">{{ sideLabel(value) }}</span>
         </template>
-        <template #cell-price="{ value }">{{ price(value as number | null) }}</template>
+        <template #cell-price="{ row, value }">{{ price(value as number | null, row.symbol) }}</template>
         <template #cell-amount="{ value }">{{ amount(value as number | null) }}</template>
       </NtTable>
     </section>
+
+    <NtContextMenu
+      v-model:open="ctxMenu.open"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :items="ctxMenu.items"
+      :aria-label="ctxMenu.label"
+    />
   </div>
 </template>
 
 <style scoped>
-h2 {
-  margin: 4px 0 8px;
+.trade-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.head-meta {
-  margin-left: 8px;
+.mono {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--nt-text-2);
 }
 
-/* FE-T6：当日盈亏分解条——三段同档 mono 数字，红涨绿跌走 pnlClass 全局语义色。 */
-.pnl-strip {
-  margin: 2px 0 0;
+.up {
+  color: var(--nt-up);
+}
+
+.down {
+  color: var(--nt-down);
+}
+
+.tv-head {
   display: flex;
-  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--nt-border-1);
+  flex-wrap: nowrap;
+}
+
+.tv-head__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.tv-title {
+  margin: 0;
+  font-size: var(--nt-fs-title);
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+.tv-head__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pnl-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .pnl-strip b {
@@ -843,109 +929,104 @@ h2 {
   color: var(--nt-down);
 }
 
-.symbol-echo {
-  align-self: flex-end;
-  max-width: 240px;
-  padding-bottom: 8px;
+.tv-ticket {
+  padding: 12px 16px;
 }
 
-.channel-pill {
-  margin-left: 8px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--nt-border-1);
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--nt-fs-micro);
-}
-
-.channel-pill.ok { color: var(--nt-success); border-color: var(--nt-success); }
-.channel-pill.warn { color: var(--nt-warn); border-color: var(--nt-warn); }
-.channel-pill.danger { color: var(--nt-danger); border-color: var(--nt-danger); }
-.channel-pill.dim, .channel-pill.unknown { color: var(--nt-text-3); border-color: var(--nt-border-1); }
-
-.cancel-all {
-  margin-left: auto;
-}
-
-.fills-sum {
-  margin: 0 0 8px;
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.quote {
+.tv-hint {
   margin: 0;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
 }
 
-.preview {
-  margin: 0;
-  padding: 8px 8px;
-  font-size: var(--nt-fs-caption);
-  border: 1px solid var(--nt-border-2);
-  border-radius: var(--nt-radius-s);
+.tv-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.preview.blocked {
-  border-color: var(--nt-danger);
-}
-
-.preview-line {
-  margin: 0;
-  color: var(--nt-text-2);
-  font-family: var(--nt-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.preview.blocked .preview-line,
-.preview-reason {
-  color: var(--nt-danger);
-}
-
-.preview-reason {
-  margin: 4px 0 0;
-}
-
-.preview-fails {
-  margin: 4px 0 0;
-  color: var(--nt-text-2);
-}
-
-.preview-fails .fail {
-  margin-right: 8px;
-  color: var(--nt-danger);
-  font-family: var(--nt-font-mono);
-}
-
-.preview .shrink {
-  color: var(--nt-warn);
-}
-
-.filters {
+.tv-sec__head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 8px;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  max-height: 40px;
+  flex-wrap: nowrap;
 }
 
-.filters button {
-  min-height: 26px;
-  padding: 0 12px;
-  font-size: var(--nt-fs-caption);
-  color: var(--nt-text-2);
-  background: transparent;
-  border: 1px solid var(--nt-border-2);
+.tv-sec__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.tv-sec__title {
+  margin: 0;
+  font-size: var(--nt-fs-panel);
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--nt-text-1);
+  white-space: nowrap;
+}
+
+.tv-sec__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.tv-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--nt-radius-m);
+  background: var(--nt-bg-0);
+  box-shadow: inset 0 0 0 1px var(--nt-border-1);
+}
+
+.tv-seg__btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
   border-radius: var(--nt-radius-s);
+  background: transparent;
+  color: var(--nt-text-3);
+  font: inherit;
+  font-size: var(--nt-fs-caption);
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.filters button.on {
-  color: var(--nt-bg-0);
-  background: var(--nt-accent);
-  border-color: transparent;
+.tv-seg__btn:hover {
+  color: var(--nt-text-1);
+}
+
+.tv-seg__btn.is-on {
+  background: var(--nt-bg-3);
+  color: var(--nt-text-0);
+}
+
+.tv-seg__btn:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
+}
+
+.tv-fill-sum {
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.tv-fill-sum strong.up {
+  color: var(--nt-up);
+}
+
+.tv-fill-sum strong.down {
+  color: var(--nt-down);
 }
 </style>

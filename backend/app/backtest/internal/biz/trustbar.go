@@ -39,9 +39,21 @@ const flagOOSDecay = "样本外衰减"
 // rep 不得为 nil；调用方对报告缺失/解析失败保持零值并跳过本函数。
 func computeTrustBar(t *Task, rep *backtest.Report, cfg Settings) TrustBar {
 	tb := TrustBar{
+		BarsTotal:         rep.BarsTotal,
+		TradingDays:       int32(rep.Metrics.Days),
 		TradeCount:        int32(rep.Metrics.Rounds),
 		DatasetManifestID: firstNonEmpty(rep.DatasetManifestID, t.Spec.ManifestID),
 		DatasetHash:       rep.DatasetManifestHash,
+	}
+	if tb.BarsTotal == 0 {
+		if len(rep.Equity) > 0 {
+			tb.BarsTotal = int64(len(rep.Equity))
+		} else if rep.Metrics.Days > 0 {
+			tb.BarsTotal = int64(rep.Metrics.Days)
+		}
+	}
+	if tb.TradingDays == 0 && len(rep.Equity) > 0 {
+		tb.TradingDays = int32(len(rep.Equity))
 	}
 	if !t.Start.IsZero() {
 		tb.WindowStart = t.Start.Format(time.DateOnly)
@@ -54,6 +66,18 @@ func computeTrustBar(t *Task, rep *backtest.Report, cfg Settings) TrustBar {
 	}
 	if c := rep.Config.Fee.CommissionRate; c > 0 {
 		tb.FeeBps = c * 10000 // 佣金费率（小数）→ bps；口径见 CostModel 声明。
+	}
+	// 实测冲击/滑点 bps 优先取 Report.TCA（实测成交口径），缺失时回退至冲击/滑点参数估算。
+	switch {
+	case rep.TCA != nil && rep.TCA.ImpactBps != nil && isFiniteFloat(*rep.TCA.ImpactBps):
+		tb.SlippageBps = *rep.TCA.ImpactBps
+	case rep.TCA != nil && rep.TCA.SlippageBps != nil && isFiniteFloat(*rep.TCA.SlippageBps):
+		tb.SlippageBps = *rep.TCA.SlippageBps
+	case rep.Config.Impact != nil && rep.Config.Impact.HalfSpreadPct > 0:
+		tb.SlippageBps = rep.Config.Impact.HalfSpreadPct * 10000.0
+	case rep.Config.SlippageTicks > 0:
+		// 仅当报告无实测 TCA 时按 A 股 10 元均价代理（1 tick = 0.01 元 ≈ 10 bps）展示声明滑点。
+		tb.SlippageBps = float64(rep.Config.SlippageTicks) * 10.0
 	}
 	// 盲测判据：四条同立。
 	lookaheadPass := rep.Lookahead != nil && rep.Lookahead.Pass

@@ -6,6 +6,8 @@
  * 必然精确落在普通档限制价上，放大档只会把判定门槛抬高。
  */
 
+import { pricePrecision } from './format'
+
 /** 默认涨跌幅档：创业板 300/301/302 与科创板 68x 为 20%，北交所（含 920 段与老 4/8 段）30%，其余主板 10%。 */
 export function limitRatio(symbol: string): number {
   const digits = /^\d+/.exec(symbol.trim())?.[0] ?? ''
@@ -28,10 +30,32 @@ export function boardTag(symbol: string): BoardKey | null {
 
 export type LimitState = 'up' | 'down'
 
-const round2 = (value: number) => Math.round(value * 100) / 100
+export interface LimitPrices {
+  up: number
+  down: number
+}
+
+function roundToPrecision(value: number, symbol: string): number {
+  const digits = pricePrecision(symbol)
+  const factor = 10 ** digits
+  return Math.round(Number((value * factor).toFixed(8))) / factor
+}
 
 /**
- * 涨/跌停封板判定：收盘价精确等于「昨收×(1±档)」取整到 0.01 的理论限制价，
+ * 理论涨跌停价：按标的最小变动价位精度（ETF/LOF/可转债/REITs 3 位，普通 A 股 2 位）四舍五入。
+ * preClose 缺失或非正 → null（严守「没取到 ≠ 0」）。
+ */
+export function limitPrices(preClose: number | null, symbol: string): LimitPrices | null {
+  if (preClose == null || !Number.isFinite(preClose) || preClose <= 0) return null
+  const ratio = limitRatio(symbol)
+  return {
+    up: roundToPrecision(preClose * (1 + ratio), symbol),
+    down: roundToPrecision(preClose * (1 - ratio), symbol),
+  }
+}
+
+/**
+ * 涨/跌停封板判定：收盘价精确等于按标的精度取整的理论限制价，
  * 且当日最高/最低=收盘（尾盘封死未开板）。prevClose 缺失 → null（不猜）。
  */
 export function limitState(
@@ -42,9 +66,30 @@ export function limitState(
   symbol: string,
 ): LimitState | null {
   if (!Number.isFinite(close) || !Number.isFinite(high) || !Number.isFinite(low)) return null
-  if (prevClose == null || !Number.isFinite(prevClose) || prevClose <= 0) return null
-  const ratio = limitRatio(symbol)
-  if (high === close && close === round2(prevClose * (1 + ratio))) return 'up'
-  if (low === close && close === round2(prevClose * (1 - ratio))) return 'down'
+  const bounds = limitPrices(prevClose, symbol)
+  if (!bounds) return null
+  const c = roundToPrecision(close!, symbol)
+  const h = roundToPrecision(high!, symbol)
+  const l = roundToPrecision(low!, symbol)
+  if (h === c && c === bounds.up) return 'up'
+  if (l === c && c === bounds.down) return 'down'
   return null
+}
+
+/**
+ * 炸板（开板回落）判定：最高价触及理论涨停价但收盘低于理论涨停价。
+ * prevClose 缺失 → false（不猜）。
+ */
+export function isBrokenLimitUp(
+  close: number | null,
+  high: number | null,
+  prevClose: number | null,
+  symbol: string,
+): boolean {
+  if (!Number.isFinite(close) || !Number.isFinite(high)) return false
+  const bounds = limitPrices(prevClose, symbol)
+  if (!bounds) return false
+  const c = roundToPrecision(close!, symbol)
+  const h = roundToPrecision(high!, symbol)
+  return h >= bounds.up && c < bounds.up
 }

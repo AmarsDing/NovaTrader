@@ -5,6 +5,7 @@
 @import './controls.css';
 @import './page.css';
 @import './deck.css';
+@import './pano.css';
 
 *,
 *::before,
@@ -24,6 +25,7 @@ body {
 
 #app {
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 h1,

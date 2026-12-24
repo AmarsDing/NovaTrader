@@ -148,6 +148,9 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 		// changed 只记本帧被成交/状态真实改写的委托：没变化的委托不进批，
 		// 避免 2s 轮询把 ACK 保持单反复 upsert 并重复投 trade.order 事件。
 		changed := map[string]bool{}
+		// chaseConfirmed 记录本帧由 StatusCancelling 确认落定 StatusCancelled 的盯盘单，
+		// 仅在本帧全部成交入账并提交后才按已核验的未成交数量触发追价重报。
+		var chaseConfirmed []string
 		cash, cashOK, err := e.store.LoadCash(c, BookLive)
 		if err != nil {
 			return err
@@ -275,11 +278,15 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 					out.OrdersKept++
 					continue
 				}
+				wasCancelling := order.Status == StatusCancelling
 				order.Status, order.Reason = target, note
 				orders[order.ClientOrderID] = order
 				changed[order.ClientOrderID] = true
 				batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason})
 				out.OrdersAdvanced++
+				if wasCancelling && target == StatusCancelled && order.Source == "watch" {
+					chaseConfirmed = append(chaseConfirmed, order.ClientOrderID)
+				}
 			}
 		} else {
 			out.SectionsSkipped = append(out.SectionsSkipped, "orders:"+rep.Orders.Reason)
@@ -313,6 +320,21 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 			}
 			batch.Orders = append(batch.Orders, order)
 			batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)})
+			var orderFills []Fill
+			for _, f := range batch.Fills {
+				if f.ClientOrderID == id {
+					orderFills = append(orderFills, f)
+				}
+			}
+			if len(orderFills) > 0 || isTerminal(order.Status) {
+				closePx := 0.0
+				if p, ok := positions[order.Symbol]; ok && p.LastPrice > 0 {
+					closePx = p.LastPrice
+				}
+				if tcaEv, ok := buildTCAEvent(order, orderFills, closePx, e.clock()); ok {
+					batch.Events = append(batch.Events, tcaEv)
+				}
+			}
 		}
 		for _, pos := range positions {
 			batch.Positions = upsertPos(batch.Positions, pos)
@@ -322,6 +344,13 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 		}
 		if err := e.store.Commit(c, batch); err != nil {
 			return err
+		}
+		// 3.5) 追价安全重报：仅对本帧已确认终态 CANCELLED 且原处于 StatusCancelling 的
+		// 盯盘单，按本帧成交入账后的真实未成交量重报下一代。
+		for _, cid := range chaseConfirmed {
+			if _, _, chaseErr := e.chaseResubmitConfirmedLocked(c, cid); chaseErr != nil {
+				e.log.Warnf("chase resubmit after confirmed cancel %s: %v", cid, chaseErr)
+			}
 		}
 		// 4) 持仓对账：沿用现有 reconcile（不平→OpenHalted+对账事件，现状不变）。
 		if rep.Positions.Ready {
@@ -383,6 +412,12 @@ func (e *Engine) creditBrokerFill(cash *Cash, pos *Position, side string, qty in
 		if pos.Available < 0 {
 			pos.Available = 0
 		}
+		if pos.BaseLockedQty > pos.Quantity {
+			pos.BaseLockedQty = pos.Quantity
+		}
+		if pos.T0ReservedQty > pos.Available {
+			pos.T0ReservedQty = pos.Available
+		}
 	}
 	pos.LastPrice = price
 	return fee
@@ -436,6 +471,11 @@ func mapBrokerOrderState(order Order, row BrokerOrderReport) (target, note, conf
 			return "", "", fmt.Sprintf("柜台报全部成交但本地成交 %d/%d，成交回报缺失", order.Filled, order.Volume)
 		}
 		return StatusFilled, "柜台全部成交", ""
+	case "CANCELLING":
+		if order.Status == StatusSubmitted || order.Status == StatusPartial {
+			return StatusCancelling, "柜台撤单处理中", ""
+		}
+		return "", "", ""
 	case "CANCELLED":
 		return StatusCancelled, "柜台已撤", ""
 	case "REJECTED":

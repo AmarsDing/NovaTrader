@@ -115,3 +115,29 @@ func TestNoLimitFirstFiveTradingDays(t *testing.T) {
 		t.Fatal("unknown list date")
 	}
 }
+
+func TestLimitTrackerTouchedOnlyVsEverSealedBrokenVsResealed(t *testing.T) {
+	// 1. 仅盘中摸板（High >= upPx 但从未真实封板）：TouchedOnly=true, EverSealedBroken=false, Resealed=false
+	trTouched := NewLimitTracker("000001.SZ", at("09:30:00"), 10, 0.10, 0, false)
+	trTouched.Push(limitSnap("09:40:00", 10.95, 11.0, [][2]float64{{10.95, 500}}, [][2]float64{{11.0, 200}}))
+	bs := trTouched.Boards()
+	if len(bs) != 1 || !bs[0].TouchedOnly || bs[0].EverSealedBroken || bs[0].Resealed || !bs[0].FirstSealAt.IsZero() {
+		t.Fatalf("touched-only misclassified: %+v", bs)
+	}
+
+	// 2. 真实封板 -> 开板（未回封）：TouchedOnly=false, EverSealedBroken=true, Resealed=false
+	trBroken := NewLimitTracker("000002.SZ", at("09:30:00"), 10, 0.10, 0, false)
+	trBroken.Push(limitSnap("09:41:00", 11.0, 11.0, [][2]float64{{11.0, 5000}}, nil))
+	trBroken.Push(limitSnap("10:05:00", 10.80, 11.0, [][2]float64{{10.80, 200}}, [][2]float64{{10.81, 300}}))
+	bs = trBroken.Boards()
+	if len(bs) != 1 || bs[0].TouchedOnly || !bs[0].EverSealedBroken || bs[0].Resealed || bs[0].OpenCount != 1 {
+		t.Fatalf("ever-sealed-broken misclassified: %+v", bs)
+	}
+
+	// 3. 真实封板 -> 开板 -> 回封：TouchedOnly=false, EverSealedBroken=false, Resealed=true
+	trBroken.Push(limitSnap("10:25:00", 11.0, 11.0, [][2]float64{{11.0, 8000}}, nil))
+	bs = trBroken.Boards()
+	if len(bs) != 1 || bs[0].Status != StatusSealed || bs[0].TouchedOnly || bs[0].EverSealedBroken || !bs[0].Resealed {
+		t.Fatalf("resealed misclassified: %+v", bs)
+	}
+}

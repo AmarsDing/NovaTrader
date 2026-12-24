@@ -16,7 +16,7 @@ vi.mock('@/api/http', () => ({
 
 import { request } from '@/api/http'
 import { listAudit, normalizeRow } from '@/api/audit'
-import { getSignal, normalizeSignal } from '@/api/signals'
+import { getSignal, listSignalHistory, normalizeSignal } from '@/api/signals'
 
 // api-fill 批次：normalizeSignal 回填名称字典，函数体内 useSecurityStore，需激活 pinia
 beforeEach(() => setActivePinia(createPinia()))
@@ -149,5 +149,15 @@ describe('signals.normalizeSignal', () => {
     vi.mocked(request).mockResolvedValueOnce({ id: 7, book: 'paper', status: 'approved', strategy_version_id: 12 })
     expect(await getSignal('7')).toMatchObject({ id: '7', book: 'paper', status: 'approved', strategyVersionId: '12' })
     expect(request).toHaveBeenLastCalledWith('/api/strategy/signals/7')
+  })
+
+  it('区间查询带上起止日、标的和分页，读回 hasMore', async () => {
+    vi.mocked(request).mockResolvedValueOnce({ items: [{ id: 9, symbol: '600000.SH', trade_date: '2026-11-20' }], has_more: true })
+    const page = await listSignalHistory({ start: '2026-10-08', end: '2026-12-07', symbol: '600000.SH', limit: 20, offset: 20 })
+    expect(page.hasMore).toBe(true)
+    expect(page.items[0]).toMatchObject({ id: '9', tradeDate: '2026-11-20' })
+    expect(request).toHaveBeenLastCalledWith('/api/strategy/signals', {
+      query: { start_date: '2026-10-08', end_date: '2026-12-07', symbol: '600000.SH', status: undefined, side: undefined, limit: 20, offset: 20 },
+    })
   })
 })

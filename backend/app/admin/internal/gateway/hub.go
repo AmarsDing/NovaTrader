@@ -7,9 +7,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"server/pkg/events"
+	"server/pkg/symbol"
 	"server/utils/websocket"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -17,7 +19,14 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-const ringCap = 500
+const (
+	ringCap              = 500
+	clientSendBufferSize = 512
+	uiLeaseTTLSeconds    = 90
+	uiLeaseRenewInterval = 30 * time.Second
+	maxUILeaseSymbols    = 200
+	maxDepthSymbols      = 5000
+)
 
 var allowedTopics = map[string]struct{}{
 	"signal": {}, "position": {}, "alert": {}, "market": {}, "brain": {},
@@ -33,6 +42,9 @@ type frame struct {
 	// publish 时一次解析沉淀的行情身份（仅 market 主题），供按客户端兴趣过滤，免每帧每客户端重解析。
 	Symbol string
 	Freq   string
+	// Coalescable 标记该 market 帧可按 (symbol, freq) 做 Last-Value Queue 覆盖合并（行情/bar/tick），
+	// 事件型帧（limit/state/unknown/meta）为 false，永不被 LVQ 吞并。
+	Coalescable bool
 }
 
 type topicCursor struct {
@@ -49,6 +61,93 @@ type marketFilter struct {
 	Freq   string `json:"freq"`
 }
 
+// uiWatchLease 是桌面端通过 market_filters 声明的动态行情订阅租约，
+// 转发至 NATS market.watchlist（source="ui_lease", TTL 90s）。
+type uiWatchLease struct {
+	Version    int      `json:"version"`
+	Owner      string   `json:"owner"`
+	Symbols    []string `json:"symbols"`
+	TTLSeconds int      `json:"ttl_seconds"`
+}
+
+// compactDepth 是捎带在定向 ui_lease 行情帧上的精简五档盘口快照。
+// 严守「没取到 ≠ 0」：缺失档位不补 0，由前端按实际长度渲染。
+type compactDepth struct {
+	Bids      [][2]float64 `json:"bids,omitempty"`
+	Asks      [][2]float64 `json:"asks,omitempty"`
+	LimitUp   *float64     `json:"limit_up,omitempty"`
+	LimitDown *float64     `json:"limit_down,omitempty"`
+	OBITop5   *float64     `json:"obi_top5,omitempty"`
+	TS        string       `json:"ts,omitempty"`
+}
+
+// marketLVQ 为单个慢客户端维护按 (symbol, freq) 覆盖合并的 Last-Value Queue。
+// 容量上限 clientSendBufferSize (512)，只存最新行情快照，绝不阻塞或踢掉慢客户端，
+// 也绝不覆盖 signal/position/alert 关键事件。
+type marketLVQ struct {
+	mu    sync.Mutex
+	cap   int
+	items map[string]*websocket.WResponse
+	order []string
+}
+
+func newMarketLVQ(capacity int) *marketLVQ {
+	if capacity <= 0 {
+		capacity = clientSendBufferSize
+	}
+	return &marketLVQ{
+		cap:   capacity,
+		items: make(map[string]*websocket.WResponse, 16),
+	}
+}
+
+// put 写入或覆盖 (symbol, freq) 最新帧；返回是否覆盖/淘汰了旧行情快照。
+func (q *marketLVQ) put(key string, msg *websocket.WResponse) (dropped bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, exists := q.items[key]; exists {
+		q.items[key] = msg
+		return true
+	}
+	if len(q.items) >= q.cap && len(q.order) > 0 {
+		oldest := q.order[0]
+		q.order = q.order[1:]
+		delete(q.items, oldest)
+		dropped = true
+	}
+	q.items[key] = msg
+	q.order = append(q.order, key)
+	return dropped
+}
+
+// drain 将 LVQ 中最新行情帧按序刷入 client.Send，直到写满预留水位或队列清空。
+func (q *marketLVQ) drain(sendFn func(*websocket.WResponse) bool) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	sent := 0
+	for len(q.order) > 0 {
+		key := q.order[0]
+		msg, ok := q.items[key]
+		if !ok {
+			q.order = q.order[1:]
+			continue
+		}
+		if !sendFn(msg) {
+			break
+		}
+		delete(q.items, key)
+		q.order = q.order[1:]
+		sent++
+	}
+	return sent
+}
+
+func (q *marketLVQ) len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items)
+}
+
 type clientSubscription struct {
 	topics    []string
 	pending   map[string]int64 // REST recovery must acknowledge this frozen watermark.
@@ -57,38 +156,56 @@ type clientSubscription struct {
 	marketAll     bool
 	marketKeys    map[string]struct{}
 	marketSymbols map[string]struct{}
+	// 慢客户端行情覆盖式合并缓冲（容量 512）
+	lvq *marketLVQ
 }
 
 // Hub keeps a bounded replay ring. A cursor is only valid within its server epoch.
+// 锁拆分原则（避免粗锁竞争，严格遵守锁序：mu -> marketMu -> busMu）：
+//   - mu: 保护 seq、buf、clients、slowDisconnects、resyncs
+//   - marketMu: 保护 market 待合并槽、depthBySymbol 五档缓存
+//   - busMu: 保护 NATS bus 连接与 ui_lease 发布钩子
 type Hub struct {
-	log             *log.Helper
+	log   *log.Helper
+	epoch string
+
 	mu              sync.Mutex
 	seq             map[string]int64
 	buf             map[string][]frame
-	market          map[string]frame
-	epoch           string
 	clients         map[*websocket.Client]*clientSubscription
-	observations    *observationLedger
 	slowDisconnects uint64
 	resyncs         uint64
-	bus             *events.Bus
+
+	marketMu      sync.Mutex
+	market        map[string]frame
+	depthBySymbol map[string]compactDepth
+
+	busMu        sync.RWMutex
+	bus          *events.Bus
+	leasePublish func(subject string, data []byte) error
+
+	observations    *observationLedger
+	marketLVQDrains atomic.Uint64
+	marketLVQDrops  atomic.Uint64
+	uiLeasePubs     atomic.Uint64
 }
 
 func NewHub(logger log.Logger) *Hub {
 	h := &Hub{
-		log:     log.NewHelper(log.With(logger, "module", "admin/hub")),
-		seq:     map[string]int64{},
-		buf:     map[string][]frame{},
-		market:  map[string]frame{},
-		epoch:   uuid.NewString(),
-		clients: map[*websocket.Client]*clientSubscription{},
+		log:           log.NewHelper(log.With(logger, "module", "admin/hub")),
+		seq:           map[string]int64{},
+		buf:           map[string][]frame{},
+		market:        map[string]frame{},
+		depthBySymbol: map[string]compactDepth{},
+		epoch:         uuid.NewString(),
+		clients:       map[*websocket.Client]*clientSubscription{},
 	}
 	h.observations = newObservationLedger(h.epoch, time.Now)
 	websocket.TextHandler = h.onText
 	return h
 }
 
-// Start 连接 NATS 并每秒刷一次行情。NATS 暂时连不上会重试，不挡住 admin。
+// Start 连接 NATS 并每秒刷一次行情、每 30s 续期 ui_lease。NATS 暂时连不上会重试，不挡住 admin。
 func (h *Hub) Start(natsURL string) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -116,9 +233,9 @@ func (h *Hub) Up() bool {
 	if h == nil {
 		return false
 	}
-	h.mu.Lock()
+	h.busMu.RLock()
 	bus := h.bus
-	h.mu.Unlock()
+	h.busMu.RUnlock()
 	return bus != nil && bus.Conn() != nil && bus.Conn().IsConnected()
 }
 
@@ -126,9 +243,26 @@ func (h *Hub) Up() bool {
 // 供 /api/ops/nats 使用；NATS 断连时返回 connected=false 而不是错误。
 func (h *Hub) Stats() map[string]any {
 	h.mu.Lock()
-	bus := h.bus
-	protocol := map[string]any{"server_epoch": h.epoch, "slow_disconnects": h.slowDisconnects, "resyncs": h.resyncs, "replay_capacity": ringCap}
+	slow := h.slowDisconnects
+	resyncs := h.resyncs
+	leaseCount := len(h.collectLeaseSymbolsLocked())
 	h.mu.Unlock()
+
+	h.busMu.RLock()
+	bus := h.bus
+	h.busMu.RUnlock()
+
+	protocol := map[string]any{
+		"server_epoch":       h.epoch,
+		"slow_disconnects":   slow,
+		"resyncs":            resyncs,
+		"replay_capacity":    ringCap,
+		"client_send_buffer": clientSendBufferSize,
+		"market_lvq_drops":   h.marketLVQDrops.Load(),
+		"market_lvq_drains":  h.marketLVQDrains.Load(),
+		"ui_lease_symbols":   leaseCount,
+		"ui_lease_publishes": h.uiLeasePubs.Load(),
+	}
 	if bus == nil || bus.Conn() == nil || !bus.Conn().IsConnected() {
 		return map[string]any{"connected": false, "ws": protocol}
 	}
@@ -212,25 +346,46 @@ func (h *Hub) publish(topic, event string, raw json.RawMessage, metadata map[str
 	}
 	item := frame{Topic: topic, Event: event, Raw: append(json.RawMessage(nil), raw...), Metadata: metadata}
 	if topic == "market" {
-		key, symbol, freq := marketKey(item)
+		key, symbol, freq, depth := marketKeyAndDepth(item)
 		item.Symbol, item.Freq = symbol, freq
+		if symbol != "" && depth != nil {
+			h.storeDepth(symbol, *depth)
+		}
 		if key != "" {
-			h.mu.Lock()
+			item.Coalescable = true
+			h.marketMu.Lock()
 			_, exists := h.market[key]
 			if exists || len(h.market) < 5000 {
 				h.market[key] = item
-				h.mu.Unlock()
+				h.marketMu.Unlock()
 				return
 			}
-			h.mu.Unlock()
+			h.marketMu.Unlock()
 		}
 	}
 	h.addFrame(item)
 }
 
-// Only replaceable market states may be coalesced. Unknown payloads remain events.
-// 返回合并键与帧的证券身份；identity 在一次解析里顺手产出，供按客户端兴趣过滤。
-func marketKey(item frame) (key, symbol, freq string) {
+func (h *Hub) storeDepth(symbol string, d compactDepth) {
+	h.marketMu.Lock()
+	defer h.marketMu.Unlock()
+	if _, exists := h.depthBySymbol[symbol]; exists || len(h.depthBySymbol) < maxDepthSymbols {
+		h.depthBySymbol[symbol] = d
+	}
+}
+
+func (h *Hub) lookupDepth(symbol string) (compactDepth, bool) {
+	if symbol == "" {
+		return compactDepth{}, false
+	}
+	h.marketMu.Lock()
+	d, ok := h.depthBySymbol[symbol]
+	h.marketMu.Unlock()
+	return d, ok
+}
+
+// marketKeyAndDepth 在一次 JSON 解析中同时抽出合并键、证券身份、周期与精简五档盘口。
+func marketKeyAndDepth(item frame) (key, symbol, freq string, depth *compactDepth) {
 	var payload map[string]any
 	_ = json.Unmarshal(item.Raw, &payload)
 	for _, name := range []string{"symbol", "stock_code", "code"} {
@@ -240,15 +395,18 @@ func marketKey(item frame) (key, symbol, freq string) {
 		}
 	}
 	freq, _ = payload["freq"].(string)
+	if symbol != "" && payload != nil {
+		depth = extractCompactDepth(payload)
+	}
 	kind := item.Event
 	if subject, ok := item.Metadata["subject"].(string); ok && subject != "" {
 		kind = subject
 	}
 	// Market alerts and limit transitions are events, not replaceable quotations.
 	switch kind {
-	case "tick", "quote", "market", "bar", events.SubjectMarketSnapshot, events.SubjectMarketBar, events.SubjectMarketFactor:
+	case "tick", "quote", "depth", "market", "bar", events.SubjectMarketSnapshot, events.SubjectMarketBar, events.SubjectMarketFactor:
 	default:
-		return "", symbol, freq
+		return "", symbol, freq, depth
 	}
 	bucket := ""
 	if strings.Contains(kind, "bar") {
@@ -263,17 +421,153 @@ func marketKey(item frame) (key, symbol, freq string) {
 			}
 		}
 		if bucket == "" {
-			return "", symbol, freq
+			return "", symbol, freq, depth
 		} // Do not erase a completed bar without its time key.
 	}
 	if symbol != "" {
-		return kind + ":" + symbol + ":" + freq + ":" + bucket, symbol, freq
+		return kind + ":" + symbol + ":" + freq + ":" + bucket, symbol, freq, depth
 	}
 	if kind == events.SubjectMarketSnapshot {
 		source, _ := item.Metadata["source"].(string)
-		return kind + ":batch:" + source, "", ""
+		return kind + ":batch:" + source, "", "", nil
 	}
-	return "", symbol, freq
+	return "", symbol, freq, depth
+}
+
+// extractCompactDepth 从任意行情/盘口载荷中提取最多五档买卖盘（严禁把缺失档位补成 0）。
+func extractCompactDepth(payload map[string]any) *compactDepth {
+	src := payload
+	if nested, ok := payload["depth"].(map[string]any); ok && nested != nil {
+		src = nested
+	}
+	bids := extractLevels(src, "bids", "bid_prices", "bid_vols", "bid")
+	asks := extractLevels(src, "asks", "ask_prices", "ask_vols", "ask")
+	if len(bids) == 0 && len(asks) == 0 {
+		return nil
+	}
+	d := &compactDepth{Bids: bids, Asks: asks}
+	if v, ok := asFloat(src["limit_up"]); ok && v > 0 {
+		d.LimitUp = &v
+	} else if v, ok := asFloat(payload["limit_up"]); ok && v > 0 {
+		d.LimitUp = &v
+	}
+	if v, ok := asFloat(src["limit_down"]); ok && v > 0 {
+		d.LimitDown = &v
+	} else if v, ok := asFloat(payload["limit_down"]); ok && v > 0 {
+		d.LimitDown = &v
+	}
+	if v, ok := asFloat(src["obi_top5"]); ok {
+		d.OBITop5 = &v
+	} else if len(bids) > 0 || len(asks) > 0 {
+		var bSum, aSum float64
+		for _, lv := range bids {
+			bSum += lv[1]
+		}
+		for _, lv := range asks {
+			aSum += lv[1]
+		}
+		if total := bSum + aSum; total > 0 {
+			obi := (bSum - aSum) / total
+			d.OBITop5 = &obi
+		}
+	}
+	for _, tsKey := range []string{"ts", "timestamp", "time"} {
+		if s, ok := src[tsKey].(string); ok && s != "" {
+			d.TS = s
+			break
+		}
+	}
+	return d
+}
+
+func extractLevels(src map[string]any, pairKey, pricesKey, volsKey, prefix string) [][2]float64 {
+	// 1. [[price, vol], ...] 或 [{"price":..., "volume":...}, ...]
+	if raw, ok := src[pairKey].([]any); ok && len(raw) > 0 {
+		out := make([][2]float64, 0, 5)
+		for _, item := range raw {
+			if len(out) >= 5 {
+				break
+			}
+			switch v := item.(type) {
+			case []any:
+				if len(v) >= 2 {
+					p, ok1 := asFloat(v[0])
+					vol, ok2 := asFloat(v[1])
+					if ok1 && ok2 && p > 0 {
+						out = append(out, [2]float64{p, vol})
+					}
+				}
+			case map[string]any:
+				p, ok1 := asFloat(v["price"])
+				vol, ok2 := asFloat(v["volume"])
+				if !ok2 {
+					vol, ok2 = asFloat(v["vol"])
+				}
+				if ok1 && ok2 && p > 0 {
+					out = append(out, [2]float64{p, vol})
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	// 2. Parallel arrays bid_prices / bid_vols
+	if ps, ok1 := src[pricesKey].([]any); ok1 {
+		vs, _ := src[volsKey].([]any)
+		n := len(ps)
+		if len(vs) < n {
+			n = len(vs)
+		}
+		if n > 5 {
+			n = 5
+		}
+		out := make([][2]float64, 0, n)
+		for i := 0; i < n; i++ {
+			p, okP := asFloat(ps[i])
+			vol, okV := asFloat(vs[i])
+			if okP && okV && p > 0 {
+				out = append(out, [2]float64{p, vol})
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	// 3. Flat keys bid1/bid1_vol..bid5/bid5_vol (or bid_p1/bid_v1)
+	out := make([][2]float64, 0, 5)
+	for i := 1; i <= 5; i++ {
+		p, okP := asFloat(src[fmt.Sprintf("%s%d", prefix, i)])
+		if !okP {
+			p, okP = asFloat(src[fmt.Sprintf("%s_p%d", prefix, i)])
+		}
+		vol, okV := asFloat(src[fmt.Sprintf("%s%d_vol", prefix, i)])
+		if !okV {
+			vol, okV = asFloat(src[fmt.Sprintf("%s_v%d", prefix, i)])
+		}
+		if okP && okV && p > 0 {
+			out = append(out, [2]float64{p, vol})
+		}
+	}
+	return out
+}
+
+func asFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // allowsMarket 实现 P0-3 的服务端收窄：快照 meta/无证券身份的事件帧全量放行；
@@ -332,10 +626,16 @@ func (h *Hub) control(op string, requestID uint64, data any) *websocket.WRespons
 // The lock serializes ack, replay and live publication. No event can cross the handoff.
 // filters 为客户端声明的行情兴趣（P0-3）；为空表示未声明即全量（向后兼容）。
 func (h *Hub) beginSubscription(client *websocket.Client, topics []string, resume map[string]int64, epoch string, requestID uint64, force bool, filters []marketFilter) {
+	var leaseSymbols []string
+	var shouldPublishLease bool
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if client == nil {
+		h.mu.Unlock()
 		return
+	}
+	if client.Send == nil {
+		client.Send = make(chan *websocket.WResponse, clientSendBufferSize)
 	}
 	selected := []string{}
 	seen := map[string]bool{}
@@ -345,7 +645,13 @@ func (h *Hub) beginSubscription(client *websocket.Client, topics []string, resum
 			seen[topic] = true
 		}
 	}
-	state := &clientSubscription{topics: selected, pending: map[string]int64{}, requestID: requestID, marketAll: len(filters) == 0}
+	state := &clientSubscription{
+		topics:    selected,
+		pending:   map[string]int64{},
+		requestID: requestID,
+		marketAll: len(filters) == 0,
+		lvq:       newMarketLVQ(clientSendBufferSize),
+	}
 	if !state.marketAll {
 		state.marketKeys = map[string]struct{}{}
 		state.marketSymbols = map[string]struct{}{}
@@ -364,6 +670,10 @@ func (h *Hub) beginSubscription(client *websocket.Client, topics []string, resum
 	}
 	h.clients[client] = state
 	client.SetTopics(selected)
+	if !state.marketAll && len(state.marketSymbols) > 0 {
+		leaseSymbols = h.collectLeaseSymbolsLocked()
+		shouldPublishLease = true
+	}
 	cursors := map[string]topicCursor{}
 	replays := []frame{}
 	for _, topic := range selected {
@@ -397,6 +707,7 @@ func (h *Hub) beginSubscription(client *websocket.Client, topics []string, resum
 		cursors[topic] = cursor
 	}
 	if !h.sendLocked(client, h.control("sub_ack", requestID, map[string]any{"topics": cursors})) {
+		h.mu.Unlock()
 		return
 	}
 	if len(state.pending) > 0 {
@@ -405,10 +716,103 @@ func (h *Hub) beginSubscription(client *websocket.Client, topics []string, resum
 			required[topic] = cursors[topic]
 		}
 		if !h.sendLocked(client, h.control("resync_required", requestID, map[string]any{"topics": required})) {
+			h.mu.Unlock()
 			return
 		}
 	}
-	h.replayLocked(client, replays, requestID)
+	h.replayLocked(client, state, replays, requestID)
+	h.mu.Unlock()
+
+	if shouldPublishLease {
+		h.publishUILease(leaseSymbols)
+	}
+}
+
+func (h *Hub) collectLeaseSymbolsLocked() []string {
+	set := map[string]struct{}{}
+	for client, state := range h.clients {
+		if client.IsClosed() || state.marketAll {
+			continue
+		}
+		for raw := range state.marketSymbols {
+			parsed, err := symbol.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				continue
+			}
+			set[parsed.Tongdaxin()] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for sym := range set {
+		out = append(out, sym)
+	}
+	sort.Strings(out)
+	if len(out) > maxUILeaseSymbols {
+		out = out[:maxUILeaseSymbols]
+	}
+	return out
+}
+
+// publishUILease 将活跃的 market_filters 集合以 source="ui_lease"（TTL 90s）发布到 NATS market.watchlist。
+// 逐只经 symbol.Parse 规范为 Tongdaxin 代码并限额 200 只，避免单条脏数据导致整份租约被 market 拒收。
+func (h *Hub) publishUILease(symbols []string) {
+	if len(symbols) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(symbols))
+	clean := make([]string, 0, len(symbols))
+	for _, raw := range symbols {
+		parsed, err := symbol.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		code := parsed.Tongdaxin()
+		if _, dup := seen[code]; dup {
+			continue
+		}
+		seen[code] = struct{}{}
+		clean = append(clean, code)
+	}
+	if len(clean) == 0 {
+		return
+	}
+	sort.Strings(clean)
+	if len(clean) > maxUILeaseSymbols {
+		clean = clean[:maxUILeaseSymbols]
+	}
+	lease := uiWatchLease{
+		Version:    1,
+		Owner:      "ui_lease." + h.epoch,
+		Symbols:    clean,
+		TTLSeconds: uiLeaseTTLSeconds,
+	}
+	env, err := events.New("ui_lease", events.SubjectMarketWatchlist, "", lease)
+	if err != nil {
+		return
+	}
+	raw, err := env.Marshal()
+	if err != nil {
+		return
+	}
+	h.busMu.RLock()
+	pub := h.leasePublish
+	bus := h.bus
+	h.busMu.RUnlock()
+
+	if pub != nil {
+		if err := pub(events.SubjectMarketWatchlist, raw); err == nil {
+			h.uiLeasePubs.Add(1)
+		}
+		return
+	}
+	if bus != nil && bus.Conn() != nil && bus.Conn().IsConnected() {
+		if err := bus.Conn().Publish(events.SubjectMarketWatchlist, raw); err == nil {
+			h.uiLeasePubs.Add(1)
+		}
+	}
 }
 
 func (h *Hub) completeRecovery(client *websocket.Client, watermarks map[string]int64, epoch string, requestID uint64) {
@@ -457,11 +861,11 @@ func (h *Hub) completeRecovery(client *websocket.Client, watermarks map[string]i
 	if len(required) > 0 && !h.sendLocked(client, h.control("resync_required", requestID, map[string]any{"topics": required})) {
 		return
 	}
-	h.replayLocked(client, replays, requestID)
+	h.replayLocked(client, state, replays, requestID)
 }
 
-func (h *Hub) replayLocked(client *websocket.Client, frames []frame, requestID uint64) {
-	// Batch avoids overflowing the transport's 100-message queue with a 500-frame ring.
+func (h *Hub) replayLocked(client *websocket.Client, state *clientSubscription, frames []frame, requestID uint64) {
+	// Batch avoids overflowing the transport's queue with a 500-frame ring.
 	for start := 0; start < len(frames); start += 25 {
 		end := start + 25
 		if end > len(frames) {
@@ -469,12 +873,40 @@ func (h *Hub) replayLocked(client *websocket.Client, frames []frame, requestID u
 		}
 		batch := make([]*websocket.WResponse, 0, end-start)
 		for _, item := range frames[start:end] {
-			batch = append(batch, item.response())
+			batch = append(batch, h.responseForClient(item, state))
 		}
 		if !h.sendLocked(client, h.control("replay_batch", requestID, map[string]any{"frames": batch})) {
 			return
 		}
 	}
+}
+
+// responseForClient 构造下行帧；对声明了 market_filters（ui_lease）的定向行情帧，
+// 自动捎带精简五档盘口字段（若已缓存且载荷未显式携带 depth）。
+func (h *Hub) responseForClient(item frame, state *clientSubscription) *websocket.WResponse {
+	resp := item.response()
+	if item.Topic != "market" || state == nil || state.marketAll || item.Symbol == "" {
+		return resp
+	}
+	depth, ok := h.lookupDepth(item.Symbol)
+	if !ok {
+		return resp
+	}
+	m, ok := resp.Payload.(map[string]any)
+	if !ok || m == nil {
+		return resp
+	}
+	if _, hasDepth := m["depth"]; hasDepth {
+		return resp
+	}
+	cloned := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		cloned[k] = v
+	}
+	cloned["depth"] = depth
+	resp.Payload = cloned
+	resp.Data = cloned
+	return resp
 }
 
 func (h *Hub) sendLocked(client *websocket.Client, message *websocket.WResponse) bool {
@@ -489,6 +921,55 @@ func (h *Hub) sendLocked(client *websocket.Client, message *websocket.WResponse)
 		_ = client.Socket.Close()
 	}
 	return false
+}
+
+// hasMarketHeadroom 为 signal/position/alert 关键事件在 client.Send 里预留 25% 头部空间，
+// 防止高频行情塞满通道导致关键事件触发 slowDisconnects。
+func hasMarketHeadroom(client *websocket.Client) bool {
+	c := cap(client.Send)
+	if c < 8 {
+		return true
+	}
+	return len(client.Send) < (c*3)/4
+}
+
+// sendMarketLocked 发送行情帧：可合并行情帧在慢客户端通道拥堵时写入按 (symbol, freq)
+// 覆盖合并的 Last-Value Queue（丢弃陈旧报价、绝不踢线、绝不挤压 signal/position/alert）。
+func (h *Hub) sendMarketLocked(client *websocket.Client, state *clientSubscription, item frame) {
+	msg := h.responseForClient(item, state)
+	if !item.Coalescable {
+		h.sendLocked(client, msg)
+		return
+	}
+	lvqKey := item.Symbol + "\x00" + item.Freq
+	if state.lvq == nil {
+		state.lvq = newMarketLVQ(clientSendBufferSize)
+	}
+	// 先尝试清空积压 LVQ；若通道无余量或已有积压则按 (symbol, freq) 覆写最新值。
+	if state.lvq.len() > 0 {
+		h.drainClientLVQ(client, state)
+	}
+	if state.lvq.len() == 0 && hasMarketHeadroom(client) && trySend(client, msg) {
+		return
+	}
+	if state.lvq.put(lvqKey, msg) {
+		h.marketLVQDrops.Add(1)
+	}
+}
+
+func (h *Hub) drainClientLVQ(client *websocket.Client, state *clientSubscription) {
+	if state == nil || state.lvq == nil || state.lvq.len() == 0 || client.IsClosed() {
+		return
+	}
+	drained := state.lvq.drain(func(msg *websocket.WResponse) bool {
+		if !hasMarketHeadroom(client) {
+			return false
+		}
+		return trySend(client, msg)
+	})
+	if drained > 0 {
+		h.marketLVQDrains.Add(uint64(drained))
+	}
 }
 
 func (h *Hub) addFrame(item frame) {
@@ -507,35 +988,59 @@ func (h *Hub) addFrame(item frame) {
 			continue
 		}
 		if _, recovering := state.pending[item.Topic]; !recovering && client.Allows(item.Topic) && state.allowsMarket(item) {
-			h.sendLocked(client, item.response())
+			if item.Topic == "market" {
+				h.sendMarketLocked(client, state, item)
+			} else {
+				h.sendLocked(client, item.response())
+			}
 		}
 	}
 }
 
 func (h *Hub) flushLoop(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	flushTicker := time.NewTicker(time.Second)
+	leaseTicker := time.NewTicker(uiLeaseRenewInterval)
+	defer flushTicker.Stop()
+	defer leaseTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-flushTicker.C:
 			h.flushMarket()
+		case <-leaseTicker.C:
+			h.renewUILease()
 		}
 	}
 }
 
-func (h *Hub) flushMarket() {
+func (h *Hub) renewUILease() {
 	h.mu.Lock()
+	symbols := h.collectLeaseSymbolsLocked()
+	h.mu.Unlock()
+	if len(symbols) > 0 {
+		h.publishUILease(symbols)
+	}
+}
+
+func (h *Hub) flushMarket() {
+	h.marketMu.Lock()
 	pending := h.market
 	h.market = map[string]frame{}
-	// Disconnected clients that never completed recovery must not accumulate.
-	for client := range h.clients {
+	h.marketMu.Unlock()
+
+	// Disconnected clients that never completed recovery must not accumulate;
+	// also drain any coalesced LVQ frames whose send buffer now has headroom.
+	h.mu.Lock()
+	for client, state := range h.clients {
 		if client.IsClosed() {
 			delete(h.clients, client)
+			continue
 		}
+		h.drainClientLVQ(client, state)
 	}
 	h.mu.Unlock()
+
 	keys := make([]string, 0, len(pending))
 	for key := range pending {
 		keys = append(keys, key)
@@ -563,6 +1068,7 @@ func (h *Hub) listen(ctx context.Context, natsURL string) {
 		}
 		h.setBus(bus)
 		h.bind(bus)
+		h.renewUILease()
 		<-ctx.Done()
 		bus.Close()
 		h.setBus(nil)
@@ -571,16 +1077,16 @@ func (h *Hub) listen(ctx context.Context, natsURL string) {
 }
 
 func (h *Hub) setBus(bus *events.Bus) {
-	h.mu.Lock()
+	h.busMu.Lock()
 	h.bus = bus
-	h.mu.Unlock()
+	h.busMu.Unlock()
 }
 
 func (h *Hub) closeBus() {
-	h.mu.Lock()
+	h.busMu.Lock()
 	bus := h.bus
 	h.bus = nil
-	h.mu.Unlock()
+	h.busMu.Unlock()
 	if bus != nil {
 		bus.Close()
 	}
@@ -610,7 +1116,7 @@ var natsRoutes = []natsRoute{
 	{events.SubjectBriefing, "alert", "alert", "admin_briefing", false},
 	{events.SubjectMarketSnapshot, "market", "market", "", true},
 	// T13 行情主题上前端 WS：bar 经 onMarketBar 展开进合并键（≥1s/票尾随合并），
-	// limit/state 是量小的事件流，直通不合并（marketKey 对这两种 kind 不落键）。
+	// limit/state 是量小的事件流，直通不合并（marketKeyAndDepth 对这两种 kind 不落键）。
 	{events.SubjectMarketBar, "market", "bar", "", true},
 	{events.SubjectMarketLimit, "market", "limit", "", true},
 	{events.SubjectMarketState, "market", "state", "", true},

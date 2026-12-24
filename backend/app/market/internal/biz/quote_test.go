@@ -133,3 +133,28 @@ func TestQuoteNotFound(t *testing.T) {
 		t.Fatalf("not found row: %+v", q)
 	}
 }
+
+// 验证热路径止血：单票 Quote 走 GetOne (HGET)，三指数 IndexSnapshot 走 GetMany (HMGET)，均不触发全市场 All (HGETALL)。
+func TestQuoteAndIndexHotPathAvoidsHGetAll(t *testing.T) {
+	snaps := &fakeSnaps{snaps: []market.Snapshot{
+		todaySnap(1809),
+		{Symbol: "000001.SH", Time: time.Now(), AsOf: time.Now(), PreClose: 3300, Last: 3320},
+	}}
+	uc := quoteUsecase(&fakeRepo{basic: quoteBasic()}, snaps)
+
+	q, err := uc.Quote(context.Background(), "600519.SH")
+	if err != nil || q.Source != "snap" {
+		t.Fatalf("quote=%+v err=%v", q, err)
+	}
+	if snaps.getOneCalls != 1 || snaps.allCalls != 0 {
+		t.Fatalf("Quote must call GetOne once and never All: getOne=%d all=%d", snaps.getOneCalls, snaps.allCalls)
+	}
+
+	idx, err := uc.IndexSnapshot(context.Background())
+	if err != nil || len(idx) != 3 || !idx[0].Found {
+		t.Fatalf("index=%+v err=%v", idx, err)
+	}
+	if snaps.getManyCalls != 1 || snaps.allCalls != 0 {
+		t.Fatalf("IndexSnapshot must call GetMany once and never All: getMany=%d all=%d", snaps.getManyCalls, snaps.allCalls)
+	}
+}

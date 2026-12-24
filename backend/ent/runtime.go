@@ -5,12 +5,16 @@ package ent
 import (
 	"server/ent/accountsnapshot"
 	"server/ent/agentdecision"
+	"server/ent/alertincident"
 	"server/ent/alertrule"
 	"server/ent/auditlog"
 	"server/ent/backfilljob"
 	"server/ent/backtestreport"
 	"server/ent/backtesttask"
 	"server/ent/backtesttrade"
+	"server/ent/brainruncheckpoint"
+	"server/ent/causalgraphedge"
+	"server/ent/causalgraphnode"
 	"server/ent/collectcursor"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
@@ -18,15 +22,21 @@ import (
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
 	"server/ent/datasetrecord"
+	"server/ent/dayplan"
 	"server/ent/decisionplan"
 	"server/ent/emotiondayfrozen"
 	"server/ent/equityunlock"
 	"server/ent/etfshare"
+	"server/ent/eventcalendar"
 	"server/ent/eventdisposition"
+	"server/ent/eventimpactprofile"
+	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
+	"server/ent/exitrule"
 	"server/ent/financereport"
 	"server/ent/hotrank"
 	"server/ent/hsgttop10"
+	"server/ent/humanoverridelog"
 	"server/ent/intelcluster"
 	"server/ent/intelfact"
 	"server/ent/intellink"
@@ -36,18 +46,22 @@ import (
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
 	"server/ent/lhbseat"
+	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
 	"server/ent/limitpool"
 	"server/ent/limitpremium"
+	"server/ent/limitreason"
 	"server/ent/llmcalllog"
 	"server/ent/macroseries"
 	"server/ent/margindetail"
 	"server/ent/marginmarket"
 	"server/ent/marketbreadth"
 	"server/ent/marketdata"
+	"server/ent/marketregimesnapshot"
 	"server/ent/marketsentiment"
 	"server/ent/moneyflow"
 	"server/ent/morningbriefing"
+	"server/ent/narrativethread"
 	"server/ent/newssentiment"
 	"server/ent/notifymessage"
 	"server/ent/ordertrail"
@@ -56,6 +70,7 @@ import (
 	"server/ent/overseasquote"
 	"server/ent/paperrunsample"
 	"server/ent/paramproposal"
+	"server/ent/policydiffrecord"
 	"server/ent/position"
 	"server/ent/predictioncheck"
 	"server/ent/rawresponse"
@@ -74,9 +89,11 @@ import (
 	"server/ent/signalevent"
 	"server/ent/simbarcursor"
 	"server/ent/sourcehealth"
+	"server/ent/sourcestatelog"
 	"server/ent/stockalias"
 	"server/ent/stockbasic"
 	"server/ent/stockblacklist"
+	"server/ent/stockdriverattribution"
 	"server/ent/stockfactor"
 	"server/ent/stocknamehistory"
 	"server/ent/strategycandidate"
@@ -91,6 +108,8 @@ import (
 	"server/ent/tradeledgerlock"
 	"server/ent/tradeorder"
 	"server/ent/tradesignal"
+	"server/ent/tradetag"
+	"server/ent/workspaceuserpref"
 	"time"
 )
 
@@ -160,6 +179,86 @@ func init() {
 	agentdecisionDescLatencyMs := agentdecisionFields[11].Descriptor()
 	// agentdecision.DefaultLatencyMs holds the default value on creation for the latency_ms field.
 	agentdecision.DefaultLatencyMs = agentdecisionDescLatencyMs.Default.(int)
+	alertincidentFields := schema.AlertIncident{}.Fields()
+	_ = alertincidentFields
+	// alertincidentDescIncidentID is the schema descriptor for incident_id field.
+	alertincidentDescIncidentID := alertincidentFields[0].Descriptor()
+	// alertincident.IncidentIDValidator is a validator for the "incident_id" field. It is called by the builders before save.
+	alertincident.IncidentIDValidator = func() func(string) error {
+		validators := alertincidentDescIncidentID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(incident_id string) error {
+			for _, fn := range fns {
+				if err := fn(incident_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// alertincidentDescSeverity is the schema descriptor for severity field.
+	alertincidentDescSeverity := alertincidentFields[1].Descriptor()
+	// alertincident.DefaultSeverity holds the default value on creation for the severity field.
+	alertincident.DefaultSeverity = alertincidentDescSeverity.Default.(string)
+	// alertincident.SeverityValidator is a validator for the "severity" field. It is called by the builders before save.
+	alertincident.SeverityValidator = func() func(string) error {
+		validators := alertincidentDescSeverity.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(severity string) error {
+			for _, fn := range fns {
+				if err := fn(severity); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// alertincidentDescRootCauseType is the schema descriptor for root_cause_type field.
+	alertincidentDescRootCauseType := alertincidentFields[2].Descriptor()
+	// alertincident.RootCauseTypeValidator is a validator for the "root_cause_type" field. It is called by the builders before save.
+	alertincident.RootCauseTypeValidator = func() func(string) error {
+		validators := alertincidentDescRootCauseType.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(root_cause_type string) error {
+			for _, fn := range fns {
+				if err := fn(root_cause_type); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// alertincidentDescSectorCode is the schema descriptor for sector_code field.
+	alertincidentDescSectorCode := alertincidentFields[3].Descriptor()
+	// alertincident.DefaultSectorCode holds the default value on creation for the sector_code field.
+	alertincident.DefaultSectorCode = alertincidentDescSectorCode.Default.(string)
+	// alertincident.SectorCodeValidator is a validator for the "sector_code" field. It is called by the builders before save.
+	alertincident.SectorCodeValidator = alertincidentDescSectorCode.Validators[0].(func(string) error)
+	// alertincidentDescUserFeedback is the schema descriptor for user_feedback field.
+	alertincidentDescUserFeedback := alertincidentFields[9].Descriptor()
+	// alertincident.DefaultUserFeedback holds the default value on creation for the user_feedback field.
+	alertincident.DefaultUserFeedback = alertincidentDescUserFeedback.Default.(string)
+	// alertincident.UserFeedbackValidator is a validator for the "user_feedback" field. It is called by the builders before save.
+	alertincident.UserFeedbackValidator = alertincidentDescUserFeedback.Validators[0].(func(string) error)
+	// alertincidentDescCreatedAt is the schema descriptor for created_at field.
+	alertincidentDescCreatedAt := alertincidentFields[10].Descriptor()
+	// alertincident.DefaultCreatedAt holds the default value on creation for the created_at field.
+	alertincident.DefaultCreatedAt = alertincidentDescCreatedAt.Default.(func() time.Time)
+	// alertincidentDescUpdatedAt is the schema descriptor for updated_at field.
+	alertincidentDescUpdatedAt := alertincidentFields[11].Descriptor()
+	// alertincident.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	alertincident.DefaultUpdatedAt = alertincidentDescUpdatedAt.Default.(func() time.Time)
+	// alertincident.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	alertincident.UpdateDefaultUpdatedAt = alertincidentDescUpdatedAt.UpdateDefault.(func() time.Time)
 	alertruleFields := schema.AlertRule{}.Fields()
 	_ = alertruleFields
 	// alertruleDescRuleID is the schema descriptor for rule_id field.
@@ -590,6 +689,150 @@ func init() {
 	backtesttradeDescCreatedAt := backtesttradeFields[12].Descriptor()
 	// backtesttrade.DefaultCreatedAt holds the default value on creation for the created_at field.
 	backtesttrade.DefaultCreatedAt = backtesttradeDescCreatedAt.Default.(func() time.Time)
+	brainruncheckpointFields := schema.BrainRunCheckpoint{}.Fields()
+	_ = brainruncheckpointFields
+	// brainruncheckpointDescThreadID is the schema descriptor for thread_id field.
+	brainruncheckpointDescThreadID := brainruncheckpointFields[0].Descriptor()
+	// brainruncheckpoint.ThreadIDValidator is a validator for the "thread_id" field. It is called by the builders before save.
+	brainruncheckpoint.ThreadIDValidator = func() func(string) error {
+		validators := brainruncheckpointDescThreadID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(thread_id string) error {
+			for _, fn := range fns {
+				if err := fn(thread_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// brainruncheckpointDescSymbol is the schema descriptor for symbol field.
+	brainruncheckpointDescSymbol := brainruncheckpointFields[1].Descriptor()
+	// brainruncheckpoint.DefaultSymbol holds the default value on creation for the symbol field.
+	brainruncheckpoint.DefaultSymbol = brainruncheckpointDescSymbol.Default.(string)
+	// brainruncheckpoint.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	brainruncheckpoint.SymbolValidator = brainruncheckpointDescSymbol.Validators[0].(func(string) error)
+	// brainruncheckpointDescMode is the schema descriptor for mode field.
+	brainruncheckpointDescMode := brainruncheckpointFields[2].Descriptor()
+	// brainruncheckpoint.DefaultMode holds the default value on creation for the mode field.
+	brainruncheckpoint.DefaultMode = brainruncheckpointDescMode.Default.(string)
+	// brainruncheckpoint.ModeValidator is a validator for the "mode" field. It is called by the builders before save.
+	brainruncheckpoint.ModeValidator = brainruncheckpointDescMode.Validators[0].(func(string) error)
+	// brainruncheckpointDescStatus is the schema descriptor for status field.
+	brainruncheckpointDescStatus := brainruncheckpointFields[3].Descriptor()
+	// brainruncheckpoint.DefaultStatus holds the default value on creation for the status field.
+	brainruncheckpoint.DefaultStatus = brainruncheckpointDescStatus.Default.(string)
+	// brainruncheckpoint.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	brainruncheckpoint.StatusValidator = brainruncheckpointDescStatus.Validators[0].(func(string) error)
+	// brainruncheckpointDescCreatedAt is the schema descriptor for created_at field.
+	brainruncheckpointDescCreatedAt := brainruncheckpointFields[8].Descriptor()
+	// brainruncheckpoint.DefaultCreatedAt holds the default value on creation for the created_at field.
+	brainruncheckpoint.DefaultCreatedAt = brainruncheckpointDescCreatedAt.Default.(func() time.Time)
+	// brainruncheckpointDescUpdatedAt is the schema descriptor for updated_at field.
+	brainruncheckpointDescUpdatedAt := brainruncheckpointFields[9].Descriptor()
+	// brainruncheckpoint.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	brainruncheckpoint.DefaultUpdatedAt = brainruncheckpointDescUpdatedAt.Default.(func() time.Time)
+	// brainruncheckpoint.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	brainruncheckpoint.UpdateDefaultUpdatedAt = brainruncheckpointDescUpdatedAt.UpdateDefault.(func() time.Time)
+	causalgraphedgeFields := schema.CausalGraphEdge{}.Fields()
+	_ = causalgraphedgeFields
+	// causalgraphedgeDescRelationType is the schema descriptor for relation_type field.
+	causalgraphedgeDescRelationType := causalgraphedgeFields[2].Descriptor()
+	// causalgraphedge.RelationTypeValidator is a validator for the "relation_type" field. It is called by the builders before save.
+	causalgraphedge.RelationTypeValidator = func() func(string) error {
+		validators := causalgraphedgeDescRelationType.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(relation_type string) error {
+			for _, fn := range fns {
+				if err := fn(relation_type); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// causalgraphedgeDescSource is the schema descriptor for source field.
+	causalgraphedgeDescSource := causalgraphedgeFields[6].Descriptor()
+	// causalgraphedge.DefaultSource holds the default value on creation for the source field.
+	causalgraphedge.DefaultSource = causalgraphedgeDescSource.Default.(string)
+	// causalgraphedge.SourceValidator is a validator for the "source" field. It is called by the builders before save.
+	causalgraphedge.SourceValidator = causalgraphedgeDescSource.Validators[0].(func(string) error)
+	// causalgraphedgeDescRecordedAt is the schema descriptor for recorded_at field.
+	causalgraphedgeDescRecordedAt := causalgraphedgeFields[10].Descriptor()
+	// causalgraphedge.DefaultRecordedAt holds the default value on creation for the recorded_at field.
+	causalgraphedge.DefaultRecordedAt = causalgraphedgeDescRecordedAt.Default.(func() time.Time)
+	causalgraphnodeFields := schema.CausalGraphNode{}.Fields()
+	_ = causalgraphnodeFields
+	// causalgraphnodeDescNodeKey is the schema descriptor for node_key field.
+	causalgraphnodeDescNodeKey := causalgraphnodeFields[0].Descriptor()
+	// causalgraphnode.NodeKeyValidator is a validator for the "node_key" field. It is called by the builders before save.
+	causalgraphnode.NodeKeyValidator = func() func(string) error {
+		validators := causalgraphnodeDescNodeKey.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(node_key string) error {
+			for _, fn := range fns {
+				if err := fn(node_key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// causalgraphnodeDescNodeType is the schema descriptor for node_type field.
+	causalgraphnodeDescNodeType := causalgraphnodeFields[1].Descriptor()
+	// causalgraphnode.NodeTypeValidator is a validator for the "node_type" field. It is called by the builders before save.
+	causalgraphnode.NodeTypeValidator = func() func(string) error {
+		validators := causalgraphnodeDescNodeType.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(node_type string) error {
+			for _, fn := range fns {
+				if err := fn(node_type); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// causalgraphnodeDescName is the schema descriptor for name field.
+	causalgraphnodeDescName := causalgraphnodeFields[2].Descriptor()
+	// causalgraphnode.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	causalgraphnode.NameValidator = func() func(string) error {
+		validators := causalgraphnodeDescName.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(name string) error {
+			for _, fn := range fns {
+				if err := fn(name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// causalgraphnodeDescCreatedAt is the schema descriptor for created_at field.
+	causalgraphnodeDescCreatedAt := causalgraphnodeFields[7].Descriptor()
+	// causalgraphnode.DefaultCreatedAt holds the default value on creation for the created_at field.
+	causalgraphnode.DefaultCreatedAt = causalgraphnodeDescCreatedAt.Default.(func() time.Time)
+	// causalgraphnodeDescUpdatedAt is the schema descriptor for updated_at field.
+	causalgraphnodeDescUpdatedAt := causalgraphnodeFields[8].Descriptor()
+	// causalgraphnode.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	causalgraphnode.DefaultUpdatedAt = causalgraphnodeDescUpdatedAt.Default.(func() time.Time)
+	// causalgraphnode.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	causalgraphnode.UpdateDefaultUpdatedAt = causalgraphnodeDescUpdatedAt.UpdateDefault.(func() time.Time)
 	collectcursorFields := schema.CollectCursor{}.Fields()
 	_ = collectcursorFields
 	// collectcursorDescName is the schema descriptor for name field.
@@ -912,6 +1155,38 @@ func init() {
 			return nil
 		}
 	}()
+	dayplanFields := schema.DayPlan{}.Fields()
+	_ = dayplanFields
+	// dayplanDescBook is the schema descriptor for book field.
+	dayplanDescBook := dayplanFields[0].Descriptor()
+	// dayplan.DefaultBook holds the default value on creation for the book field.
+	dayplan.DefaultBook = dayplanDescBook.Default.(string)
+	// dayplan.BookValidator is a validator for the "book" field. It is called by the builders before save.
+	dayplan.BookValidator = dayplanDescBook.Validators[0].(func(string) error)
+	// dayplanDescOutlook is the schema descriptor for outlook field.
+	dayplanDescOutlook := dayplanFields[2].Descriptor()
+	// dayplan.DefaultOutlook holds the default value on creation for the outlook field.
+	dayplan.DefaultOutlook = dayplanDescOutlook.Default.(string)
+	// dayplanDescPositionCap is the schema descriptor for position_cap field.
+	dayplanDescPositionCap := dayplanFields[3].Descriptor()
+	// dayplan.DefaultPositionCap holds the default value on creation for the position_cap field.
+	dayplan.DefaultPositionCap = dayplanDescPositionCap.Default.(float64)
+	// dayplanDescOperator is the schema descriptor for operator field.
+	dayplanDescOperator := dayplanFields[5].Descriptor()
+	// dayplan.DefaultOperator holds the default value on creation for the operator field.
+	dayplan.DefaultOperator = dayplanDescOperator.Default.(string)
+	// dayplan.OperatorValidator is a validator for the "operator" field. It is called by the builders before save.
+	dayplan.OperatorValidator = dayplanDescOperator.Validators[0].(func(string) error)
+	// dayplanDescCreatedAt is the schema descriptor for created_at field.
+	dayplanDescCreatedAt := dayplanFields[6].Descriptor()
+	// dayplan.DefaultCreatedAt holds the default value on creation for the created_at field.
+	dayplan.DefaultCreatedAt = dayplanDescCreatedAt.Default.(func() time.Time)
+	// dayplanDescUpdatedAt is the schema descriptor for updated_at field.
+	dayplanDescUpdatedAt := dayplanFields[7].Descriptor()
+	// dayplan.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	dayplan.DefaultUpdatedAt = dayplanDescUpdatedAt.Default.(func() time.Time)
+	// dayplan.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	dayplan.UpdateDefaultUpdatedAt = dayplanDescUpdatedAt.UpdateDefault.(func() time.Time)
 	decisionplanFields := schema.DecisionPlan{}.Fields()
 	_ = decisionplanFields
 	// decisionplanDescPlanID is the schema descriptor for plan_id field.
@@ -1088,6 +1363,66 @@ func init() {
 	etfshare.DefaultSource = etfshareDescSource.Default.(string)
 	// etfshare.SourceValidator is a validator for the "source" field. It is called by the builders before save.
 	etfshare.SourceValidator = etfshareDescSource.Validators[0].(func(string) error)
+	eventcalendarFields := schema.EventCalendar{}.Fields()
+	_ = eventcalendarFields
+	// eventcalendarDescSymbol is the schema descriptor for symbol field.
+	eventcalendarDescSymbol := eventcalendarFields[1].Descriptor()
+	// eventcalendar.DefaultSymbol holds the default value on creation for the symbol field.
+	eventcalendar.DefaultSymbol = eventcalendarDescSymbol.Default.(string)
+	// eventcalendar.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	eventcalendar.SymbolValidator = eventcalendarDescSymbol.Validators[0].(func(string) error)
+	// eventcalendarDescKind is the schema descriptor for kind field.
+	eventcalendarDescKind := eventcalendarFields[2].Descriptor()
+	// eventcalendar.KindValidator is a validator for the "kind" field. It is called by the builders before save.
+	eventcalendar.KindValidator = func() func(string) error {
+		validators := eventcalendarDescKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(kind string) error {
+			for _, fn := range fns {
+				if err := fn(kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventcalendarDescTitle is the schema descriptor for title field.
+	eventcalendarDescTitle := eventcalendarFields[3].Descriptor()
+	// eventcalendar.TitleValidator is a validator for the "title" field. It is called by the builders before save.
+	eventcalendar.TitleValidator = func() func(string) error {
+		validators := eventcalendarDescTitle.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(title string) error {
+			for _, fn := range fns {
+				if err := fn(title); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventcalendarDescOrigin is the schema descriptor for origin field.
+	eventcalendarDescOrigin := eventcalendarFields[4].Descriptor()
+	// eventcalendar.DefaultOrigin holds the default value on creation for the origin field.
+	eventcalendar.DefaultOrigin = eventcalendarDescOrigin.Default.(string)
+	// eventcalendar.OriginValidator is a validator for the "origin" field. It is called by the builders before save.
+	eventcalendar.OriginValidator = eventcalendarDescOrigin.Validators[0].(func(string) error)
+	// eventcalendarDescOperator is the schema descriptor for operator field.
+	eventcalendarDescOperator := eventcalendarFields[6].Descriptor()
+	// eventcalendar.DefaultOperator holds the default value on creation for the operator field.
+	eventcalendar.DefaultOperator = eventcalendarDescOperator.Default.(string)
+	// eventcalendar.OperatorValidator is a validator for the "operator" field. It is called by the builders before save.
+	eventcalendar.OperatorValidator = eventcalendarDescOperator.Validators[0].(func(string) error)
+	// eventcalendarDescCreatedAt is the schema descriptor for created_at field.
+	eventcalendarDescCreatedAt := eventcalendarFields[7].Descriptor()
+	// eventcalendar.DefaultCreatedAt holds the default value on creation for the created_at field.
+	eventcalendar.DefaultCreatedAt = eventcalendarDescCreatedAt.Default.(func() time.Time)
 	eventdispositionFields := schema.EventDisposition{}.Fields()
 	_ = eventdispositionFields
 	// eventdispositionDescEventID is the schema descriptor for event_id field.
@@ -1132,6 +1467,74 @@ func init() {
 	eventdispositionDescCreatedAt := eventdispositionFields[5].Descriptor()
 	// eventdisposition.DefaultCreatedAt holds the default value on creation for the created_at field.
 	eventdisposition.DefaultCreatedAt = eventdispositionDescCreatedAt.Default.(func() time.Time)
+	eventimpactprofileFields := schema.EventImpactProfile{}.Fields()
+	_ = eventimpactprofileFields
+	// eventimpactprofileDescTaxonomyCode is the schema descriptor for taxonomy_code field.
+	eventimpactprofileDescTaxonomyCode := eventimpactprofileFields[2].Descriptor()
+	// eventimpactprofile.DefaultTaxonomyCode holds the default value on creation for the taxonomy_code field.
+	eventimpactprofile.DefaultTaxonomyCode = eventimpactprofileDescTaxonomyCode.Default.(string)
+	// eventimpactprofile.TaxonomyCodeValidator is a validator for the "taxonomy_code" field. It is called by the builders before save.
+	eventimpactprofile.TaxonomyCodeValidator = eventimpactprofileDescTaxonomyCode.Validators[0].(func(string) error)
+	// eventimpactprofileDescActOrThreat is the schema descriptor for act_or_threat field.
+	eventimpactprofileDescActOrThreat := eventimpactprofileFields[3].Descriptor()
+	// eventimpactprofile.DefaultActOrThreat holds the default value on creation for the act_or_threat field.
+	eventimpactprofile.DefaultActOrThreat = eventimpactprofileDescActOrThreat.Default.(string)
+	// eventimpactprofile.ActOrThreatValidator is a validator for the "act_or_threat" field. It is called by the builders before save.
+	eventimpactprofile.ActOrThreatValidator = eventimpactprofileDescActOrThreat.Validators[0].(func(string) error)
+	// eventimpactprofileDescCredibilityTier is the schema descriptor for credibility_tier field.
+	eventimpactprofileDescCredibilityTier := eventimpactprofileFields[4].Descriptor()
+	// eventimpactprofile.DefaultCredibilityTier holds the default value on creation for the credibility_tier field.
+	eventimpactprofile.DefaultCredibilityTier = eventimpactprofileDescCredibilityTier.Default.(string)
+	// eventimpactprofile.CredibilityTierValidator is a validator for the "credibility_tier" field. It is called by the builders before save.
+	eventimpactprofile.CredibilityTierValidator = eventimpactprofileDescCredibilityTier.Validators[0].(func(string) error)
+	// eventimpactprofileDescScope is the schema descriptor for scope field.
+	eventimpactprofileDescScope := eventimpactprofileFields[8].Descriptor()
+	// eventimpactprofile.DefaultScope holds the default value on creation for the scope field.
+	eventimpactprofile.DefaultScope = eventimpactprofileDescScope.Default.(string)
+	// eventimpactprofile.ScopeValidator is a validator for the "scope" field. It is called by the builders before save.
+	eventimpactprofile.ScopeValidator = eventimpactprofileDescScope.Validators[0].(func(string) error)
+	// eventimpactprofileDescHorizonType is the schema descriptor for horizon_type field.
+	eventimpactprofileDescHorizonType := eventimpactprofileFields[9].Descriptor()
+	// eventimpactprofile.DefaultHorizonType holds the default value on creation for the horizon_type field.
+	eventimpactprofile.DefaultHorizonType = eventimpactprofileDescHorizonType.Default.(string)
+	// eventimpactprofile.HorizonTypeValidator is a validator for the "horizon_type" field. It is called by the builders before save.
+	eventimpactprofile.HorizonTypeValidator = eventimpactprofileDescHorizonType.Validators[0].(func(string) error)
+	// eventimpactprofileDescDecayModel is the schema descriptor for decay_model field.
+	eventimpactprofileDescDecayModel := eventimpactprofileFields[10].Descriptor()
+	// eventimpactprofile.DefaultDecayModel holds the default value on creation for the decay_model field.
+	eventimpactprofile.DefaultDecayModel = eventimpactprofileDescDecayModel.Default.(string)
+	// eventimpactprofile.DecayModelValidator is a validator for the "decay_model" field. It is called by the builders before save.
+	eventimpactprofile.DecayModelValidator = eventimpactprofileDescDecayModel.Validators[0].(func(string) error)
+	// eventimpactprofileDescRegimeAtEvent is the schema descriptor for regime_at_event field.
+	eventimpactprofileDescRegimeAtEvent := eventimpactprofileFields[15].Descriptor()
+	// eventimpactprofile.DefaultRegimeAtEvent holds the default value on creation for the regime_at_event field.
+	eventimpactprofile.DefaultRegimeAtEvent = eventimpactprofileDescRegimeAtEvent.Default.(string)
+	// eventimpactprofile.RegimeAtEventValidator is a validator for the "regime_at_event" field. It is called by the builders before save.
+	eventimpactprofile.RegimeAtEventValidator = eventimpactprofileDescRegimeAtEvent.Validators[0].(func(string) error)
+	// eventimpactprofileDescHumanVerified is the schema descriptor for human_verified field.
+	eventimpactprofileDescHumanVerified := eventimpactprofileFields[17].Descriptor()
+	// eventimpactprofile.DefaultHumanVerified holds the default value on creation for the human_verified field.
+	eventimpactprofile.DefaultHumanVerified = eventimpactprofileDescHumanVerified.Default.(bool)
+	// eventimpactprofileDescCreatedAt is the schema descriptor for created_at field.
+	eventimpactprofileDescCreatedAt := eventimpactprofileFields[18].Descriptor()
+	// eventimpactprofile.DefaultCreatedAt holds the default value on creation for the created_at field.
+	eventimpactprofile.DefaultCreatedAt = eventimpactprofileDescCreatedAt.Default.(func() time.Time)
+	// eventimpactprofileDescUpdatedAt is the schema descriptor for updated_at field.
+	eventimpactprofileDescUpdatedAt := eventimpactprofileFields[19].Descriptor()
+	// eventimpactprofile.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	eventimpactprofile.DefaultUpdatedAt = eventimpactprofileDescUpdatedAt.Default.(func() time.Time)
+	// eventimpactprofile.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	eventimpactprofile.UpdateDefaultUpdatedAt = eventimpactprofileDescUpdatedAt.UpdateDefault.(func() time.Time)
+	eventpropagationhitFields := schema.EventPropagationHit{}.Fields()
+	_ = eventpropagationhitFields
+	// eventpropagationhitDescHistSampleN is the schema descriptor for hist_sample_n field.
+	eventpropagationhitDescHistSampleN := eventpropagationhitFields[10].Descriptor()
+	// eventpropagationhit.DefaultHistSampleN holds the default value on creation for the hist_sample_n field.
+	eventpropagationhit.DefaultHistSampleN = eventpropagationhitDescHistSampleN.Default.(int)
+	// eventpropagationhitDescCreatedAt is the schema descriptor for created_at field.
+	eventpropagationhitDescCreatedAt := eventpropagationhitFields[11].Descriptor()
+	// eventpropagationhit.DefaultCreatedAt holds the default value on creation for the created_at field.
+	eventpropagationhit.DefaultCreatedAt = eventpropagationhitDescCreatedAt.Default.(func() time.Time)
 	executionintentFields := schema.ExecutionIntent{}.Fields()
 	_ = executionintentFields
 	// executionintentDescBusinessKey is the schema descriptor for business_key field.
@@ -1238,6 +1641,110 @@ func init() {
 	executionintent.DefaultUpdatedAt = executionintentDescUpdatedAt.Default.(func() time.Time)
 	// executionintent.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	executionintent.UpdateDefaultUpdatedAt = executionintentDescUpdatedAt.UpdateDefault.(func() time.Time)
+	exitruleFields := schema.ExitRule{}.Fields()
+	_ = exitruleFields
+	// exitruleDescBook is the schema descriptor for book field.
+	exitruleDescBook := exitruleFields[0].Descriptor()
+	// exitrule.DefaultBook holds the default value on creation for the book field.
+	exitrule.DefaultBook = exitruleDescBook.Default.(string)
+	// exitrule.BookValidator is a validator for the "book" field. It is called by the builders before save.
+	exitrule.BookValidator = exitruleDescBook.Validators[0].(func(string) error)
+	// exitruleDescSymbol is the schema descriptor for symbol field.
+	exitruleDescSymbol := exitruleFields[1].Descriptor()
+	// exitrule.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	exitrule.SymbolValidator = func() func(string) error {
+		validators := exitruleDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// exitruleDescKind is the schema descriptor for kind field.
+	exitruleDescKind := exitruleFields[2].Descriptor()
+	// exitrule.KindValidator is a validator for the "kind" field. It is called by the builders before save.
+	exitrule.KindValidator = func() func(string) error {
+		validators := exitruleDescKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(kind string) error {
+			for _, fn := range fns {
+				if err := fn(kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// exitruleDescTrailPct is the schema descriptor for trail_pct field.
+	exitruleDescTrailPct := exitruleFields[3].Descriptor()
+	// exitrule.DefaultTrailPct holds the default value on creation for the trail_pct field.
+	exitrule.DefaultTrailPct = exitruleDescTrailPct.Default.(float64)
+	// exitruleDescAtTime is the schema descriptor for at_time field.
+	exitruleDescAtTime := exitruleFields[4].Descriptor()
+	// exitrule.DefaultAtTime holds the default value on creation for the at_time field.
+	exitrule.DefaultAtTime = exitruleDescAtTime.Default.(string)
+	// exitrule.AtTimeValidator is a validator for the "at_time" field. It is called by the builders before save.
+	exitrule.AtTimeValidator = exitruleDescAtTime.Validators[0].(func(string) error)
+	// exitruleDescPrice is the schema descriptor for price field.
+	exitruleDescPrice := exitruleFields[5].Descriptor()
+	// exitrule.DefaultPrice holds the default value on creation for the price field.
+	exitrule.DefaultPrice = exitruleDescPrice.Default.(float64)
+	// exitruleDescSellRatio is the schema descriptor for sell_ratio field.
+	exitruleDescSellRatio := exitruleFields[6].Descriptor()
+	// exitrule.DefaultSellRatio holds the default value on creation for the sell_ratio field.
+	exitrule.DefaultSellRatio = exitruleDescSellRatio.Default.(float64)
+	// exitruleDescOpenMinPct is the schema descriptor for open_min_pct field.
+	exitruleDescOpenMinPct := exitruleFields[7].Descriptor()
+	// exitrule.DefaultOpenMinPct holds the default value on creation for the open_min_pct field.
+	exitrule.DefaultOpenMinPct = exitruleDescOpenMinPct.Default.(float64)
+	// exitruleDescSealedSeen is the schema descriptor for sealed_seen field.
+	exitruleDescSealedSeen := exitruleFields[9].Descriptor()
+	// exitrule.DefaultSealedSeen holds the default value on creation for the sealed_seen field.
+	exitrule.DefaultSealedSeen = exitruleDescSealedSeen.Default.(bool)
+	// exitruleDescStatus is the schema descriptor for status field.
+	exitruleDescStatus := exitruleFields[10].Descriptor()
+	// exitrule.DefaultStatus holds the default value on creation for the status field.
+	exitrule.DefaultStatus = exitruleDescStatus.Default.(string)
+	// exitrule.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	exitrule.StatusValidator = exitruleDescStatus.Validators[0].(func(string) error)
+	// exitruleDescReason is the schema descriptor for reason field.
+	exitruleDescReason := exitruleFields[11].Descriptor()
+	// exitrule.DefaultReason holds the default value on creation for the reason field.
+	exitrule.DefaultReason = exitruleDescReason.Default.(string)
+	// exitrule.ReasonValidator is a validator for the "reason" field. It is called by the builders before save.
+	exitrule.ReasonValidator = exitruleDescReason.Validators[0].(func(string) error)
+	// exitruleDescClientOrderID is the schema descriptor for client_order_id field.
+	exitruleDescClientOrderID := exitruleFields[12].Descriptor()
+	// exitrule.DefaultClientOrderID holds the default value on creation for the client_order_id field.
+	exitrule.DefaultClientOrderID = exitruleDescClientOrderID.Default.(string)
+	// exitrule.ClientOrderIDValidator is a validator for the "client_order_id" field. It is called by the builders before save.
+	exitrule.ClientOrderIDValidator = exitruleDescClientOrderID.Validators[0].(func(string) error)
+	// exitruleDescOperator is the schema descriptor for operator field.
+	exitruleDescOperator := exitruleFields[13].Descriptor()
+	// exitrule.DefaultOperator holds the default value on creation for the operator field.
+	exitrule.DefaultOperator = exitruleDescOperator.Default.(string)
+	// exitrule.OperatorValidator is a validator for the "operator" field. It is called by the builders before save.
+	exitrule.OperatorValidator = exitruleDescOperator.Validators[0].(func(string) error)
+	// exitruleDescCreatedAt is the schema descriptor for created_at field.
+	exitruleDescCreatedAt := exitruleFields[16].Descriptor()
+	// exitrule.DefaultCreatedAt holds the default value on creation for the created_at field.
+	exitrule.DefaultCreatedAt = exitruleDescCreatedAt.Default.(func() time.Time)
+	// exitruleDescUpdatedAt is the schema descriptor for updated_at field.
+	exitruleDescUpdatedAt := exitruleFields[17].Descriptor()
+	// exitrule.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	exitrule.DefaultUpdatedAt = exitruleDescUpdatedAt.Default.(func() time.Time)
+	// exitrule.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	exitrule.UpdateDefaultUpdatedAt = exitruleDescUpdatedAt.UpdateDefault.(func() time.Time)
 	financereportFields := schema.FinanceReport{}.Fields()
 	_ = financereportFields
 	// financereportDescSymbol is the schema descriptor for symbol field.
@@ -1394,6 +1901,90 @@ func init() {
 	hsgttop10.DefaultSource = hsgttop10DescSource.Default.(string)
 	// hsgttop10.SourceValidator is a validator for the "source" field. It is called by the builders before save.
 	hsgttop10.SourceValidator = hsgttop10DescSource.Validators[0].(func(string) error)
+	humanoverridelogFields := schema.HumanOverrideLog{}.Fields()
+	_ = humanoverridelogFields
+	// humanoverridelogDescTargetType is the schema descriptor for target_type field.
+	humanoverridelogDescTargetType := humanoverridelogFields[0].Descriptor()
+	// humanoverridelog.TargetTypeValidator is a validator for the "target_type" field. It is called by the builders before save.
+	humanoverridelog.TargetTypeValidator = func() func(string) error {
+		validators := humanoverridelogDescTargetType.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(target_type string) error {
+			for _, fn := range fns {
+				if err := fn(target_type); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// humanoverridelogDescTargetID is the schema descriptor for target_id field.
+	humanoverridelogDescTargetID := humanoverridelogFields[1].Descriptor()
+	// humanoverridelog.TargetIDValidator is a validator for the "target_id" field. It is called by the builders before save.
+	humanoverridelog.TargetIDValidator = func() func(string) error {
+		validators := humanoverridelogDescTargetID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(target_id string) error {
+			for _, fn := range fns {
+				if err := fn(target_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// humanoverridelogDescActor is the schema descriptor for actor field.
+	humanoverridelogDescActor := humanoverridelogFields[2].Descriptor()
+	// humanoverridelog.ActorValidator is a validator for the "actor" field. It is called by the builders before save.
+	humanoverridelog.ActorValidator = func() func(string) error {
+		validators := humanoverridelogDescActor.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(actor string) error {
+			for _, fn := range fns {
+				if err := fn(actor); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// humanoverridelogDescAction is the schema descriptor for action field.
+	humanoverridelogDescAction := humanoverridelogFields[3].Descriptor()
+	// humanoverridelog.ActionValidator is a validator for the "action" field. It is called by the builders before save.
+	humanoverridelog.ActionValidator = func() func(string) error {
+		validators := humanoverridelogDescAction.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(action string) error {
+			for _, fn := range fns {
+				if err := fn(action); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// humanoverridelogDescReasonCode is the schema descriptor for reason_code field.
+	humanoverridelogDescReasonCode := humanoverridelogFields[4].Descriptor()
+	// humanoverridelog.DefaultReasonCode holds the default value on creation for the reason_code field.
+	humanoverridelog.DefaultReasonCode = humanoverridelogDescReasonCode.Default.(string)
+	// humanoverridelog.ReasonCodeValidator is a validator for the "reason_code" field. It is called by the builders before save.
+	humanoverridelog.ReasonCodeValidator = humanoverridelogDescReasonCode.Validators[0].(func(string) error)
+	// humanoverridelogDescCreatedAt is the schema descriptor for created_at field.
+	humanoverridelogDescCreatedAt := humanoverridelogFields[14].Descriptor()
+	// humanoverridelog.DefaultCreatedAt holds the default value on creation for the created_at field.
+	humanoverridelog.DefaultCreatedAt = humanoverridelogDescCreatedAt.Default.(func() time.Time)
 	intelclusterFields := schema.IntelCluster{}.Fields()
 	_ = intelclusterFields
 	// intelclusterDescTitle is the schema descriptor for title field.
@@ -1816,6 +2407,42 @@ func init() {
 	lhbseatDescSellAmount := lhbseatFields[5].Descriptor()
 	// lhbseat.DefaultSellAmount holds the default value on creation for the sell_amount field.
 	lhbseat.DefaultSellAmount = lhbseatDescSellAmount.Default.(float64)
+	lhbseatprofileFields := schema.LhbSeatProfile{}.Fields()
+	_ = lhbseatprofileFields
+	// lhbseatprofileDescSeatName is the schema descriptor for seat_name field.
+	lhbseatprofileDescSeatName := lhbseatprofileFields[0].Descriptor()
+	// lhbseatprofile.SeatNameValidator is a validator for the "seat_name" field. It is called by the builders before save.
+	lhbseatprofile.SeatNameValidator = func() func(string) error {
+		validators := lhbseatprofileDescSeatName.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(seat_name string) error {
+			for _, fn := range fns {
+				if err := fn(seat_name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// lhbseatprofileDescSeatTag is the schema descriptor for seat_tag field.
+	lhbseatprofileDescSeatTag := lhbseatprofileFields[1].Descriptor()
+	// lhbseatprofile.DefaultSeatTag holds the default value on creation for the seat_tag field.
+	lhbseatprofile.DefaultSeatTag = lhbseatprofileDescSeatTag.Default.(string)
+	// lhbseatprofile.SeatTagValidator is a validator for the "seat_tag" field. It is called by the builders before save.
+	lhbseatprofile.SeatTagValidator = lhbseatprofileDescSeatTag.Validators[0].(func(string) error)
+	// lhbseatprofileDescSampleCnt is the schema descriptor for sample_cnt field.
+	lhbseatprofileDescSampleCnt := lhbseatprofileFields[4].Descriptor()
+	// lhbseatprofile.DefaultSampleCnt holds the default value on creation for the sample_cnt field.
+	lhbseatprofile.DefaultSampleCnt = lhbseatprofileDescSampleCnt.Default.(int)
+	// lhbseatprofileDescUpdatedAt is the schema descriptor for updated_at field.
+	lhbseatprofileDescUpdatedAt := lhbseatprofileFields[5].Descriptor()
+	// lhbseatprofile.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	lhbseatprofile.DefaultUpdatedAt = lhbseatprofileDescUpdatedAt.Default.(func() time.Time)
+	// lhbseatprofile.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	lhbseatprofile.UpdateDefaultUpdatedAt = lhbseatprofileDescUpdatedAt.UpdateDefault.(func() time.Time)
 	limitboardFields := schema.LimitBoard{}.Fields()
 	_ = limitboardFields
 	// limitboardDescSymbol is the schema descriptor for symbol field.
@@ -1996,6 +2623,62 @@ func init() {
 	limitpremium.DefaultSource = limitpremiumDescSource.Default.(string)
 	// limitpremium.SourceValidator is a validator for the "source" field. It is called by the builders before save.
 	limitpremium.SourceValidator = limitpremiumDescSource.Validators[0].(func(string) error)
+	limitreasonFields := schema.LimitReason{}.Fields()
+	_ = limitreasonFields
+	// limitreasonDescSymbol is the schema descriptor for symbol field.
+	limitreasonDescSymbol := limitreasonFields[1].Descriptor()
+	// limitreason.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	limitreason.SymbolValidator = func() func(string) error {
+		validators := limitreasonDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// limitreasonDescTheme is the schema descriptor for theme field.
+	limitreasonDescTheme := limitreasonFields[2].Descriptor()
+	// limitreason.ThemeValidator is a validator for the "theme" field. It is called by the builders before save.
+	limitreason.ThemeValidator = func() func(string) error {
+		validators := limitreasonDescTheme.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(theme string) error {
+			for _, fn := range fns {
+				if err := fn(theme); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// limitreasonDescNote is the schema descriptor for note field.
+	limitreasonDescNote := limitreasonFields[3].Descriptor()
+	// limitreason.DefaultNote holds the default value on creation for the note field.
+	limitreason.DefaultNote = limitreasonDescNote.Default.(string)
+	// limitreason.NoteValidator is a validator for the "note" field. It is called by the builders before save.
+	limitreason.NoteValidator = limitreasonDescNote.Validators[0].(func(string) error)
+	// limitreasonDescOperator is the schema descriptor for operator field.
+	limitreasonDescOperator := limitreasonFields[4].Descriptor()
+	// limitreason.DefaultOperator holds the default value on creation for the operator field.
+	limitreason.DefaultOperator = limitreasonDescOperator.Default.(string)
+	// limitreason.OperatorValidator is a validator for the "operator" field. It is called by the builders before save.
+	limitreason.OperatorValidator = limitreasonDescOperator.Validators[0].(func(string) error)
+	// limitreasonDescUpdatedAt is the schema descriptor for updated_at field.
+	limitreasonDescUpdatedAt := limitreasonFields[5].Descriptor()
+	// limitreason.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	limitreason.DefaultUpdatedAt = limitreasonDescUpdatedAt.Default.(func() time.Time)
+	// limitreason.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	limitreason.UpdateDefaultUpdatedAt = limitreasonDescUpdatedAt.UpdateDefault.(func() time.Time)
 	llmcalllogFields := schema.LlmCallLog{}.Fields()
 	_ = llmcalllogFields
 	// llmcalllogDescTraceID is the schema descriptor for trace_id field.
@@ -2316,6 +2999,36 @@ func init() {
 	marketdata.DefaultSource = marketdataDescSource.Default.(string)
 	// marketdata.SourceValidator is a validator for the "source" field. It is called by the builders before save.
 	marketdata.SourceValidator = marketdataDescSource.Validators[0].(func(string) error)
+	marketregimesnapshotFields := schema.MarketRegimeSnapshot{}.Fields()
+	_ = marketregimesnapshotFields
+	// marketregimesnapshotDescStage is the schema descriptor for stage field.
+	marketregimesnapshotDescStage := marketregimesnapshotFields[1].Descriptor()
+	// marketregimesnapshot.StageValidator is a validator for the "stage" field. It is called by the builders before save.
+	marketregimesnapshot.StageValidator = func() func(string) error {
+		validators := marketregimesnapshotDescStage.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(stage string) error {
+			for _, fn := range fns {
+				if err := fn(stage); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// marketregimesnapshotDescOverlayState is the schema descriptor for overlay_state field.
+	marketregimesnapshotDescOverlayState := marketregimesnapshotFields[8].Descriptor()
+	// marketregimesnapshot.DefaultOverlayState holds the default value on creation for the overlay_state field.
+	marketregimesnapshot.DefaultOverlayState = marketregimesnapshotDescOverlayState.Default.(string)
+	// marketregimesnapshot.OverlayStateValidator is a validator for the "overlay_state" field. It is called by the builders before save.
+	marketregimesnapshot.OverlayStateValidator = marketregimesnapshotDescOverlayState.Validators[0].(func(string) error)
+	// marketregimesnapshotDescCreatedAt is the schema descriptor for created_at field.
+	marketregimesnapshotDescCreatedAt := marketregimesnapshotFields[14].Descriptor()
+	// marketregimesnapshot.DefaultCreatedAt holds the default value on creation for the created_at field.
+	marketregimesnapshot.DefaultCreatedAt = marketregimesnapshotDescCreatedAt.Default.(func() time.Time)
 	marketsentimentFields := schema.MarketSentiment{}.Fields()
 	_ = marketsentimentFields
 	// marketsentimentDescUpCount is the schema descriptor for up_count field.
@@ -2440,6 +3153,66 @@ func init() {
 	morningbriefingDescCreatedAt := morningbriefingFields[2].Descriptor()
 	// morningbriefing.DefaultCreatedAt holds the default value on creation for the created_at field.
 	morningbriefing.DefaultCreatedAt = morningbriefingDescCreatedAt.Default.(func() time.Time)
+	narrativethreadFields := schema.NarrativeThread{}.Fields()
+	_ = narrativethreadFields
+	// narrativethreadDescThreadKey is the schema descriptor for thread_key field.
+	narrativethreadDescThreadKey := narrativethreadFields[0].Descriptor()
+	// narrativethread.ThreadKeyValidator is a validator for the "thread_key" field. It is called by the builders before save.
+	narrativethread.ThreadKeyValidator = func() func(string) error {
+		validators := narrativethreadDescThreadKey.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(thread_key string) error {
+			for _, fn := range fns {
+				if err := fn(thread_key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// narrativethreadDescTitle is the schema descriptor for title field.
+	narrativethreadDescTitle := narrativethreadFields[1].Descriptor()
+	// narrativethread.TitleValidator is a validator for the "title" field. It is called by the builders before save.
+	narrativethread.TitleValidator = func() func(string) error {
+		validators := narrativethreadDescTitle.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(title string) error {
+			for _, fn := range fns {
+				if err := fn(title); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// narrativethreadDescTaxonomyCode is the schema descriptor for taxonomy_code field.
+	narrativethreadDescTaxonomyCode := narrativethreadFields[2].Descriptor()
+	// narrativethread.DefaultTaxonomyCode holds the default value on creation for the taxonomy_code field.
+	narrativethread.DefaultTaxonomyCode = narrativethreadDescTaxonomyCode.Default.(string)
+	// narrativethread.TaxonomyCodeValidator is a validator for the "taxonomy_code" field. It is called by the builders before save.
+	narrativethread.TaxonomyCodeValidator = narrativethreadDescTaxonomyCode.Validators[0].(func(string) error)
+	// narrativethreadDescLifecycleStage is the schema descriptor for lifecycle_stage field.
+	narrativethreadDescLifecycleStage := narrativethreadFields[3].Descriptor()
+	// narrativethread.DefaultLifecycleStage holds the default value on creation for the lifecycle_stage field.
+	narrativethread.DefaultLifecycleStage = narrativethreadDescLifecycleStage.Default.(string)
+	// narrativethread.LifecycleStageValidator is a validator for the "lifecycle_stage" field. It is called by the builders before save.
+	narrativethread.LifecycleStageValidator = narrativethreadDescLifecycleStage.Validators[0].(func(string) error)
+	// narrativethreadDescCreatedAt is the schema descriptor for created_at field.
+	narrativethreadDescCreatedAt := narrativethreadFields[7].Descriptor()
+	// narrativethread.DefaultCreatedAt holds the default value on creation for the created_at field.
+	narrativethread.DefaultCreatedAt = narrativethreadDescCreatedAt.Default.(func() time.Time)
+	// narrativethreadDescUpdatedAt is the schema descriptor for updated_at field.
+	narrativethreadDescUpdatedAt := narrativethreadFields[8].Descriptor()
+	// narrativethread.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	narrativethread.DefaultUpdatedAt = narrativethreadDescUpdatedAt.Default.(func() time.Time)
+	// narrativethread.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	narrativethread.UpdateDefaultUpdatedAt = narrativethreadDescUpdatedAt.UpdateDefault.(func() time.Time)
 	newssentimentFields := schema.NewsSentiment{}.Fields()
 	_ = newssentimentFields
 	// newssentimentDescSource is the schema descriptor for source field.
@@ -2998,6 +3771,16 @@ func init() {
 	paramproposalDescCreatedAt := paramproposalFields[11].Descriptor()
 	// paramproposal.DefaultCreatedAt holds the default value on creation for the created_at field.
 	paramproposal.DefaultCreatedAt = paramproposalDescCreatedAt.Default.(func() time.Time)
+	policydiffrecordFields := schema.PolicyDiffRecord{}.Fields()
+	_ = policydiffrecordFields
+	// policydiffrecordDescPathSurpriseNote is the schema descriptor for path_surprise_note field.
+	policydiffrecordDescPathSurpriseNote := policydiffrecordFields[5].Descriptor()
+	// policydiffrecord.DefaultPathSurpriseNote holds the default value on creation for the path_surprise_note field.
+	policydiffrecord.DefaultPathSurpriseNote = policydiffrecordDescPathSurpriseNote.Default.(string)
+	// policydiffrecordDescCreatedAt is the schema descriptor for created_at field.
+	policydiffrecordDescCreatedAt := policydiffrecordFields[6].Descriptor()
+	// policydiffrecord.DefaultCreatedAt holds the default value on creation for the created_at field.
+	policydiffrecord.DefaultCreatedAt = policydiffrecordDescCreatedAt.Default.(func() time.Time)
 	positionFields := schema.Position{}.Fields()
 	_ = positionFields
 	// positionDescBook is the schema descriptor for book field.
@@ -3666,8 +4449,14 @@ func init() {
 	sectorheat.DefaultLeaderReason = sectorheatDescLeaderReason.Default.(string)
 	// sectorheat.LeaderReasonValidator is a validator for the "leader_reason" field. It is called by the builders before save.
 	sectorheat.LeaderReasonValidator = sectorheatDescLeaderReason.Validators[0].(func(string) error)
+	// sectorheatDescCoreSymbol is the schema descriptor for core_symbol field.
+	sectorheatDescCoreSymbol := sectorheatFields[12].Descriptor()
+	// sectorheat.DefaultCoreSymbol holds the default value on creation for the core_symbol field.
+	sectorheat.DefaultCoreSymbol = sectorheatDescCoreSymbol.Default.(string)
+	// sectorheat.CoreSymbolValidator is a validator for the "core_symbol" field. It is called by the builders before save.
+	sectorheat.CoreSymbolValidator = sectorheatDescCoreSymbol.Validators[0].(func(string) error)
 	// sectorheatDescOverseasImpulse is the schema descriptor for overseas_impulse field.
-	sectorheatDescOverseasImpulse := sectorheatFields[12].Descriptor()
+	sectorheatDescOverseasImpulse := sectorheatFields[13].Descriptor()
 	// sectorheat.DefaultOverseasImpulse holds the default value on creation for the overseas_impulse field.
 	sectorheat.DefaultOverseasImpulse = sectorheatDescOverseasImpulse.Default.(float64)
 	sectormemberFields := schema.SectorMember{}.Fields()
@@ -3994,6 +4783,78 @@ func init() {
 	sourcehealth.DefaultUpdatedAt = sourcehealthDescUpdatedAt.Default.(func() time.Time)
 	// sourcehealth.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	sourcehealth.UpdateDefaultUpdatedAt = sourcehealthDescUpdatedAt.UpdateDefault.(func() time.Time)
+	sourcestatelogFields := schema.SourceStateLog{}.Fields()
+	_ = sourcestatelogFields
+	// sourcestatelogDescDomain is the schema descriptor for domain field.
+	sourcestatelogDescDomain := sourcestatelogFields[0].Descriptor()
+	// sourcestatelog.DomainValidator is a validator for the "domain" field. It is called by the builders before save.
+	sourcestatelog.DomainValidator = func() func(string) error {
+		validators := sourcestatelogDescDomain.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(domain string) error {
+			for _, fn := range fns {
+				if err := fn(domain); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// sourcestatelogDescSource is the schema descriptor for source field.
+	sourcestatelogDescSource := sourcestatelogFields[1].Descriptor()
+	// sourcestatelog.SourceValidator is a validator for the "source" field. It is called by the builders before save.
+	sourcestatelog.SourceValidator = func() func(string) error {
+		validators := sourcestatelogDescSource.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(source string) error {
+			for _, fn := range fns {
+				if err := fn(source); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// sourcestatelogDescPriority is the schema descriptor for priority field.
+	sourcestatelogDescPriority := sourcestatelogFields[2].Descriptor()
+	// sourcestatelog.DefaultPriority holds the default value on creation for the priority field.
+	sourcestatelog.DefaultPriority = sourcestatelogDescPriority.Default.(int)
+	// sourcestatelogDescFromState is the schema descriptor for from_state field.
+	sourcestatelogDescFromState := sourcestatelogFields[3].Descriptor()
+	// sourcestatelog.DefaultFromState holds the default value on creation for the from_state field.
+	sourcestatelog.DefaultFromState = sourcestatelogDescFromState.Default.(string)
+	// sourcestatelog.FromStateValidator is a validator for the "from_state" field. It is called by the builders before save.
+	sourcestatelog.FromStateValidator = sourcestatelogDescFromState.Validators[0].(func(string) error)
+	// sourcestatelogDescToState is the schema descriptor for to_state field.
+	sourcestatelogDescToState := sourcestatelogFields[4].Descriptor()
+	// sourcestatelog.ToStateValidator is a validator for the "to_state" field. It is called by the builders before save.
+	sourcestatelog.ToStateValidator = func() func(string) error {
+		validators := sourcestatelogDescToState.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(to_state string) error {
+			for _, fn := range fns {
+				if err := fn(to_state); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// sourcestatelogDescError is the schema descriptor for error field.
+	sourcestatelogDescError := sourcestatelogFields[5].Descriptor()
+	// sourcestatelog.DefaultError holds the default value on creation for the error field.
+	sourcestatelog.DefaultError = sourcestatelogDescError.Default.(string)
+	// sourcestatelog.ErrorValidator is a validator for the "error" field. It is called by the builders before save.
+	sourcestatelog.ErrorValidator = sourcestatelogDescError.Validators[0].(func(string) error)
 	stockaliasFields := schema.StockAlias{}.Fields()
 	_ = stockaliasFields
 	// stockaliasDescAlias is the schema descriptor for alias field.
@@ -4160,6 +5021,68 @@ func init() {
 	stockblacklistDescCreatedAt := stockblacklistFields[4].Descriptor()
 	// stockblacklist.DefaultCreatedAt holds the default value on creation for the created_at field.
 	stockblacklist.DefaultCreatedAt = stockblacklistDescCreatedAt.Default.(func() time.Time)
+	stockdriverattributionFields := schema.StockDriverAttribution{}.Fields()
+	_ = stockdriverattributionFields
+	// stockdriverattributionDescSymbol is the schema descriptor for symbol field.
+	stockdriverattributionDescSymbol := stockdriverattributionFields[0].Descriptor()
+	// stockdriverattribution.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	stockdriverattribution.SymbolValidator = func() func(string) error {
+		validators := stockdriverattributionDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// stockdriverattributionDescStrategy is the schema descriptor for strategy field.
+	stockdriverattributionDescStrategy := stockdriverattributionFields[2].Descriptor()
+	// stockdriverattribution.StrategyValidator is a validator for the "strategy" field. It is called by the builders before save.
+	stockdriverattribution.StrategyValidator = func() func(string) error {
+		validators := stockdriverattributionDescStrategy.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(strategy string) error {
+			for _, fn := range fns {
+				if err := fn(strategy); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// stockdriverattributionDescRegimeStage is the schema descriptor for regime_stage field.
+	stockdriverattributionDescRegimeStage := stockdriverattributionFields[3].Descriptor()
+	// stockdriverattribution.DefaultRegimeStage holds the default value on creation for the regime_stage field.
+	stockdriverattribution.DefaultRegimeStage = stockdriverattributionDescRegimeStage.Default.(string)
+	// stockdriverattribution.RegimeStageValidator is a validator for the "regime_stage" field. It is called by the builders before save.
+	stockdriverattribution.RegimeStageValidator = stockdriverattributionDescRegimeStage.Validators[0].(func(string) error)
+	// stockdriverattributionDescVetoPassed is the schema descriptor for veto_passed field.
+	stockdriverattributionDescVetoPassed := stockdriverattributionFields[4].Descriptor()
+	// stockdriverattribution.DefaultVetoPassed holds the default value on creation for the veto_passed field.
+	stockdriverattribution.DefaultVetoPassed = stockdriverattributionDescVetoPassed.Default.(bool)
+	// stockdriverattributionDescRoleTag is the schema descriptor for role_tag field.
+	stockdriverattributionDescRoleTag := stockdriverattributionFields[9].Descriptor()
+	// stockdriverattribution.DefaultRoleTag holds the default value on creation for the role_tag field.
+	stockdriverattribution.DefaultRoleTag = stockdriverattributionDescRoleTag.Default.(string)
+	// stockdriverattribution.RoleTagValidator is a validator for the "role_tag" field. It is called by the builders before save.
+	stockdriverattribution.RoleTagValidator = stockdriverattributionDescRoleTag.Validators[0].(func(string) error)
+	// stockdriverattributionDescInvalidationCond is the schema descriptor for invalidation_cond field.
+	stockdriverattributionDescInvalidationCond := stockdriverattributionFields[10].Descriptor()
+	// stockdriverattribution.DefaultInvalidationCond holds the default value on creation for the invalidation_cond field.
+	stockdriverattribution.DefaultInvalidationCond = stockdriverattributionDescInvalidationCond.Default.(string)
+	// stockdriverattributionDescCreatedAt is the schema descriptor for created_at field.
+	stockdriverattributionDescCreatedAt := stockdriverattributionFields[11].Descriptor()
+	// stockdriverattribution.DefaultCreatedAt holds the default value on creation for the created_at field.
+	stockdriverattribution.DefaultCreatedAt = stockdriverattributionDescCreatedAt.Default.(func() time.Time)
 	stockfactorFields := schema.StockFactor{}.Fields()
 	_ = stockfactorFields
 	// stockfactorDescSymbol is the schema descriptor for symbol field.
@@ -4900,4 +5823,74 @@ func init() {
 	tradesignal.DefaultTraceID = tradesignalDescTraceID.Default.(string)
 	// tradesignal.TraceIDValidator is a validator for the "trace_id" field. It is called by the builders before save.
 	tradesignal.TraceIDValidator = tradesignalDescTraceID.Validators[0].(func(string) error)
+	tradetagFields := schema.TradeTag{}.Fields()
+	_ = tradetagFields
+	// tradetagDescBook is the schema descriptor for book field.
+	tradetagDescBook := tradetagFields[0].Descriptor()
+	// tradetag.DefaultBook holds the default value on creation for the book field.
+	tradetag.DefaultBook = tradetagDescBook.Default.(string)
+	// tradetag.BookValidator is a validator for the "book" field. It is called by the builders before save.
+	tradetag.BookValidator = tradetagDescBook.Validators[0].(func(string) error)
+	// tradetagDescTripKey is the schema descriptor for trip_key field.
+	tradetagDescTripKey := tradetagFields[1].Descriptor()
+	// tradetag.TripKeyValidator is a validator for the "trip_key" field. It is called by the builders before save.
+	tradetag.TripKeyValidator = func() func(string) error {
+		validators := tradetagDescTripKey.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(trip_key string) error {
+			for _, fn := range fns {
+				if err := fn(trip_key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// tradetagDescNote is the schema descriptor for note field.
+	tradetagDescNote := tradetagFields[3].Descriptor()
+	// tradetag.DefaultNote holds the default value on creation for the note field.
+	tradetag.DefaultNote = tradetagDescNote.Default.(string)
+	// tradetag.NoteValidator is a validator for the "note" field. It is called by the builders before save.
+	tradetag.NoteValidator = tradetagDescNote.Validators[0].(func(string) error)
+	// tradetagDescOperator is the schema descriptor for operator field.
+	tradetagDescOperator := tradetagFields[4].Descriptor()
+	// tradetag.DefaultOperator holds the default value on creation for the operator field.
+	tradetag.DefaultOperator = tradetagDescOperator.Default.(string)
+	// tradetag.OperatorValidator is a validator for the "operator" field. It is called by the builders before save.
+	tradetag.OperatorValidator = tradetagDescOperator.Validators[0].(func(string) error)
+	// tradetagDescUpdatedAt is the schema descriptor for updated_at field.
+	tradetagDescUpdatedAt := tradetagFields[5].Descriptor()
+	// tradetag.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	tradetag.DefaultUpdatedAt = tradetagDescUpdatedAt.Default.(func() time.Time)
+	// tradetag.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	tradetag.UpdateDefaultUpdatedAt = tradetagDescUpdatedAt.UpdateDefault.(func() time.Time)
+	workspaceuserprefFields := schema.WorkspaceUserPref{}.Fields()
+	_ = workspaceuserprefFields
+	// workspaceuserprefDescUserID is the schema descriptor for user_id field.
+	workspaceuserprefDescUserID := workspaceuserprefFields[0].Descriptor()
+	// workspaceuserpref.UserIDValidator is a validator for the "user_id" field. It is called by the builders before save.
+	workspaceuserpref.UserIDValidator = func() func(string) error {
+		validators := workspaceuserprefDescUserID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(user_id string) error {
+			for _, fn := range fns {
+				if err := fn(user_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// workspaceuserprefDescUpdatedAt is the schema descriptor for updated_at field.
+	workspaceuserprefDescUpdatedAt := workspaceuserprefFields[5].Descriptor()
+	// workspaceuserpref.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	workspaceuserpref.DefaultUpdatedAt = workspaceuserprefDescUpdatedAt.Default.(func() time.Time)
+	// workspaceuserpref.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	workspaceuserpref.UpdateDefaultUpdatedAt = workspaceuserprefDescUpdatedAt.UpdateDefault.(func() time.Time)
 }

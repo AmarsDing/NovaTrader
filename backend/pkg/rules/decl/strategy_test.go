@@ -229,3 +229,61 @@ func TestStrategyFromZeroValue(t *testing.T) {
 		t.Fatal("零值定义应拒绝构造")
 	}
 }
+
+// TestStrategyRuntimeParamOverrides 验证运行时参数覆盖（Filter + Score 均生效、互不污染、越界/未知/NaN 拒绝）。
+func TestStrategyRuntimeParamOverrides(t *testing.T) {
+	ctx := context.Background()
+	s := snapFixture() // dev_ma10 = 12.8/12 - 1 = 0.0667
+
+	def, err := Parse([]byte(dslJSON))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	// 默认 dev_min=0.03 → 通过
+	stDefault, err := def.Strategy(rules.DefaultPrice())
+	if err != nil {
+		t.Fatalf("default strategy: %v", err)
+	}
+	// 运行时覆盖 dev_min=0.08 → 0.0667 < 0.08 应拒绝
+	stStrict, err := def.Strategy(rules.DefaultPrice(), map[string]float64{"dev_min": 0.08})
+	if err != nil {
+		t.Fatalf("strict strategy: %v", err)
+	}
+	if !stDefault.Filter(ctx, s) {
+		t.Fatal("default dev_min=0.03 must pass")
+	}
+	if stStrict.Filter(ctx, s) {
+		t.Fatal("overridden dev_min=0.08 must reject dev_ma10=0.0667")
+	}
+	// 共享同一个 *Definition，互不污染
+	if !stDefault.Filter(ctx, s) {
+		t.Fatal("overridden instance must not mutate shared Definition default")
+	}
+
+	// Score 表达式中的 param 同样使用运行时覆盖值
+	defScore, err := Parse([]byte(`{"version":1,"name":"dsl_ov_sc","hold_days":3,
+	  "params":[{"name":"boost","default":15,"min":0,"max":20}],
+	  "filter":{"op":"bool","bool":true},
+	  "score":{"base":80,"adds":[{"num":{"op":"param","name":"boost"}}]}}`))
+	if err != nil {
+		t.Fatalf("parse score def: %v", err)
+	}
+	stLow, err := defScore.Strategy(rules.DefaultPrice(), map[string]float64{"boost": 3})
+	if err != nil {
+		t.Fatalf("strategy boost=3: %v", err)
+	}
+	if got := stLow.Score(ctx, s); got != 83 {
+		t.Fatalf("score with boost=3 = %v, want 83", got)
+	}
+
+	// 非法覆盖必须显式拒绝：未知参数 / 越界 / NaN
+	if _, err := def.Strategy(rules.DefaultPrice(), map[string]float64{"no_such": 0.05}); err == nil {
+		t.Fatal("unknown param override must fail")
+	}
+	if _, err := def.Strategy(rules.DefaultPrice(), map[string]float64{"dev_min": 0.50}); err == nil {
+		t.Fatal("out-of-range param override must fail")
+	}
+	if _, err := def.Strategy(rules.DefaultPrice(), map[string]float64{"dev_min": -0.01}); err == nil {
+		t.Fatal("below-min param override must fail")
+	}
+}

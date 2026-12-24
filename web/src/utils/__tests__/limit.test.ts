@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boardTag, limitRatio, limitState } from '../limit'
+import { boardTag, isBrokenLimitUp, limitPrices, limitRatio, limitState } from '../limit'
 
 describe('limitRatio：代码前缀 → 涨跌幅档', () => {
   it('主板代码为 10%（含带后缀与裸码）', () => {
@@ -53,6 +53,32 @@ describe('limitState：封板判定', () => {
     expect(limitState(11, 11, 10.5, null, '600519.SH')).toBeNull()
     expect(limitState(11, 11, 10.5, 0, '600519.SH')).toBeNull()
     expect(limitState(NaN, 11, 10.5, 10, '600519.SH')).toBeNull()
+  })
+
+  it('ETF / LOF / 可转债 / REITs 按 3 位小数精算理论涨跌停价并判封板', () => {
+    // 510300.SH ETF: 1.234 * 1.1 = 1.3574 -> 1.357, 1.234 * 0.9 = 1.1106 -> 1.111
+    expect(limitPrices(1.234, '510300.SH')).toEqual({ up: 1.357, down: 1.111 })
+    expect(limitState(1.357, 1.357, 1.24, 1.234, '510300.SH')).toBe('up')
+    expect(limitState(1.111, 1.22, 1.111, 1.234, '510300.SH')).toBe('down')
+    // 2 位取整 1.36 不再误中 ETF
+    expect(limitState(1.36, 1.36, 1.24, 1.234, '510300.SH')).toBeNull()
+    // 113050.SH 可转债 / 161725.SZ LOF / 508001.SH REITs 均按 3 位小数取整
+    expect(limitPrices(101.234, '113050.SH')).toEqual({ up: 111.357, down: 91.111 })
+    expect(limitPrices(0.876, '161725.SZ')).toEqual({ up: 0.964, down: 0.788 })
+    expect(limitPrices(3.456, '508001.SH')).toEqual({ up: 3.802, down: 3.11 })
+    // 股票按 2 位小数取整
+    expect(limitPrices(3.33, '000001.SZ')).toEqual({ up: 3.66, down: 3 })
+    expect(limitPrices(10, '300750.SZ')).toEqual({ up: 12, down: 8 })
+    expect(limitPrices(null, '600519.SH')).toBeNull()
+    expect(limitPrices(0, '600519.SH')).toBeNull()
+  })
+
+  it('isBrokenLimitUp 精确判定触及涨停后开板回落（炸板）', () => {
+    expect(isBrokenLimitUp(10.85, 11, 10, '600519.SH')).toBe(true)
+    expect(isBrokenLimitUp(11, 11, 10, '600519.SH')).toBe(false)
+    expect(isBrokenLimitUp(10.5, 10.9, 10, '600519.SH')).toBe(false)
+    expect(isBrokenLimitUp(1.34, 1.357, 1.234, '510300.SH')).toBe(true)
+    expect(isBrokenLimitUp(10.85, 11, null, '600519.SH')).toBe(false)
   })
 })
 

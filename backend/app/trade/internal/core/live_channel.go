@@ -1,10 +1,10 @@
-// M09 东方财富文件单通道（emfile）的服务端观测接线（G7/N8 观测侧落地）。
+// 实盘多通道服务端观测与路由接线：MiniQMT（主通道，qmt）+ 东方财富文件单（备通道，emfile）。
 //
-// 纪律（与决策 3、remote 包 doc 一致）：
-//   - 这里只做健康探测与状态记账；实盘文件单出口（Submit/Cancel）已由 biz 的
-//     M13-T03 出口链接线（Runner 把客户端挂进引擎，双闸 fail-closed 默认关）；
-//   - 配置缺省：提供者返回 nil，emfile 通道在状态面如实缺席；
-//   - 配置存在但材料/格式不合法：返回一个只有 Tracker、状态已为 down 的实例并大声告警，
+// 纪律（与决策 3、qmt/remote 包 doc 一致）：
+//   - QMT 主通道与 emfile 备通道各自拥有独立的状态机 Tracker，统一经 biz.LiveBroker
+//     抽象装配进引擎（彻底消除对 eastmoney-file 的硬编码锁死）；
+//   - 两路均未配置：提供者返回 nil，实盘通道在状态面如实缺席；
+//   - 配置存在但材料/格式不合法：对应通道返回状态已为 down 的半件实例并大声告警，
 //     绝不报虚假 idle（「没取到≠0」同口径：状态未知如实表达，不粉饰）。
 package core
 
@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"server/app/trade/internal/biz"
 	"server/conf"
 	"server/pkg/brokerif"
+	"server/pkg/brokerif/qmt"
 	"server/pkg/brokerif/remote"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -28,56 +30,160 @@ const (
 	maxLiveProbe       = 60 * time.Second
 )
 
-// LiveChannel 持有 emfile 通道的客户端与状态机单例；Client 可能为 nil
-// （配置不合法的起不来情形），此时通道如实停在 down。
+// LiveChannel 持有实盘多通道（MiniQMT 主 + emfile 备）客户端与各自的状态机单例。
+// Client / QMTClient 可能为 nil（未配置或配置不合法的起不来情形），配置不合法时对应 Tracker 如实停在 down。
 type LiveChannel struct {
+	// QMT 主通道（MiniQMT xtquant 边车）
+	QMTClient  *qmt.Client
+	QMTTracker *brokerif.Tracker
+	// EMFile 降级备通道（东方财富文件单 broker-gw；字段名保持兼容既有测试）
 	Client   *remote.Client
 	Tracker  *brokerif.Tracker
 	interval time.Duration
 }
 
-// NewLiveChannel 是 wire 提供者：conf 里 trade.broker_file 缺省或 URL 为空 → 返回 nil
-// （读面如实缺席）；配置在但起不来 → 返回已 down 的半件实例（详见包级纪律注释）。
+// NewLiveChannel 是 wire 提供者：
+//   - 同时读取 MiniQMT 环境变量（NT_QMT_URL / NT_QMT_ACCOUNT_ID）与 conf.Trade.BrokerFile；
+//   - 若两路均未配置则返回 nil（读面如实缺席）；
+//   - 任一路配置在但起不来，则对应 Tracker 如实停在 down。
 func NewLiveChannel(c *conf.Trade, logger log.Logger) *LiveChannel {
-	if c == nil || c.GetBrokerFile() == nil || strings.TrimSpace(c.GetBrokerFile().GetUrl()) == "" {
+	var qmtCfg *qmt.Config
+	if rawURL := strings.TrimSpace(os.Getenv("NT_QMT_URL")); rawURL != "" {
+		cfg := qmt.Config{
+			URL:           rawURL,
+			AccountID:     strings.TrimSpace(os.Getenv("NT_QMT_ACCOUNT_ID")),
+			Token:         strings.TrimSpace(os.Getenv("NT_QMT_TOKEN")),
+			AllowLoopback: strings.EqualFold(strings.TrimSpace(os.Getenv("NT_QMT_ALLOW_LOOPBACK")), "true"),
+			Timeout:       defaultLiveTimeout,
+		}
+		if p := strings.TrimSpace(os.Getenv("NT_QMT_CA_FILE")); p != "" {
+			cfg.CAPEM, _ = os.ReadFile(p)
+		}
+		if p := strings.TrimSpace(os.Getenv("NT_QMT_CERT_FILE")); p != "" {
+			cfg.CertificatePEM, _ = os.ReadFile(p)
+		}
+		if p := strings.TrimSpace(os.Getenv("NT_QMT_KEY_FILE")); p != "" {
+			cfg.PrivateKeyPEM, _ = os.ReadFile(p)
+		}
+		qmtCfg = &cfg
+	}
+	var emCfg *conf.BrokerFile
+	if c != nil && c.GetBrokerFile() != nil && strings.TrimSpace(c.GetBrokerFile().GetUrl()) != "" {
+		emCfg = c.GetBrokerFile()
+	}
+	return NewDualLiveChannel(qmtCfg, emCfg, logger)
+}
+
+// NewDualLiveChannel 按显式配置装配 MiniQMT（主）与 emfile（备）双通道。
+func NewDualLiveChannel(qmtCfg *qmt.Config, emCfg *conf.BrokerFile, logger log.Logger) *LiveChannel {
+	if qmtCfg == nil && (emCfg == nil || strings.TrimSpace(emCfg.GetUrl()) == "") {
 		return nil
 	}
-	bc := c.GetBrokerFile()
 	helper := log.NewHelper(log.With(logger, "module", "trade/live-channel"))
-	tracker := brokerif.NewTracker(time.Now())
-	fail := func(reason string) *LiveChannel {
-		if err := tracker.Transition(brokerif.Down, time.Now()); err != nil {
-			helper.Errorf("emfile channel: mark down: %v", err)
+	lc := &LiveChannel{interval: defaultLiveProbe}
+
+	if qmtCfg != nil {
+		qtr := brokerif.NewTracker(time.Now())
+		cfgCopy := *qmtCfg
+		cfgCopy.Track = qtr
+		if cfgCopy.Timeout == 0 {
+			cfgCopy.Timeout = defaultLiveTimeout
 		}
-		helper.Errorf("emfile channel down at startup: %s", reason)
-		return &LiveChannel{Tracker: tracker, interval: liveProbeInterval(bc)}
+		cli, err := qmt.New(cfgCopy)
+		if err != nil {
+			if terr := qtr.Transition(brokerif.Down, time.Now()); terr != nil {
+				helper.Errorf("qmt channel: mark down: %v", terr)
+			}
+			helper.Errorf("qmt channel down at startup: %v", err)
+			lc.QMTTracker = qtr
+		} else {
+			helper.Infof("qmt primary channel armed: url=%s account=%s", strings.TrimSpace(cfgCopy.URL), cfgCopy.AccountID)
+			lc.QMTClient = cli
+			lc.QMTTracker = qtr
+		}
 	}
-	ca, err := os.ReadFile(bc.GetCaFile())
-	if err != nil {
-		return fail("read ca_file: " + err.Error())
+
+	if emCfg != nil && strings.TrimSpace(emCfg.GetUrl()) != "" {
+		lc.interval = liveProbeInterval(emCfg)
+		tracker := brokerif.NewTracker(time.Now())
+		failEM := func(reason string) {
+			if err := tracker.Transition(brokerif.Down, time.Now()); err != nil {
+				helper.Errorf("emfile channel: mark down: %v", err)
+			}
+			helper.Errorf("emfile channel down at startup: %s", reason)
+			lc.Tracker = tracker
+		}
+		ca, err := os.ReadFile(emCfg.GetCaFile())
+		if err != nil {
+			failEM("read ca_file: " + err.Error())
+		} else if cert, err := os.ReadFile(emCfg.GetCertFile()); err != nil {
+			failEM("read cert_file: " + err.Error())
+		} else if key, err := os.ReadFile(emCfg.GetKeyFile()); err != nil {
+			failEM("read key_file: " + err.Error())
+		} else if client, err := remote.New(remote.Config{
+			URL:            strings.TrimSpace(emCfg.GetUrl()),
+			AccountID:      emCfg.GetAccountId(),
+			CAPEM:          ca,
+			CertificatePEM: cert,
+			PrivateKeyPEM:  key,
+			Timeout:        liveCallTimeout(emCfg),
+			Track:          tracker,
+		}); err != nil {
+			failEM("build client: " + err.Error())
+		} else {
+			helper.Infof("emfile fallback channel armed: url=%s account=%s", strings.TrimSpace(emCfg.GetUrl()), emCfg.GetAccountId())
+			lc.Client = client
+			lc.Tracker = tracker
+		}
 	}
-	cert, err := os.ReadFile(bc.GetCertFile())
-	if err != nil {
-		return fail("read cert_file: " + err.Error())
+
+	return lc
+}
+
+// ActiveBroker 返回统一 biz.LiveBroker：MiniQMT（主）优先，主通道不可用/未配置时降级至 emfile（备）。
+func (lc *LiveChannel) ActiveBroker() biz.LiveBroker {
+	if lc == nil {
+		return nil
 	}
-	key, err := os.ReadFile(bc.GetKeyFile())
-	if err != nil {
-		return fail("read key_file: " + err.Error())
+	var primary, fallback biz.LiveBroker
+	if lc.QMTClient != nil {
+		primary = biz.NewQMTLiveBroker(lc.QMTClient)
 	}
-	client, err := remote.New(remote.Config{
-		URL:            strings.TrimSpace(bc.GetUrl()),
-		AccountID:      bc.GetAccountId(),
-		CAPEM:          ca,
-		CertificatePEM: cert,
-		PrivateKeyPEM:  key,
-		Timeout:        liveCallTimeout(bc),
-		Track:          tracker, // 每次请求按 Observer 口径折算迁移
-	})
-	if err != nil {
-		return fail("build client: " + err.Error())
+	if lc.Client != nil {
+		fallback = biz.NewEMFileLiveBroker(lc.Client)
 	}
-	helper.Infof("emfile channel armed: url=%s account=%s", strings.TrimSpace(bc.GetUrl()), bc.GetAccountId())
-	return &LiveChannel{Client: client, Tracker: tracker, interval: liveProbeInterval(bc)}
+	if primary == nil && fallback == nil {
+		return nil
+	}
+	if primary == nil {
+		return fallback
+	}
+	if fallback == nil {
+		return primary
+	}
+	return &biz.FallbackLiveBroker{
+		Primary:  primary,
+		Fallback: fallback,
+		PrimaryReady: func() bool {
+			if lc.QMTTracker == nil {
+				return true
+			}
+			st, _ := lc.QMTTracker.Current()
+			return st == brokerif.Connected || st == brokerif.Degraded
+		},
+		FallbackReady: func() bool {
+			if lc.Tracker == nil {
+				return true
+			}
+			st, _ := lc.Tracker.Current()
+			return st == brokerif.Connected || st == brokerif.Degraded
+		},
+	}
+}
+
+// HasAnyClient 报告是否至少有一条可用实盘通道客户端（MiniQMT 或 emfile）。
+func (lc *LiveChannel) HasAnyClient() bool {
+	return lc != nil && (lc.QMTClient != nil || lc.Client != nil)
 }
 
 // Interval 是健康探测节拍，Runner 的探测循环按它走。
@@ -88,16 +194,20 @@ func (lc *LiveChannel) Interval() time.Duration {
 	return lc.interval
 }
 
-// Probe 做一次健康探测并返回健康载荷与错误（供运行循环做观测记账、限频日志，
-// 以及 transport_unknown>0 的告警边沿判定）。
-// remote.Client.Health 内部已按记账矩阵记 Ok/Fail：传输与回包语义（protocol/
-// 账户回声/ISOLATED/隔离约束）任何一项不过关都算 Fail，本层不重复折算。
-// Client 未建成时（配置不合法的真实 down）是幂等空操作，返回零值健康与 nil。
+// Probe 做一次 emfile 健康探测并返回健康载荷与错误。
 func (lc *LiveChannel) Probe(ctx context.Context) (remote.Health, error) {
 	if lc == nil || lc.Client == nil {
 		return remote.Health{}, nil
 	}
 	return lc.Client.Health(ctx)
+}
+
+// ProbeQMT 做一次 MiniQMT 主通道健康探测并返回健康载荷与错误。
+func (lc *LiveChannel) ProbeQMT(ctx context.Context) (qmt.Health, error) {
+	if lc == nil || lc.QMTClient == nil {
+		return qmt.Health{}, nil
+	}
+	return lc.QMTClient.Health(ctx)
 }
 
 func liveCallTimeout(bc *conf.BrokerFile) time.Duration {

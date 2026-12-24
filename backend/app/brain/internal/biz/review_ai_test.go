@@ -217,7 +217,7 @@ func newReviewEnv(t *testing.T, reply func(llm.Request) (string, error)) (*Useca
 		},
 		saved: map[string]savedReview{},
 	}
-	uc := NewUsecase(NewSettings(nil), e.llm, e.market, e.decisions, e.briefings, rv, stubLlmCalls{}, e.progress, nil, log.DefaultLogger)
+	uc := NewUsecase(NewSettings(nil), e.llm, e.market, e.decisions, e.briefings, rv, stubLlmCalls{}, nil, e.progress, nil, log.DefaultLogger)
 	uc.now = func() time.Time { return time.Date(2026, 10, 16, 15, 50, 0, 0, locShanghai()) }
 	return uc, e.llm, rv
 }
@@ -481,5 +481,71 @@ func TestReviewReadoutAndKindGuard(t *testing.T) {
 	}
 	if _, _, _, _, _, err := uc.Review(context.Background(), day.AddDate(0, 0, -1), "ai"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("没写过的日子应报 not found：%v", err)
+	}
+}
+
+func TestComputeSeatPairSynergyPMIJaccordAndConditionalExcessReturn(t *testing.T) {
+	// 5 total buy-side (date, symbol) events:
+	// Ev1: A + B (AR_T1=+0.06, AR_T5=+0.12)
+	// Ev2: A + B (AR_T1=+0.04, AR_T5=+0.10)
+	// Ev3: A only (AR_T1=-0.01, AR_T5=+0.01)
+	// Ev4: B only (AR_T1=+0.00, AR_T5=+0.02)
+	// Ev5: C + D (missing excess returns -> nil, must stay nil per 没取到 != 0)
+	// Also include a sell-side record (NetBuy <= 0) which must be ignored.
+	apps := []LhbSeatAppearance{
+		{Date: "2026-10-10", Symbol: "600001.SH", SeatName: "游资甲", Tag: "HOT_MONEY", NetBuy: 5e7, ExcessRetT1: pf(0.06), ExcessRetT5: pf(0.12)},
+		{Date: "2026-10-10", Symbol: "600001.SH", SeatName: "机构乙", Tag: "INSTITUTION", NetBuy: 4e7, ExcessRetT1: pf(0.06), ExcessRetT5: pf(0.12)},
+		{Date: "2026-10-11", Symbol: "600002.SH", SeatName: "游资甲", Tag: "HOT_MONEY", NetBuy: 3e7, ExcessRetT1: pf(0.04), ExcessRetT5: pf(0.10)},
+		{Date: "2026-10-11", Symbol: "600002.SH", SeatName: "机构乙", Tag: "INSTITUTION", NetBuy: 6e7, ExcessRetT1: pf(0.04), ExcessRetT5: pf(0.10)},
+		{Date: "2026-10-12", Symbol: "600003.SH", SeatName: "游资甲", Tag: "HOT_MONEY", NetBuy: 2e7, ExcessRetT1: pf(-0.01), ExcessRetT5: pf(0.01)},
+		{Date: "2026-10-13", Symbol: "600004.SH", SeatName: "机构乙", Tag: "INSTITUTION", NetBuy: 2e7, ExcessRetT1: pf(0.00), ExcessRetT5: pf(0.02)},
+		{Date: "2026-10-14", Symbol: "600005.SH", SeatName: "席位丙", Tag: "QUANT", NetBuy: 1e7},
+		{Date: "2026-10-14", Symbol: "600005.SH", SeatName: "席位丁", Tag: "HOT_MONEY", NetBuy: 1e7},
+		// Sell-side appearance must not count as buy synergy
+		{Date: "2026-10-12", Symbol: "600003.SH", SeatName: "机构乙", Tag: "INSTITUTION", NetBuy: -2e7, ExcessRetT1: pf(-0.05)},
+	}
+
+	pairs := ComputeSeatPairSynergy(apps, 1)
+	if len(pairs) != 2 {
+		t.Fatalf("expected 2 seat pairs, got %d: %+v", len(pairs), pairs)
+	}
+
+	// Find pair (机构乙, 游资甲)
+	var ab, cd *SeatPairSynergy
+	for i := range pairs {
+		if pairs[i].CoOccurrences == 2 {
+			ab = &pairs[i]
+		} else if pairs[i].CoOccurrences == 1 {
+			cd = &pairs[i]
+		}
+	}
+	if ab == nil || cd == nil {
+		t.Fatalf("unexpected pairs: %+v", pairs)
+	}
+	// N=5, cntA=3, cntB=3, co=2 => Jaccard=2/4=0.5, Lift=(2*5)/(3*3)=1.1111, PMI=log2(10/9)=0.1520
+	if ab.TotalEvents != 5 || ab.Jaccard != 0.5 || ab.Lift < 1.11 || ab.Lift > 1.12 || ab.PMI <= 0.15 || ab.PMI >= 0.16 {
+		t.Fatalf("unexpected AB co-occurrence stats: %+v", ab)
+	}
+	// CondExcessRetT1 = (0.06+0.04)/2 = 0.05; meanA = (0.06+0.04-0.01)/3 = 0.03; meanB = (0.06+0.04+0.00)/3 = 0.033333
+	// SynergyDeltaT1 = 0.05 - 0.033333 = +0.016667 > 0
+	if ab.CondExcessRetT1 == nil || *ab.CondExcessRetT1 != 0.05 {
+		t.Fatalf("expected CondExcessRetT1=0.05, got %v", ab.CondExcessRetT1)
+	}
+	if ab.SynergyDeltaT1 == nil || *ab.SynergyDeltaT1 <= 0.015 {
+		t.Fatalf("expected positive SynergyDeltaT1 ~0.0167, got %v", ab.SynergyDeltaT1)
+	}
+	if ab.CondExcessRetT5 == nil || *ab.CondExcessRetT5 != 0.11 || ab.SynergyDeltaT5 == nil || *ab.SynergyDeltaT5 <= 0.02 {
+		t.Fatalf("unexpected T5 conditional/synergy stats: cond=%v delta=%v", ab.CondExcessRetT5, ab.SynergyDeltaT5)
+	}
+
+	// Missing excess returns on C+D must remain strictly nil ("没取到 != 0")
+	if cd.CondExcessRetT1 != nil || cd.CondExcessRetT5 != nil || cd.SynergyDeltaT1 != nil || cd.SynergyDeltaT5 != nil {
+		t.Fatalf("missing excess returns must stay nil, got %+v", cd)
+	}
+
+	// minCoOccurrences=2 filters out C+D
+	filtered := ComputeSeatPairSynergy(apps, 2)
+	if len(filtered) != 1 || filtered[0].CoOccurrences != 2 {
+		t.Fatalf("expected 1 pair with minCoOccurrences=2, got %+v", filtered)
 	}
 }

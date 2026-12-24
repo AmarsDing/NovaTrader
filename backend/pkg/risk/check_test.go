@@ -1,6 +1,8 @@
 package risk
 
 import (
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -391,14 +393,26 @@ func TestPendingAndReservations(t *testing.T) {
 	}
 }
 
+// spreadHoldings 把总市值均匀分散到 n 只互不相同且分属不同板块的持仓中，
+// 避免单个虚拟填充持仓触发 R18 组合集中度 HHI，便于单独验证 R08/R17 总仓上限。
+func spreadHoldings(totalMV float64, n int) map[string]Holding {
+	m := make(map[string]Holding, n)
+	per := totalMV / float64(n)
+	for i := 0; i < n; i++ {
+		sym := fmt.Sprintf("600%03d.SH", 100+i)
+		m[sym] = Holding{Symbol: sym, MarketValue: per, Sector: fmt.Sprintf("板块%02d", i)}
+	}
+	return m
+}
+
 func TestTotalAndSector(t *testing.T) {
 	in := base()
-	in.Account.Holdings["600000.SH"] = Holding{Symbol: "600000.SH", MarketValue: 790_000, Sector: "其他"}
+	in.Account.Holdings = spreadHoldings(790_000, 10)
 	in.Order.Volume = 2000
 	if d := check(t, in, Defaults(), ""); d.Volume != 1000 {
 		t.Fatal(d.Volume)
 	}
-	in.Account.Holdings["600000.SH"] = Holding{Symbol: "600000.SH", MarketValue: 799_999}
+	in.Account.Holdings = spreadHoldings(799_999, 10)
 	check(t, in, Defaults(), "R08")
 
 	in = base()
@@ -511,4 +525,162 @@ func TestProtectionRule(t *testing.T) {
 	// 未锁定时放行。
 	in = base()
 	check(t, in, Defaults(), "")
+}
+
+func TestPriceCageMissingBenchmarkAndChiNextStrict(t *testing.T) {
+	// 1. bench <= 0 时 Fail-Closed，给出明确缺失基准价错误，不再出现「上限 0.00」或卖单静默绕过。
+	in := base()
+	in.Quote = &Quote{Symbol: "000001.SZ", ListedDays: 1, Time: now}
+	p := Defaults()
+	out := rulePrice(&in, &p, 1000)
+	if out.ok || !strings.Contains(out.note, "缺少价格笼子基准价") || strings.Contains(out.note, "0.00") {
+		t.Fatalf("buy with bench=0 must fail-closed with clear missing-benchmark message, got %+v", out)
+	}
+
+	inSell := sellInput(1000, 1000)
+	inSell.Quote = &Quote{Symbol: "000001.SZ", ListedDays: 1, Time: now}
+	out = rulePrice(&inSell, &p, 1000)
+	if out.ok || !strings.Contains(out.note, "缺少价格笼子基准价") {
+		t.Fatalf("sell with bench=0 must also fail-closed, got %+v", out)
+	}
+
+	// 2. 创业板（300/301）低价股严格 ±2%，无 ±10 价位兜底：基准 3.00 -> 上限 3.06，3.07 必须被 R04 拒绝。
+	for _, sym := range []string{"300750.SZ", "301001.SZ"} {
+		mk := func(price float64) Input {
+			x := base()
+			x.Order.Symbol, x.Order.Price, x.Order.Volume = sym, price, 200
+			x.Quote = quote(sym, 3.00)
+			x.Quote.Ask1 = 3.00
+			return x
+		}
+		check(t, mk(3.06), Defaults(), "")
+		check(t, mk(3.07), Defaults(), "R04")
+	}
+}
+
+func TestSevereAnomalyGuard(t *testing.T) {
+	// 1. 样本不足时严格返回 nil（「没取到 ≠ 0」）。
+	short := ComputeSevereAnomalyState([]float64{0.10, 0.10}, []float64{0, 0})
+	if short.Headroom10D != nil || short.Headroom30D != nil || short.CumDev10D != nil || short.MinHeadroom() != nil {
+		t.Fatalf("insufficient bars must stay nil: %+v", short)
+	}
+
+	// 2. 10 日 +100% 复利几何精度验证：连续 9 日每天涨 7.7%（基准 0%），
+	//    (1.077)^9 = 1.9498 → 剩余次日空间 = 2.0/1.9498 - 1 = 2.57% < 4%（线性近似会误算成 5.02%）。
+	sr9 := make([]float64, 9)
+	br9 := make([]float64, 9)
+	for i := range sr9 {
+		sr9[i] = 0.077
+	}
+	st10 := ComputeSevereAnomalyState(sr9, br9)
+	if st10.Headroom10D == nil || *st10.Headroom10D >= 0.04 || *st10.Headroom10D <= 0.02 {
+		t.Fatalf("expected compounded 10d headroom ~0.0257, got %+v", st10)
+	}
+	p := Defaults()
+	p.SevereAnomaly = map[string]SevereAnomalyState{"000001.SZ": st10}
+	in := base()
+	d := check(t, in, p, "R03")
+	if !strings.Contains(d.Reason, "10日+100%") {
+		t.Fatalf("expected 10d severe anomaly reason, got: %s", d.Reason)
+	}
+
+	// 人工买单同样受 R03 严重异动红线约束（堵住旁路漏洞）。
+	inManual := base()
+	inManual.Order.Source = Manual
+	inManual.Order.Operator = "owner"
+	check(t, inManual, p, "R03")
+
+	// 卖出永远放行，绝不被严重异动困住退出通道。
+	inSell := sellInput(1000, 1000)
+	check(t, inSell, p, "")
+
+	// 3. 30 日 +200% 慢牛爬坡：连续 29 日每天涨 3.8%（基准 0%），
+	//    (1.038)^29 ≈ 2.950 → 剩余次日空间 ≈ 1.69% < 4%（10 日窗口远未触线，但 30 日红线拦截）。
+	sr29 := make([]float64, 29)
+	br29 := make([]float64, 29)
+	for i := range sr29 {
+		sr29[i] = 0.038
+	}
+	st30 := ComputeSevereAnomalyState(sr29, br29)
+	if st30.Headroom30D == nil || *st30.Headroom30D >= 0.04 {
+		t.Fatalf("expected 30d headroom < 4%%, got %+v", st30)
+	}
+	if st30.Headroom10D == nil || *st30.Headroom10D < 0.30 {
+		t.Fatalf("10d headroom should be well above threshold, got %+v", st30)
+	}
+	p.SevereAnomaly = map[string]SevereAnomalyState{"000001.SZ": st30}
+	d = check(t, base(), p, "R03")
+	if !strings.Contains(d.Reason, "30日+200%") {
+		t.Fatalf("expected 30d severe anomaly reason, got: %s", d.Reason)
+	}
+
+	// 4. 已触发严重异动红线（Triggered=true），即使阈值设为 0 也拦截买入。
+	p.MinSevereAnomalyHeadroom = 0
+	p.SevereAnomaly = map[string]SevereAnomalyState{"000001.SZ": {Triggered: true}}
+	check(t, base(), p, "R03")
+}
+
+func TestR18PortfolioConcentrationHHI(t *testing.T) {
+	// 1. 权益 <= 0 时严格返回 nil（「没取到 ≠ 0」）。
+	emptyHHI := ComputePortfolioHHI(Account{Equity: 0}, nil, nil)
+	if emptyHHI.StockHHI != nil || emptyHHI.SectorHHI != nil || emptyHHI.EffectiveN != nil {
+		t.Fatalf("invalid equity must return nil HHI: %+v", emptyHHI)
+	}
+
+	// 2. 精确公式与 SectorHHI >= StockHHI 不变量：
+	//    两只银行股各 20 万（权 0.2），一只医药股 10 万（权 0.1），总权益 100 万：
+	//    StockHHI = 0.2^2 + 0.2^2 + 0.1^2 = 0.09；EffectiveN = 1/0.09 ≈ 11.111；
+	//    SectorHHI = (0.2+0.2)^2 + 0.1^2 = 0.17 >= 0.09。
+	acct := Account{
+		Equity: 1_000_000,
+		Holdings: map[string]Holding{
+			"000001.SZ": {Symbol: "000001.SZ", MarketValue: 200_000, Sector: "银行"},
+			"600036.SH": {Symbol: "600036.SH", MarketValue: 200_000, Sector: "银行"},
+			"600276.SH": {Symbol: "600276.SH", MarketValue: 100_000, Sector: "医药"},
+		},
+	}
+	hhi := ComputePortfolioHHI(acct, nil, nil)
+	if math.Abs(*hhi.StockHHI-0.09) > 1e-9 || math.Abs(*hhi.SectorHHI-0.17) > 1e-9 || math.Abs(*hhi.EffectiveN-1.0/0.09) > 1e-6 {
+		t.Fatalf("unexpected HHI: stock=%v sector=%v effN=%v", *hhi.StockHHI, *hhi.SectorHHI, *hhi.EffectiveN)
+	}
+
+	// 3. R18 个股 HHI 解析二次方程缩量：
+	//    两只不同板块持仓各 27.294 万（总市值 54.588 万 << R08 上限 80 万），
+	//    otherHHI = 2 * 0.27294^2 = 0.148992，MaxStockHHI = 0.15 → 剩余空间 0.001008 →
+	//    sqrt(0.001008)*1e6 ≈ 31,749 元 → 买 4000 股@10 由 R18 精确缩至 3100 股！
+	in := base()
+	in.Order.Volume = 4000
+	in.Account.Holdings = map[string]Holding{
+		"600101.SH": {Symbol: "600101.SH", MarketValue: 272_940, Sector: "行业1"},
+		"600102.SH": {Symbol: "600102.SH", MarketValue: 272_940, Sector: "行业2"},
+	}
+	d := check(t, in, Defaults(), "")
+	if d.Volume != 3100 || !d.Adjusted {
+		t.Fatalf("expected R18 stock HHI shrink 4000 -> 3100, got vol=%d adj=%v results=%+v", d.Volume, d.Adjusted, d.Results)
+	}
+	lastRes := d.Results[len(d.Results)-1]
+	if lastRes.Rule != "R18" || !lastRes.Pass || !strings.Contains(lastRes.Note, "个股 HHI") {
+		t.Fatalf("expected R18 shrink result row, got %+v", lastRes)
+	}
+
+	// 4. R18 板块 HHI 拒绝：
+	//    配置 MaxSectorHHI = 0.04（单板块上限约 20%，远低于 R09 的 30% 上限），银行板块已有 19.95 万（w^2=0.03980），
+	//    再买 100 股@10（1000 元，银行）会令 SectorHHI = 0.2005^2 = 0.04020 > 0.04，放不下一手 → R18 拒绝！
+	p := Defaults()
+	p.MaxSectorHHI = 0.04
+	in = base()
+	in.Order.Volume = 100
+	in.Account.Holdings = map[string]Holding{
+		"600036.SH": {Symbol: "600036.SH", MarketValue: 100_000, Sector: "银行"},
+		"601398.SH": {Symbol: "601398.SH", MarketValue: 99_500, Sector: "银行"},
+	}
+	d = check(t, in, p, "R18")
+	if !strings.Contains(d.Reason, "板块 HHI") {
+		t.Fatalf("expected sector HHI reject reason, got: %s", d.Reason)
+	}
+
+	// 5. 卖出永远放行 R18（即使当前组合极度集中）。
+	inSell := sellInput(1000, 1000)
+	inSell.Account.Holdings["600000.SH"] = Holding{Symbol: "600000.SH", MarketValue: 900_000, Sector: "银行"}
+	check(t, inSell, Defaults(), "")
 }

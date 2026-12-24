@@ -170,3 +170,42 @@ func TestProtectionParams(t *testing.T) {
 		}
 	}
 }
+
+func TestPortfolioRiskParamsAndSymbolMinuteRate(t *testing.T) {
+	p := Defaults()
+	if p.MaxStockHHI != DefaultMaxStockHHI || p.MaxSectorHHI != DefaultMaxSectorHHI ||
+		p.MaxPortfolioCVaR != DefaultMaxPortfolioCVaR || p.MinSevereAnomalyHeadroom != DefaultMinSevereAnomalyHeadroom {
+		t.Fatalf("unexpected R18/R19/SevereAnomaly defaults: %+v", p)
+	}
+	for _, kv := range [][2]string{
+		{"max_stock_hhi", "0.20"},
+		{"max_sector_hhi", "0.35"},
+		{"max_portfolio_cvar", "0.03"},
+		{"min_severe_anomaly_headroom", "0.05"},
+	} {
+		if err := p.Set(kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s=%s failed: %v", kv[0], kv[1], err)
+		}
+	}
+	if err := p.Set("max_stock_hhi", "1.5"); err == nil {
+		t.Fatal("max_stock_hhi > 1 must be rejected")
+	}
+	if err := p.Set("max_portfolio_cvar", "-0.01"); err == nil {
+		t.Fatal("negative max_portfolio_cvar must be rejected")
+	}
+
+	// Rate.RecordSymbolOrder 1 分钟滑动窗口与换日清零。
+	var r Rate
+	t0 := time.Date(2026, 10, 9, 10, 0, 0, 0, tradecal.Shanghai())
+	r.RecordSymbolOrder("000001.SZ", 1000, 10_000, t0)
+	r.RecordSymbolOrder("000001.SZ", 500, 5_000, t0.Add(30*time.Second))
+	if v, a := r.SymbolMinuteCounts("000001.SZ", t0.Add(45*time.Second)); v != 1500 || a != 15_000 {
+		t.Fatalf("within 1m want 1500/15000, got %d/%v", v, a)
+	}
+	if v, a := r.SymbolMinuteCounts("000001.SZ", t0.Add(61*time.Second)); v != 500 || a != 5_000 {
+		t.Fatalf("after first entry expires want 500/5000, got %d/%v", v, a)
+	}
+	if v, a := r.SymbolMinuteCounts("000001.SZ", t0.Add(24*time.Hour)); v != 0 || a != 0 {
+		t.Fatalf("new day must clear symbol minute stats: %d/%v", v, a)
+	}
+}

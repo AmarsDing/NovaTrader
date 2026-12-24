@@ -22,6 +22,11 @@ service Strategy {
   rpc Scan(ScanRequest) returns (ScanReply) {
     option (google.api.http) = {post: "/v1/strategy/scan" body: "*"};
   }
+  // 业务深度方案第三期「一句话选股」：用一份声明式规则（decl JSON）在当前股池上试扫，只求值，
+  // 不出信号、不写候选池、不过 AI。规则先过白名单校验，不合法返回带路径的 400。
+  rpc TryRule(TryRuleRequest) returns (TryRuleReply) {
+    option (google.api.http) = {post: "/v1/strategy/rules/try" body: "*"};
+  }
   rpc ListCandidates(ListCandidatesRequest) returns (ListCandidatesReply) {
     option (google.api.http) = {get: "/v1/strategy/candidates"};
   }
@@ -94,11 +99,18 @@ message ListSignalsRequest {
   string trade_date = 1; // YYYY-MM-DD，空为今天
   string status = 2;     // 空为全部
   string side = 3;
-  int32 limit = 4;       // 默认 100
+  int32 limit = 4;       // 默认 100，上限 1000
+  // 业务深度方案 E-03：按区间查。start_date 与 end_date 都给出时按交易日闭区间查，忽略 trade_date；
+  // 区间最长 366 天。只给一端时返回 400。
+  string start_date = 5;
+  string end_date = 6;
+  int32 offset = 7;      // 分页偏移，按 id 倒序
+  string symbol = 8;     // 按标的过滤，空为全部
 }
 
 message ListSignalsReply {
   repeated Signal items = 1;
+  bool has_more = 2; // 本页之后还有记录
 }
 
 message GetSignalRequest {
@@ -271,4 +283,25 @@ message MissFunnelDay {
 
 message MissFunnelReply {
   repeated MissFunnelDay days = 1; // 按日期升序；无候选的日期缺席（不补零）
+}
+
+message TryRuleRequest {
+  string code = 1;               // decl JSON（version=1）
+  repeated string symbols = 2;   // 指定股池；空为今天的盘前池
+  bool full = 3;                 // true 为全市场
+}
+
+message TryRuleHit {
+  string symbol = 1;
+  string name = 2;
+  double score = 3;
+  optional double entry = 4;     // 规则给出的参考价；给不出时缺省
+}
+
+message TryRuleReply {
+  string name = 1;
+  string title = 2;
+  int32 universe = 3;
+  int32 matched = 4;
+  repeated TryRuleHit hits = 5;  // 按分数降序，最多 50 只
 }

@@ -87,12 +87,21 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 <style scoped>
 .srank {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  min-width: 0;
+}
+
+.srank__col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .srank__head {
-  margin: 0 0 8px;
+  margin: 0 0 4px;
+  padding: 0 6px 6px;
+  border-bottom: 1px solid var(--nt-border-0);
   font-size: var(--nt-fs-caption);
   font-weight: 600;
 }
@@ -107,6 +116,7 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 
 .srank__none {
   margin: 0;
+  padding: 6px;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
 }
@@ -114,21 +124,33 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 .srank__row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  min-height: 32px;
-  padding: 4px 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 6px;
   border: 0;
+  border-bottom: 1px solid var(--nt-border-0);
   border-radius: var(--nt-radius-s);
   background: transparent;
   color: var(--nt-text-2);
   font-size: var(--nt-fs-body);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--nt-transition);
+}
+
+.srank__row:last-of-type {
+  border-bottom: 0;
 }
 
 .srank__row:hover {
-  background: var(--nt-bg-2);
+  background: var(--nt-row-hover, var(--nt-bg-2));
+}
+
+.srank__row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
 }
 
 /* 无龙头的板块行：只读展示（点击无处可去），无悬停反馈、不占 Tab 序。 */
@@ -142,7 +164,8 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 
 .srank__rank {
   flex: none;
-  width: 16px;
+  width: 18px;
+  text-align: right;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
@@ -150,16 +173,18 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 }
 
 .srank__name {
-  flex: none;
-  max-width: 7em;
+  flex: 0 1 auto;
+  max-width: 7.5em;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
   color: var(--nt-text-1);
 }
 
 .srank__meta {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -172,10 +197,12 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 
 .srank__pct {
   flex: none;
-  min-width: 56px;
+  min-width: 58px;
   text-align: right;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .srank__pct.up {
@@ -188,7 +215,7 @@ const emit = defineEmits<{ (e: 'select', sector: SectorRow): void }>()
 
 @container (max-width: 400px) {
   .srank {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

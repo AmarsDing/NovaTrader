@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import {
   createTask,
   getReport,
@@ -13,8 +14,11 @@ import {
   type BacktestTrade,
   type StrategyMeta,
 } from '@/api/backtest'
+import { getRegimeHistory, type RegimeSnapshot } from '@/api/regime'
+import { useSymbolStore } from '@/stores/symbol'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import NtSegmented from '@/ui/NtSegmented.vue'
@@ -24,22 +28,37 @@ import NtStatCard from '@/display/NtStatCard.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import NtTrustBar from '@/display/NtTrustBar.vue'
 import NtEquityCurve from '@/viz/NtEquityCurve.vue'
+import InstitutionalMetricsStrip from '@/workspace/cockpit/review/InstitutionalMetricsStrip.vue'
+import DecisionSnapshotModal, { type DecisionSnapshotSeed } from '@/workspace/cockpit/review/DecisionSnapshotModal.vue'
+import {
+  buildInstitutionalSnapshot,
+  downloadMarkdownSnapshot,
+  exportReviewPngSnapshot,
+  type ReviewExportPayload,
+} from '@/workspace/cockpit/review/review-metrics'
 import ResearchJobs from './ResearchJobs.vue'
 import TradeReplayModal from './TradeReplayModal.vue'
 import { aggregateSymbolStats, type SymbolStat } from './backtest-symbol-stats'
-import { amount, messageOf, price, ratioPct, signed } from '@/utils/format'
+import { withOfflineSettlement } from '@/utils/offline-guard'
+import { amount, messageOf, num, pick, price, ratioPct, signed, type RawRecord } from '@/utils/format'
 import { downloadCsv, type CsvSection } from '@/utils/csv'
 
 const strategies = ref<StrategyMeta[]>([])
 const tasks = ref<BacktestTask[]>([])
 const report = ref<BacktestReport | null>(null)
 const trades = ref<BacktestTrade[]>([])
+const regimeHistory = ref<RegimeSnapshot[]>([])
 const selected = ref<BacktestTask | null>(null)
 /** 详情读口（W8b）：信任条判据+原始参数；自取失败 → null 全缺位灰显，不阻断报告本体。 */
 const detail = ref<BacktestTaskDetail | null>(null)
 const error = ref('')
 const hint = ref('')
 const loading = ref(false)
+const offline = ref(false)
+const offlineReason = ref('')
+let openTaskSeq = 0
+const instance = getCurrentInstance()
+const hasActivePinia = computed(() => Boolean(instance?.appContext.config.globalProperties.$pinia))
 const form = ref({
   name: '',
   strategy: '',
@@ -55,7 +74,7 @@ const freqOptions = [
 ]
 
 type TaskRow = BacktestTask & Record<string, unknown>
-type TradeRow = BacktestTrade & Record<string, unknown>
+type TradeRow = BacktestTrade & { decisionId?: number | null; signalId?: number | null } & Record<string, unknown>
 type SymbolRow = SymbolStat & Record<string, unknown>
 
 const taskColumns: NtTableColumn<TaskRow>[] = [
@@ -76,6 +95,7 @@ const tradeColumns: NtTableColumn<TradeRow>[] = [
   { key: 'amount', title: '金额', align: 'right', sortable: true },
   { key: 'pnl', title: '盈亏', align: 'right', sortable: true },
   { key: 'reason', title: '理由' },
+  { key: 'decisionId', title: 'AI 快照', width: '88px' },
   // 回放直达钮：键盘可达路径（行点击是鼠标密径，二者同入口）——§4.1
   { key: 'replay', title: '', width: '64px' },
 ]
@@ -89,6 +109,34 @@ const symbolColumns: NtTableColumn<SymbolRow>[] = [
   { key: 'winRate', title: '胜率', align: 'right', sortable: true },
   { key: 'avgPnl', title: '均盈亏', align: 'right', sortable: true },
 ]
+
+function extractDecisionFromReason(reason: string): number | null {
+  const m = /(?:decision_id|decisionId|D#)\s*[=:#]?\s*(\d+)/i.exec(reason || '')
+  if (!m) return null
+  const id = Number(m[1])
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+const enrichedTrades = computed<TradeRow[]>(() =>
+  trades.value.map((t) => {
+    const rawAny = t as unknown as RawRecord
+    const decisionId = num(pick(rawAny, 'decisionId', 'decision_id')) ?? extractDecisionFromReason(t.reason)
+    const signalId = num(pick(rawAny, 'signalId', 'signal_id'))
+    return {
+      ...t,
+      decisionId,
+      signalId,
+    }
+  }),
+)
+
+const institutionalSnapshot = computed(() =>
+  buildInstitutionalSnapshot({
+    report: report.value,
+    trustBar: detail.value?.trustBar ?? null,
+    regimeHistory: regimeHistory.value,
+  }),
+)
 
 /** 批次 A6：运行中任务的进度条文本（progress 是 0..1 比率，后端 SetProgress(1) 收口；null=未上报）。 */
 function progressText(row: BacktestTask): string {
@@ -142,7 +190,7 @@ const configText = computed(() => {
 
 const symbolStats = computed<SymbolStat[]>(() => aggregateSymbolStats(trades.value))
 
-/* ---------- B1：⑤ 交易明细 逐笔/分标的 + 交易回放 + CSV 导出 ---------- */
+/* ---------- B1：⑤ 交易明细 逐笔/分标的 + 交易回放 + decision_id 直跳 + 导出 ---------- */
 
 const tradesTabOptions = [
   { value: 'fills', label: '逐笔' },
@@ -152,11 +200,36 @@ const tradesTab = ref<'fills' | 'symbols'>('fills')
 const replayOpen = ref(false)
 const replayIndex = ref(0)
 const tradesStep = ref<HTMLElement | null>(null)
-/** 关窗回焦点：回放按钮（键盘可达路径）优先，行点击路径退到 ⑤ 步锚点。 */
 let replayReturn: HTMLElement | null = null
 
+const snapshotOpen = ref(false)
+const snapshotSeed = ref<DecisionSnapshotSeed | null>(null)
+
+function inspectSnapshotSymbol(code: string) {
+  snapshotOpen.value = false
+  if (code && getActivePinia()) {
+    useSymbolStore().setSymbol(code, 'backtest-snapshot')
+  }
+}
+
+function openDecisionSnapshot(row: TradeRow) {
+  if (row.decisionId == null && row.signalId == null) return
+  snapshotSeed.value = {
+    decisionId: row.decisionId ?? null,
+    signalId: row.signalId ?? null,
+    symbol: row.symbol,
+    side: row.side,
+    decidedAt: row.time,
+    refPrice: row.price,
+    pnl: row.pnl,
+    reason: row.reason,
+    status: 'backtest_fill',
+  }
+  snapshotOpen.value = true
+}
+
 function openReplay(row: TradeRow, event?: MouseEvent) {
-  const idx = trades.value.indexOf(row)
+  const idx = enrichedTrades.value.indexOf(row)
   if (idx < 0) return
   replayReturn = (event?.currentTarget as HTMLElement | null) ?? (document.activeElement as HTMLElement | null)
   replayIndex.value = idx
@@ -183,8 +256,28 @@ function onReplayToggle(open: boolean) {
   tradesStep.value?.focus()
 }
 
-/** 导出：概要镜像报告（格式串）；明细/分标的是原始数值（Excel 可再计算）。
- *  缺段写「未返回」（报告未回）；真空段（区间无成交）只发表头，不写占位词。 */
+function buildSnapshotPayload(): ReviewExportPayload {
+  const task = selected.value
+  return {
+    date: task?.end || task?.start || 'backtest',
+    title: `回测报告 · ${task?.name || task?.id || ''}`,
+    institutional: institutionalSnapshot.value,
+  }
+}
+
+function exportMdSnapshot() {
+  if (!selected.value) return
+  const safe = (selected.value.name || selected.value.id).replace(/[\\/:*?"<>|]/g, '_')
+  downloadMarkdownSnapshot(buildSnapshotPayload(), `${safe || '回测快照'}.md`)
+}
+
+function exportPngSnapshot() {
+  if (!selected.value) return
+  const safe = (selected.value.name || selected.value.id).replace(/[\\/:*?"<>|]/g, '_')
+  exportReviewPngSnapshot(buildSnapshotPayload(), `${safe || '回测快照'}.png`)
+}
+
+/** 导出：概要镜像报告（格式串）；明细/分标的是原始数值（Excel 可再计算）。 */
 function exportCsv() {
   const task = selected.value
   if (!task) return
@@ -226,16 +319,30 @@ function exportCsv() {
   downloadCsv(`${safe(task.name || task.id) || '回测报告'}.csv`, sections)
 }
 
-async function load() {
+async function load(force = false) {
   loading.value = true
   error.value = ''
+  const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
   try {
-    const [list, names] = await Promise.all([listTasks(), listStrategies()])
-    tasks.value = list
-    strategies.value = names
-    if (!form.value.strategy && names[0]) form.value.strategy = names[0].name
-  } catch (err) {
-    error.value = messageOf(err)
+    const [listRes, namesRes] = await Promise.all([
+      withOfflineSettlement(() => listTasks(), opts),
+      withOfflineSettlement(() => listStrategies(), opts),
+    ])
+    if (listRes.ok) tasks.value = listRes.data
+    if (namesRes.ok) {
+      strategies.value = namesRes.data
+      if (!form.value.strategy && namesRes.data[0]) form.value.strategy = namesRes.data[0].name
+    }
+    if (listRes.ok || namesRes.ok) {
+      offline.value = false
+      offlineReason.value = ''
+    } else if (listRes.offline && namesRes.offline) {
+      offline.value = true
+      offlineReason.value = listRes.reason || namesRes.reason
+    } else {
+      offline.value = false
+      error.value = !listRes.ok ? listRes.reason : !namesRes.ok ? namesRes.reason : ''
+    }
   } finally {
     loading.value = false
   }
@@ -269,30 +376,40 @@ async function create() {
 }
 
 async function openTask(task: TaskRow) {
+  const seq = ++openTaskSeq
   selected.value = task
   report.value = null
   trades.value = []
   detail.value = null
   error.value = ''
   try {
-    // 详情读口独立降级：信任条/原始参数取不到不拖死报告本体——对应步整步灰显（R-UI-23）。
+    // 详情读口独立降级：信任条/原始参数取不到不拖死报告本体——对应步整步灰显（R-UI-23）；
+    // 绝不重复发相同 /report 或 /trades 请求，且用序号守卫防迟到响应覆盖新选任务。
     const [rep, rows, det] = await Promise.all([
       getReport(task.id),
       listTrades(task.id),
       getTask(task.id).catch(() => null),
     ])
+    if (seq !== openTaskSeq) return
     report.value = rep
     trades.value = rows
     detail.value = det
   } catch (err) {
-    error.value = messageOf(err)
+    if (seq === openTaskSeq) error.value = messageOf(err)
   }
 }
 
 onMounted(() => {
-  void load()
+  void load(false).then(() => {
+    if (offline.value) return
+    void getRegimeHistory({ days: 180 })
+      .then((res) => {
+        regimeHistory.value = res.items
+      })
+      .catch(() => null)
+  })
   timer = setInterval(() => {
-    if (hasActive.value) void load()
+    if (hasActive.value) void load(false)
   }, 5000)
 })
 
@@ -303,16 +420,24 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="nt-page">
-    <header class="nt-head">
-      <div>
+    <header class="nt-head bt-head">
+      <div class="bt-head__left">
         <h1 class="nt-title">回测</h1>
-        <p class="nt-note">
-          单次回测任务和报告。参数优化页在增强阶段，这里不提供。
-          <span v-if="hasActive" class="active-hint">有任务在排队/运行中，每 5 秒自动刷新。</span>
-        </p>
+        <NtHint text="单次回测任务与机构级报告评估（含 28 项指标、5 态 Regime 矩阵、信任条、成交 K 线回放与历史 decision_id 决策快照直跳）。" />
+        <span v-if="hasActive" class="active-hint">有任务运行中 · 5s 自动刷新</span>
       </div>
-      <NtButton :loading="loading" @click="load">刷新</NtButton>
+      <div class="bt-head__actions">
+        <NtButton size="sm" :loading="loading" @click="load(true)">{{ offline ? '手动重试' : '刷新' }}</NtButton>
+      </div>
     </header>
+
+    <div v-if="offline" class="nt-offline-state bt-offline">
+      <div class="bt-offline__info">
+        <span class="nt-offline-state__badge">离线待同步</span>
+        <span class="nt-offline-state__meta">{{ offlineReason || '后端 admin 未连接，回测任务列表暂显示 —' }}</span>
+      </div>
+      <NtButton size="sm" variant="quiet" :loading="loading" @click="load(true)">手动重试</NtButton>
+    </div>
 
     <form class="nt-form nt-panel" @submit.prevent="create">
       <label><span>名称</span><NtInput v-model="form.name" /></label>
@@ -331,13 +456,13 @@ onBeforeUnmount(() => {
     </form>
     <NtErrorGuide :error="error" />
     <p v-if="hint" class="nt-note">{{ hint }}</p>
-    <ResearchJobs />
+    <ResearchJobs v-if="!offline && !loading" />
 
     <NtTable
       :columns="taskColumns"
       :rows="tasks as TaskRow[]"
       row-key="id"
-      :empty="loading ? '读取中…' : '还没有回测任务——先用上方表单建一个，收益 / 回撤 / 胜率和每笔成交都会在这里展开'"
+      :empty="offline ? '离线待同步 — 后端恢复后点击右上角重试同步回测任务' : loading ? '同步回测任务中…' : '还没有回测任务——先用上方表单建一个，收益 / 回撤 / 胜率和每笔成交都会在这里展开'"
     >
       <template #cell-name="{ row }">{{ row.name || row.id }}</template>
       <template #cell-strategy="{ row }">{{ row.strategy }} · {{ row.freq }}</template>
@@ -360,20 +485,21 @@ onBeforeUnmount(() => {
     <section v-if="selected" class="nt-panel">
       <div class="report-head">
         <h2 class="nt-panel__title">报告 · {{ selected.name || selected.id }}</h2>
-        <!-- B1：概要+明细+分标的三段单文件导出（TSP 四段导出移植），报告未回则概要段写「未返回」 -->
-        <NtButton size="sm" @click="exportCsv">导出 CSV</NtButton>
+        <div class="report-head__actions">
+          <NtButton size="sm" variant="quiet" @click="exportMdSnapshot">导出 MD</NtButton>
+          <NtButton size="sm" variant="quiet" @click="exportPngSnapshot">导出 PNG</NtButton>
+          <NtButton size="sm" @click="exportCsv">导出 CSV</NtButton>
+        </div>
       </div>
 
       <!-- W8b 结果页六步重排：步骤序固定（结论→信任条→假设→曲线→交易明细→原始参数），缺步灰显不蒸发（R-UI-23） -->
       <section class="bt-step" data-step="conclusion">
         <h3 class="bt-step__title">① 结论</h3>
         <div v-if="report" class="nt-cards report">
-          <!-- KPI 注脚给口径：收益/年化挂算式区间，胜率/回合挂样本量——裸数字不让人猜分母 -->
           <NtStatCard label="总收益" :value="ratioPct(report.metrics.totalReturn)" :sub="rangeText" />
           <NtStatCard label="年化" :value="ratioPct(report.metrics.annualReturn)" :sub="rangeText" />
           <NtStatCard label="最大回撤" :value="ratioPct(report.metrics.maxDrawdown)" />
           <NtStatCard label="胜率" :value="ratioPct(report.metrics.winRate)" :sub="sampleText" />
-          <!-- 批次 A6：盈亏比是超短策略核心质量指标（已归一未渲，本批接入） -->
           <NtStatCard
             label="盈亏比"
             :value="report.metrics.profitFactor != null ? report.metrics.profitFactor.toFixed(2) : '—'"
@@ -385,6 +511,11 @@ onBeforeUnmount(() => {
         <NtMissing v-else label="报告未返回" />
         <p v-for="(line, index) in report?.warnings || []" :key="index" class="nt-note">{{ line }}</p>
       </section>
+
+      <!-- W4-E 机构级 28 项指标与 5 态 Regime 热力矩阵（独立于六步 data-step 锁序） -->
+      <div class="bt-inst">
+        <InstitutionalMetricsStrip :snapshot="institutionalSnapshot" :offline="offline" compact />
+      </div>
 
       <section class="bt-step" data-step="trust">
         <NtTrustBar :bar="detail?.trustBar ?? null" title="② 信任条" />
@@ -409,13 +540,12 @@ onBeforeUnmount(() => {
       <section ref="tradesStep" class="bt-step" data-step="trades" tabindex="-1">
         <div class="bt-step__bar">
           <h3 class="bt-step__title">⑤ 交易明细</h3>
-          <!-- B1：逐笔（行点击/回放钮 → K 线现场）与分标的（聚合统计 → 该标的最近一笔）两视图 -->
           <NtSegmented v-model="tradesTab" :options="tradesTabOptions" size="sm" />
         </div>
         <NtTable
           v-if="tradesTab === 'fills'"
           :columns="tradeColumns"
-          :rows="trades as TradeRow[]"
+          :rows="enrichedTrades"
           :row-key="'seq'"
           clickable
           empty="该区间无成交——策略未触发任何交易"
@@ -424,6 +554,17 @@ onBeforeUnmount(() => {
           <template #cell-price="{ value }">{{ price(value) }}</template>
           <template #cell-amount="{ value }">{{ amount(value) }}</template>
           <template #cell-pnl="{ value }">{{ signed(value) }}</template>
+          <template #cell-decisionId="{ row }">
+            <button
+              v-if="row.decisionId != null || row.signalId != null"
+              type="button"
+              class="dec-chip mono"
+              @click.stop="openDecisionSnapshot(row)"
+            >
+              {{ row.decisionId != null ? `D#${row.decisionId}` : `S#${row.signalId}` }}
+            </button>
+            <span v-else class="t3">—</span>
+          </template>
           <template #cell-replay="{ row }">
             <NtButton size="sm" variant="quiet" @click.stop="openReplay(row, $event)">回放</NtButton>
           </template>
@@ -458,10 +599,42 @@ onBeforeUnmount(() => {
       @update:open="onReplayToggle"
       @update:index="replayIndex = $event"
     />
+
+    <!-- W4-E：历史 decision_id AI 决策快照钻取弹窗 -->
+    <DecisionSnapshotModal
+      :open="snapshotOpen"
+      :seed="snapshotSeed"
+      :can-inspect="hasActivePinia"
+      @update:open="snapshotOpen = $event"
+      @inspect-symbol="inspectSnapshotSymbol"
+    />
   </div>
 </template>
 
 <style scoped>
+.bt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  flex-wrap: nowrap;
+}
+
+.bt-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bt-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .report {
   margin-bottom: 0;
 }
@@ -471,6 +644,33 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 36px;
+  flex-wrap: nowrap;
+}
+
+.report-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bt-inst {
+  margin-top: 12px;
+}
+
+.bt-offline {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.bt-offline__info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .bt-step__bar {
@@ -480,7 +680,6 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-/* ⑤ 步锚点：关窗回焦落点（键盘路径经回放钮时回钮上），落点本身不可见框。 */
 .bt-step:focus {
   outline: none;
 }
@@ -536,10 +735,11 @@ onBeforeUnmount(() => {
 }
 
 .active-hint {
+  font-size: var(--nt-fs-caption);
   color: var(--nt-accent);
+  white-space: nowrap;
 }
 
-/* 批次 A6：任务行内进度条——固定轨道 + 真实进度填充，宽度即进度。 */
 .task-progress {
   display: inline-flex;
   align-items: center;
@@ -567,6 +767,38 @@ onBeforeUnmount(() => {
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+}
+
+.dec-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-ai-border);
+  background: var(--nt-ai-soft);
+  color: var(--nt-ai);
+  font-size: var(--nt-fs-micro);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dec-chip:hover {
+  filter: brightness(1.12);
+}
+
+.dec-chip:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.t3 {
   color: var(--nt-text-3);
 }
 </style>

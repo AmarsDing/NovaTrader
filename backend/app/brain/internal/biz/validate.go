@@ -220,6 +220,174 @@ func checkEvidence(ids map[string]bool, ev []string, min int, where string) erro
 	return nil
 }
 
+// checkClaimCitations 校验带论断锚定的引用列表 [{claim_id, evidence_id, quote_span}]。
+func checkClaimCitations(ids map[string]bool, citations []ClaimCitation, where string) error {
+	for i, c := range citations {
+		tag := fmt.Sprintf("%s.citations[%d]", where, i)
+		if strings.TrimSpace(c.ClaimID) == "" {
+			return fmt.Errorf("%s 缺少 claim_id", tag)
+		}
+		if !ids[c.EvidenceID] {
+			return fmt.Errorf("%s 引用的编号 %q 不在事实包里", tag, c.EvidenceID)
+		}
+		if err := checkLen(c.QuoteSpan, 200, tag+".quote_span"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateEvidenceIDs 对 analysis（summary + dims.*）与 debate（bull/bear/committee/judge）
+// 中所有引用的 evidence_id 与 claim-anchored citations 做确定性存在性校验。
+func ValidateEvidenceIDs(pack *FactPack, analysis *Analysis, debate *DebateResult) []ValidationCheck {
+	if pack == nil {
+		return nil
+	}
+	ids := pack.ids()
+	var checks []ValidationCheck
+	seq := 0
+	nextID := func() string {
+		seq++
+		return fmt.Sprintf("chk-ev-%d", seq)
+	}
+	checkList := func(field string, evs []string) {
+		for _, id := range evs {
+			if strings.TrimSpace(id) == "" || !ids[id] {
+				checks = append(checks, ValidationCheck{
+					ID:       nextID(),
+					Kind:     "evidence_grounding",
+					Field:    field,
+					Claim:    id,
+					Expected: "valid FactPack evidence ID",
+					Passed:   false,
+					Severity: "error",
+					Message:  fmt.Sprintf("%s 引用的证据编号 %q 不在权威事实包内", field, id),
+				})
+			}
+		}
+	}
+	checkCits := func(field string, cits []ClaimCitation) {
+		for _, c := range cits {
+			if !ids[c.EvidenceID] {
+				checks = append(checks, ValidationCheck{
+					ID:       nextID(),
+					Kind:     "evidence_grounding",
+					Field:    field,
+					Claim:    fmt.Sprintf("%s->%s", c.ClaimID, c.EvidenceID),
+					Expected: "valid FactPack evidence ID",
+					Passed:   false,
+					Severity: "error",
+					Message:  fmt.Sprintf("%s 论断 %q 锚定的证据编号 %q 不在权威事实包内", field, c.ClaimID, c.EvidenceID),
+				})
+			}
+		}
+	}
+
+	if analysis != nil {
+		checkList("summary.evidence", analysis.SummaryEvidence)
+		for _, d := range analysis.Dims {
+			for i, r := range d.Reasons {
+				checkList(fmt.Sprintf("dims.%s[%d].evidence", d.Dim, i), r.Evidence)
+			}
+		}
+	}
+	if debate != nil {
+		for i, b := range debate.BullThesis {
+			checkList(fmt.Sprintf("debate.bull[%d].evidence", i), b.Evidence)
+			checkCits(fmt.Sprintf("debate.bull[%d].citations", i), b.Citations)
+		}
+		for i, b := range debate.BearPreMortem {
+			checkList(fmt.Sprintf("debate.bear[%d].evidence", i), b.Evidence)
+			checkCits(fmt.Sprintf("debate.bear[%d].citations", i), b.Citations)
+		}
+		for _, c := range debate.Committee {
+			checkList(fmt.Sprintf("debate.committee.%s.evidence", c.Role), c.Evidence)
+			checkCits(fmt.Sprintf("debate.committee.%s.citations", c.Role), c.Citations)
+		}
+		checkList("debate.judge.evidence", debate.JudgeEvidence)
+		checkCits("debate.citations", debate.Citations)
+	}
+	return checks
+}
+
+// PruneInvalidEvidenceIDs 确定性剔除 summary / dims.* / debate.* 中不在权威事实包内的无效证据编号与锚定引用，
+// 若某条论据剔除后为空则用事实包首个权威编号兜底，返回修复条目数。
+func PruneInvalidEvidenceIDs(pack *FactPack, analysis *Analysis, debate *DebateResult) int {
+	if pack == nil {
+		return 0
+	}
+	ids := pack.ids()
+	fallbackID := ""
+	if len(pack.Facts) > 0 {
+		fallbackID = pack.Facts[0].ID
+	} else if len(pack.Intel) > 0 {
+		fallbackID = pack.Intel[0].ID
+	}
+
+	fixed := 0
+	filterIDs := func(evs []string, allowFallback bool) []string {
+		if len(evs) == 0 {
+			return evs
+		}
+		out := make([]string, 0, len(evs))
+		seen := make(map[string]bool, len(evs))
+		for _, id := range evs {
+			if ids[id] {
+				if !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			} else {
+				fixed++
+			}
+		}
+		if len(out) == 0 && allowFallback && fallbackID != "" {
+			out = append(out, fallbackID)
+		}
+		return out
+	}
+	filterCits := func(cits []ClaimCitation) []ClaimCitation {
+		if len(cits) == 0 {
+			return cits
+		}
+		out := make([]ClaimCitation, 0, len(cits))
+		for _, c := range cits {
+			if ids[c.EvidenceID] {
+				out = append(out, c)
+			} else {
+				fixed++
+			}
+		}
+		return out
+	}
+
+	if analysis != nil {
+		analysis.SummaryEvidence = filterIDs(analysis.SummaryEvidence, true)
+		for di := range analysis.Dims {
+			for ri := range analysis.Dims[di].Reasons {
+				analysis.Dims[di].Reasons[ri].Evidence = filterIDs(analysis.Dims[di].Reasons[ri].Evidence, true)
+			}
+		}
+	}
+	if debate != nil {
+		for i := range debate.BullThesis {
+			debate.BullThesis[i].Evidence = filterIDs(debate.BullThesis[i].Evidence, true)
+			debate.BullThesis[i].Citations = filterCits(debate.BullThesis[i].Citations)
+		}
+		for i := range debate.BearPreMortem {
+			debate.BearPreMortem[i].Evidence = filterIDs(debate.BearPreMortem[i].Evidence, true)
+			debate.BearPreMortem[i].Citations = filterCits(debate.BearPreMortem[i].Citations)
+		}
+		for i := range debate.Committee {
+			debate.Committee[i].Evidence = filterIDs(debate.Committee[i].Evidence, true)
+			debate.Committee[i].Citations = filterCits(debate.Committee[i].Citations)
+		}
+		debate.JudgeEvidence = filterIDs(debate.JudgeEvidence, true)
+		debate.Citations = filterCits(debate.Citations)
+	}
+	return fixed
+}
+
 func checkLen(s string, max int, where string) error {
 	if strings.TrimSpace(s) == "" {
 		return fmt.Errorf("%s 为空", where)

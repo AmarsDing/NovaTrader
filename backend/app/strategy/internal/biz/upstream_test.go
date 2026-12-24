@@ -26,18 +26,18 @@ func exitEnv(t *testing.T) *env {
 	return e
 }
 
-// 情绪阶段接到快照：HOT 系数 1.05 进规则分；取不到是显式缺失（sentiment_missing），
-// 系数按 1.0——不是误认 WARM，断言用 HOT 与缺失的分差钉住。
+// 情绪阶段接到快照：V2 FuseV2 中 M(firstboard, HOT) = 0.85；取不到是显式缺失（sentiment_missing），
+// 系数按 1.0——不是误认 WARM（1.05），断言用 HOT 与缺失的分差钉住。
 func TestScanSentimentStage(t *testing.T) {
-	t.Run("hot coef 1.05", func(t *testing.T) {
-		e := newEnv(t, scoreAI(80), nil, firstBoard("600000.SH"))
+	t.Run("hot matrix coef 0.85", func(t *testing.T) {
+		e := newEnv(t, scoreAI(95), nil, firstBoard("600000.SH"))
 		e.sentiment.fn = func(time.Time) (rules.Stage, bool, error) { return rules.StageHot, true, nil }
 		rep := scan(t, e, ScanRequest{})
 		if len(rep.Signals) != 1 || len(rep.Missing) != 0 {
 			t.Fatalf("report %+v", rep)
 		}
 		sig, _ := e.signals.Get(ctx, rep.Signals[0])
-		near(t, "final", sig.FinalScore, 0.4*sig.RuleScore*1.05+0.6*80, 1e-9)
+		near(t, "final", sig.FinalScore, 0.85*(0.4*sig.RuleScore+0.6*95), 1e-9)
 	})
 	t.Run("missing coef 1.0 not warm", func(t *testing.T) {
 		e := newEnv(t, scoreAI(80), nil, firstBoard("600000.SH"))

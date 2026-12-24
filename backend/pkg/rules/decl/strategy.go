@@ -11,14 +11,34 @@ import (
 	"server/pkg/rules"
 )
 
-// Strategy 把定义按 refstrat 同观的三元组（Name/Params/构造）落成
-// rules.Strategy。ParamValues 一期取默认（strategy_config 逐行覆盖留给
-// 回测/进化通道）；构造期零校验负担——Parse 已全量裁决。
-func (d *Definition) Strategy(price rules.PriceParams) (rules.Strategy, error) {
+// Strategy 把定义按 refstrat 同观的三元组（Name/Params/构造）落成 rules.Strategy。
+// 可选传入一组运行时参数覆盖 overrides（键名必须已在 Definition.Params 中声明，
+// 且取值必须为有限数并落在 [Min, Max] 区间内）；不传时使用各参数的 Default。
+// 每次调用产出独立的参数副本，保持 *Definition 不可变且并发安全。
+func (d *Definition) Strategy(price rules.PriceParams, overrides ...map[string]float64) (rules.Strategy, error) {
 	if d == nil || d.Filter == nil || d.params == nil {
 		return nil, fmt.Errorf("decl: strategy from unparsed definition")
 	}
-	return &strategy{def: d, price: price}, nil
+	values := make(map[string]float64, len(d.params))
+	for name, p := range d.params {
+		values[name] = p.Default
+	}
+	for _, ov := range overrides {
+		for name, v := range ov {
+			spec, ok := d.params[name]
+			if !ok {
+				return nil, fmt.Errorf("decl: unknown param override %q", name)
+			}
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, fmt.Errorf("decl: param %q override must be finite", name)
+			}
+			if v < spec.Min || v > spec.Max {
+				return nil, fmt.Errorf("decl: param %q override %v outside [%v, %v]", name, v, spec.Min, spec.Max)
+			}
+			values[name] = v
+		}
+	}
+	return &strategy{def: d, price: price, values: values}, nil
 }
 
 // Spec 复用注册表三元组形式导出（M07 回测/进化通道取用）。扫描热路径不入
@@ -34,14 +54,15 @@ func (d *Definition) Spec() rules.Spec {
 }
 
 type strategy struct {
-	def   *Definition
-	price rules.PriceParams
+	def    *Definition
+	price  rules.PriceParams
+	values map[string]float64
 }
 
 func (st *strategy) Name() string { return st.def.Name }
 
 func (st *strategy) Filter(ctx context.Context, s rules.Snapshot) bool {
-	ok, known := st.def.evalBool(st.def.Filter, s)
+	ok, known := st.def.evalBool(st.def.Filter, s, st.values)
 	return known && ok
 }
 
@@ -49,12 +70,12 @@ func (st *strategy) Score(ctx context.Context, s rules.Snapshot) float64 {
 	score := st.def.Score.Base
 	for _, a := range st.def.Score.Adds {
 		if a.When != nil {
-			when, known := st.def.evalBool(a.When, s)
+			when, known := st.def.evalBool(a.When, s, st.values)
 			if !known || !when {
 				continue
 			}
 		}
-		v, known := st.def.evalNum(a.Num, s)
+		v, known := st.def.evalNum(a.Num, s, st.values)
 		if !known {
 			continue // 满足条件但取值缺失 → 该加分项按 0 计（包注释口径）
 		}
@@ -75,7 +96,7 @@ func (st *strategy) Score(ctx context.Context, s rules.Snapshot) float64 {
 func (st *strategy) EntryPlan(ctx context.Context, s rules.Snapshot) (rules.Plan, bool) {
 	px := s.Last()
 	if ref := st.def.Entry.Price; ref != nil {
-		v, known := st.def.evalNum(ref, s)
+		v, known := st.def.evalNum(ref, s, st.values)
 		if !known {
 			return rules.Plan{}, false
 		}
@@ -97,20 +118,25 @@ func (st *strategy) ExitPlan(ctx context.Context, s rules.Snapshot, pos rules.Po
 }
 
 // evalNum 求数值。ok=false = 取数缺失（不区分是哪种缺），调用方按缺失语义裁决。
-func (d *Definition) evalNum(e *Expr, s rules.Snapshot) (float64, bool) {
+func (d *Definition) evalNum(e *Expr, s rules.Snapshot, values map[string]float64) (float64, bool) {
 	switch e.Op {
 	case "num":
 		return *e.Num, true
 	case "field":
 		return evalField(e.Name, s)
 	case "param":
+		if values != nil {
+			if v, ok := values[e.Name]; ok {
+				return v, true
+			}
+		}
 		return d.params[e.Name].Default, true
 	case "add", "sub", "mul", "div", "min", "max":
-		a, ok := d.evalNum(e.Args[0], s)
+		a, ok := d.evalNum(e.Args[0], s, values)
 		if !ok {
 			return 0, false
 		}
-		b, ok := d.evalNum(e.Args[1], s)
+		b, ok := d.evalNum(e.Args[1], s, values)
 		if !ok {
 			return 0, false
 		}
@@ -137,21 +163,21 @@ func (d *Definition) evalNum(e *Expr, s rules.Snapshot) (float64, bool) {
 		}
 		return res, true
 	case "clamp":
-		x, ok := d.evalNum(e.Args[0], s)
+		x, ok := d.evalNum(e.Args[0], s, values)
 		if !ok {
 			return 0, false
 		}
-		lo, ok := d.evalNum(e.Args[1], s)
+		lo, ok := d.evalNum(e.Args[1], s, values)
 		if !ok {
 			return 0, false
 		}
-		hi, ok := d.evalNum(e.Args[2], s)
+		hi, ok := d.evalNum(e.Args[2], s, values)
 		if !ok {
 			return 0, false
 		}
 		return math.Min(math.Max(x, lo), hi), true
 	case "abs":
-		x, ok := d.evalNum(e.Args[0], s)
+		x, ok := d.evalNum(e.Args[0], s, values)
 		if !ok {
 			return 0, false
 		}
@@ -182,16 +208,16 @@ func (d *Definition) evalNum(e *Expr, s rules.Snapshot) (float64, bool) {
 
 // evalBool 求布尔。三个逻辑连接子短路但保留缺失语义：and 任一缺即缺；
 // or 全真值已知才判。比较运算一方缺即缺。
-func (d *Definition) evalBool(e *Expr, s rules.Snapshot) (bool, bool) {
+func (d *Definition) evalBool(e *Expr, s rules.Snapshot, values map[string]float64) (bool, bool) {
 	switch e.Op {
 	case "bool":
 		return *e.Bool, true
 	case "gt", "gte", "lt", "lte", "eq", "neq":
-		a, ok := d.evalNum(e.Args[0], s)
+		a, ok := d.evalNum(e.Args[0], s, values)
 		if !ok {
 			return false, false
 		}
-		b, ok := d.evalNum(e.Args[1], s)
+		b, ok := d.evalNum(e.Args[1], s, values)
 		if !ok {
 			return false, false
 		}
@@ -212,7 +238,7 @@ func (d *Definition) evalBool(e *Expr, s rules.Snapshot) (bool, bool) {
 	case "and":
 		all := true
 		for _, a := range e.Args {
-			v, ok := d.evalBool(a, s)
+			v, ok := d.evalBool(a, s, values)
 			if !ok {
 				return false, false
 			}
@@ -222,7 +248,7 @@ func (d *Definition) evalBool(e *Expr, s rules.Snapshot) (bool, bool) {
 	case "or":
 		any := false
 		for _, a := range e.Args {
-			v, ok := d.evalBool(a, s)
+			v, ok := d.evalBool(a, s, values)
 			if !ok {
 				return false, false
 			}
@@ -230,7 +256,7 @@ func (d *Definition) evalBool(e *Expr, s rules.Snapshot) (bool, bool) {
 		}
 		return any, true
 	case "not":
-		v, ok := d.evalBool(e.Args[0], s)
+		v, ok := d.evalBool(e.Args[0], s, values)
 		if !ok {
 			return false, false
 		}
@@ -286,18 +312,8 @@ func evalField(name string, s rules.Snapshot) (float64, bool) {
 			return float64(s.Bars[n-1].Volume), true
 		}
 		return 0, false
-	case "turnover_rate", "vol_ratio", "sector_pct", "sector_rank",
-		"lhb_net_buy", "chip_profit_ratio", "main_net_inflow",
-		"seal_amount", "emotion_score", "auction_pct", "auction_vol_ratio":
-		if s.Factors == nil {
-			return 0, false
-		}
-		v, ok := s.Factors[name]
-		if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
-			return 0, false
-		}
-		return v, true
-	default:
+	case "open", "high", "low", "close", "amount", "volume",
+		"pct_chg", "gap_pct", "amp_pct", "intraday_gain":
 		if s.Today == nil {
 			return 0, false
 		}
@@ -342,6 +358,10 @@ func evalField(name string, s rules.Snapshot) (float64, bool) {
 			}
 			return (s.Today.Close - s.Today.Open) / prev, true
 		}
+	default:
+		// 其余白名单字段统一经 Snapshot.Factor 读取（含 Factors 字典与 Shortline 强类型指针），
+		// 缺失/nil/NaN/Inf 一律返回 ok=false（「没取到 ≠ 0」）。
+		return s.Factor(name)
 	}
 	return 0, false
 }

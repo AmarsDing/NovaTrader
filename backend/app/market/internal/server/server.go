@@ -53,6 +53,15 @@ func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger
 	// 交易时段数据安全回补（指定交易日 + 交易日校验 + 当日已有数据防污染 + dry-run）：
 	// 经 gateway 反代出网为 POST /api/market/replay。
 	srv.HandleFunc("/v1/market/replay", svc.ReplayHTTP())
+	// 双轴市场状态机与海外 GRAI、龙虎榜四维席位画像（同时注册 /v1/market/* 供网关反代与 /api/market/* 供直连）。
+	srv.HandleFunc("/v1/market/regime/latest", svc.RegimeLatestHTTP())
+	srv.HandleFunc("/v1/market/regime/history", svc.RegimeHistoryHTTP())
+	srv.HandleFunc("/v1/market/lhb/seats", svc.LhbSeatsHTTP())
+	srv.HandleFunc("/api/market/regime/latest", svc.RegimeLatestHTTP())
+	srv.HandleFunc("/api/market/regime/history", svc.RegimeHistoryHTTP())
+	srv.HandleFunc("/api/market/lhb/seats", svc.LhbSeatsHTTP())
+	// V2 高频微结构、集合竞价博弈看板与板块四角色层级（双挂 /v1/market/* 与 /api/market/*）。
+	mountMicrostructureHTTP(srv, svc)
 	observe.RegisterHTTP(srv, observe.ForService("market"))
 	return srv
 }

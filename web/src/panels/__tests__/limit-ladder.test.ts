@@ -6,9 +6,12 @@
  * 缺时点排末段显「—」）/ 溢价与晋级；梯队/时间线行点击聚焦侧栏由 SymbolName 默认点击承接。
  */
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { request } from '@/api/http'
 import LimitLadder from '@/panels/market/limit-ladder.panel.vue'
+import { useSecurityStore } from '@/stores/security'
+import NtTable from '@/ui/NtTable.vue'
 
 vi.mock('@/api/http', () => ({ request: vi.fn() }))
 vi.mock('@/ws/hub', () => ({ isLive: () => false, onPush: () => () => {}, onResync: () => () => {}, subscribe: () => () => {} }))
@@ -189,4 +192,70 @@ it('FE-L2 排序选项：切「按封单额」梯队内按金额带队', async (
   // 首板梯队只剩 600003（600004 是炸板不进梯队）。
   expect(tierList[1]!.findAll('.nt-ladder__stock')).toHaveLength(1)
   wrapper.unmount()
+})
+
+it('机构升级：板块涨停档(10%/20%/30%)、封流比、结构化跌停表、零 .nt-note 与离线收敛', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const sec = useSecurityStore(pinia)
+  sec.put([
+    { code: '600001.SH', name: '主板样', circMv: 10e9 },
+    { code: '300750.SZ', name: '双创样', circMv: 5e9 },
+    { code: '920001.BJ', name: '北交样', circMv: 1e9 },
+  ])
+
+  const mixedUp = [
+    board('600001.SH', 2, '2026-11-02T09:31:00+08:00', 2e8), // 10%, 封流比 2.00%
+    board('300750.SZ', 1, '2026-11-02T09:35:00+08:00', 2.5e8), // 20%, 封流比 5.00%
+    board('920001.BJ', 1, '2026-11-02T09:40:00+08:00', 0.5e8), // 30%, 封流比 5.00%
+  ]
+  const downList = [
+    {
+      ...board('300750.SZ', 2, '2026-11-02T09:32:00+08:00', 1e8, 1, 'SEALED'),
+      direction: 'DOWN',
+      limit_price: 180.5,
+    },
+  ]
+
+  vi.mocked(request).mockImplementation(async <T>(path: string, init?: { query?: Record<string, unknown> }): Promise<T> => {
+    if (path === '/api/market/emotion-path') return { ...pathWithSwitch } as T
+    if (path === '/api/market/sentiment') return sentiment as T
+    if (path === '/api/market/limits') return { items: init?.query?.direction === 'DOWN' ? downList : mixedUp } as T
+    return { items: [], total: [], found: false } as T
+  })
+
+  const wrapper = shallowMount(LimitLadder, {
+    global: {
+      plugins: [pinia],
+      stubs: { ...DEEP_STUBS, NtBadge: false, NtTable: false },
+    },
+  })
+  await flushPromises()
+
+  // 零冗长 .nt-note 段落
+  expect(wrapper.findAll('.nt-note')).toHaveLength(0)
+  // 高度梯队头含 10%/20%/30% 统计与均封流比 (2% + 5% + 5%)/3 = 4.00%
+  expect(wrapper.find('.tier-chips').text()).toContain('10% 1')
+  expect(wrapper.find('.tier-chips').text()).toContain('20% 1')
+  expect(wrapper.find('.tier-chips').text()).toContain('30% 1')
+  expect(wrapper.find('.tier-chips').text()).toContain('均封流比 4.00%')
+
+  // 结构化跌停表渲染（替代逗号分隔文本）
+  const tables = wrapper.findAllComponents(NtTable)
+  const downTable = tables[tables.length - 1]!
+  expect(downTable.text()).toContain('300750.SZ')
+  expect(downTable.text()).toContain('20%')
+  expect(downTable.text()).toContain('2 板')
+  expect(downTable.text()).toContain('180.50')
+  expect(downTable.text()).toContain('2.00%')
+  expect(downTable.text()).toContain('封死')
+  wrapper.unmount()
+
+  // 离线收敛横幅
+  vi.mocked(request).mockRejectedValue(new Error('后端离线'))
+  const offWrapper = shallowMount(LimitLadder, { global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(offWrapper.find('.offline-banner').exists()).toBe(true)
+  expect(offWrapper.text()).toContain('后端离线')
+  offWrapper.unmount()
 })

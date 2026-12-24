@@ -51,6 +51,7 @@ func NewHTTPServer(c *conf.Intel, svc *service.IntelService, kbs *kbsvc.Knowledg
 	})
 	v1.RegisterIntelHTTPServer(srv, svc)
 	v1.RegisterKnowledgeHTTPServer(srv, kbs)
+	mountIntelUpgradeRoutes(srv, svc)
 	observe.RegisterHTTP(srv, observe.ForService("intel"))
 	return srv
 }

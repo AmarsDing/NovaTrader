@@ -3,6 +3,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	v1 "server/api/backtest/v1"
 	"server/app/backtest/internal/service"
@@ -48,6 +49,13 @@ func NewHTTPServer(c *conf.Backtest, svc *service.BacktestService, research *ser
 	})
 	v1.RegisterBacktestHTTPServer(srv, svc)
 	v1.RegisterResearchHTTPServer(srv, research)
+	svc.RegisterExtraHTTP(func(pattern string, h func(http.ResponseWriter, *http.Request)) {
+		if strings.HasSuffix(pattern, "/") {
+			srv.HandlePrefix(pattern, http.HandlerFunc(h))
+		} else {
+			srv.HandleFunc(pattern, h)
+		}
+	})
 	return srv
 }
 

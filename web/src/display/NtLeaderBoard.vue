@@ -69,7 +69,11 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  min-width: 0;
+}
+
+.lboard > li + li {
+  border-top: 1px solid var(--nt-border-0);
 }
 
 .lboard__row {
@@ -77,7 +81,8 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 32px;
+  min-width: 0;
+  min-height: 28px;
   padding: 4px 8px;
   border: 0;
   border-radius: var(--nt-radius-s);
@@ -86,15 +91,22 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
   font-size: var(--nt-fs-body);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--nt-transition);
 }
 
 .lboard__row:hover {
-  background: var(--nt-bg-2);
+  background: var(--nt-row-hover, var(--nt-bg-2));
+}
+
+.lboard__row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--nt-focus-ring);
 }
 
 .lboard__rank {
   flex: none;
-  width: 16px;
+  width: 18px;
+  text-align: right;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-micro);
@@ -102,21 +114,27 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
 }
 
 .lboard__sector {
-  flex: none;
-  max-width: 7em;
+  flex: 0 1 auto;
+  max-width: 7.5em;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
   color: var(--nt-text-1);
 }
 
 .lboard__leader {
-  flex: none;
-  min-width: 5em;
+  flex: 0 1 auto;
+  min-width: 4.5em;
+  max-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lboard__reason {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -127,10 +145,12 @@ const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
 
 .lboard__pct {
   flex: none;
-  width: 56px;
+  min-width: 58px;
   text-align: right;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .lboard__pct.up {

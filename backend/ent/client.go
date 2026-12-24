@@ -13,12 +13,16 @@ import (
 
 	"server/ent/accountsnapshot"
 	"server/ent/agentdecision"
+	"server/ent/alertincident"
 	"server/ent/alertrule"
 	"server/ent/auditlog"
 	"server/ent/backfilljob"
 	"server/ent/backtestreport"
 	"server/ent/backtesttask"
 	"server/ent/backtesttrade"
+	"server/ent/brainruncheckpoint"
+	"server/ent/causalgraphedge"
+	"server/ent/causalgraphnode"
 	"server/ent/collectcursor"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
@@ -26,15 +30,21 @@ import (
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
 	"server/ent/datasetrecord"
+	"server/ent/dayplan"
 	"server/ent/decisionplan"
 	"server/ent/emotiondayfrozen"
 	"server/ent/equityunlock"
 	"server/ent/etfshare"
+	"server/ent/eventcalendar"
 	"server/ent/eventdisposition"
+	"server/ent/eventimpactprofile"
+	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
+	"server/ent/exitrule"
 	"server/ent/financereport"
 	"server/ent/hotrank"
 	"server/ent/hsgttop10"
+	"server/ent/humanoverridelog"
 	"server/ent/intelcluster"
 	"server/ent/intelfact"
 	"server/ent/intellink"
@@ -44,18 +54,22 @@ import (
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
 	"server/ent/lhbseat"
+	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
 	"server/ent/limitpool"
 	"server/ent/limitpremium"
+	"server/ent/limitreason"
 	"server/ent/llmcalllog"
 	"server/ent/macroseries"
 	"server/ent/margindetail"
 	"server/ent/marginmarket"
 	"server/ent/marketbreadth"
 	"server/ent/marketdata"
+	"server/ent/marketregimesnapshot"
 	"server/ent/marketsentiment"
 	"server/ent/moneyflow"
 	"server/ent/morningbriefing"
+	"server/ent/narrativethread"
 	"server/ent/newssentiment"
 	"server/ent/notifymessage"
 	"server/ent/ordertrail"
@@ -64,6 +78,7 @@ import (
 	"server/ent/overseasquote"
 	"server/ent/paperrunsample"
 	"server/ent/paramproposal"
+	"server/ent/policydiffrecord"
 	"server/ent/position"
 	"server/ent/predictioncheck"
 	"server/ent/rawresponse"
@@ -81,9 +96,11 @@ import (
 	"server/ent/signalevent"
 	"server/ent/simbarcursor"
 	"server/ent/sourcehealth"
+	"server/ent/sourcestatelog"
 	"server/ent/stockalias"
 	"server/ent/stockbasic"
 	"server/ent/stockblacklist"
+	"server/ent/stockdriverattribution"
 	"server/ent/stockfactor"
 	"server/ent/stocknamehistory"
 	"server/ent/strategycandidate"
@@ -98,6 +115,8 @@ import (
 	"server/ent/tradeledgerlock"
 	"server/ent/tradeorder"
 	"server/ent/tradesignal"
+	"server/ent/tradetag"
+	"server/ent/workspaceuserpref"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect"
@@ -114,6 +133,8 @@ type Client struct {
 	AccountSnapshot *AccountSnapshotClient
 	// AgentDecision is the client for interacting with the AgentDecision builders.
 	AgentDecision *AgentDecisionClient
+	// AlertIncident is the client for interacting with the AlertIncident builders.
+	AlertIncident *AlertIncidentClient
 	// AlertRule is the client for interacting with the AlertRule builders.
 	AlertRule *AlertRuleClient
 	// AuditLog is the client for interacting with the AuditLog builders.
@@ -126,6 +147,12 @@ type Client struct {
 	BacktestTask *BacktestTaskClient
 	// BacktestTrade is the client for interacting with the BacktestTrade builders.
 	BacktestTrade *BacktestTradeClient
+	// BrainRunCheckpoint is the client for interacting with the BrainRunCheckpoint builders.
+	BrainRunCheckpoint *BrainRunCheckpointClient
+	// CausalGraphEdge is the client for interacting with the CausalGraphEdge builders.
+	CausalGraphEdge *CausalGraphEdgeClient
+	// CausalGraphNode is the client for interacting with the CausalGraphNode builders.
+	CausalGraphNode *CausalGraphNodeClient
 	// CollectCursor is the client for interacting with the CollectCursor builders.
 	CollectCursor *CollectCursorClient
 	// ConfigHead is the client for interacting with the ConfigHead builders.
@@ -140,6 +167,8 @@ type Client struct {
 	DatasetManifest *DatasetManifestClient
 	// DatasetRecord is the client for interacting with the DatasetRecord builders.
 	DatasetRecord *DatasetRecordClient
+	// DayPlan is the client for interacting with the DayPlan builders.
+	DayPlan *DayPlanClient
 	// DecisionPlan is the client for interacting with the DecisionPlan builders.
 	DecisionPlan *DecisionPlanClient
 	// EmotionDayFrozen is the client for interacting with the EmotionDayFrozen builders.
@@ -148,16 +177,26 @@ type Client struct {
 	EquityUnlock *EquityUnlockClient
 	// EtfShare is the client for interacting with the EtfShare builders.
 	EtfShare *EtfShareClient
+	// EventCalendar is the client for interacting with the EventCalendar builders.
+	EventCalendar *EventCalendarClient
 	// EventDisposition is the client for interacting with the EventDisposition builders.
 	EventDisposition *EventDispositionClient
+	// EventImpactProfile is the client for interacting with the EventImpactProfile builders.
+	EventImpactProfile *EventImpactProfileClient
+	// EventPropagationHit is the client for interacting with the EventPropagationHit builders.
+	EventPropagationHit *EventPropagationHitClient
 	// ExecutionIntent is the client for interacting with the ExecutionIntent builders.
 	ExecutionIntent *ExecutionIntentClient
+	// ExitRule is the client for interacting with the ExitRule builders.
+	ExitRule *ExitRuleClient
 	// FinanceReport is the client for interacting with the FinanceReport builders.
 	FinanceReport *FinanceReportClient
 	// HotRank is the client for interacting with the HotRank builders.
 	HotRank *HotRankClient
 	// HsgtTop10 is the client for interacting with the HsgtTop10 builders.
 	HsgtTop10 *HsgtTop10Client
+	// HumanOverrideLog is the client for interacting with the HumanOverrideLog builders.
+	HumanOverrideLog *HumanOverrideLogClient
 	// IntelCluster is the client for interacting with the IntelCluster builders.
 	IntelCluster *IntelClusterClient
 	// IntelFact is the client for interacting with the IntelFact builders.
@@ -176,12 +215,16 @@ type Client struct {
 	KbDocument *KbDocumentClient
 	// LhbSeat is the client for interacting with the LhbSeat builders.
 	LhbSeat *LhbSeatClient
+	// LhbSeatProfile is the client for interacting with the LhbSeatProfile builders.
+	LhbSeatProfile *LhbSeatProfileClient
 	// LimitBoard is the client for interacting with the LimitBoard builders.
 	LimitBoard *LimitBoardClient
 	// LimitPool is the client for interacting with the LimitPool builders.
 	LimitPool *LimitPoolClient
 	// LimitPremium is the client for interacting with the LimitPremium builders.
 	LimitPremium *LimitPremiumClient
+	// LimitReason is the client for interacting with the LimitReason builders.
+	LimitReason *LimitReasonClient
 	// LlmCallLog is the client for interacting with the LlmCallLog builders.
 	LlmCallLog *LlmCallLogClient
 	// MacroSeries is the client for interacting with the MacroSeries builders.
@@ -194,12 +237,16 @@ type Client struct {
 	MarketBreadth *MarketBreadthClient
 	// MarketData is the client for interacting with the MarketData builders.
 	MarketData *MarketDataClient
+	// MarketRegimeSnapshot is the client for interacting with the MarketRegimeSnapshot builders.
+	MarketRegimeSnapshot *MarketRegimeSnapshotClient
 	// MarketSentiment is the client for interacting with the MarketSentiment builders.
 	MarketSentiment *MarketSentimentClient
 	// MoneyFlow is the client for interacting with the MoneyFlow builders.
 	MoneyFlow *MoneyFlowClient
 	// MorningBriefing is the client for interacting with the MorningBriefing builders.
 	MorningBriefing *MorningBriefingClient
+	// NarrativeThread is the client for interacting with the NarrativeThread builders.
+	NarrativeThread *NarrativeThreadClient
 	// NewsSentiment is the client for interacting with the NewsSentiment builders.
 	NewsSentiment *NewsSentimentClient
 	// NotifyMessage is the client for interacting with the NotifyMessage builders.
@@ -216,6 +263,8 @@ type Client struct {
 	PaperRunSample *PaperRunSampleClient
 	// ParamProposal is the client for interacting with the ParamProposal builders.
 	ParamProposal *ParamProposalClient
+	// PolicyDiffRecord is the client for interacting with the PolicyDiffRecord builders.
+	PolicyDiffRecord *PolicyDiffRecordClient
 	// Position is the client for interacting with the Position builders.
 	Position *PositionClient
 	// PredictionCheck is the client for interacting with the PredictionCheck builders.
@@ -250,12 +299,16 @@ type Client struct {
 	SimBarCursor *SimBarCursorClient
 	// SourceHealth is the client for interacting with the SourceHealth builders.
 	SourceHealth *SourceHealthClient
+	// SourceStateLog is the client for interacting with the SourceStateLog builders.
+	SourceStateLog *SourceStateLogClient
 	// StockAlias is the client for interacting with the StockAlias builders.
 	StockAlias *StockAliasClient
 	// StockBasic is the client for interacting with the StockBasic builders.
 	StockBasic *StockBasicClient
 	// StockBlacklist is the client for interacting with the StockBlacklist builders.
 	StockBlacklist *StockBlacklistClient
+	// StockDriverAttribution is the client for interacting with the StockDriverAttribution builders.
+	StockDriverAttribution *StockDriverAttributionClient
 	// StockFactor is the client for interacting with the StockFactor builders.
 	StockFactor *StockFactorClient
 	// StockNameHistory is the client for interacting with the StockNameHistory builders.
@@ -284,6 +337,10 @@ type Client struct {
 	TradeOrder *TradeOrderClient
 	// TradeSignal is the client for interacting with the TradeSignal builders.
 	TradeSignal *TradeSignalClient
+	// TradeTag is the client for interacting with the TradeTag builders.
+	TradeTag *TradeTagClient
+	// WorkspaceUserPref is the client for interacting with the WorkspaceUserPref builders.
+	WorkspaceUserPref *WorkspaceUserPrefClient
 }
 
 // NewClient creates a new client configured with the given options.
@@ -297,12 +354,16 @@ func (c *Client) init() {
 	c.Schema = migrate.NewSchema(c.driver)
 	c.AccountSnapshot = NewAccountSnapshotClient(c.config)
 	c.AgentDecision = NewAgentDecisionClient(c.config)
+	c.AlertIncident = NewAlertIncidentClient(c.config)
 	c.AlertRule = NewAlertRuleClient(c.config)
 	c.AuditLog = NewAuditLogClient(c.config)
 	c.BackfillJob = NewBackfillJobClient(c.config)
 	c.BacktestReport = NewBacktestReportClient(c.config)
 	c.BacktestTask = NewBacktestTaskClient(c.config)
 	c.BacktestTrade = NewBacktestTradeClient(c.config)
+	c.BrainRunCheckpoint = NewBrainRunCheckpointClient(c.config)
+	c.CausalGraphEdge = NewCausalGraphEdgeClient(c.config)
+	c.CausalGraphNode = NewCausalGraphNodeClient(c.config)
 	c.CollectCursor = NewCollectCursorClient(c.config)
 	c.ConfigHead = NewConfigHeadClient(c.config)
 	c.ConfigReceipt = NewConfigReceiptClient(c.config)
@@ -310,15 +371,21 @@ func (c *Client) init() {
 	c.DataQualityIssue = NewDataQualityIssueClient(c.config)
 	c.DatasetManifest = NewDatasetManifestClient(c.config)
 	c.DatasetRecord = NewDatasetRecordClient(c.config)
+	c.DayPlan = NewDayPlanClient(c.config)
 	c.DecisionPlan = NewDecisionPlanClient(c.config)
 	c.EmotionDayFrozen = NewEmotionDayFrozenClient(c.config)
 	c.EquityUnlock = NewEquityUnlockClient(c.config)
 	c.EtfShare = NewEtfShareClient(c.config)
+	c.EventCalendar = NewEventCalendarClient(c.config)
 	c.EventDisposition = NewEventDispositionClient(c.config)
+	c.EventImpactProfile = NewEventImpactProfileClient(c.config)
+	c.EventPropagationHit = NewEventPropagationHitClient(c.config)
 	c.ExecutionIntent = NewExecutionIntentClient(c.config)
+	c.ExitRule = NewExitRuleClient(c.config)
 	c.FinanceReport = NewFinanceReportClient(c.config)
 	c.HotRank = NewHotRankClient(c.config)
 	c.HsgtTop10 = NewHsgtTop10Client(c.config)
+	c.HumanOverrideLog = NewHumanOverrideLogClient(c.config)
 	c.IntelCluster = NewIntelClusterClient(c.config)
 	c.IntelFact = NewIntelFactClient(c.config)
 	c.IntelLink = NewIntelLinkClient(c.config)
@@ -328,18 +395,22 @@ func (c *Client) init() {
 	c.KbChunk = NewKbChunkClient(c.config)
 	c.KbDocument = NewKbDocumentClient(c.config)
 	c.LhbSeat = NewLhbSeatClient(c.config)
+	c.LhbSeatProfile = NewLhbSeatProfileClient(c.config)
 	c.LimitBoard = NewLimitBoardClient(c.config)
 	c.LimitPool = NewLimitPoolClient(c.config)
 	c.LimitPremium = NewLimitPremiumClient(c.config)
+	c.LimitReason = NewLimitReasonClient(c.config)
 	c.LlmCallLog = NewLlmCallLogClient(c.config)
 	c.MacroSeries = NewMacroSeriesClient(c.config)
 	c.MarginDetail = NewMarginDetailClient(c.config)
 	c.MarginMarket = NewMarginMarketClient(c.config)
 	c.MarketBreadth = NewMarketBreadthClient(c.config)
 	c.MarketData = NewMarketDataClient(c.config)
+	c.MarketRegimeSnapshot = NewMarketRegimeSnapshotClient(c.config)
 	c.MarketSentiment = NewMarketSentimentClient(c.config)
 	c.MoneyFlow = NewMoneyFlowClient(c.config)
 	c.MorningBriefing = NewMorningBriefingClient(c.config)
+	c.NarrativeThread = NewNarrativeThreadClient(c.config)
 	c.NewsSentiment = NewNewsSentimentClient(c.config)
 	c.NotifyMessage = NewNotifyMessageClient(c.config)
 	c.OrderTrail = NewOrderTrailClient(c.config)
@@ -348,6 +419,7 @@ func (c *Client) init() {
 	c.OverseasQuote = NewOverseasQuoteClient(c.config)
 	c.PaperRunSample = NewPaperRunSampleClient(c.config)
 	c.ParamProposal = NewParamProposalClient(c.config)
+	c.PolicyDiffRecord = NewPolicyDiffRecordClient(c.config)
 	c.Position = NewPositionClient(c.config)
 	c.PredictionCheck = NewPredictionCheckClient(c.config)
 	c.RawResponse = NewRawResponseClient(c.config)
@@ -365,9 +437,11 @@ func (c *Client) init() {
 	c.SignalEvent = NewSignalEventClient(c.config)
 	c.SimBarCursor = NewSimBarCursorClient(c.config)
 	c.SourceHealth = NewSourceHealthClient(c.config)
+	c.SourceStateLog = NewSourceStateLogClient(c.config)
 	c.StockAlias = NewStockAliasClient(c.config)
 	c.StockBasic = NewStockBasicClient(c.config)
 	c.StockBlacklist = NewStockBlacklistClient(c.config)
+	c.StockDriverAttribution = NewStockDriverAttributionClient(c.config)
 	c.StockFactor = NewStockFactorClient(c.config)
 	c.StockNameHistory = NewStockNameHistoryClient(c.config)
 	c.StrategyCandidate = NewStrategyCandidateClient(c.config)
@@ -382,6 +456,8 @@ func (c *Client) init() {
 	c.TradeLedgerLock = NewTradeLedgerLockClient(c.config)
 	c.TradeOrder = NewTradeOrderClient(c.config)
 	c.TradeSignal = NewTradeSignalClient(c.config)
+	c.TradeTag = NewTradeTagClient(c.config)
+	c.WorkspaceUserPref = NewWorkspaceUserPrefClient(c.config)
 }
 
 type (
@@ -472,95 +548,114 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	cfg := c.config
 	cfg.driver = tx
 	return &Tx{
-		ctx:               ctx,
-		config:            cfg,
-		AccountSnapshot:   NewAccountSnapshotClient(cfg),
-		AgentDecision:     NewAgentDecisionClient(cfg),
-		AlertRule:         NewAlertRuleClient(cfg),
-		AuditLog:          NewAuditLogClient(cfg),
-		BackfillJob:       NewBackfillJobClient(cfg),
-		BacktestReport:    NewBacktestReportClient(cfg),
-		BacktestTask:      NewBacktestTaskClient(cfg),
-		BacktestTrade:     NewBacktestTradeClient(cfg),
-		CollectCursor:     NewCollectCursorClient(cfg),
-		ConfigHead:        NewConfigHeadClient(cfg),
-		ConfigReceipt:     NewConfigReceiptClient(cfg),
-		DailyReview:       NewDailyReviewClient(cfg),
-		DataQualityIssue:  NewDataQualityIssueClient(cfg),
-		DatasetManifest:   NewDatasetManifestClient(cfg),
-		DatasetRecord:     NewDatasetRecordClient(cfg),
-		DecisionPlan:      NewDecisionPlanClient(cfg),
-		EmotionDayFrozen:  NewEmotionDayFrozenClient(cfg),
-		EquityUnlock:      NewEquityUnlockClient(cfg),
-		EtfShare:          NewEtfShareClient(cfg),
-		EventDisposition:  NewEventDispositionClient(cfg),
-		ExecutionIntent:   NewExecutionIntentClient(cfg),
-		FinanceReport:     NewFinanceReportClient(cfg),
-		HotRank:           NewHotRankClient(cfg),
-		HsgtTop10:         NewHsgtTop10Client(cfg),
-		IntelCluster:      NewIntelClusterClient(cfg),
-		IntelFact:         NewIntelFactClient(cfg),
-		IntelLink:         NewIntelLinkClient(cfg),
-		IntradayAlert:     NewIntradayAlertClient(cfg),
-		Introspection:     NewIntrospectionClient(cfg),
-		KbCase:            NewKbCaseClient(cfg),
-		KbChunk:           NewKbChunkClient(cfg),
-		KbDocument:        NewKbDocumentClient(cfg),
-		LhbSeat:           NewLhbSeatClient(cfg),
-		LimitBoard:        NewLimitBoardClient(cfg),
-		LimitPool:         NewLimitPoolClient(cfg),
-		LimitPremium:      NewLimitPremiumClient(cfg),
-		LlmCallLog:        NewLlmCallLogClient(cfg),
-		MacroSeries:       NewMacroSeriesClient(cfg),
-		MarginDetail:      NewMarginDetailClient(cfg),
-		MarginMarket:      NewMarginMarketClient(cfg),
-		MarketBreadth:     NewMarketBreadthClient(cfg),
-		MarketData:        NewMarketDataClient(cfg),
-		MarketSentiment:   NewMarketSentimentClient(cfg),
-		MoneyFlow:         NewMoneyFlowClient(cfg),
-		MorningBriefing:   NewMorningBriefingClient(cfg),
-		NewsSentiment:     NewNewsSentimentClient(cfg),
-		NotifyMessage:     NewNotifyMessageClient(cfg),
-		OrderTrail:        NewOrderTrailClient(cfg),
-		Outbox:            NewOutboxClient(cfg),
-		OverseasMapping:   NewOverseasMappingClient(cfg),
-		OverseasQuote:     NewOverseasQuoteClient(cfg),
-		PaperRunSample:    NewPaperRunSampleClient(cfg),
-		ParamProposal:     NewParamProposalClient(cfg),
-		Position:          NewPositionClient(cfg),
-		PredictionCheck:   NewPredictionCheckClient(cfg),
-		RawResponse:       NewRawResponseClient(cfg),
-		ReportEstimate:    NewReportEstimateClient(cfg),
-		ResearchJob:       NewResearchJobClient(cfg),
-		RiskCheck:         NewRiskCheckClient(cfg),
-		RiskEvent:         NewRiskEventClient(cfg),
-		SeatStats:         NewSeatStatsClient(cfg),
-		SeatTag:           NewSeatTagClient(cfg),
-		Sector:            NewSectorClient(cfg),
-		SectorHeat:        NewSectorHeatClient(cfg),
-		SectorMember:      NewSectorMemberClient(cfg),
-		ServiceInstance:   NewServiceInstanceClient(cfg),
-		ShadowSignal:      NewShadowSignalClient(cfg),
-		SignalEvent:       NewSignalEventClient(cfg),
-		SimBarCursor:      NewSimBarCursorClient(cfg),
-		SourceHealth:      NewSourceHealthClient(cfg),
-		StockAlias:        NewStockAliasClient(cfg),
-		StockBasic:        NewStockBasicClient(cfg),
-		StockBlacklist:    NewStockBlacklistClient(cfg),
-		StockFactor:       NewStockFactorClient(cfg),
-		StockNameHistory:  NewStockNameHistoryClient(cfg),
-		StrategyCandidate: NewStrategyCandidateClient(cfg),
-		StrategyConfig:    NewStrategyConfigClient(cfg),
-		StrategyFeedback:  NewStrategyFeedbackClient(cfg),
-		StrategyLibrary:   NewStrategyLibraryClient(cfg),
-		StrategyVersion:   NewStrategyVersionClient(cfg),
-		TaskRun:           NewTaskRunClient(cfg),
-		TradeCalendar:     NewTradeCalendarClient(cfg),
-		TradeCash:         NewTradeCashClient(cfg),
-		TradeFill:         NewTradeFillClient(cfg),
-		TradeLedgerLock:   NewTradeLedgerLockClient(cfg),
-		TradeOrder:        NewTradeOrderClient(cfg),
-		TradeSignal:       NewTradeSignalClient(cfg),
+		ctx:                    ctx,
+		config:                 cfg,
+		AccountSnapshot:        NewAccountSnapshotClient(cfg),
+		AgentDecision:          NewAgentDecisionClient(cfg),
+		AlertIncident:          NewAlertIncidentClient(cfg),
+		AlertRule:              NewAlertRuleClient(cfg),
+		AuditLog:               NewAuditLogClient(cfg),
+		BackfillJob:            NewBackfillJobClient(cfg),
+		BacktestReport:         NewBacktestReportClient(cfg),
+		BacktestTask:           NewBacktestTaskClient(cfg),
+		BacktestTrade:          NewBacktestTradeClient(cfg),
+		BrainRunCheckpoint:     NewBrainRunCheckpointClient(cfg),
+		CausalGraphEdge:        NewCausalGraphEdgeClient(cfg),
+		CausalGraphNode:        NewCausalGraphNodeClient(cfg),
+		CollectCursor:          NewCollectCursorClient(cfg),
+		ConfigHead:             NewConfigHeadClient(cfg),
+		ConfigReceipt:          NewConfigReceiptClient(cfg),
+		DailyReview:            NewDailyReviewClient(cfg),
+		DataQualityIssue:       NewDataQualityIssueClient(cfg),
+		DatasetManifest:        NewDatasetManifestClient(cfg),
+		DatasetRecord:          NewDatasetRecordClient(cfg),
+		DayPlan:                NewDayPlanClient(cfg),
+		DecisionPlan:           NewDecisionPlanClient(cfg),
+		EmotionDayFrozen:       NewEmotionDayFrozenClient(cfg),
+		EquityUnlock:           NewEquityUnlockClient(cfg),
+		EtfShare:               NewEtfShareClient(cfg),
+		EventCalendar:          NewEventCalendarClient(cfg),
+		EventDisposition:       NewEventDispositionClient(cfg),
+		EventImpactProfile:     NewEventImpactProfileClient(cfg),
+		EventPropagationHit:    NewEventPropagationHitClient(cfg),
+		ExecutionIntent:        NewExecutionIntentClient(cfg),
+		ExitRule:               NewExitRuleClient(cfg),
+		FinanceReport:          NewFinanceReportClient(cfg),
+		HotRank:                NewHotRankClient(cfg),
+		HsgtTop10:              NewHsgtTop10Client(cfg),
+		HumanOverrideLog:       NewHumanOverrideLogClient(cfg),
+		IntelCluster:           NewIntelClusterClient(cfg),
+		IntelFact:              NewIntelFactClient(cfg),
+		IntelLink:              NewIntelLinkClient(cfg),
+		IntradayAlert:          NewIntradayAlertClient(cfg),
+		Introspection:          NewIntrospectionClient(cfg),
+		KbCase:                 NewKbCaseClient(cfg),
+		KbChunk:                NewKbChunkClient(cfg),
+		KbDocument:             NewKbDocumentClient(cfg),
+		LhbSeat:                NewLhbSeatClient(cfg),
+		LhbSeatProfile:         NewLhbSeatProfileClient(cfg),
+		LimitBoard:             NewLimitBoardClient(cfg),
+		LimitPool:              NewLimitPoolClient(cfg),
+		LimitPremium:           NewLimitPremiumClient(cfg),
+		LimitReason:            NewLimitReasonClient(cfg),
+		LlmCallLog:             NewLlmCallLogClient(cfg),
+		MacroSeries:            NewMacroSeriesClient(cfg),
+		MarginDetail:           NewMarginDetailClient(cfg),
+		MarginMarket:           NewMarginMarketClient(cfg),
+		MarketBreadth:          NewMarketBreadthClient(cfg),
+		MarketData:             NewMarketDataClient(cfg),
+		MarketRegimeSnapshot:   NewMarketRegimeSnapshotClient(cfg),
+		MarketSentiment:        NewMarketSentimentClient(cfg),
+		MoneyFlow:              NewMoneyFlowClient(cfg),
+		MorningBriefing:        NewMorningBriefingClient(cfg),
+		NarrativeThread:        NewNarrativeThreadClient(cfg),
+		NewsSentiment:          NewNewsSentimentClient(cfg),
+		NotifyMessage:          NewNotifyMessageClient(cfg),
+		OrderTrail:             NewOrderTrailClient(cfg),
+		Outbox:                 NewOutboxClient(cfg),
+		OverseasMapping:        NewOverseasMappingClient(cfg),
+		OverseasQuote:          NewOverseasQuoteClient(cfg),
+		PaperRunSample:         NewPaperRunSampleClient(cfg),
+		ParamProposal:          NewParamProposalClient(cfg),
+		PolicyDiffRecord:       NewPolicyDiffRecordClient(cfg),
+		Position:               NewPositionClient(cfg),
+		PredictionCheck:        NewPredictionCheckClient(cfg),
+		RawResponse:            NewRawResponseClient(cfg),
+		ReportEstimate:         NewReportEstimateClient(cfg),
+		ResearchJob:            NewResearchJobClient(cfg),
+		RiskCheck:              NewRiskCheckClient(cfg),
+		RiskEvent:              NewRiskEventClient(cfg),
+		SeatStats:              NewSeatStatsClient(cfg),
+		SeatTag:                NewSeatTagClient(cfg),
+		Sector:                 NewSectorClient(cfg),
+		SectorHeat:             NewSectorHeatClient(cfg),
+		SectorMember:           NewSectorMemberClient(cfg),
+		ServiceInstance:        NewServiceInstanceClient(cfg),
+		ShadowSignal:           NewShadowSignalClient(cfg),
+		SignalEvent:            NewSignalEventClient(cfg),
+		SimBarCursor:           NewSimBarCursorClient(cfg),
+		SourceHealth:           NewSourceHealthClient(cfg),
+		SourceStateLog:         NewSourceStateLogClient(cfg),
+		StockAlias:             NewStockAliasClient(cfg),
+		StockBasic:             NewStockBasicClient(cfg),
+		StockBlacklist:         NewStockBlacklistClient(cfg),
+		StockDriverAttribution: NewStockDriverAttributionClient(cfg),
+		StockFactor:            NewStockFactorClient(cfg),
+		StockNameHistory:       NewStockNameHistoryClient(cfg),
+		StrategyCandidate:      NewStrategyCandidateClient(cfg),
+		StrategyConfig:         NewStrategyConfigClient(cfg),
+		StrategyFeedback:       NewStrategyFeedbackClient(cfg),
+		StrategyLibrary:        NewStrategyLibraryClient(cfg),
+		StrategyVersion:        NewStrategyVersionClient(cfg),
+		TaskRun:                NewTaskRunClient(cfg),
+		TradeCalendar:          NewTradeCalendarClient(cfg),
+		TradeCash:              NewTradeCashClient(cfg),
+		TradeFill:              NewTradeFillClient(cfg),
+		TradeLedgerLock:        NewTradeLedgerLockClient(cfg),
+		TradeOrder:             NewTradeOrderClient(cfg),
+		TradeSignal:            NewTradeSignalClient(cfg),
+		TradeTag:               NewTradeTagClient(cfg),
+		WorkspaceUserPref:      NewWorkspaceUserPrefClient(cfg),
 	}, nil
 }
 
@@ -578,95 +673,114 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	cfg := c.config
 	cfg.driver = &txDriver{tx: tx, drv: c.driver}
 	return &Tx{
-		ctx:               ctx,
-		config:            cfg,
-		AccountSnapshot:   NewAccountSnapshotClient(cfg),
-		AgentDecision:     NewAgentDecisionClient(cfg),
-		AlertRule:         NewAlertRuleClient(cfg),
-		AuditLog:          NewAuditLogClient(cfg),
-		BackfillJob:       NewBackfillJobClient(cfg),
-		BacktestReport:    NewBacktestReportClient(cfg),
-		BacktestTask:      NewBacktestTaskClient(cfg),
-		BacktestTrade:     NewBacktestTradeClient(cfg),
-		CollectCursor:     NewCollectCursorClient(cfg),
-		ConfigHead:        NewConfigHeadClient(cfg),
-		ConfigReceipt:     NewConfigReceiptClient(cfg),
-		DailyReview:       NewDailyReviewClient(cfg),
-		DataQualityIssue:  NewDataQualityIssueClient(cfg),
-		DatasetManifest:   NewDatasetManifestClient(cfg),
-		DatasetRecord:     NewDatasetRecordClient(cfg),
-		DecisionPlan:      NewDecisionPlanClient(cfg),
-		EmotionDayFrozen:  NewEmotionDayFrozenClient(cfg),
-		EquityUnlock:      NewEquityUnlockClient(cfg),
-		EtfShare:          NewEtfShareClient(cfg),
-		EventDisposition:  NewEventDispositionClient(cfg),
-		ExecutionIntent:   NewExecutionIntentClient(cfg),
-		FinanceReport:     NewFinanceReportClient(cfg),
-		HotRank:           NewHotRankClient(cfg),
-		HsgtTop10:         NewHsgtTop10Client(cfg),
-		IntelCluster:      NewIntelClusterClient(cfg),
-		IntelFact:         NewIntelFactClient(cfg),
-		IntelLink:         NewIntelLinkClient(cfg),
-		IntradayAlert:     NewIntradayAlertClient(cfg),
-		Introspection:     NewIntrospectionClient(cfg),
-		KbCase:            NewKbCaseClient(cfg),
-		KbChunk:           NewKbChunkClient(cfg),
-		KbDocument:        NewKbDocumentClient(cfg),
-		LhbSeat:           NewLhbSeatClient(cfg),
-		LimitBoard:        NewLimitBoardClient(cfg),
-		LimitPool:         NewLimitPoolClient(cfg),
-		LimitPremium:      NewLimitPremiumClient(cfg),
-		LlmCallLog:        NewLlmCallLogClient(cfg),
-		MacroSeries:       NewMacroSeriesClient(cfg),
-		MarginDetail:      NewMarginDetailClient(cfg),
-		MarginMarket:      NewMarginMarketClient(cfg),
-		MarketBreadth:     NewMarketBreadthClient(cfg),
-		MarketData:        NewMarketDataClient(cfg),
-		MarketSentiment:   NewMarketSentimentClient(cfg),
-		MoneyFlow:         NewMoneyFlowClient(cfg),
-		MorningBriefing:   NewMorningBriefingClient(cfg),
-		NewsSentiment:     NewNewsSentimentClient(cfg),
-		NotifyMessage:     NewNotifyMessageClient(cfg),
-		OrderTrail:        NewOrderTrailClient(cfg),
-		Outbox:            NewOutboxClient(cfg),
-		OverseasMapping:   NewOverseasMappingClient(cfg),
-		OverseasQuote:     NewOverseasQuoteClient(cfg),
-		PaperRunSample:    NewPaperRunSampleClient(cfg),
-		ParamProposal:     NewParamProposalClient(cfg),
-		Position:          NewPositionClient(cfg),
-		PredictionCheck:   NewPredictionCheckClient(cfg),
-		RawResponse:       NewRawResponseClient(cfg),
-		ReportEstimate:    NewReportEstimateClient(cfg),
-		ResearchJob:       NewResearchJobClient(cfg),
-		RiskCheck:         NewRiskCheckClient(cfg),
-		RiskEvent:         NewRiskEventClient(cfg),
-		SeatStats:         NewSeatStatsClient(cfg),
-		SeatTag:           NewSeatTagClient(cfg),
-		Sector:            NewSectorClient(cfg),
-		SectorHeat:        NewSectorHeatClient(cfg),
-		SectorMember:      NewSectorMemberClient(cfg),
-		ServiceInstance:   NewServiceInstanceClient(cfg),
-		ShadowSignal:      NewShadowSignalClient(cfg),
-		SignalEvent:       NewSignalEventClient(cfg),
-		SimBarCursor:      NewSimBarCursorClient(cfg),
-		SourceHealth:      NewSourceHealthClient(cfg),
-		StockAlias:        NewStockAliasClient(cfg),
-		StockBasic:        NewStockBasicClient(cfg),
-		StockBlacklist:    NewStockBlacklistClient(cfg),
-		StockFactor:       NewStockFactorClient(cfg),
-		StockNameHistory:  NewStockNameHistoryClient(cfg),
-		StrategyCandidate: NewStrategyCandidateClient(cfg),
-		StrategyConfig:    NewStrategyConfigClient(cfg),
-		StrategyFeedback:  NewStrategyFeedbackClient(cfg),
-		StrategyLibrary:   NewStrategyLibraryClient(cfg),
-		StrategyVersion:   NewStrategyVersionClient(cfg),
-		TaskRun:           NewTaskRunClient(cfg),
-		TradeCalendar:     NewTradeCalendarClient(cfg),
-		TradeCash:         NewTradeCashClient(cfg),
-		TradeFill:         NewTradeFillClient(cfg),
-		TradeLedgerLock:   NewTradeLedgerLockClient(cfg),
-		TradeOrder:        NewTradeOrderClient(cfg),
-		TradeSignal:       NewTradeSignalClient(cfg),
+		ctx:                    ctx,
+		config:                 cfg,
+		AccountSnapshot:        NewAccountSnapshotClient(cfg),
+		AgentDecision:          NewAgentDecisionClient(cfg),
+		AlertIncident:          NewAlertIncidentClient(cfg),
+		AlertRule:              NewAlertRuleClient(cfg),
+		AuditLog:               NewAuditLogClient(cfg),
+		BackfillJob:            NewBackfillJobClient(cfg),
+		BacktestReport:         NewBacktestReportClient(cfg),
+		BacktestTask:           NewBacktestTaskClient(cfg),
+		BacktestTrade:          NewBacktestTradeClient(cfg),
+		BrainRunCheckpoint:     NewBrainRunCheckpointClient(cfg),
+		CausalGraphEdge:        NewCausalGraphEdgeClient(cfg),
+		CausalGraphNode:        NewCausalGraphNodeClient(cfg),
+		CollectCursor:          NewCollectCursorClient(cfg),
+		ConfigHead:             NewConfigHeadClient(cfg),
+		ConfigReceipt:          NewConfigReceiptClient(cfg),
+		DailyReview:            NewDailyReviewClient(cfg),
+		DataQualityIssue:       NewDataQualityIssueClient(cfg),
+		DatasetManifest:        NewDatasetManifestClient(cfg),
+		DatasetRecord:          NewDatasetRecordClient(cfg),
+		DayPlan:                NewDayPlanClient(cfg),
+		DecisionPlan:           NewDecisionPlanClient(cfg),
+		EmotionDayFrozen:       NewEmotionDayFrozenClient(cfg),
+		EquityUnlock:           NewEquityUnlockClient(cfg),
+		EtfShare:               NewEtfShareClient(cfg),
+		EventCalendar:          NewEventCalendarClient(cfg),
+		EventDisposition:       NewEventDispositionClient(cfg),
+		EventImpactProfile:     NewEventImpactProfileClient(cfg),
+		EventPropagationHit:    NewEventPropagationHitClient(cfg),
+		ExecutionIntent:        NewExecutionIntentClient(cfg),
+		ExitRule:               NewExitRuleClient(cfg),
+		FinanceReport:          NewFinanceReportClient(cfg),
+		HotRank:                NewHotRankClient(cfg),
+		HsgtTop10:              NewHsgtTop10Client(cfg),
+		HumanOverrideLog:       NewHumanOverrideLogClient(cfg),
+		IntelCluster:           NewIntelClusterClient(cfg),
+		IntelFact:              NewIntelFactClient(cfg),
+		IntelLink:              NewIntelLinkClient(cfg),
+		IntradayAlert:          NewIntradayAlertClient(cfg),
+		Introspection:          NewIntrospectionClient(cfg),
+		KbCase:                 NewKbCaseClient(cfg),
+		KbChunk:                NewKbChunkClient(cfg),
+		KbDocument:             NewKbDocumentClient(cfg),
+		LhbSeat:                NewLhbSeatClient(cfg),
+		LhbSeatProfile:         NewLhbSeatProfileClient(cfg),
+		LimitBoard:             NewLimitBoardClient(cfg),
+		LimitPool:              NewLimitPoolClient(cfg),
+		LimitPremium:           NewLimitPremiumClient(cfg),
+		LimitReason:            NewLimitReasonClient(cfg),
+		LlmCallLog:             NewLlmCallLogClient(cfg),
+		MacroSeries:            NewMacroSeriesClient(cfg),
+		MarginDetail:           NewMarginDetailClient(cfg),
+		MarginMarket:           NewMarginMarketClient(cfg),
+		MarketBreadth:          NewMarketBreadthClient(cfg),
+		MarketData:             NewMarketDataClient(cfg),
+		MarketRegimeSnapshot:   NewMarketRegimeSnapshotClient(cfg),
+		MarketSentiment:        NewMarketSentimentClient(cfg),
+		MoneyFlow:              NewMoneyFlowClient(cfg),
+		MorningBriefing:        NewMorningBriefingClient(cfg),
+		NarrativeThread:        NewNarrativeThreadClient(cfg),
+		NewsSentiment:          NewNewsSentimentClient(cfg),
+		NotifyMessage:          NewNotifyMessageClient(cfg),
+		OrderTrail:             NewOrderTrailClient(cfg),
+		Outbox:                 NewOutboxClient(cfg),
+		OverseasMapping:        NewOverseasMappingClient(cfg),
+		OverseasQuote:          NewOverseasQuoteClient(cfg),
+		PaperRunSample:         NewPaperRunSampleClient(cfg),
+		ParamProposal:          NewParamProposalClient(cfg),
+		PolicyDiffRecord:       NewPolicyDiffRecordClient(cfg),
+		Position:               NewPositionClient(cfg),
+		PredictionCheck:        NewPredictionCheckClient(cfg),
+		RawResponse:            NewRawResponseClient(cfg),
+		ReportEstimate:         NewReportEstimateClient(cfg),
+		ResearchJob:            NewResearchJobClient(cfg),
+		RiskCheck:              NewRiskCheckClient(cfg),
+		RiskEvent:              NewRiskEventClient(cfg),
+		SeatStats:              NewSeatStatsClient(cfg),
+		SeatTag:                NewSeatTagClient(cfg),
+		Sector:                 NewSectorClient(cfg),
+		SectorHeat:             NewSectorHeatClient(cfg),
+		SectorMember:           NewSectorMemberClient(cfg),
+		ServiceInstance:        NewServiceInstanceClient(cfg),
+		ShadowSignal:           NewShadowSignalClient(cfg),
+		SignalEvent:            NewSignalEventClient(cfg),
+		SimBarCursor:           NewSimBarCursorClient(cfg),
+		SourceHealth:           NewSourceHealthClient(cfg),
+		SourceStateLog:         NewSourceStateLogClient(cfg),
+		StockAlias:             NewStockAliasClient(cfg),
+		StockBasic:             NewStockBasicClient(cfg),
+		StockBlacklist:         NewStockBlacklistClient(cfg),
+		StockDriverAttribution: NewStockDriverAttributionClient(cfg),
+		StockFactor:            NewStockFactorClient(cfg),
+		StockNameHistory:       NewStockNameHistoryClient(cfg),
+		StrategyCandidate:      NewStrategyCandidateClient(cfg),
+		StrategyConfig:         NewStrategyConfigClient(cfg),
+		StrategyFeedback:       NewStrategyFeedbackClient(cfg),
+		StrategyLibrary:        NewStrategyLibraryClient(cfg),
+		StrategyVersion:        NewStrategyVersionClient(cfg),
+		TaskRun:                NewTaskRunClient(cfg),
+		TradeCalendar:          NewTradeCalendarClient(cfg),
+		TradeCash:              NewTradeCashClient(cfg),
+		TradeFill:              NewTradeFillClient(cfg),
+		TradeLedgerLock:        NewTradeLedgerLockClient(cfg),
+		TradeOrder:             NewTradeOrderClient(cfg),
+		TradeSignal:            NewTradeSignalClient(cfg),
+		TradeTag:               NewTradeTagClient(cfg),
+		WorkspaceUserPref:      NewWorkspaceUserPrefClient(cfg),
 	}, nil
 }
 
@@ -696,25 +810,31 @@ func (c *Client) Close() error {
 // In order to add hooks to a specific client, call: `client.Node.Use(...)`.
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
-		c.AccountSnapshot, c.AgentDecision, c.AlertRule, c.AuditLog, c.BackfillJob,
-		c.BacktestReport, c.BacktestTask, c.BacktestTrade, c.CollectCursor,
+		c.AccountSnapshot, c.AgentDecision, c.AlertIncident, c.AlertRule, c.AuditLog,
+		c.BackfillJob, c.BacktestReport, c.BacktestTask, c.BacktestTrade,
+		c.BrainRunCheckpoint, c.CausalGraphEdge, c.CausalGraphNode, c.CollectCursor,
 		c.ConfigHead, c.ConfigReceipt, c.DailyReview, c.DataQualityIssue,
-		c.DatasetManifest, c.DatasetRecord, c.DecisionPlan, c.EmotionDayFrozen,
-		c.EquityUnlock, c.EtfShare, c.EventDisposition, c.ExecutionIntent,
-		c.FinanceReport, c.HotRank, c.HsgtTop10, c.IntelCluster, c.IntelFact,
-		c.IntelLink, c.IntradayAlert, c.Introspection, c.KbCase, c.KbChunk,
-		c.KbDocument, c.LhbSeat, c.LimitBoard, c.LimitPool, c.LimitPremium,
+		c.DatasetManifest, c.DatasetRecord, c.DayPlan, c.DecisionPlan,
+		c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare, c.EventCalendar,
+		c.EventDisposition, c.EventImpactProfile, c.EventPropagationHit,
+		c.ExecutionIntent, c.ExitRule, c.FinanceReport, c.HotRank, c.HsgtTop10,
+		c.HumanOverrideLog, c.IntelCluster, c.IntelFact, c.IntelLink, c.IntradayAlert,
+		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LhbSeat,
+		c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium, c.LimitReason,
 		c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket, c.MarketBreadth,
-		c.MarketData, c.MarketSentiment, c.MoneyFlow, c.MorningBriefing,
-		c.NewsSentiment, c.NotifyMessage, c.OrderTrail, c.Outbox, c.OverseasMapping,
-		c.OverseasQuote, c.PaperRunSample, c.ParamProposal, c.Position,
-		c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck,
-		c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
+		c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment, c.MoneyFlow,
+		c.MorningBriefing, c.NarrativeThread, c.NewsSentiment, c.NotifyMessage,
+		c.OrderTrail, c.Outbox, c.OverseasMapping, c.OverseasQuote, c.PaperRunSample,
+		c.ParamProposal, c.PolicyDiffRecord, c.Position, c.PredictionCheck,
+		c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck, c.RiskEvent,
+		c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
 		c.ServiceInstance, c.ShadowSignal, c.SignalEvent, c.SimBarCursor,
-		c.SourceHealth, c.StockAlias, c.StockBasic, c.StockBlacklist, c.StockFactor,
-		c.StockNameHistory, c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback,
-		c.StrategyLibrary, c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash,
-		c.TradeFill, c.TradeLedgerLock, c.TradeOrder, c.TradeSignal,
+		c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
+		c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
+		c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback, c.StrategyLibrary,
+		c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash, c.TradeFill,
+		c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
+		c.WorkspaceUserPref,
 	} {
 		n.Use(hooks...)
 	}
@@ -724,25 +844,31 @@ func (c *Client) Use(hooks ...Hook) {
 // In order to add interceptors to a specific client, call: `client.Node.Intercept(...)`.
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
-		c.AccountSnapshot, c.AgentDecision, c.AlertRule, c.AuditLog, c.BackfillJob,
-		c.BacktestReport, c.BacktestTask, c.BacktestTrade, c.CollectCursor,
+		c.AccountSnapshot, c.AgentDecision, c.AlertIncident, c.AlertRule, c.AuditLog,
+		c.BackfillJob, c.BacktestReport, c.BacktestTask, c.BacktestTrade,
+		c.BrainRunCheckpoint, c.CausalGraphEdge, c.CausalGraphNode, c.CollectCursor,
 		c.ConfigHead, c.ConfigReceipt, c.DailyReview, c.DataQualityIssue,
-		c.DatasetManifest, c.DatasetRecord, c.DecisionPlan, c.EmotionDayFrozen,
-		c.EquityUnlock, c.EtfShare, c.EventDisposition, c.ExecutionIntent,
-		c.FinanceReport, c.HotRank, c.HsgtTop10, c.IntelCluster, c.IntelFact,
-		c.IntelLink, c.IntradayAlert, c.Introspection, c.KbCase, c.KbChunk,
-		c.KbDocument, c.LhbSeat, c.LimitBoard, c.LimitPool, c.LimitPremium,
+		c.DatasetManifest, c.DatasetRecord, c.DayPlan, c.DecisionPlan,
+		c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare, c.EventCalendar,
+		c.EventDisposition, c.EventImpactProfile, c.EventPropagationHit,
+		c.ExecutionIntent, c.ExitRule, c.FinanceReport, c.HotRank, c.HsgtTop10,
+		c.HumanOverrideLog, c.IntelCluster, c.IntelFact, c.IntelLink, c.IntradayAlert,
+		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LhbSeat,
+		c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium, c.LimitReason,
 		c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket, c.MarketBreadth,
-		c.MarketData, c.MarketSentiment, c.MoneyFlow, c.MorningBriefing,
-		c.NewsSentiment, c.NotifyMessage, c.OrderTrail, c.Outbox, c.OverseasMapping,
-		c.OverseasQuote, c.PaperRunSample, c.ParamProposal, c.Position,
-		c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck,
-		c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
+		c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment, c.MoneyFlow,
+		c.MorningBriefing, c.NarrativeThread, c.NewsSentiment, c.NotifyMessage,
+		c.OrderTrail, c.Outbox, c.OverseasMapping, c.OverseasQuote, c.PaperRunSample,
+		c.ParamProposal, c.PolicyDiffRecord, c.Position, c.PredictionCheck,
+		c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck, c.RiskEvent,
+		c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
 		c.ServiceInstance, c.ShadowSignal, c.SignalEvent, c.SimBarCursor,
-		c.SourceHealth, c.StockAlias, c.StockBasic, c.StockBlacklist, c.StockFactor,
-		c.StockNameHistory, c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback,
-		c.StrategyLibrary, c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash,
-		c.TradeFill, c.TradeLedgerLock, c.TradeOrder, c.TradeSignal,
+		c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
+		c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
+		c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback, c.StrategyLibrary,
+		c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash, c.TradeFill,
+		c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
+		c.WorkspaceUserPref,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -755,6 +881,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.AccountSnapshot.mutate(ctx, m)
 	case *AgentDecisionMutation:
 		return c.AgentDecision.mutate(ctx, m)
+	case *AlertIncidentMutation:
+		return c.AlertIncident.mutate(ctx, m)
 	case *AlertRuleMutation:
 		return c.AlertRule.mutate(ctx, m)
 	case *AuditLogMutation:
@@ -767,6 +895,12 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.BacktestTask.mutate(ctx, m)
 	case *BacktestTradeMutation:
 		return c.BacktestTrade.mutate(ctx, m)
+	case *BrainRunCheckpointMutation:
+		return c.BrainRunCheckpoint.mutate(ctx, m)
+	case *CausalGraphEdgeMutation:
+		return c.CausalGraphEdge.mutate(ctx, m)
+	case *CausalGraphNodeMutation:
+		return c.CausalGraphNode.mutate(ctx, m)
 	case *CollectCursorMutation:
 		return c.CollectCursor.mutate(ctx, m)
 	case *ConfigHeadMutation:
@@ -781,6 +915,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.DatasetManifest.mutate(ctx, m)
 	case *DatasetRecordMutation:
 		return c.DatasetRecord.mutate(ctx, m)
+	case *DayPlanMutation:
+		return c.DayPlan.mutate(ctx, m)
 	case *DecisionPlanMutation:
 		return c.DecisionPlan.mutate(ctx, m)
 	case *EmotionDayFrozenMutation:
@@ -789,16 +925,26 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.EquityUnlock.mutate(ctx, m)
 	case *EtfShareMutation:
 		return c.EtfShare.mutate(ctx, m)
+	case *EventCalendarMutation:
+		return c.EventCalendar.mutate(ctx, m)
 	case *EventDispositionMutation:
 		return c.EventDisposition.mutate(ctx, m)
+	case *EventImpactProfileMutation:
+		return c.EventImpactProfile.mutate(ctx, m)
+	case *EventPropagationHitMutation:
+		return c.EventPropagationHit.mutate(ctx, m)
 	case *ExecutionIntentMutation:
 		return c.ExecutionIntent.mutate(ctx, m)
+	case *ExitRuleMutation:
+		return c.ExitRule.mutate(ctx, m)
 	case *FinanceReportMutation:
 		return c.FinanceReport.mutate(ctx, m)
 	case *HotRankMutation:
 		return c.HotRank.mutate(ctx, m)
 	case *HsgtTop10Mutation:
 		return c.HsgtTop10.mutate(ctx, m)
+	case *HumanOverrideLogMutation:
+		return c.HumanOverrideLog.mutate(ctx, m)
 	case *IntelClusterMutation:
 		return c.IntelCluster.mutate(ctx, m)
 	case *IntelFactMutation:
@@ -817,12 +963,16 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.KbDocument.mutate(ctx, m)
 	case *LhbSeatMutation:
 		return c.LhbSeat.mutate(ctx, m)
+	case *LhbSeatProfileMutation:
+		return c.LhbSeatProfile.mutate(ctx, m)
 	case *LimitBoardMutation:
 		return c.LimitBoard.mutate(ctx, m)
 	case *LimitPoolMutation:
 		return c.LimitPool.mutate(ctx, m)
 	case *LimitPremiumMutation:
 		return c.LimitPremium.mutate(ctx, m)
+	case *LimitReasonMutation:
+		return c.LimitReason.mutate(ctx, m)
 	case *LlmCallLogMutation:
 		return c.LlmCallLog.mutate(ctx, m)
 	case *MacroSeriesMutation:
@@ -835,12 +985,16 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.MarketBreadth.mutate(ctx, m)
 	case *MarketDataMutation:
 		return c.MarketData.mutate(ctx, m)
+	case *MarketRegimeSnapshotMutation:
+		return c.MarketRegimeSnapshot.mutate(ctx, m)
 	case *MarketSentimentMutation:
 		return c.MarketSentiment.mutate(ctx, m)
 	case *MoneyFlowMutation:
 		return c.MoneyFlow.mutate(ctx, m)
 	case *MorningBriefingMutation:
 		return c.MorningBriefing.mutate(ctx, m)
+	case *NarrativeThreadMutation:
+		return c.NarrativeThread.mutate(ctx, m)
 	case *NewsSentimentMutation:
 		return c.NewsSentiment.mutate(ctx, m)
 	case *NotifyMessageMutation:
@@ -857,6 +1011,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.PaperRunSample.mutate(ctx, m)
 	case *ParamProposalMutation:
 		return c.ParamProposal.mutate(ctx, m)
+	case *PolicyDiffRecordMutation:
+		return c.PolicyDiffRecord.mutate(ctx, m)
 	case *PositionMutation:
 		return c.Position.mutate(ctx, m)
 	case *PredictionCheckMutation:
@@ -891,12 +1047,16 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.SimBarCursor.mutate(ctx, m)
 	case *SourceHealthMutation:
 		return c.SourceHealth.mutate(ctx, m)
+	case *SourceStateLogMutation:
+		return c.SourceStateLog.mutate(ctx, m)
 	case *StockAliasMutation:
 		return c.StockAlias.mutate(ctx, m)
 	case *StockBasicMutation:
 		return c.StockBasic.mutate(ctx, m)
 	case *StockBlacklistMutation:
 		return c.StockBlacklist.mutate(ctx, m)
+	case *StockDriverAttributionMutation:
+		return c.StockDriverAttribution.mutate(ctx, m)
 	case *StockFactorMutation:
 		return c.StockFactor.mutate(ctx, m)
 	case *StockNameHistoryMutation:
@@ -925,6 +1085,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.TradeOrder.mutate(ctx, m)
 	case *TradeSignalMutation:
 		return c.TradeSignal.mutate(ctx, m)
+	case *TradeTagMutation:
+		return c.TradeTag.mutate(ctx, m)
+	case *WorkspaceUserPrefMutation:
+		return c.WorkspaceUserPref.mutate(ctx, m)
 	default:
 		return nil, fmt.Errorf("ent: unknown mutation type %T", m)
 	}
@@ -1193,6 +1357,139 @@ func (c *AgentDecisionClient) mutate(ctx context.Context, m *AgentDecisionMutati
 		return (&AgentDecisionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown AgentDecision mutation op: %q", m.Op())
+	}
+}
+
+// AlertIncidentClient is a client for the AlertIncident schema.
+type AlertIncidentClient struct {
+	config
+}
+
+// NewAlertIncidentClient returns a client for the AlertIncident from the given config.
+func NewAlertIncidentClient(c config) *AlertIncidentClient {
+	return &AlertIncidentClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `alertincident.Hooks(f(g(h())))`.
+func (c *AlertIncidentClient) Use(hooks ...Hook) {
+	c.hooks.AlertIncident = append(c.hooks.AlertIncident, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `alertincident.Intercept(f(g(h())))`.
+func (c *AlertIncidentClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AlertIncident = append(c.inters.AlertIncident, interceptors...)
+}
+
+// Create returns a builder for creating a AlertIncident entity.
+func (c *AlertIncidentClient) Create() *AlertIncidentCreate {
+	mutation := newAlertIncidentMutation(c.config, OpCreate)
+	return &AlertIncidentCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AlertIncident entities.
+func (c *AlertIncidentClient) CreateBulk(builders ...*AlertIncidentCreate) *AlertIncidentCreateBulk {
+	return &AlertIncidentCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AlertIncidentClient) MapCreateBulk(slice any, setFunc func(*AlertIncidentCreate, int)) *AlertIncidentCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AlertIncidentCreateBulk{err: fmt.Errorf("calling to AlertIncidentClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AlertIncidentCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AlertIncidentCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AlertIncident.
+func (c *AlertIncidentClient) Update() *AlertIncidentUpdate {
+	mutation := newAlertIncidentMutation(c.config, OpUpdate)
+	return &AlertIncidentUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AlertIncidentClient) UpdateOne(_m *AlertIncident) *AlertIncidentUpdateOne {
+	mutation := newAlertIncidentMutation(c.config, OpUpdateOne, withAlertIncident(_m))
+	return &AlertIncidentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AlertIncidentClient) UpdateOneID(id int) *AlertIncidentUpdateOne {
+	mutation := newAlertIncidentMutation(c.config, OpUpdateOne, withAlertIncidentID(id))
+	return &AlertIncidentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AlertIncident.
+func (c *AlertIncidentClient) Delete() *AlertIncidentDelete {
+	mutation := newAlertIncidentMutation(c.config, OpDelete)
+	return &AlertIncidentDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AlertIncidentClient) DeleteOne(_m *AlertIncident) *AlertIncidentDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AlertIncidentClient) DeleteOneID(id int) *AlertIncidentDeleteOne {
+	builder := c.Delete().Where(alertincident.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AlertIncidentDeleteOne{builder}
+}
+
+// Query returns a query builder for AlertIncident.
+func (c *AlertIncidentClient) Query() *AlertIncidentQuery {
+	return &AlertIncidentQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAlertIncident},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AlertIncident entity by its id.
+func (c *AlertIncidentClient) Get(ctx context.Context, id int) (*AlertIncident, error) {
+	return c.Query().Where(alertincident.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AlertIncidentClient) GetX(ctx context.Context, id int) *AlertIncident {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AlertIncidentClient) Hooks() []Hook {
+	return c.hooks.AlertIncident
+}
+
+// Interceptors returns the client interceptors.
+func (c *AlertIncidentClient) Interceptors() []Interceptor {
+	return c.inters.AlertIncident
+}
+
+func (c *AlertIncidentClient) mutate(ctx context.Context, m *AlertIncidentMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AlertIncidentCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AlertIncidentUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AlertIncidentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AlertIncidentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AlertIncident mutation op: %q", m.Op())
 	}
 }
 
@@ -1991,6 +2288,405 @@ func (c *BacktestTradeClient) mutate(ctx context.Context, m *BacktestTradeMutati
 		return (&BacktestTradeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown BacktestTrade mutation op: %q", m.Op())
+	}
+}
+
+// BrainRunCheckpointClient is a client for the BrainRunCheckpoint schema.
+type BrainRunCheckpointClient struct {
+	config
+}
+
+// NewBrainRunCheckpointClient returns a client for the BrainRunCheckpoint from the given config.
+func NewBrainRunCheckpointClient(c config) *BrainRunCheckpointClient {
+	return &BrainRunCheckpointClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `brainruncheckpoint.Hooks(f(g(h())))`.
+func (c *BrainRunCheckpointClient) Use(hooks ...Hook) {
+	c.hooks.BrainRunCheckpoint = append(c.hooks.BrainRunCheckpoint, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `brainruncheckpoint.Intercept(f(g(h())))`.
+func (c *BrainRunCheckpointClient) Intercept(interceptors ...Interceptor) {
+	c.inters.BrainRunCheckpoint = append(c.inters.BrainRunCheckpoint, interceptors...)
+}
+
+// Create returns a builder for creating a BrainRunCheckpoint entity.
+func (c *BrainRunCheckpointClient) Create() *BrainRunCheckpointCreate {
+	mutation := newBrainRunCheckpointMutation(c.config, OpCreate)
+	return &BrainRunCheckpointCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of BrainRunCheckpoint entities.
+func (c *BrainRunCheckpointClient) CreateBulk(builders ...*BrainRunCheckpointCreate) *BrainRunCheckpointCreateBulk {
+	return &BrainRunCheckpointCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *BrainRunCheckpointClient) MapCreateBulk(slice any, setFunc func(*BrainRunCheckpointCreate, int)) *BrainRunCheckpointCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &BrainRunCheckpointCreateBulk{err: fmt.Errorf("calling to BrainRunCheckpointClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*BrainRunCheckpointCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &BrainRunCheckpointCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for BrainRunCheckpoint.
+func (c *BrainRunCheckpointClient) Update() *BrainRunCheckpointUpdate {
+	mutation := newBrainRunCheckpointMutation(c.config, OpUpdate)
+	return &BrainRunCheckpointUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *BrainRunCheckpointClient) UpdateOne(_m *BrainRunCheckpoint) *BrainRunCheckpointUpdateOne {
+	mutation := newBrainRunCheckpointMutation(c.config, OpUpdateOne, withBrainRunCheckpoint(_m))
+	return &BrainRunCheckpointUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *BrainRunCheckpointClient) UpdateOneID(id int) *BrainRunCheckpointUpdateOne {
+	mutation := newBrainRunCheckpointMutation(c.config, OpUpdateOne, withBrainRunCheckpointID(id))
+	return &BrainRunCheckpointUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for BrainRunCheckpoint.
+func (c *BrainRunCheckpointClient) Delete() *BrainRunCheckpointDelete {
+	mutation := newBrainRunCheckpointMutation(c.config, OpDelete)
+	return &BrainRunCheckpointDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *BrainRunCheckpointClient) DeleteOne(_m *BrainRunCheckpoint) *BrainRunCheckpointDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *BrainRunCheckpointClient) DeleteOneID(id int) *BrainRunCheckpointDeleteOne {
+	builder := c.Delete().Where(brainruncheckpoint.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &BrainRunCheckpointDeleteOne{builder}
+}
+
+// Query returns a query builder for BrainRunCheckpoint.
+func (c *BrainRunCheckpointClient) Query() *BrainRunCheckpointQuery {
+	return &BrainRunCheckpointQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeBrainRunCheckpoint},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a BrainRunCheckpoint entity by its id.
+func (c *BrainRunCheckpointClient) Get(ctx context.Context, id int) (*BrainRunCheckpoint, error) {
+	return c.Query().Where(brainruncheckpoint.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *BrainRunCheckpointClient) GetX(ctx context.Context, id int) *BrainRunCheckpoint {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *BrainRunCheckpointClient) Hooks() []Hook {
+	return c.hooks.BrainRunCheckpoint
+}
+
+// Interceptors returns the client interceptors.
+func (c *BrainRunCheckpointClient) Interceptors() []Interceptor {
+	return c.inters.BrainRunCheckpoint
+}
+
+func (c *BrainRunCheckpointClient) mutate(ctx context.Context, m *BrainRunCheckpointMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&BrainRunCheckpointCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&BrainRunCheckpointUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&BrainRunCheckpointUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&BrainRunCheckpointDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown BrainRunCheckpoint mutation op: %q", m.Op())
+	}
+}
+
+// CausalGraphEdgeClient is a client for the CausalGraphEdge schema.
+type CausalGraphEdgeClient struct {
+	config
+}
+
+// NewCausalGraphEdgeClient returns a client for the CausalGraphEdge from the given config.
+func NewCausalGraphEdgeClient(c config) *CausalGraphEdgeClient {
+	return &CausalGraphEdgeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `causalgraphedge.Hooks(f(g(h())))`.
+func (c *CausalGraphEdgeClient) Use(hooks ...Hook) {
+	c.hooks.CausalGraphEdge = append(c.hooks.CausalGraphEdge, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `causalgraphedge.Intercept(f(g(h())))`.
+func (c *CausalGraphEdgeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.CausalGraphEdge = append(c.inters.CausalGraphEdge, interceptors...)
+}
+
+// Create returns a builder for creating a CausalGraphEdge entity.
+func (c *CausalGraphEdgeClient) Create() *CausalGraphEdgeCreate {
+	mutation := newCausalGraphEdgeMutation(c.config, OpCreate)
+	return &CausalGraphEdgeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of CausalGraphEdge entities.
+func (c *CausalGraphEdgeClient) CreateBulk(builders ...*CausalGraphEdgeCreate) *CausalGraphEdgeCreateBulk {
+	return &CausalGraphEdgeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *CausalGraphEdgeClient) MapCreateBulk(slice any, setFunc func(*CausalGraphEdgeCreate, int)) *CausalGraphEdgeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &CausalGraphEdgeCreateBulk{err: fmt.Errorf("calling to CausalGraphEdgeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*CausalGraphEdgeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &CausalGraphEdgeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for CausalGraphEdge.
+func (c *CausalGraphEdgeClient) Update() *CausalGraphEdgeUpdate {
+	mutation := newCausalGraphEdgeMutation(c.config, OpUpdate)
+	return &CausalGraphEdgeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *CausalGraphEdgeClient) UpdateOne(_m *CausalGraphEdge) *CausalGraphEdgeUpdateOne {
+	mutation := newCausalGraphEdgeMutation(c.config, OpUpdateOne, withCausalGraphEdge(_m))
+	return &CausalGraphEdgeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *CausalGraphEdgeClient) UpdateOneID(id int) *CausalGraphEdgeUpdateOne {
+	mutation := newCausalGraphEdgeMutation(c.config, OpUpdateOne, withCausalGraphEdgeID(id))
+	return &CausalGraphEdgeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for CausalGraphEdge.
+func (c *CausalGraphEdgeClient) Delete() *CausalGraphEdgeDelete {
+	mutation := newCausalGraphEdgeMutation(c.config, OpDelete)
+	return &CausalGraphEdgeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *CausalGraphEdgeClient) DeleteOne(_m *CausalGraphEdge) *CausalGraphEdgeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *CausalGraphEdgeClient) DeleteOneID(id int) *CausalGraphEdgeDeleteOne {
+	builder := c.Delete().Where(causalgraphedge.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &CausalGraphEdgeDeleteOne{builder}
+}
+
+// Query returns a query builder for CausalGraphEdge.
+func (c *CausalGraphEdgeClient) Query() *CausalGraphEdgeQuery {
+	return &CausalGraphEdgeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeCausalGraphEdge},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a CausalGraphEdge entity by its id.
+func (c *CausalGraphEdgeClient) Get(ctx context.Context, id int) (*CausalGraphEdge, error) {
+	return c.Query().Where(causalgraphedge.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *CausalGraphEdgeClient) GetX(ctx context.Context, id int) *CausalGraphEdge {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *CausalGraphEdgeClient) Hooks() []Hook {
+	return c.hooks.CausalGraphEdge
+}
+
+// Interceptors returns the client interceptors.
+func (c *CausalGraphEdgeClient) Interceptors() []Interceptor {
+	return c.inters.CausalGraphEdge
+}
+
+func (c *CausalGraphEdgeClient) mutate(ctx context.Context, m *CausalGraphEdgeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&CausalGraphEdgeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&CausalGraphEdgeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&CausalGraphEdgeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&CausalGraphEdgeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown CausalGraphEdge mutation op: %q", m.Op())
+	}
+}
+
+// CausalGraphNodeClient is a client for the CausalGraphNode schema.
+type CausalGraphNodeClient struct {
+	config
+}
+
+// NewCausalGraphNodeClient returns a client for the CausalGraphNode from the given config.
+func NewCausalGraphNodeClient(c config) *CausalGraphNodeClient {
+	return &CausalGraphNodeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `causalgraphnode.Hooks(f(g(h())))`.
+func (c *CausalGraphNodeClient) Use(hooks ...Hook) {
+	c.hooks.CausalGraphNode = append(c.hooks.CausalGraphNode, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `causalgraphnode.Intercept(f(g(h())))`.
+func (c *CausalGraphNodeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.CausalGraphNode = append(c.inters.CausalGraphNode, interceptors...)
+}
+
+// Create returns a builder for creating a CausalGraphNode entity.
+func (c *CausalGraphNodeClient) Create() *CausalGraphNodeCreate {
+	mutation := newCausalGraphNodeMutation(c.config, OpCreate)
+	return &CausalGraphNodeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of CausalGraphNode entities.
+func (c *CausalGraphNodeClient) CreateBulk(builders ...*CausalGraphNodeCreate) *CausalGraphNodeCreateBulk {
+	return &CausalGraphNodeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *CausalGraphNodeClient) MapCreateBulk(slice any, setFunc func(*CausalGraphNodeCreate, int)) *CausalGraphNodeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &CausalGraphNodeCreateBulk{err: fmt.Errorf("calling to CausalGraphNodeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*CausalGraphNodeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &CausalGraphNodeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for CausalGraphNode.
+func (c *CausalGraphNodeClient) Update() *CausalGraphNodeUpdate {
+	mutation := newCausalGraphNodeMutation(c.config, OpUpdate)
+	return &CausalGraphNodeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *CausalGraphNodeClient) UpdateOne(_m *CausalGraphNode) *CausalGraphNodeUpdateOne {
+	mutation := newCausalGraphNodeMutation(c.config, OpUpdateOne, withCausalGraphNode(_m))
+	return &CausalGraphNodeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *CausalGraphNodeClient) UpdateOneID(id int) *CausalGraphNodeUpdateOne {
+	mutation := newCausalGraphNodeMutation(c.config, OpUpdateOne, withCausalGraphNodeID(id))
+	return &CausalGraphNodeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for CausalGraphNode.
+func (c *CausalGraphNodeClient) Delete() *CausalGraphNodeDelete {
+	mutation := newCausalGraphNodeMutation(c.config, OpDelete)
+	return &CausalGraphNodeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *CausalGraphNodeClient) DeleteOne(_m *CausalGraphNode) *CausalGraphNodeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *CausalGraphNodeClient) DeleteOneID(id int) *CausalGraphNodeDeleteOne {
+	builder := c.Delete().Where(causalgraphnode.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &CausalGraphNodeDeleteOne{builder}
+}
+
+// Query returns a query builder for CausalGraphNode.
+func (c *CausalGraphNodeClient) Query() *CausalGraphNodeQuery {
+	return &CausalGraphNodeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeCausalGraphNode},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a CausalGraphNode entity by its id.
+func (c *CausalGraphNodeClient) Get(ctx context.Context, id int) (*CausalGraphNode, error) {
+	return c.Query().Where(causalgraphnode.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *CausalGraphNodeClient) GetX(ctx context.Context, id int) *CausalGraphNode {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *CausalGraphNodeClient) Hooks() []Hook {
+	return c.hooks.CausalGraphNode
+}
+
+// Interceptors returns the client interceptors.
+func (c *CausalGraphNodeClient) Interceptors() []Interceptor {
+	return c.inters.CausalGraphNode
+}
+
+func (c *CausalGraphNodeClient) mutate(ctx context.Context, m *CausalGraphNodeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&CausalGraphNodeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&CausalGraphNodeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&CausalGraphNodeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&CausalGraphNodeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown CausalGraphNode mutation op: %q", m.Op())
 	}
 }
 
@@ -2925,6 +3621,139 @@ func (c *DatasetRecordClient) mutate(ctx context.Context, m *DatasetRecordMutati
 	}
 }
 
+// DayPlanClient is a client for the DayPlan schema.
+type DayPlanClient struct {
+	config
+}
+
+// NewDayPlanClient returns a client for the DayPlan from the given config.
+func NewDayPlanClient(c config) *DayPlanClient {
+	return &DayPlanClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `dayplan.Hooks(f(g(h())))`.
+func (c *DayPlanClient) Use(hooks ...Hook) {
+	c.hooks.DayPlan = append(c.hooks.DayPlan, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `dayplan.Intercept(f(g(h())))`.
+func (c *DayPlanClient) Intercept(interceptors ...Interceptor) {
+	c.inters.DayPlan = append(c.inters.DayPlan, interceptors...)
+}
+
+// Create returns a builder for creating a DayPlan entity.
+func (c *DayPlanClient) Create() *DayPlanCreate {
+	mutation := newDayPlanMutation(c.config, OpCreate)
+	return &DayPlanCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of DayPlan entities.
+func (c *DayPlanClient) CreateBulk(builders ...*DayPlanCreate) *DayPlanCreateBulk {
+	return &DayPlanCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *DayPlanClient) MapCreateBulk(slice any, setFunc func(*DayPlanCreate, int)) *DayPlanCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &DayPlanCreateBulk{err: fmt.Errorf("calling to DayPlanClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*DayPlanCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &DayPlanCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for DayPlan.
+func (c *DayPlanClient) Update() *DayPlanUpdate {
+	mutation := newDayPlanMutation(c.config, OpUpdate)
+	return &DayPlanUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *DayPlanClient) UpdateOne(_m *DayPlan) *DayPlanUpdateOne {
+	mutation := newDayPlanMutation(c.config, OpUpdateOne, withDayPlan(_m))
+	return &DayPlanUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *DayPlanClient) UpdateOneID(id int) *DayPlanUpdateOne {
+	mutation := newDayPlanMutation(c.config, OpUpdateOne, withDayPlanID(id))
+	return &DayPlanUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for DayPlan.
+func (c *DayPlanClient) Delete() *DayPlanDelete {
+	mutation := newDayPlanMutation(c.config, OpDelete)
+	return &DayPlanDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *DayPlanClient) DeleteOne(_m *DayPlan) *DayPlanDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *DayPlanClient) DeleteOneID(id int) *DayPlanDeleteOne {
+	builder := c.Delete().Where(dayplan.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &DayPlanDeleteOne{builder}
+}
+
+// Query returns a query builder for DayPlan.
+func (c *DayPlanClient) Query() *DayPlanQuery {
+	return &DayPlanQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeDayPlan},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a DayPlan entity by its id.
+func (c *DayPlanClient) Get(ctx context.Context, id int) (*DayPlan, error) {
+	return c.Query().Where(dayplan.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *DayPlanClient) GetX(ctx context.Context, id int) *DayPlan {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *DayPlanClient) Hooks() []Hook {
+	return c.hooks.DayPlan
+}
+
+// Interceptors returns the client interceptors.
+func (c *DayPlanClient) Interceptors() []Interceptor {
+	return c.inters.DayPlan
+}
+
+func (c *DayPlanClient) mutate(ctx context.Context, m *DayPlanMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&DayPlanCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&DayPlanUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&DayPlanUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&DayPlanDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown DayPlan mutation op: %q", m.Op())
+	}
+}
+
 // DecisionPlanClient is a client for the DecisionPlan schema.
 type DecisionPlanClient struct {
 	config
@@ -3457,6 +4286,139 @@ func (c *EtfShareClient) mutate(ctx context.Context, m *EtfShareMutation) (Value
 	}
 }
 
+// EventCalendarClient is a client for the EventCalendar schema.
+type EventCalendarClient struct {
+	config
+}
+
+// NewEventCalendarClient returns a client for the EventCalendar from the given config.
+func NewEventCalendarClient(c config) *EventCalendarClient {
+	return &EventCalendarClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `eventcalendar.Hooks(f(g(h())))`.
+func (c *EventCalendarClient) Use(hooks ...Hook) {
+	c.hooks.EventCalendar = append(c.hooks.EventCalendar, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `eventcalendar.Intercept(f(g(h())))`.
+func (c *EventCalendarClient) Intercept(interceptors ...Interceptor) {
+	c.inters.EventCalendar = append(c.inters.EventCalendar, interceptors...)
+}
+
+// Create returns a builder for creating a EventCalendar entity.
+func (c *EventCalendarClient) Create() *EventCalendarCreate {
+	mutation := newEventCalendarMutation(c.config, OpCreate)
+	return &EventCalendarCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of EventCalendar entities.
+func (c *EventCalendarClient) CreateBulk(builders ...*EventCalendarCreate) *EventCalendarCreateBulk {
+	return &EventCalendarCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *EventCalendarClient) MapCreateBulk(slice any, setFunc func(*EventCalendarCreate, int)) *EventCalendarCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &EventCalendarCreateBulk{err: fmt.Errorf("calling to EventCalendarClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*EventCalendarCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &EventCalendarCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for EventCalendar.
+func (c *EventCalendarClient) Update() *EventCalendarUpdate {
+	mutation := newEventCalendarMutation(c.config, OpUpdate)
+	return &EventCalendarUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *EventCalendarClient) UpdateOne(_m *EventCalendar) *EventCalendarUpdateOne {
+	mutation := newEventCalendarMutation(c.config, OpUpdateOne, withEventCalendar(_m))
+	return &EventCalendarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *EventCalendarClient) UpdateOneID(id int) *EventCalendarUpdateOne {
+	mutation := newEventCalendarMutation(c.config, OpUpdateOne, withEventCalendarID(id))
+	return &EventCalendarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for EventCalendar.
+func (c *EventCalendarClient) Delete() *EventCalendarDelete {
+	mutation := newEventCalendarMutation(c.config, OpDelete)
+	return &EventCalendarDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *EventCalendarClient) DeleteOne(_m *EventCalendar) *EventCalendarDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *EventCalendarClient) DeleteOneID(id int) *EventCalendarDeleteOne {
+	builder := c.Delete().Where(eventcalendar.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &EventCalendarDeleteOne{builder}
+}
+
+// Query returns a query builder for EventCalendar.
+func (c *EventCalendarClient) Query() *EventCalendarQuery {
+	return &EventCalendarQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeEventCalendar},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a EventCalendar entity by its id.
+func (c *EventCalendarClient) Get(ctx context.Context, id int) (*EventCalendar, error) {
+	return c.Query().Where(eventcalendar.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *EventCalendarClient) GetX(ctx context.Context, id int) *EventCalendar {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *EventCalendarClient) Hooks() []Hook {
+	return c.hooks.EventCalendar
+}
+
+// Interceptors returns the client interceptors.
+func (c *EventCalendarClient) Interceptors() []Interceptor {
+	return c.inters.EventCalendar
+}
+
+func (c *EventCalendarClient) mutate(ctx context.Context, m *EventCalendarMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&EventCalendarCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&EventCalendarUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&EventCalendarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&EventCalendarDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown EventCalendar mutation op: %q", m.Op())
+	}
+}
+
 // EventDispositionClient is a client for the EventDisposition schema.
 type EventDispositionClient struct {
 	config
@@ -3590,6 +4552,272 @@ func (c *EventDispositionClient) mutate(ctx context.Context, m *EventDisposition
 	}
 }
 
+// EventImpactProfileClient is a client for the EventImpactProfile schema.
+type EventImpactProfileClient struct {
+	config
+}
+
+// NewEventImpactProfileClient returns a client for the EventImpactProfile from the given config.
+func NewEventImpactProfileClient(c config) *EventImpactProfileClient {
+	return &EventImpactProfileClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `eventimpactprofile.Hooks(f(g(h())))`.
+func (c *EventImpactProfileClient) Use(hooks ...Hook) {
+	c.hooks.EventImpactProfile = append(c.hooks.EventImpactProfile, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `eventimpactprofile.Intercept(f(g(h())))`.
+func (c *EventImpactProfileClient) Intercept(interceptors ...Interceptor) {
+	c.inters.EventImpactProfile = append(c.inters.EventImpactProfile, interceptors...)
+}
+
+// Create returns a builder for creating a EventImpactProfile entity.
+func (c *EventImpactProfileClient) Create() *EventImpactProfileCreate {
+	mutation := newEventImpactProfileMutation(c.config, OpCreate)
+	return &EventImpactProfileCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of EventImpactProfile entities.
+func (c *EventImpactProfileClient) CreateBulk(builders ...*EventImpactProfileCreate) *EventImpactProfileCreateBulk {
+	return &EventImpactProfileCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *EventImpactProfileClient) MapCreateBulk(slice any, setFunc func(*EventImpactProfileCreate, int)) *EventImpactProfileCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &EventImpactProfileCreateBulk{err: fmt.Errorf("calling to EventImpactProfileClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*EventImpactProfileCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &EventImpactProfileCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for EventImpactProfile.
+func (c *EventImpactProfileClient) Update() *EventImpactProfileUpdate {
+	mutation := newEventImpactProfileMutation(c.config, OpUpdate)
+	return &EventImpactProfileUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *EventImpactProfileClient) UpdateOne(_m *EventImpactProfile) *EventImpactProfileUpdateOne {
+	mutation := newEventImpactProfileMutation(c.config, OpUpdateOne, withEventImpactProfile(_m))
+	return &EventImpactProfileUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *EventImpactProfileClient) UpdateOneID(id int) *EventImpactProfileUpdateOne {
+	mutation := newEventImpactProfileMutation(c.config, OpUpdateOne, withEventImpactProfileID(id))
+	return &EventImpactProfileUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for EventImpactProfile.
+func (c *EventImpactProfileClient) Delete() *EventImpactProfileDelete {
+	mutation := newEventImpactProfileMutation(c.config, OpDelete)
+	return &EventImpactProfileDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *EventImpactProfileClient) DeleteOne(_m *EventImpactProfile) *EventImpactProfileDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *EventImpactProfileClient) DeleteOneID(id int) *EventImpactProfileDeleteOne {
+	builder := c.Delete().Where(eventimpactprofile.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &EventImpactProfileDeleteOne{builder}
+}
+
+// Query returns a query builder for EventImpactProfile.
+func (c *EventImpactProfileClient) Query() *EventImpactProfileQuery {
+	return &EventImpactProfileQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeEventImpactProfile},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a EventImpactProfile entity by its id.
+func (c *EventImpactProfileClient) Get(ctx context.Context, id int) (*EventImpactProfile, error) {
+	return c.Query().Where(eventimpactprofile.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *EventImpactProfileClient) GetX(ctx context.Context, id int) *EventImpactProfile {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *EventImpactProfileClient) Hooks() []Hook {
+	return c.hooks.EventImpactProfile
+}
+
+// Interceptors returns the client interceptors.
+func (c *EventImpactProfileClient) Interceptors() []Interceptor {
+	return c.inters.EventImpactProfile
+}
+
+func (c *EventImpactProfileClient) mutate(ctx context.Context, m *EventImpactProfileMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&EventImpactProfileCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&EventImpactProfileUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&EventImpactProfileUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&EventImpactProfileDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown EventImpactProfile mutation op: %q", m.Op())
+	}
+}
+
+// EventPropagationHitClient is a client for the EventPropagationHit schema.
+type EventPropagationHitClient struct {
+	config
+}
+
+// NewEventPropagationHitClient returns a client for the EventPropagationHit from the given config.
+func NewEventPropagationHitClient(c config) *EventPropagationHitClient {
+	return &EventPropagationHitClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `eventpropagationhit.Hooks(f(g(h())))`.
+func (c *EventPropagationHitClient) Use(hooks ...Hook) {
+	c.hooks.EventPropagationHit = append(c.hooks.EventPropagationHit, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `eventpropagationhit.Intercept(f(g(h())))`.
+func (c *EventPropagationHitClient) Intercept(interceptors ...Interceptor) {
+	c.inters.EventPropagationHit = append(c.inters.EventPropagationHit, interceptors...)
+}
+
+// Create returns a builder for creating a EventPropagationHit entity.
+func (c *EventPropagationHitClient) Create() *EventPropagationHitCreate {
+	mutation := newEventPropagationHitMutation(c.config, OpCreate)
+	return &EventPropagationHitCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of EventPropagationHit entities.
+func (c *EventPropagationHitClient) CreateBulk(builders ...*EventPropagationHitCreate) *EventPropagationHitCreateBulk {
+	return &EventPropagationHitCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *EventPropagationHitClient) MapCreateBulk(slice any, setFunc func(*EventPropagationHitCreate, int)) *EventPropagationHitCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &EventPropagationHitCreateBulk{err: fmt.Errorf("calling to EventPropagationHitClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*EventPropagationHitCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &EventPropagationHitCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for EventPropagationHit.
+func (c *EventPropagationHitClient) Update() *EventPropagationHitUpdate {
+	mutation := newEventPropagationHitMutation(c.config, OpUpdate)
+	return &EventPropagationHitUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *EventPropagationHitClient) UpdateOne(_m *EventPropagationHit) *EventPropagationHitUpdateOne {
+	mutation := newEventPropagationHitMutation(c.config, OpUpdateOne, withEventPropagationHit(_m))
+	return &EventPropagationHitUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *EventPropagationHitClient) UpdateOneID(id int) *EventPropagationHitUpdateOne {
+	mutation := newEventPropagationHitMutation(c.config, OpUpdateOne, withEventPropagationHitID(id))
+	return &EventPropagationHitUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for EventPropagationHit.
+func (c *EventPropagationHitClient) Delete() *EventPropagationHitDelete {
+	mutation := newEventPropagationHitMutation(c.config, OpDelete)
+	return &EventPropagationHitDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *EventPropagationHitClient) DeleteOne(_m *EventPropagationHit) *EventPropagationHitDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *EventPropagationHitClient) DeleteOneID(id int) *EventPropagationHitDeleteOne {
+	builder := c.Delete().Where(eventpropagationhit.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &EventPropagationHitDeleteOne{builder}
+}
+
+// Query returns a query builder for EventPropagationHit.
+func (c *EventPropagationHitClient) Query() *EventPropagationHitQuery {
+	return &EventPropagationHitQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeEventPropagationHit},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a EventPropagationHit entity by its id.
+func (c *EventPropagationHitClient) Get(ctx context.Context, id int) (*EventPropagationHit, error) {
+	return c.Query().Where(eventpropagationhit.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *EventPropagationHitClient) GetX(ctx context.Context, id int) *EventPropagationHit {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *EventPropagationHitClient) Hooks() []Hook {
+	return c.hooks.EventPropagationHit
+}
+
+// Interceptors returns the client interceptors.
+func (c *EventPropagationHitClient) Interceptors() []Interceptor {
+	return c.inters.EventPropagationHit
+}
+
+func (c *EventPropagationHitClient) mutate(ctx context.Context, m *EventPropagationHitMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&EventPropagationHitCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&EventPropagationHitUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&EventPropagationHitUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&EventPropagationHitDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown EventPropagationHit mutation op: %q", m.Op())
+	}
+}
+
 // ExecutionIntentClient is a client for the ExecutionIntent schema.
 type ExecutionIntentClient struct {
 	config
@@ -3720,6 +4948,139 @@ func (c *ExecutionIntentClient) mutate(ctx context.Context, m *ExecutionIntentMu
 		return (&ExecutionIntentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ExecutionIntent mutation op: %q", m.Op())
+	}
+}
+
+// ExitRuleClient is a client for the ExitRule schema.
+type ExitRuleClient struct {
+	config
+}
+
+// NewExitRuleClient returns a client for the ExitRule from the given config.
+func NewExitRuleClient(c config) *ExitRuleClient {
+	return &ExitRuleClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `exitrule.Hooks(f(g(h())))`.
+func (c *ExitRuleClient) Use(hooks ...Hook) {
+	c.hooks.ExitRule = append(c.hooks.ExitRule, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `exitrule.Intercept(f(g(h())))`.
+func (c *ExitRuleClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ExitRule = append(c.inters.ExitRule, interceptors...)
+}
+
+// Create returns a builder for creating a ExitRule entity.
+func (c *ExitRuleClient) Create() *ExitRuleCreate {
+	mutation := newExitRuleMutation(c.config, OpCreate)
+	return &ExitRuleCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ExitRule entities.
+func (c *ExitRuleClient) CreateBulk(builders ...*ExitRuleCreate) *ExitRuleCreateBulk {
+	return &ExitRuleCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ExitRuleClient) MapCreateBulk(slice any, setFunc func(*ExitRuleCreate, int)) *ExitRuleCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ExitRuleCreateBulk{err: fmt.Errorf("calling to ExitRuleClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ExitRuleCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ExitRuleCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ExitRule.
+func (c *ExitRuleClient) Update() *ExitRuleUpdate {
+	mutation := newExitRuleMutation(c.config, OpUpdate)
+	return &ExitRuleUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ExitRuleClient) UpdateOne(_m *ExitRule) *ExitRuleUpdateOne {
+	mutation := newExitRuleMutation(c.config, OpUpdateOne, withExitRule(_m))
+	return &ExitRuleUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ExitRuleClient) UpdateOneID(id int) *ExitRuleUpdateOne {
+	mutation := newExitRuleMutation(c.config, OpUpdateOne, withExitRuleID(id))
+	return &ExitRuleUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ExitRule.
+func (c *ExitRuleClient) Delete() *ExitRuleDelete {
+	mutation := newExitRuleMutation(c.config, OpDelete)
+	return &ExitRuleDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ExitRuleClient) DeleteOne(_m *ExitRule) *ExitRuleDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ExitRuleClient) DeleteOneID(id int) *ExitRuleDeleteOne {
+	builder := c.Delete().Where(exitrule.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ExitRuleDeleteOne{builder}
+}
+
+// Query returns a query builder for ExitRule.
+func (c *ExitRuleClient) Query() *ExitRuleQuery {
+	return &ExitRuleQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeExitRule},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ExitRule entity by its id.
+func (c *ExitRuleClient) Get(ctx context.Context, id int) (*ExitRule, error) {
+	return c.Query().Where(exitrule.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ExitRuleClient) GetX(ctx context.Context, id int) *ExitRule {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ExitRuleClient) Hooks() []Hook {
+	return c.hooks.ExitRule
+}
+
+// Interceptors returns the client interceptors.
+func (c *ExitRuleClient) Interceptors() []Interceptor {
+	return c.inters.ExitRule
+}
+
+func (c *ExitRuleClient) mutate(ctx context.Context, m *ExitRuleMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ExitRuleCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ExitRuleUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ExitRuleUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ExitRuleDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ExitRule mutation op: %q", m.Op())
 	}
 }
 
@@ -4119,6 +5480,139 @@ func (c *HsgtTop10Client) mutate(ctx context.Context, m *HsgtTop10Mutation) (Val
 		return (&HsgtTop10Delete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown HsgtTop10 mutation op: %q", m.Op())
+	}
+}
+
+// HumanOverrideLogClient is a client for the HumanOverrideLog schema.
+type HumanOverrideLogClient struct {
+	config
+}
+
+// NewHumanOverrideLogClient returns a client for the HumanOverrideLog from the given config.
+func NewHumanOverrideLogClient(c config) *HumanOverrideLogClient {
+	return &HumanOverrideLogClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `humanoverridelog.Hooks(f(g(h())))`.
+func (c *HumanOverrideLogClient) Use(hooks ...Hook) {
+	c.hooks.HumanOverrideLog = append(c.hooks.HumanOverrideLog, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `humanoverridelog.Intercept(f(g(h())))`.
+func (c *HumanOverrideLogClient) Intercept(interceptors ...Interceptor) {
+	c.inters.HumanOverrideLog = append(c.inters.HumanOverrideLog, interceptors...)
+}
+
+// Create returns a builder for creating a HumanOverrideLog entity.
+func (c *HumanOverrideLogClient) Create() *HumanOverrideLogCreate {
+	mutation := newHumanOverrideLogMutation(c.config, OpCreate)
+	return &HumanOverrideLogCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of HumanOverrideLog entities.
+func (c *HumanOverrideLogClient) CreateBulk(builders ...*HumanOverrideLogCreate) *HumanOverrideLogCreateBulk {
+	return &HumanOverrideLogCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *HumanOverrideLogClient) MapCreateBulk(slice any, setFunc func(*HumanOverrideLogCreate, int)) *HumanOverrideLogCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &HumanOverrideLogCreateBulk{err: fmt.Errorf("calling to HumanOverrideLogClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*HumanOverrideLogCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &HumanOverrideLogCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for HumanOverrideLog.
+func (c *HumanOverrideLogClient) Update() *HumanOverrideLogUpdate {
+	mutation := newHumanOverrideLogMutation(c.config, OpUpdate)
+	return &HumanOverrideLogUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *HumanOverrideLogClient) UpdateOne(_m *HumanOverrideLog) *HumanOverrideLogUpdateOne {
+	mutation := newHumanOverrideLogMutation(c.config, OpUpdateOne, withHumanOverrideLog(_m))
+	return &HumanOverrideLogUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *HumanOverrideLogClient) UpdateOneID(id int) *HumanOverrideLogUpdateOne {
+	mutation := newHumanOverrideLogMutation(c.config, OpUpdateOne, withHumanOverrideLogID(id))
+	return &HumanOverrideLogUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for HumanOverrideLog.
+func (c *HumanOverrideLogClient) Delete() *HumanOverrideLogDelete {
+	mutation := newHumanOverrideLogMutation(c.config, OpDelete)
+	return &HumanOverrideLogDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *HumanOverrideLogClient) DeleteOne(_m *HumanOverrideLog) *HumanOverrideLogDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *HumanOverrideLogClient) DeleteOneID(id int) *HumanOverrideLogDeleteOne {
+	builder := c.Delete().Where(humanoverridelog.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &HumanOverrideLogDeleteOne{builder}
+}
+
+// Query returns a query builder for HumanOverrideLog.
+func (c *HumanOverrideLogClient) Query() *HumanOverrideLogQuery {
+	return &HumanOverrideLogQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeHumanOverrideLog},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a HumanOverrideLog entity by its id.
+func (c *HumanOverrideLogClient) Get(ctx context.Context, id int) (*HumanOverrideLog, error) {
+	return c.Query().Where(humanoverridelog.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *HumanOverrideLogClient) GetX(ctx context.Context, id int) *HumanOverrideLog {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *HumanOverrideLogClient) Hooks() []Hook {
+	return c.hooks.HumanOverrideLog
+}
+
+// Interceptors returns the client interceptors.
+func (c *HumanOverrideLogClient) Interceptors() []Interceptor {
+	return c.inters.HumanOverrideLog
+}
+
+func (c *HumanOverrideLogClient) mutate(ctx context.Context, m *HumanOverrideLogMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&HumanOverrideLogCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&HumanOverrideLogUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&HumanOverrideLogUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&HumanOverrideLogDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown HumanOverrideLog mutation op: %q", m.Op())
 	}
 }
 
@@ -5383,6 +6877,139 @@ func (c *LhbSeatClient) mutate(ctx context.Context, m *LhbSeatMutation) (Value, 
 	}
 }
 
+// LhbSeatProfileClient is a client for the LhbSeatProfile schema.
+type LhbSeatProfileClient struct {
+	config
+}
+
+// NewLhbSeatProfileClient returns a client for the LhbSeatProfile from the given config.
+func NewLhbSeatProfileClient(c config) *LhbSeatProfileClient {
+	return &LhbSeatProfileClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `lhbseatprofile.Hooks(f(g(h())))`.
+func (c *LhbSeatProfileClient) Use(hooks ...Hook) {
+	c.hooks.LhbSeatProfile = append(c.hooks.LhbSeatProfile, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `lhbseatprofile.Intercept(f(g(h())))`.
+func (c *LhbSeatProfileClient) Intercept(interceptors ...Interceptor) {
+	c.inters.LhbSeatProfile = append(c.inters.LhbSeatProfile, interceptors...)
+}
+
+// Create returns a builder for creating a LhbSeatProfile entity.
+func (c *LhbSeatProfileClient) Create() *LhbSeatProfileCreate {
+	mutation := newLhbSeatProfileMutation(c.config, OpCreate)
+	return &LhbSeatProfileCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of LhbSeatProfile entities.
+func (c *LhbSeatProfileClient) CreateBulk(builders ...*LhbSeatProfileCreate) *LhbSeatProfileCreateBulk {
+	return &LhbSeatProfileCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *LhbSeatProfileClient) MapCreateBulk(slice any, setFunc func(*LhbSeatProfileCreate, int)) *LhbSeatProfileCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &LhbSeatProfileCreateBulk{err: fmt.Errorf("calling to LhbSeatProfileClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*LhbSeatProfileCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &LhbSeatProfileCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for LhbSeatProfile.
+func (c *LhbSeatProfileClient) Update() *LhbSeatProfileUpdate {
+	mutation := newLhbSeatProfileMutation(c.config, OpUpdate)
+	return &LhbSeatProfileUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *LhbSeatProfileClient) UpdateOne(_m *LhbSeatProfile) *LhbSeatProfileUpdateOne {
+	mutation := newLhbSeatProfileMutation(c.config, OpUpdateOne, withLhbSeatProfile(_m))
+	return &LhbSeatProfileUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *LhbSeatProfileClient) UpdateOneID(id int) *LhbSeatProfileUpdateOne {
+	mutation := newLhbSeatProfileMutation(c.config, OpUpdateOne, withLhbSeatProfileID(id))
+	return &LhbSeatProfileUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for LhbSeatProfile.
+func (c *LhbSeatProfileClient) Delete() *LhbSeatProfileDelete {
+	mutation := newLhbSeatProfileMutation(c.config, OpDelete)
+	return &LhbSeatProfileDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *LhbSeatProfileClient) DeleteOne(_m *LhbSeatProfile) *LhbSeatProfileDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *LhbSeatProfileClient) DeleteOneID(id int) *LhbSeatProfileDeleteOne {
+	builder := c.Delete().Where(lhbseatprofile.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &LhbSeatProfileDeleteOne{builder}
+}
+
+// Query returns a query builder for LhbSeatProfile.
+func (c *LhbSeatProfileClient) Query() *LhbSeatProfileQuery {
+	return &LhbSeatProfileQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeLhbSeatProfile},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a LhbSeatProfile entity by its id.
+func (c *LhbSeatProfileClient) Get(ctx context.Context, id int) (*LhbSeatProfile, error) {
+	return c.Query().Where(lhbseatprofile.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *LhbSeatProfileClient) GetX(ctx context.Context, id int) *LhbSeatProfile {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *LhbSeatProfileClient) Hooks() []Hook {
+	return c.hooks.LhbSeatProfile
+}
+
+// Interceptors returns the client interceptors.
+func (c *LhbSeatProfileClient) Interceptors() []Interceptor {
+	return c.inters.LhbSeatProfile
+}
+
+func (c *LhbSeatProfileClient) mutate(ctx context.Context, m *LhbSeatProfileMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&LhbSeatProfileCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&LhbSeatProfileUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&LhbSeatProfileUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&LhbSeatProfileDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown LhbSeatProfile mutation op: %q", m.Op())
+	}
+}
+
 // LimitBoardClient is a client for the LimitBoard schema.
 type LimitBoardClient struct {
 	config
@@ -5779,6 +7406,139 @@ func (c *LimitPremiumClient) mutate(ctx context.Context, m *LimitPremiumMutation
 		return (&LimitPremiumDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown LimitPremium mutation op: %q", m.Op())
+	}
+}
+
+// LimitReasonClient is a client for the LimitReason schema.
+type LimitReasonClient struct {
+	config
+}
+
+// NewLimitReasonClient returns a client for the LimitReason from the given config.
+func NewLimitReasonClient(c config) *LimitReasonClient {
+	return &LimitReasonClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `limitreason.Hooks(f(g(h())))`.
+func (c *LimitReasonClient) Use(hooks ...Hook) {
+	c.hooks.LimitReason = append(c.hooks.LimitReason, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `limitreason.Intercept(f(g(h())))`.
+func (c *LimitReasonClient) Intercept(interceptors ...Interceptor) {
+	c.inters.LimitReason = append(c.inters.LimitReason, interceptors...)
+}
+
+// Create returns a builder for creating a LimitReason entity.
+func (c *LimitReasonClient) Create() *LimitReasonCreate {
+	mutation := newLimitReasonMutation(c.config, OpCreate)
+	return &LimitReasonCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of LimitReason entities.
+func (c *LimitReasonClient) CreateBulk(builders ...*LimitReasonCreate) *LimitReasonCreateBulk {
+	return &LimitReasonCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *LimitReasonClient) MapCreateBulk(slice any, setFunc func(*LimitReasonCreate, int)) *LimitReasonCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &LimitReasonCreateBulk{err: fmt.Errorf("calling to LimitReasonClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*LimitReasonCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &LimitReasonCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for LimitReason.
+func (c *LimitReasonClient) Update() *LimitReasonUpdate {
+	mutation := newLimitReasonMutation(c.config, OpUpdate)
+	return &LimitReasonUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *LimitReasonClient) UpdateOne(_m *LimitReason) *LimitReasonUpdateOne {
+	mutation := newLimitReasonMutation(c.config, OpUpdateOne, withLimitReason(_m))
+	return &LimitReasonUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *LimitReasonClient) UpdateOneID(id int) *LimitReasonUpdateOne {
+	mutation := newLimitReasonMutation(c.config, OpUpdateOne, withLimitReasonID(id))
+	return &LimitReasonUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for LimitReason.
+func (c *LimitReasonClient) Delete() *LimitReasonDelete {
+	mutation := newLimitReasonMutation(c.config, OpDelete)
+	return &LimitReasonDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *LimitReasonClient) DeleteOne(_m *LimitReason) *LimitReasonDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *LimitReasonClient) DeleteOneID(id int) *LimitReasonDeleteOne {
+	builder := c.Delete().Where(limitreason.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &LimitReasonDeleteOne{builder}
+}
+
+// Query returns a query builder for LimitReason.
+func (c *LimitReasonClient) Query() *LimitReasonQuery {
+	return &LimitReasonQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeLimitReason},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a LimitReason entity by its id.
+func (c *LimitReasonClient) Get(ctx context.Context, id int) (*LimitReason, error) {
+	return c.Query().Where(limitreason.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *LimitReasonClient) GetX(ctx context.Context, id int) *LimitReason {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *LimitReasonClient) Hooks() []Hook {
+	return c.hooks.LimitReason
+}
+
+// Interceptors returns the client interceptors.
+func (c *LimitReasonClient) Interceptors() []Interceptor {
+	return c.inters.LimitReason
+}
+
+func (c *LimitReasonClient) mutate(ctx context.Context, m *LimitReasonMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&LimitReasonCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&LimitReasonUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&LimitReasonUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&LimitReasonDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown LimitReason mutation op: %q", m.Op())
 	}
 }
 
@@ -6580,6 +8340,139 @@ func (c *MarketDataClient) mutate(ctx context.Context, m *MarketDataMutation) (V
 	}
 }
 
+// MarketRegimeSnapshotClient is a client for the MarketRegimeSnapshot schema.
+type MarketRegimeSnapshotClient struct {
+	config
+}
+
+// NewMarketRegimeSnapshotClient returns a client for the MarketRegimeSnapshot from the given config.
+func NewMarketRegimeSnapshotClient(c config) *MarketRegimeSnapshotClient {
+	return &MarketRegimeSnapshotClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `marketregimesnapshot.Hooks(f(g(h())))`.
+func (c *MarketRegimeSnapshotClient) Use(hooks ...Hook) {
+	c.hooks.MarketRegimeSnapshot = append(c.hooks.MarketRegimeSnapshot, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `marketregimesnapshot.Intercept(f(g(h())))`.
+func (c *MarketRegimeSnapshotClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MarketRegimeSnapshot = append(c.inters.MarketRegimeSnapshot, interceptors...)
+}
+
+// Create returns a builder for creating a MarketRegimeSnapshot entity.
+func (c *MarketRegimeSnapshotClient) Create() *MarketRegimeSnapshotCreate {
+	mutation := newMarketRegimeSnapshotMutation(c.config, OpCreate)
+	return &MarketRegimeSnapshotCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MarketRegimeSnapshot entities.
+func (c *MarketRegimeSnapshotClient) CreateBulk(builders ...*MarketRegimeSnapshotCreate) *MarketRegimeSnapshotCreateBulk {
+	return &MarketRegimeSnapshotCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MarketRegimeSnapshotClient) MapCreateBulk(slice any, setFunc func(*MarketRegimeSnapshotCreate, int)) *MarketRegimeSnapshotCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MarketRegimeSnapshotCreateBulk{err: fmt.Errorf("calling to MarketRegimeSnapshotClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MarketRegimeSnapshotCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MarketRegimeSnapshotCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MarketRegimeSnapshot.
+func (c *MarketRegimeSnapshotClient) Update() *MarketRegimeSnapshotUpdate {
+	mutation := newMarketRegimeSnapshotMutation(c.config, OpUpdate)
+	return &MarketRegimeSnapshotUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MarketRegimeSnapshotClient) UpdateOne(_m *MarketRegimeSnapshot) *MarketRegimeSnapshotUpdateOne {
+	mutation := newMarketRegimeSnapshotMutation(c.config, OpUpdateOne, withMarketRegimeSnapshot(_m))
+	return &MarketRegimeSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MarketRegimeSnapshotClient) UpdateOneID(id int) *MarketRegimeSnapshotUpdateOne {
+	mutation := newMarketRegimeSnapshotMutation(c.config, OpUpdateOne, withMarketRegimeSnapshotID(id))
+	return &MarketRegimeSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MarketRegimeSnapshot.
+func (c *MarketRegimeSnapshotClient) Delete() *MarketRegimeSnapshotDelete {
+	mutation := newMarketRegimeSnapshotMutation(c.config, OpDelete)
+	return &MarketRegimeSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MarketRegimeSnapshotClient) DeleteOne(_m *MarketRegimeSnapshot) *MarketRegimeSnapshotDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MarketRegimeSnapshotClient) DeleteOneID(id int) *MarketRegimeSnapshotDeleteOne {
+	builder := c.Delete().Where(marketregimesnapshot.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MarketRegimeSnapshotDeleteOne{builder}
+}
+
+// Query returns a query builder for MarketRegimeSnapshot.
+func (c *MarketRegimeSnapshotClient) Query() *MarketRegimeSnapshotQuery {
+	return &MarketRegimeSnapshotQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMarketRegimeSnapshot},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MarketRegimeSnapshot entity by its id.
+func (c *MarketRegimeSnapshotClient) Get(ctx context.Context, id int) (*MarketRegimeSnapshot, error) {
+	return c.Query().Where(marketregimesnapshot.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MarketRegimeSnapshotClient) GetX(ctx context.Context, id int) *MarketRegimeSnapshot {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MarketRegimeSnapshotClient) Hooks() []Hook {
+	return c.hooks.MarketRegimeSnapshot
+}
+
+// Interceptors returns the client interceptors.
+func (c *MarketRegimeSnapshotClient) Interceptors() []Interceptor {
+	return c.inters.MarketRegimeSnapshot
+}
+
+func (c *MarketRegimeSnapshotClient) mutate(ctx context.Context, m *MarketRegimeSnapshotMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MarketRegimeSnapshotCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MarketRegimeSnapshotUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MarketRegimeSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MarketRegimeSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MarketRegimeSnapshot mutation op: %q", m.Op())
+	}
+}
+
 // MarketSentimentClient is a client for the MarketSentiment schema.
 type MarketSentimentClient struct {
 	config
@@ -6976,6 +8869,139 @@ func (c *MorningBriefingClient) mutate(ctx context.Context, m *MorningBriefingMu
 		return (&MorningBriefingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown MorningBriefing mutation op: %q", m.Op())
+	}
+}
+
+// NarrativeThreadClient is a client for the NarrativeThread schema.
+type NarrativeThreadClient struct {
+	config
+}
+
+// NewNarrativeThreadClient returns a client for the NarrativeThread from the given config.
+func NewNarrativeThreadClient(c config) *NarrativeThreadClient {
+	return &NarrativeThreadClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `narrativethread.Hooks(f(g(h())))`.
+func (c *NarrativeThreadClient) Use(hooks ...Hook) {
+	c.hooks.NarrativeThread = append(c.hooks.NarrativeThread, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `narrativethread.Intercept(f(g(h())))`.
+func (c *NarrativeThreadClient) Intercept(interceptors ...Interceptor) {
+	c.inters.NarrativeThread = append(c.inters.NarrativeThread, interceptors...)
+}
+
+// Create returns a builder for creating a NarrativeThread entity.
+func (c *NarrativeThreadClient) Create() *NarrativeThreadCreate {
+	mutation := newNarrativeThreadMutation(c.config, OpCreate)
+	return &NarrativeThreadCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of NarrativeThread entities.
+func (c *NarrativeThreadClient) CreateBulk(builders ...*NarrativeThreadCreate) *NarrativeThreadCreateBulk {
+	return &NarrativeThreadCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *NarrativeThreadClient) MapCreateBulk(slice any, setFunc func(*NarrativeThreadCreate, int)) *NarrativeThreadCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &NarrativeThreadCreateBulk{err: fmt.Errorf("calling to NarrativeThreadClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*NarrativeThreadCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &NarrativeThreadCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for NarrativeThread.
+func (c *NarrativeThreadClient) Update() *NarrativeThreadUpdate {
+	mutation := newNarrativeThreadMutation(c.config, OpUpdate)
+	return &NarrativeThreadUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *NarrativeThreadClient) UpdateOne(_m *NarrativeThread) *NarrativeThreadUpdateOne {
+	mutation := newNarrativeThreadMutation(c.config, OpUpdateOne, withNarrativeThread(_m))
+	return &NarrativeThreadUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *NarrativeThreadClient) UpdateOneID(id int) *NarrativeThreadUpdateOne {
+	mutation := newNarrativeThreadMutation(c.config, OpUpdateOne, withNarrativeThreadID(id))
+	return &NarrativeThreadUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for NarrativeThread.
+func (c *NarrativeThreadClient) Delete() *NarrativeThreadDelete {
+	mutation := newNarrativeThreadMutation(c.config, OpDelete)
+	return &NarrativeThreadDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *NarrativeThreadClient) DeleteOne(_m *NarrativeThread) *NarrativeThreadDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *NarrativeThreadClient) DeleteOneID(id int) *NarrativeThreadDeleteOne {
+	builder := c.Delete().Where(narrativethread.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &NarrativeThreadDeleteOne{builder}
+}
+
+// Query returns a query builder for NarrativeThread.
+func (c *NarrativeThreadClient) Query() *NarrativeThreadQuery {
+	return &NarrativeThreadQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeNarrativeThread},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a NarrativeThread entity by its id.
+func (c *NarrativeThreadClient) Get(ctx context.Context, id int) (*NarrativeThread, error) {
+	return c.Query().Where(narrativethread.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *NarrativeThreadClient) GetX(ctx context.Context, id int) *NarrativeThread {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *NarrativeThreadClient) Hooks() []Hook {
+	return c.hooks.NarrativeThread
+}
+
+// Interceptors returns the client interceptors.
+func (c *NarrativeThreadClient) Interceptors() []Interceptor {
+	return c.inters.NarrativeThread
+}
+
+func (c *NarrativeThreadClient) mutate(ctx context.Context, m *NarrativeThreadMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&NarrativeThreadCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&NarrativeThreadUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&NarrativeThreadUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&NarrativeThreadDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown NarrativeThread mutation op: %q", m.Op())
 	}
 }
 
@@ -8040,6 +10066,139 @@ func (c *ParamProposalClient) mutate(ctx context.Context, m *ParamProposalMutati
 		return (&ParamProposalDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ParamProposal mutation op: %q", m.Op())
+	}
+}
+
+// PolicyDiffRecordClient is a client for the PolicyDiffRecord schema.
+type PolicyDiffRecordClient struct {
+	config
+}
+
+// NewPolicyDiffRecordClient returns a client for the PolicyDiffRecord from the given config.
+func NewPolicyDiffRecordClient(c config) *PolicyDiffRecordClient {
+	return &PolicyDiffRecordClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `policydiffrecord.Hooks(f(g(h())))`.
+func (c *PolicyDiffRecordClient) Use(hooks ...Hook) {
+	c.hooks.PolicyDiffRecord = append(c.hooks.PolicyDiffRecord, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `policydiffrecord.Intercept(f(g(h())))`.
+func (c *PolicyDiffRecordClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PolicyDiffRecord = append(c.inters.PolicyDiffRecord, interceptors...)
+}
+
+// Create returns a builder for creating a PolicyDiffRecord entity.
+func (c *PolicyDiffRecordClient) Create() *PolicyDiffRecordCreate {
+	mutation := newPolicyDiffRecordMutation(c.config, OpCreate)
+	return &PolicyDiffRecordCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PolicyDiffRecord entities.
+func (c *PolicyDiffRecordClient) CreateBulk(builders ...*PolicyDiffRecordCreate) *PolicyDiffRecordCreateBulk {
+	return &PolicyDiffRecordCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PolicyDiffRecordClient) MapCreateBulk(slice any, setFunc func(*PolicyDiffRecordCreate, int)) *PolicyDiffRecordCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PolicyDiffRecordCreateBulk{err: fmt.Errorf("calling to PolicyDiffRecordClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PolicyDiffRecordCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PolicyDiffRecordCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PolicyDiffRecord.
+func (c *PolicyDiffRecordClient) Update() *PolicyDiffRecordUpdate {
+	mutation := newPolicyDiffRecordMutation(c.config, OpUpdate)
+	return &PolicyDiffRecordUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PolicyDiffRecordClient) UpdateOne(_m *PolicyDiffRecord) *PolicyDiffRecordUpdateOne {
+	mutation := newPolicyDiffRecordMutation(c.config, OpUpdateOne, withPolicyDiffRecord(_m))
+	return &PolicyDiffRecordUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PolicyDiffRecordClient) UpdateOneID(id int) *PolicyDiffRecordUpdateOne {
+	mutation := newPolicyDiffRecordMutation(c.config, OpUpdateOne, withPolicyDiffRecordID(id))
+	return &PolicyDiffRecordUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PolicyDiffRecord.
+func (c *PolicyDiffRecordClient) Delete() *PolicyDiffRecordDelete {
+	mutation := newPolicyDiffRecordMutation(c.config, OpDelete)
+	return &PolicyDiffRecordDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PolicyDiffRecordClient) DeleteOne(_m *PolicyDiffRecord) *PolicyDiffRecordDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PolicyDiffRecordClient) DeleteOneID(id int) *PolicyDiffRecordDeleteOne {
+	builder := c.Delete().Where(policydiffrecord.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PolicyDiffRecordDeleteOne{builder}
+}
+
+// Query returns a query builder for PolicyDiffRecord.
+func (c *PolicyDiffRecordClient) Query() *PolicyDiffRecordQuery {
+	return &PolicyDiffRecordQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePolicyDiffRecord},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PolicyDiffRecord entity by its id.
+func (c *PolicyDiffRecordClient) Get(ctx context.Context, id int) (*PolicyDiffRecord, error) {
+	return c.Query().Where(policydiffrecord.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PolicyDiffRecordClient) GetX(ctx context.Context, id int) *PolicyDiffRecord {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PolicyDiffRecordClient) Hooks() []Hook {
+	return c.hooks.PolicyDiffRecord
+}
+
+// Interceptors returns the client interceptors.
+func (c *PolicyDiffRecordClient) Interceptors() []Interceptor {
+	return c.inters.PolicyDiffRecord
+}
+
+func (c *PolicyDiffRecordClient) mutate(ctx context.Context, m *PolicyDiffRecordMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PolicyDiffRecordCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PolicyDiffRecordUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PolicyDiffRecordUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PolicyDiffRecordDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown PolicyDiffRecord mutation op: %q", m.Op())
 	}
 }
 
@@ -10304,6 +12463,139 @@ func (c *SourceHealthClient) mutate(ctx context.Context, m *SourceHealthMutation
 	}
 }
 
+// SourceStateLogClient is a client for the SourceStateLog schema.
+type SourceStateLogClient struct {
+	config
+}
+
+// NewSourceStateLogClient returns a client for the SourceStateLog from the given config.
+func NewSourceStateLogClient(c config) *SourceStateLogClient {
+	return &SourceStateLogClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `sourcestatelog.Hooks(f(g(h())))`.
+func (c *SourceStateLogClient) Use(hooks ...Hook) {
+	c.hooks.SourceStateLog = append(c.hooks.SourceStateLog, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `sourcestatelog.Intercept(f(g(h())))`.
+func (c *SourceStateLogClient) Intercept(interceptors ...Interceptor) {
+	c.inters.SourceStateLog = append(c.inters.SourceStateLog, interceptors...)
+}
+
+// Create returns a builder for creating a SourceStateLog entity.
+func (c *SourceStateLogClient) Create() *SourceStateLogCreate {
+	mutation := newSourceStateLogMutation(c.config, OpCreate)
+	return &SourceStateLogCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of SourceStateLog entities.
+func (c *SourceStateLogClient) CreateBulk(builders ...*SourceStateLogCreate) *SourceStateLogCreateBulk {
+	return &SourceStateLogCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *SourceStateLogClient) MapCreateBulk(slice any, setFunc func(*SourceStateLogCreate, int)) *SourceStateLogCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &SourceStateLogCreateBulk{err: fmt.Errorf("calling to SourceStateLogClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*SourceStateLogCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &SourceStateLogCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for SourceStateLog.
+func (c *SourceStateLogClient) Update() *SourceStateLogUpdate {
+	mutation := newSourceStateLogMutation(c.config, OpUpdate)
+	return &SourceStateLogUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *SourceStateLogClient) UpdateOne(_m *SourceStateLog) *SourceStateLogUpdateOne {
+	mutation := newSourceStateLogMutation(c.config, OpUpdateOne, withSourceStateLog(_m))
+	return &SourceStateLogUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *SourceStateLogClient) UpdateOneID(id int) *SourceStateLogUpdateOne {
+	mutation := newSourceStateLogMutation(c.config, OpUpdateOne, withSourceStateLogID(id))
+	return &SourceStateLogUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for SourceStateLog.
+func (c *SourceStateLogClient) Delete() *SourceStateLogDelete {
+	mutation := newSourceStateLogMutation(c.config, OpDelete)
+	return &SourceStateLogDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *SourceStateLogClient) DeleteOne(_m *SourceStateLog) *SourceStateLogDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *SourceStateLogClient) DeleteOneID(id int) *SourceStateLogDeleteOne {
+	builder := c.Delete().Where(sourcestatelog.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &SourceStateLogDeleteOne{builder}
+}
+
+// Query returns a query builder for SourceStateLog.
+func (c *SourceStateLogClient) Query() *SourceStateLogQuery {
+	return &SourceStateLogQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeSourceStateLog},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a SourceStateLog entity by its id.
+func (c *SourceStateLogClient) Get(ctx context.Context, id int) (*SourceStateLog, error) {
+	return c.Query().Where(sourcestatelog.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *SourceStateLogClient) GetX(ctx context.Context, id int) *SourceStateLog {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *SourceStateLogClient) Hooks() []Hook {
+	return c.hooks.SourceStateLog
+}
+
+// Interceptors returns the client interceptors.
+func (c *SourceStateLogClient) Interceptors() []Interceptor {
+	return c.inters.SourceStateLog
+}
+
+func (c *SourceStateLogClient) mutate(ctx context.Context, m *SourceStateLogMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&SourceStateLogCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&SourceStateLogUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&SourceStateLogUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&SourceStateLogDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown SourceStateLog mutation op: %q", m.Op())
+	}
+}
+
 // StockAliasClient is a client for the StockAlias schema.
 type StockAliasClient struct {
 	config
@@ -10700,6 +12992,139 @@ func (c *StockBlacklistClient) mutate(ctx context.Context, m *StockBlacklistMuta
 		return (&StockBlacklistDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown StockBlacklist mutation op: %q", m.Op())
+	}
+}
+
+// StockDriverAttributionClient is a client for the StockDriverAttribution schema.
+type StockDriverAttributionClient struct {
+	config
+}
+
+// NewStockDriverAttributionClient returns a client for the StockDriverAttribution from the given config.
+func NewStockDriverAttributionClient(c config) *StockDriverAttributionClient {
+	return &StockDriverAttributionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `stockdriverattribution.Hooks(f(g(h())))`.
+func (c *StockDriverAttributionClient) Use(hooks ...Hook) {
+	c.hooks.StockDriverAttribution = append(c.hooks.StockDriverAttribution, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `stockdriverattribution.Intercept(f(g(h())))`.
+func (c *StockDriverAttributionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.StockDriverAttribution = append(c.inters.StockDriverAttribution, interceptors...)
+}
+
+// Create returns a builder for creating a StockDriverAttribution entity.
+func (c *StockDriverAttributionClient) Create() *StockDriverAttributionCreate {
+	mutation := newStockDriverAttributionMutation(c.config, OpCreate)
+	return &StockDriverAttributionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of StockDriverAttribution entities.
+func (c *StockDriverAttributionClient) CreateBulk(builders ...*StockDriverAttributionCreate) *StockDriverAttributionCreateBulk {
+	return &StockDriverAttributionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *StockDriverAttributionClient) MapCreateBulk(slice any, setFunc func(*StockDriverAttributionCreate, int)) *StockDriverAttributionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &StockDriverAttributionCreateBulk{err: fmt.Errorf("calling to StockDriverAttributionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*StockDriverAttributionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &StockDriverAttributionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for StockDriverAttribution.
+func (c *StockDriverAttributionClient) Update() *StockDriverAttributionUpdate {
+	mutation := newStockDriverAttributionMutation(c.config, OpUpdate)
+	return &StockDriverAttributionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *StockDriverAttributionClient) UpdateOne(_m *StockDriverAttribution) *StockDriverAttributionUpdateOne {
+	mutation := newStockDriverAttributionMutation(c.config, OpUpdateOne, withStockDriverAttribution(_m))
+	return &StockDriverAttributionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *StockDriverAttributionClient) UpdateOneID(id int) *StockDriverAttributionUpdateOne {
+	mutation := newStockDriverAttributionMutation(c.config, OpUpdateOne, withStockDriverAttributionID(id))
+	return &StockDriverAttributionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for StockDriverAttribution.
+func (c *StockDriverAttributionClient) Delete() *StockDriverAttributionDelete {
+	mutation := newStockDriverAttributionMutation(c.config, OpDelete)
+	return &StockDriverAttributionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *StockDriverAttributionClient) DeleteOne(_m *StockDriverAttribution) *StockDriverAttributionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *StockDriverAttributionClient) DeleteOneID(id int) *StockDriverAttributionDeleteOne {
+	builder := c.Delete().Where(stockdriverattribution.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &StockDriverAttributionDeleteOne{builder}
+}
+
+// Query returns a query builder for StockDriverAttribution.
+func (c *StockDriverAttributionClient) Query() *StockDriverAttributionQuery {
+	return &StockDriverAttributionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeStockDriverAttribution},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a StockDriverAttribution entity by its id.
+func (c *StockDriverAttributionClient) Get(ctx context.Context, id int) (*StockDriverAttribution, error) {
+	return c.Query().Where(stockdriverattribution.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *StockDriverAttributionClient) GetX(ctx context.Context, id int) *StockDriverAttribution {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *StockDriverAttributionClient) Hooks() []Hook {
+	return c.hooks.StockDriverAttribution
+}
+
+// Interceptors returns the client interceptors.
+func (c *StockDriverAttributionClient) Interceptors() []Interceptor {
+	return c.inters.StockDriverAttribution
+}
+
+func (c *StockDriverAttributionClient) mutate(ctx context.Context, m *StockDriverAttributionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&StockDriverAttributionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&StockDriverAttributionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&StockDriverAttributionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&StockDriverAttributionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown StockDriverAttribution mutation op: %q", m.Op())
 	}
 }
 
@@ -12565,44 +14990,318 @@ func (c *TradeSignalClient) mutate(ctx context.Context, m *TradeSignalMutation) 
 	}
 }
 
+// TradeTagClient is a client for the TradeTag schema.
+type TradeTagClient struct {
+	config
+}
+
+// NewTradeTagClient returns a client for the TradeTag from the given config.
+func NewTradeTagClient(c config) *TradeTagClient {
+	return &TradeTagClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `tradetag.Hooks(f(g(h())))`.
+func (c *TradeTagClient) Use(hooks ...Hook) {
+	c.hooks.TradeTag = append(c.hooks.TradeTag, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `tradetag.Intercept(f(g(h())))`.
+func (c *TradeTagClient) Intercept(interceptors ...Interceptor) {
+	c.inters.TradeTag = append(c.inters.TradeTag, interceptors...)
+}
+
+// Create returns a builder for creating a TradeTag entity.
+func (c *TradeTagClient) Create() *TradeTagCreate {
+	mutation := newTradeTagMutation(c.config, OpCreate)
+	return &TradeTagCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of TradeTag entities.
+func (c *TradeTagClient) CreateBulk(builders ...*TradeTagCreate) *TradeTagCreateBulk {
+	return &TradeTagCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *TradeTagClient) MapCreateBulk(slice any, setFunc func(*TradeTagCreate, int)) *TradeTagCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &TradeTagCreateBulk{err: fmt.Errorf("calling to TradeTagClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*TradeTagCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &TradeTagCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for TradeTag.
+func (c *TradeTagClient) Update() *TradeTagUpdate {
+	mutation := newTradeTagMutation(c.config, OpUpdate)
+	return &TradeTagUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *TradeTagClient) UpdateOne(_m *TradeTag) *TradeTagUpdateOne {
+	mutation := newTradeTagMutation(c.config, OpUpdateOne, withTradeTag(_m))
+	return &TradeTagUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *TradeTagClient) UpdateOneID(id int) *TradeTagUpdateOne {
+	mutation := newTradeTagMutation(c.config, OpUpdateOne, withTradeTagID(id))
+	return &TradeTagUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for TradeTag.
+func (c *TradeTagClient) Delete() *TradeTagDelete {
+	mutation := newTradeTagMutation(c.config, OpDelete)
+	return &TradeTagDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *TradeTagClient) DeleteOne(_m *TradeTag) *TradeTagDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *TradeTagClient) DeleteOneID(id int) *TradeTagDeleteOne {
+	builder := c.Delete().Where(tradetag.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &TradeTagDeleteOne{builder}
+}
+
+// Query returns a query builder for TradeTag.
+func (c *TradeTagClient) Query() *TradeTagQuery {
+	return &TradeTagQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeTradeTag},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a TradeTag entity by its id.
+func (c *TradeTagClient) Get(ctx context.Context, id int) (*TradeTag, error) {
+	return c.Query().Where(tradetag.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *TradeTagClient) GetX(ctx context.Context, id int) *TradeTag {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *TradeTagClient) Hooks() []Hook {
+	return c.hooks.TradeTag
+}
+
+// Interceptors returns the client interceptors.
+func (c *TradeTagClient) Interceptors() []Interceptor {
+	return c.inters.TradeTag
+}
+
+func (c *TradeTagClient) mutate(ctx context.Context, m *TradeTagMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&TradeTagCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&TradeTagUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&TradeTagUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&TradeTagDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown TradeTag mutation op: %q", m.Op())
+	}
+}
+
+// WorkspaceUserPrefClient is a client for the WorkspaceUserPref schema.
+type WorkspaceUserPrefClient struct {
+	config
+}
+
+// NewWorkspaceUserPrefClient returns a client for the WorkspaceUserPref from the given config.
+func NewWorkspaceUserPrefClient(c config) *WorkspaceUserPrefClient {
+	return &WorkspaceUserPrefClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `workspaceuserpref.Hooks(f(g(h())))`.
+func (c *WorkspaceUserPrefClient) Use(hooks ...Hook) {
+	c.hooks.WorkspaceUserPref = append(c.hooks.WorkspaceUserPref, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `workspaceuserpref.Intercept(f(g(h())))`.
+func (c *WorkspaceUserPrefClient) Intercept(interceptors ...Interceptor) {
+	c.inters.WorkspaceUserPref = append(c.inters.WorkspaceUserPref, interceptors...)
+}
+
+// Create returns a builder for creating a WorkspaceUserPref entity.
+func (c *WorkspaceUserPrefClient) Create() *WorkspaceUserPrefCreate {
+	mutation := newWorkspaceUserPrefMutation(c.config, OpCreate)
+	return &WorkspaceUserPrefCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of WorkspaceUserPref entities.
+func (c *WorkspaceUserPrefClient) CreateBulk(builders ...*WorkspaceUserPrefCreate) *WorkspaceUserPrefCreateBulk {
+	return &WorkspaceUserPrefCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *WorkspaceUserPrefClient) MapCreateBulk(slice any, setFunc func(*WorkspaceUserPrefCreate, int)) *WorkspaceUserPrefCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &WorkspaceUserPrefCreateBulk{err: fmt.Errorf("calling to WorkspaceUserPrefClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*WorkspaceUserPrefCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &WorkspaceUserPrefCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for WorkspaceUserPref.
+func (c *WorkspaceUserPrefClient) Update() *WorkspaceUserPrefUpdate {
+	mutation := newWorkspaceUserPrefMutation(c.config, OpUpdate)
+	return &WorkspaceUserPrefUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *WorkspaceUserPrefClient) UpdateOne(_m *WorkspaceUserPref) *WorkspaceUserPrefUpdateOne {
+	mutation := newWorkspaceUserPrefMutation(c.config, OpUpdateOne, withWorkspaceUserPref(_m))
+	return &WorkspaceUserPrefUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *WorkspaceUserPrefClient) UpdateOneID(id int) *WorkspaceUserPrefUpdateOne {
+	mutation := newWorkspaceUserPrefMutation(c.config, OpUpdateOne, withWorkspaceUserPrefID(id))
+	return &WorkspaceUserPrefUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for WorkspaceUserPref.
+func (c *WorkspaceUserPrefClient) Delete() *WorkspaceUserPrefDelete {
+	mutation := newWorkspaceUserPrefMutation(c.config, OpDelete)
+	return &WorkspaceUserPrefDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *WorkspaceUserPrefClient) DeleteOne(_m *WorkspaceUserPref) *WorkspaceUserPrefDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *WorkspaceUserPrefClient) DeleteOneID(id int) *WorkspaceUserPrefDeleteOne {
+	builder := c.Delete().Where(workspaceuserpref.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &WorkspaceUserPrefDeleteOne{builder}
+}
+
+// Query returns a query builder for WorkspaceUserPref.
+func (c *WorkspaceUserPrefClient) Query() *WorkspaceUserPrefQuery {
+	return &WorkspaceUserPrefQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeWorkspaceUserPref},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a WorkspaceUserPref entity by its id.
+func (c *WorkspaceUserPrefClient) Get(ctx context.Context, id int) (*WorkspaceUserPref, error) {
+	return c.Query().Where(workspaceuserpref.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *WorkspaceUserPrefClient) GetX(ctx context.Context, id int) *WorkspaceUserPref {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *WorkspaceUserPrefClient) Hooks() []Hook {
+	return c.hooks.WorkspaceUserPref
+}
+
+// Interceptors returns the client interceptors.
+func (c *WorkspaceUserPrefClient) Interceptors() []Interceptor {
+	return c.inters.WorkspaceUserPref
+}
+
+func (c *WorkspaceUserPrefClient) mutate(ctx context.Context, m *WorkspaceUserPrefMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&WorkspaceUserPrefCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&WorkspaceUserPrefUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&WorkspaceUserPrefUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&WorkspaceUserPrefDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown WorkspaceUserPref mutation op: %q", m.Op())
+	}
+}
+
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
-		AccountSnapshot, AgentDecision, AlertRule, AuditLog, BackfillJob,
-		BacktestReport, BacktestTask, BacktestTrade, CollectCursor, ConfigHead,
-		ConfigReceipt, DailyReview, DataQualityIssue, DatasetManifest, DatasetRecord,
-		DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare, EventDisposition,
-		ExecutionIntent, FinanceReport, HotRank, HsgtTop10, IntelCluster, IntelFact,
-		IntelLink, IntradayAlert, Introspection, KbCase, KbChunk, KbDocument, LhbSeat,
-		LimitBoard, LimitPool, LimitPremium, LlmCallLog, MacroSeries, MarginDetail,
-		MarginMarket, MarketBreadth, MarketData, MarketSentiment, MoneyFlow,
-		MorningBriefing, NewsSentiment, NotifyMessage, OrderTrail, Outbox,
-		OverseasMapping, OverseasQuote, PaperRunSample, ParamProposal, Position,
-		PredictionCheck, RawResponse, ReportEstimate, ResearchJob, RiskCheck,
-		RiskEvent, SeatStats, SeatTag, Sector, SectorHeat, SectorMember,
-		ServiceInstance, ShadowSignal, SignalEvent, SimBarCursor, SourceHealth,
-		StockAlias, StockBasic, StockBlacklist, StockFactor, StockNameHistory,
-		StrategyCandidate, StrategyConfig, StrategyFeedback, StrategyLibrary,
-		StrategyVersion, TaskRun, TradeCalendar, TradeCash, TradeFill, TradeLedgerLock,
-		TradeOrder, TradeSignal []ent.Hook
+		AccountSnapshot, AgentDecision, AlertIncident, AlertRule, AuditLog, BackfillJob,
+		BacktestReport, BacktestTask, BacktestTrade, BrainRunCheckpoint,
+		CausalGraphEdge, CausalGraphNode, CollectCursor, ConfigHead, ConfigReceipt,
+		DailyReview, DataQualityIssue, DatasetManifest, DatasetRecord, DayPlan,
+		DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare, EventCalendar,
+		EventDisposition, EventImpactProfile, EventPropagationHit, ExecutionIntent,
+		ExitRule, FinanceReport, HotRank, HsgtTop10, HumanOverrideLog, IntelCluster,
+		IntelFact, IntelLink, IntradayAlert, Introspection, KbCase, KbChunk,
+		KbDocument, LhbSeat, LhbSeatProfile, LimitBoard, LimitPool, LimitPremium,
+		LimitReason, LlmCallLog, MacroSeries, MarginDetail, MarginMarket,
+		MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment, MoneyFlow,
+		MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage, OrderTrail,
+		Outbox, OverseasMapping, OverseasQuote, PaperRunSample, ParamProposal,
+		PolicyDiffRecord, Position, PredictionCheck, RawResponse, ReportEstimate,
+		ResearchJob, RiskCheck, RiskEvent, SeatStats, SeatTag, Sector, SectorHeat,
+		SectorMember, ServiceInstance, ShadowSignal, SignalEvent, SimBarCursor,
+		SourceHealth, SourceStateLog, StockAlias, StockBasic, StockBlacklist,
+		StockDriverAttribution, StockFactor, StockNameHistory, StrategyCandidate,
+		StrategyConfig, StrategyFeedback, StrategyLibrary, StrategyVersion, TaskRun,
+		TradeCalendar, TradeCash, TradeFill, TradeLedgerLock, TradeOrder, TradeSignal,
+		TradeTag, WorkspaceUserPref []ent.Hook
 	}
 	inters struct {
-		AccountSnapshot, AgentDecision, AlertRule, AuditLog, BackfillJob,
-		BacktestReport, BacktestTask, BacktestTrade, CollectCursor, ConfigHead,
-		ConfigReceipt, DailyReview, DataQualityIssue, DatasetManifest, DatasetRecord,
-		DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare, EventDisposition,
-		ExecutionIntent, FinanceReport, HotRank, HsgtTop10, IntelCluster, IntelFact,
-		IntelLink, IntradayAlert, Introspection, KbCase, KbChunk, KbDocument, LhbSeat,
-		LimitBoard, LimitPool, LimitPremium, LlmCallLog, MacroSeries, MarginDetail,
-		MarginMarket, MarketBreadth, MarketData, MarketSentiment, MoneyFlow,
-		MorningBriefing, NewsSentiment, NotifyMessage, OrderTrail, Outbox,
-		OverseasMapping, OverseasQuote, PaperRunSample, ParamProposal, Position,
-		PredictionCheck, RawResponse, ReportEstimate, ResearchJob, RiskCheck,
-		RiskEvent, SeatStats, SeatTag, Sector, SectorHeat, SectorMember,
-		ServiceInstance, ShadowSignal, SignalEvent, SimBarCursor, SourceHealth,
-		StockAlias, StockBasic, StockBlacklist, StockFactor, StockNameHistory,
-		StrategyCandidate, StrategyConfig, StrategyFeedback, StrategyLibrary,
-		StrategyVersion, TaskRun, TradeCalendar, TradeCash, TradeFill, TradeLedgerLock,
-		TradeOrder, TradeSignal []ent.Interceptor
+		AccountSnapshot, AgentDecision, AlertIncident, AlertRule, AuditLog, BackfillJob,
+		BacktestReport, BacktestTask, BacktestTrade, BrainRunCheckpoint,
+		CausalGraphEdge, CausalGraphNode, CollectCursor, ConfigHead, ConfigReceipt,
+		DailyReview, DataQualityIssue, DatasetManifest, DatasetRecord, DayPlan,
+		DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare, EventCalendar,
+		EventDisposition, EventImpactProfile, EventPropagationHit, ExecutionIntent,
+		ExitRule, FinanceReport, HotRank, HsgtTop10, HumanOverrideLog, IntelCluster,
+		IntelFact, IntelLink, IntradayAlert, Introspection, KbCase, KbChunk,
+		KbDocument, LhbSeat, LhbSeatProfile, LimitBoard, LimitPool, LimitPremium,
+		LimitReason, LlmCallLog, MacroSeries, MarginDetail, MarginMarket,
+		MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment, MoneyFlow,
+		MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage, OrderTrail,
+		Outbox, OverseasMapping, OverseasQuote, PaperRunSample, ParamProposal,
+		PolicyDiffRecord, Position, PredictionCheck, RawResponse, ReportEstimate,
+		ResearchJob, RiskCheck, RiskEvent, SeatStats, SeatTag, Sector, SectorHeat,
+		SectorMember, ServiceInstance, ShadowSignal, SignalEvent, SimBarCursor,
+		SourceHealth, SourceStateLog, StockAlias, StockBasic, StockBlacklist,
+		StockDriverAttribution, StockFactor, StockNameHistory, StrategyCandidate,
+		StrategyConfig, StrategyFeedback, StrategyLibrary, StrategyVersion, TaskRun,
+		TradeCalendar, TradeCash, TradeFill, TradeLedgerLock, TradeOrder, TradeSignal,
+		TradeTag, WorkspaceUserPref []ent.Interceptor
 	}
 )

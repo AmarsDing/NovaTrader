@@ -48,11 +48,15 @@ function toggleTheme() {
 }
 
 const displayName = computed(() => auth.user?.displayName || auth.user?.name || '交易员')
-const bookLabel = computed(() => (account.book === 'LIVE' ? '实盘 (LIVE)' : '模拟盘 (SIM)'))
+const bookLabel = computed(() => (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
+const bookFullLabel = computed(() => (account.book === 'LIVE' ? '实盘 (LIVE)' : '模拟盘 (SIM)'))
 const pnl = computed(() => account.accountOk ? (account.dayPnl != null ? account.dayPnl : account.unrealized) : null)
 const pnlLabel = computed(() => (account.dayPnl != null ? '当日盈亏' : '浮动盈亏'))
 const accountReadLabel = computed(() => !account.accountOk ? '待核对' :
-  isLive() ? '已核对' : `读取于 ${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知时间'} · 非实时`)
+  isLive() ? '已核对' : `${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知'} · 非实时`)
+const accountFullTitle = computed(() =>
+  `账户权益 · ${bookFullLabel.value} · ${!account.accountOk ? '待核对' : isLive() ? '已核对（实时）' : `读取于 ${account.checkedAt ? clock(new Date(account.checkedAt)) : '未知时间'} · 非实时`}`,
+)
 
 /* P3：「待执行 N」与决策台左栏同一口径，30 秒一拍；点击聚焦决策台面板 */
 const signals = useSignalsStore()
@@ -226,17 +230,32 @@ function logout() {
       <slot name="notices" />
     </div>
 
-    <div class="metrics">
-      <div class="metric">
-        <span class="label">权益 · {{ bookLabel }} · {{ accountReadLabel }}</span>
+    <div class="metrics" aria-label="核心账户指标">
+      <div class="metric" :title="accountFullTitle">
+        <span class="label">
+          <span>权益 ·</span>
+          <span class="book-tag mono" :class="{ live: account.book === 'LIVE' }">{{ bookLabel }}</span>
+          <span class="state-tag" :class="{ ok: account.accountOk && isLive() }">{{ accountReadLabel }}</span>
+        </span>
         <span class="value nt-holo-num">{{ amount(account.accountOk ? account.equity : null) }}</span>
       </div>
-      <div class="metric" :class="account.accountOk && isLive() ? pnlClass(pnl) : ''">
+      <span class="metrics__sep" aria-hidden="true" />
+      <div class="metric" :class="account.accountOk && isLive() ? pnlClass(pnl) : ''" :title="pnlLabel">
         <span class="label">{{ pnlLabel }}</span>
         <span class="value nt-holo-num">{{ signed(pnl) }}</span>
       </div>
-      <button type="button" class="metric pending" :class="{ hot: pendingCount != null && pendingCount > 0 }" title="已同步的待执行信号，点击聚焦作战中枢" @click="focusDesk">
-        <span class="label">待执行{{ pendingCount == null ? ' · 待同步' : '' }}</span>
+      <span class="metrics__sep" aria-hidden="true" />
+      <button
+        type="button"
+        class="metric pending"
+        :class="{ hot: pendingCount != null && pendingCount > 0 }"
+        title="已同步的待执行信号，点击聚焦作战中枢"
+        @click="focusDesk"
+      >
+        <span class="label">
+          <span>待执行</span>
+          <span v-if="pendingCount == null" class="state-tag">待同步</span>
+        </span>
         <span class="value nt-holo-num">{{ pendingCount ?? '—' }}</span>
       </button>
     </div>
@@ -249,7 +268,7 @@ function logout() {
       </button>
       <KillSwitchBar />
       <div class="preset-wrap">
-        <NtButton size="sm" :aria-expanded="menuOpen" @click="toggleMenu">
+        <NtButton :aria-expanded="menuOpen" @click="toggleMenu">
           {{ displayName }} ▾
         </NtButton>
         <div v-if="menuOpen" class="preset-menu" role="dialog" aria-label="工作区与视图菜单">
@@ -347,31 +366,37 @@ function logout() {
   z-index: 40;
   display: flex;
   align-items: center;
-  gap: 8px 24px;
-  min-height: var(--nt-topbar-h, 52px);
-  padding: 4px 16px 4px 4px;
-  /* 常规桌面宽度下单行：标题与操作不收缩，中间的指标区让位 */
+  gap: 8px 10px;
+  height: var(--nt-topbar-h, 44px);
+  min-height: var(--nt-topbar-h, 44px);
+  padding: 0 12px 0 8px;
+  /* 常规桌面宽度下单行：三段弹性协调，确保 1280–1440px 下三项 KPI 完整不裁剪 */
   flex-wrap: nowrap;
+  background: var(--nt-bg-1);
   border-bottom: 1px solid var(--nt-border-1);
 }
-
 
 .where,
 .actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .where {
-  gap: 8px 12px;
+  gap: 8px 10px;
 }
 
-/* 顶栏按钮图文不折行、不被挤扁（AGENTS §6 第 19 条） */
+/* 顶栏按钮图文不折行、不被挤扁，高度统一对齐 --nt-ctl-h（AGENTS §6 第 19 条） */
 .actions :deep(.nt-btn) {
   flex-shrink: 0;
   white-space: nowrap;
+  height: var(--nt-ctl-h, 32px);
+  min-height: var(--nt-ctl-h, 32px);
+  padding: 0 12px;
+  font-size: var(--nt-fs-body);
 }
 
 .where__title,
@@ -405,15 +430,16 @@ function logout() {
 .search {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 280px;
-  min-width: 44px;
-  flex-shrink: 1;
+  gap: 6px;
+  width: clamp(132px, 13vw, 210px);
+  min-width: 104px;
+  flex: 0 1 auto;
   height: var(--nt-ctl-h, 32px);
-  padding: 0 8px 0 12px;
+  min-height: var(--nt-ctl-h, 32px);
+  padding: 0 8px 0 10px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
-  background: var(--nt-bg-1);
+  background: var(--nt-bg-0);
   color: var(--nt-text-3);
   font: inherit;
   font-size: var(--nt-fs-body);
@@ -455,32 +481,87 @@ function logout() {
 
 .metrics {
   display: flex;
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
+  flex-wrap: nowrap;
+  align-items: center;
   justify-content: flex-start;
-  gap: 32px;
-  padding-left: 24px;
+  gap: 10px;
+  padding-left: 10px;
   border-left: 1px solid var(--nt-border-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.metrics::-webkit-scrollbar {
+  display: none;
+}
+
+.metrics__sep {
+  width: 1px;
+  height: 16px;
+  background: var(--nt-border-0);
+  flex-shrink: 0;
 }
 
 .metric {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+  padding: 4px 0;
+  line-height: 1;
   white-space: nowrap;
+  flex: 0 1 auto;
 }
 
 .metric .label {
-  font-size: var(--nt-fs-micro);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--nt-fs-caption);
+  line-height: 1;
   color: var(--nt-text-3);
 }
 
-.metric .value {
-  font-size: var(--nt-fs-title);
-  line-height: 20px;
+.metric .book-tag {
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  color: var(--nt-text-2);
+}
+
+.metric .book-tag.live {
+  color: var(--nt-warn);
+}
+
+.metric .state-tag {
+  padding: 1px 5px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-3);
+  font-size: var(--nt-fs-micro);
+  line-height: 14px;
   font-weight: 500;
+}
+
+.metric .state-tag.ok {
+  background: var(--nt-success-soft);
+  color: var(--nt-success);
+}
+
+.metric .value {
+  font-size: var(--nt-fs-panel);
+  line-height: 1;
+  font-weight: 600;
   color: var(--nt-text-1);
+  flex-shrink: 0;
 }
 
 .metric.up .value {
@@ -491,15 +572,31 @@ function logout() {
   color: var(--nt-down);
 }
 
-/* 「待执行 N」是可点的 metric：平时与权益同款，有待执行时数值进 accent */
+/* 「待执行 N」是可点的 metric：保持 flex: 0 0 auto 永不被 notices 挤裁 */
 button.metric {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  padding: 4px 6px;
+  margin: 0 -6px;
   border: none;
-  background: none;
-  padding: 0;
+  border-radius: var(--nt-radius-s);
+  background: transparent;
   font: inherit;
   color: inherit;
   cursor: pointer;
   text-align: left;
+  transition:
+    background var(--nt-transition),
+    color var(--nt-transition);
+}
+
+button.metric:hover {
+  background: var(--nt-bg-2);
 }
 
 .metric.pending .value {
@@ -512,6 +609,11 @@ button.metric {
 
 .metric.pending:hover .label {
   color: var(--nt-accent);
+}
+
+.mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .actions {
@@ -640,7 +742,7 @@ button.metric {
 }
 
 .preset-menu button.preset-menu__savebtn {
-  color: var(--nt-bg-0);
+  color: var(--nt-on-accent);
   background: var(--nt-accent);
 }
 
@@ -659,9 +761,31 @@ button.metric {
   margin-right: auto;
 }
 
+/* 中等桌面宽（1280–1360px）：隐藏英文副标与收紧搜索快捷键，保三项 KPI 零裁剪 */
+@media (max-width: 1360px) {
+  .where__en {
+    display: none;
+  }
+
+  .search {
+    width: clamp(112px, 11vw, 156px);
+    min-width: 96px;
+  }
+
+  .search kbd {
+    display: none;
+  }
+
+  .metrics {
+    gap: 8px;
+    padding-left: 8px;
+  }
+}
+
 /* 窄屏：标题一行、搜索与急停一行、账户指标一行。放在样式末尾，保证盖过上面的桌面规则。 */
 @media (max-width: 879px) {
   .bar {
+    height: auto;
     flex-wrap: wrap;
     padding: 8px 12px;
   }

@@ -343,7 +343,24 @@ export function ruleOf(ticket: { evidence: string[]; reason?: string }): string 
 }
 
 /**
- * 盈亏比（入场区间中值 vs 止损/止盈）：决策台票体与信号中枢卡片同源，唯一出处。
+ * 盈亏比数值（入场区间中值 vs 止损/止盈）：决策台票体、扫描器排序与信号中枢卡片同源，唯一出处。
+ * 缺任一腿或止损不在入场区间之下返回 null——缺位不是 0R。
+ */
+export function riskRewardValue(ticket: {
+  entryLow: number | null
+  entryHigh: number | null
+  stop: number | null
+  take: number | null
+}): number | null {
+  if (ticket.entryLow == null || ticket.entryHigh == null || ticket.stop == null || ticket.take == null) return null
+  const mid = (ticket.entryLow + ticket.entryHigh) / 2
+  const risk = mid - ticket.stop
+  if (!(risk > 0)) return null
+  return (ticket.take - mid) / risk
+}
+
+/**
+ * 盈亏比格式化文本（入场区间中值 vs 止损/止盈）：决策台票体与信号中枢卡片同源，唯一出处。
  * 缺任一腿或止损不在入场区间之下不折算，显「—」——缺位不是 0R。
  */
 export function riskRewardOf(ticket: {
@@ -352,11 +369,79 @@ export function riskRewardOf(ticket: {
   stop: number | null
   take: number | null
 }): string {
-  if (ticket.entryLow == null || ticket.entryHigh == null || ticket.stop == null || ticket.take == null) return '—'
-  const mid = (ticket.entryLow + ticket.entryHigh) / 2
-  const risk = mid - ticket.stop
-  if (!(risk > 0)) return '—'
-  return `${((ticket.take - mid) / risk).toFixed(1)}R`
+  const rr = riskRewardValue(ticket)
+  if (rr == null) return '—'
+  return `${rr.toFixed(1)}R`
+}
+
+export type DeskTicketSortKey = 'score' | 'time' | 'rr'
+
+/** 票据展示有效分：降级走规则分，否则走四维综合分。 */
+export function effectiveTicketScore(ticket: Pick<DeskTicket, 'degraded' | 'ruleScore' | 'score'>): number | null {
+  return ticket.degraded ? ticket.ruleScore : ticket.score
+}
+
+/**
+ * 扫描器票据排序：
+ * - 默认（explicitSort=false）严格维持保护性卖出退出置顶（sell 始终排在 buy 之前），组内按有效分降序；
+ * - 显式指定排序键（explicitSort=true）后按所选字段排序，其中 'rr' 与 riskRewardOf 共享中值公式。
+ */
+export function sortDeskTickets(
+  tickets: readonly DeskTicket[],
+  sortKey: DeskTicketSortKey = 'score',
+  explicitSort = false,
+): DeskTicket[] {
+  const list = [...tickets]
+  if (!explicitSort) {
+    list.sort(
+      (a, b) =>
+        Number(b.side === 'sell') - Number(a.side === 'sell') ||
+        (effectiveTicketScore(b) ?? -1) - (effectiveTicketScore(a) ?? -1) ||
+        String(b.time || '').localeCompare(String(a.time || '')),
+    )
+    return list
+  }
+  if (sortKey === 'score') {
+    list.sort(
+      (a, b) =>
+        (effectiveTicketScore(b) ?? -1) - (effectiveTicketScore(a) ?? -1) ||
+        Number(b.side === 'sell') - Number(a.side === 'sell'),
+    )
+  } else if (sortKey === 'rr') {
+    list.sort(
+      (a, b) =>
+        (riskRewardValue(b) ?? -1) - (riskRewardValue(a) ?? -1) ||
+        (effectiveTicketScore(b) ?? -1) - (effectiveTicketScore(a) ?? -1),
+    )
+  } else {
+    list.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')))
+  }
+  return list
+}
+
+const SECTOR_ROLE_ORDER: Readonly<Record<string, number>> = {
+  SpaceLeader: 0,
+  TurnoverLeader: 1,
+  CapacityCore: 2,
+  Follower: 3,
+}
+
+/**
+ * 板块四角色确定性排序：
+ * SpaceLeader -> TurnoverLeader -> CapacityCore -> Follower -> 其他，同角色按传递熵（contagionTe / normalizedTe）降序。
+ */
+export function sortSectorRoleMembers<
+  T extends { role: string; contagionTe: number | null; normalizedTe?: number | null; symbol: string },
+>(members: readonly T[]): T[] {
+  return [...members].sort((a, b) => {
+    const ra = SECTOR_ROLE_ORDER[a.role] ?? 4
+    const rb = SECTOR_ROLE_ORDER[b.role] ?? 4
+    if (ra !== rb) return ra - rb
+    const ta = a.contagionTe ?? a.normalizedTe ?? -Infinity
+    const tb = b.contagionTe ?? b.normalizedTe ?? -Infinity
+    if (ta !== tb) return tb - ta
+    return a.symbol.localeCompare(b.symbol)
+  })
 }
 
 /**

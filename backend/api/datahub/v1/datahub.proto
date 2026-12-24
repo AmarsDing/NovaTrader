@@ -47,6 +47,18 @@ service Datahub {
       get: "/v1/datahub/quality"
     };
   }
+  // 业务深度方案第二期 E-10 / N-08：调度执行记录（task_run，只读）。回答「采集任务今天跑了没有、几点到的、失败在哪」。
+  rpc ListTaskRuns(ListTaskRunsRequest) returns (ListTaskRunsReply) {
+    option (google.api.http) = {
+      get: "/v1/datahub/task-runs"
+    };
+  }
+  // 业务深度方案 N-08：数据源近 N 日可用率与主源中断时段，来自 source_state_log。
+  rpc ListSourceAvailability(ListSourceAvailabilityRequest) returns (ListSourceAvailabilityReply) {
+    option (google.api.http) = {
+      get: "/v1/datahub/source-availability"
+    };
+  }
 }
 
 message ListSourcesRequest {
@@ -166,4 +178,58 @@ message QualityIssue {
 
 message ListQualityIssuesReply {
   repeated QualityIssue issues = 1;
+}
+
+message ListTaskRunsRequest {
+  string date = 1;     // YYYY-MM-DD（上海），空为今天；按计划时刻 slot 落在这一天筛选
+  string prefix = 2;   // 任务名前缀，例如 datahub.；空为全部
+}
+
+message TaskRun {
+  string task_name = 1;
+  string slot = 2;              // 计划时刻 RFC3339
+  int32 attempt = 3;
+  string status = 4;            // running / success / failed 等，原样透传
+  string started_at = 5;
+  string finished_at = 6;       // 未结束为空
+  optional int64 duration_ms = 7;
+  string error = 8;             // 截断到 300 字
+}
+
+message ListTaskRunsReply {
+  string date = 1;
+  repeated TaskRun runs = 2;    // 按计划时刻正序，同一时刻多次重试都列出
+}
+
+/* ---------- 数据源历史可用率（业务深度方案 N-08） ---------- */
+
+message ListSourceAvailabilityRequest {
+  int32 days = 1; // 默认 7，最多 90
+}
+
+message SourceAvailability {
+  string domain = 1;
+  string source = 2;
+  int32 priority = 3;               // 0 为主源
+  string state = 4;                 // 窗口结束时的状态
+  optional double availability = 5; // 分数，closed 时长 ÷ 有记录且没被关掉的时长；没有可观察时段时缺省
+  int64 observed_sec = 6;
+  int32 outages = 7;                // 从可用变成不可用的次数
+  string last_outage_at = 8;
+  string since = 9;                 // 有记录的起点，晚于窗口起点说明记录从那时才开始
+}
+
+message SourceInterruption {
+  string domain = 1;
+  string source = 2;
+  string state = 3;   // open / half_open / unavailable
+  string error = 4;
+  string at = 5;
+  string back_at = 6; // 空表示还没恢复
+}
+
+message ListSourceAvailabilityReply {
+  string from = 1;
+  repeated SourceAvailability items = 2;
+  repeated SourceInterruption interruptions = 3; // 主源中断时段，新的在前，最多 50 条
 }

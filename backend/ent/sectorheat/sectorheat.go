@@ -35,6 +35,8 @@ const (
 	FieldLeaderSymbol = "leader_symbol"
 	// FieldLeaderReason holds the string denoting the leader_reason field in the database.
 	FieldLeaderReason = "leader_reason"
+	// FieldCoreSymbol holds the string denoting the core_symbol field in the database.
+	FieldCoreSymbol = "core_symbol"
 	// FieldOverseasImpulse holds the string denoting the overseas_impulse field in the database.
 	FieldOverseasImpulse = "overseas_impulse"
 	// Table holds the table name of the sectorheat in the database.
@@ -56,6 +58,7 @@ var Columns = []string{
 	FieldMemberCount,
 	FieldLeaderSymbol,
 	FieldLeaderReason,
+	FieldCoreSymbol,
 	FieldOverseasImpulse,
 }
 
@@ -94,6 +97,10 @@ var (
 	DefaultLeaderReason string
 	// LeaderReasonValidator is a validator for the "leader_reason" field. It is called by the builders before save.
 	LeaderReasonValidator func(string) error
+	// DefaultCoreSymbol holds the default value on creation for the "core_symbol" field.
+	DefaultCoreSymbol string
+	// CoreSymbolValidator is a validator for the "core_symbol" field. It is called by the builders before save.
+	CoreSymbolValidator func(string) error
 	// DefaultOverseasImpulse holds the default value on creation for the "overseas_impulse" field.
 	DefaultOverseasImpulse float64
 )
@@ -164,6 +171,11 @@ func ByLeaderSymbol(opts ...sql.OrderTermOption) OrderOption {
 // ByLeaderReason orders the results by the leader_reason field.
 func ByLeaderReason(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldLeaderReason, opts...).ToFunc()
+}
+
+// ByCoreSymbol orders the results by the core_symbol field.
+func ByCoreSymbol(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCoreSymbol, opts...).ToFunc()
 }
 
 // ByOverseasImpulse orders the results by the overseas_impulse field.

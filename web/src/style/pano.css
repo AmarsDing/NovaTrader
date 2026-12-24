@@ -1,0 +1,186 @@
+/*
+ * 个股全景抽屉的页签内结构（业务深度方案第一期 D3，2026-12-07；机构级研究简报升级）。
+ * 前缀 pano-；颜色字体只取 --nt-* 令牌；响应式全部采用 @container 查询。
+ */
+.pano-root {
+  container-type: inline-size;
+}
+
+.pano-sec + .pano-sec {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--nt-border-0);
+}
+
+.pano-sec__t {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: var(--nt-fs-caption);
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--nt-text-2);
+}
+
+.pano-sec__t .pano-meta {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--nt-text-3);
+}
+
+.pano-kv {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.pano-kv > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--nt-fs-caption);
+}
+
+.pano-kv dt {
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.pano-kv dd {
+  margin: 0;
+  color: var(--nt-text-1);
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pano-muted {
+  margin: 0;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.pano-note {
+  margin: 8px 0 0;
+  font-size: var(--nt-fs-caption);
+  line-height: 18px;
+  color: var(--nt-text-2);
+}
+
+.pano-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--nt-fs-caption);
+}
+
+.pano-tbl th,
+.pano-tbl td {
+  height: 28px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--nt-border-0);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pano-tbl th {
+  font-weight: 500;
+  color: var(--nt-text-3);
+}
+
+.pano-tbl td {
+  color: var(--nt-text-1);
+}
+
+.pano-tbl .r {
+  text-align: right;
+}
+
+.pano-tbl td.wrap {
+  white-space: normal;
+  line-height: 18px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  color: var(--nt-text-2);
+}
+
+.pano-mono {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pano-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pano-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-data-inset);
+  min-width: 0;
+}
+
+.pano-kpi__label {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pano-kpi__val {
+  font-size: var(--nt-fs-body);
+  font-weight: 600;
+  color: var(--nt-text-1);
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pano-kpi__sub {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pano-empty-inset {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--nt-radius-s);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-data-inset);
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
+}
+
+.pano-grid2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+@container (max-width: 720px) {
+  .pano-grid2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 520px) {
+  .pano-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

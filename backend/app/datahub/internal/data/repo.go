@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"server/app/datahub/internal/biz"
@@ -46,6 +47,9 @@ const batchSize = 1000
 // Repo 用 ent 实现 biz.Repo。
 type Repo struct {
 	client *ent.Client
+	// 源状态变更历史（N-08）：每个「域|源」最后记下的状态，首次写入时从 source_state_log 补齐
+	stateMu   sync.Mutex
+	lastState map[string]string
 }
 
 func NewRepo(client *ent.Client) *Repo { return &Repo{client: client} }
@@ -884,9 +888,12 @@ func (r *Repo) SaveHealth(ctx context.Context, rows []biz.Health) error {
 		}
 		bulk = append(bulk, c)
 	}
-	return r.client.SourceHealth.CreateBulk(bulk...).
+	if err := r.client.SourceHealth.CreateBulk(bulk...).
 		OnConflictColumns(sourcehealth.FieldDomain, sourcehealth.FieldSource).
-		UpdateNewValues().Exec(ctx)
+		UpdateNewValues().Exec(ctx); err != nil {
+		return err
+	}
+	return r.logStateChanges(ctx, rows)
 }
 
 func (r *Repo) LoadHealth(ctx context.Context) ([]biz.Health, error) {

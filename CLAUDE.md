@@ -26,13 +26,12 @@
 - **行情采集**：支持稳定主源（Tushare / MiniQMT `xtdata` / 商业接口）叠加多源合规降级（AkShare / Baostock / 东财 / 新浪 / 腾讯），严守「没取到≠0」数据纪律。
 - **实盘执行**：`backend/pkg/brokerif/` 统一抽象，**开放多券商通道插件**：支持 **MiniQMT（`xtquant`，`pkg/brokerif/qmt/` + `broker-gw/novatrader_broker/qmt_gateway.py`，沪深京全市场 + 限价/对手方最优/五档即成剩撤/市价）** 以及 **东方财富量化终端 CSV 文件单（`pkg/brokerif/remote/`）**。所有实盘通道必须经过 M08（R01–R16 风控链）与 20 个连续真实交易日模拟盘准入闸门。
 - **策略引擎**：采用**双层架构**——一层为 Go 原生 5 套内置超短线模板 + 25 因子/8 算子扩展声明式 DSL（`pkg/rules/`、`pkg/rules/decl/`），二层为受控 Python 策略插件 SDK（`pkg/rules/pybridge/` + `research-worker/nt_research/strategy_sdk.py`），回测与实盘共享同一套风控与撮合底座。
-- **前端体验收敛**：以 **Aether V2 五航道驾驶舱** 为唯一主体验，27 面板 Dockview 与 `/monitor` 拓扑画布收敛为专家扩展视图；`F10` 专供 A 股个股基本面抽屉，下单条热键采用安全的 `Alt+B` / `Alt+S`。
+- **前端体验收敛**：以 **曜石 Obsidian** 正式皮肤与五航道驾驶舱为主体验（详见 §6），27 面板 Dockview 与 `/monitor` 拓扑画布为专家扩展视图；`F10` 专供 A 股个股基本面抽屉，下单条热键采用安全的 `Alt+B` / `Alt+S`。
 - 大模型只产出评分和理由，不直接下单。价格和仓位由规则计算，订单必须先过风控。
 
-### 决策 4：文档按模块目录维护
-- 入口：`doc/开发文档/README.md`。
-- 每个模块三份文件：`需求文档.md`、`设计文档.md`、`开发进度.md`。
-- `doc/开发文档/2.需求规格说明书.md`、`3.系统设计说明书.md`、`4.开发进度跟踪.md` 已停更，只保留跳转说明。
+### 决策 4：文档归口工作区中枢
+- 长期方案/设计/评审/指南统一存放在工作区 `../docs/NovaTrader/<type>/`（详见根 [AGENTS.md §7](../AGENTS.md)）。
+- 涉及前端与 UI 改动：必读 [AGENTS.md §6](../AGENTS.md) 与 [04-落地检查清单](../docs/NovaTrader/design/04-落地检查清单.md)，按需查阅 [工作区前端手册](../docs/_shared/design/FRONTEND-DEV-GUIDE.md)、[09-UI排版布局与艺术美学规范](../docs/_shared/design/09-UI排版布局与艺术美学规范.md) 及 [NovaTrader 设计规范](../docs/NovaTrader/design/README.md)。
 
 ## 1. 项目是什么
 
@@ -145,39 +144,25 @@ backend/ent/
 
 ## 7. 配置与端口
 
-配置入口：`backend/configs/config.yaml`，结构定义：`backend/conf/conf.proto`（含 `postgres` 节，host/port/user/password/database 齐全）。
+配置入口：`backend/configs/config.yaml`，结构定义：`backend/conf/conf.proto`。宿主端口分配以 [IP与端口统一规划](../docs/_shared/guide/IP与端口统一规划.md) 与根 [AGENTS.md §8](../AGENTS.md) 为准（一律绑定 `127.0.0.1`）：
 
-| 端口 | 服务 |
-|------|------|
-| 2001 | admin HTTP（前端 REST 调用） |
-| 2002 | admin gRPC |
-| 2003 | admin WebSocket（前端实时推送） |
-| 7171 | discovery 注册中心 |
-| 4222 | NATS |
-| 5432 | PostgreSQL |
-| 14269 | Jaeger 追踪 |
+| 服务 | 宿主端口 | 说明 |
+|---|---|---|
+| Web / Dev | 9410 / 9411 | 前端运行 / 开发端口 |
+| Admin HTTP / WS / MCP | 9420 / 9421 / 9422 | 对外网关、实时推送与 MCP（容器内部可映射自 2001/2003） |
+| 共享 PostgreSQL / Redis / NATS | 5436 / 6382 / 4222 | 复用 `E:\teamwork\infra` 共享栈，禁自起中间件 |
 
-> demo 示例服务不列本表：`app/demo/` 已移出主 `configs/config.yaml`（自带 conf 独立运行），
-> 业务链不依赖；正式退役去向另立项，未立项前沿 `doc/` 口径「可参照、勿接入」。
+> `app/demo/` 已移出主 `configs/config.yaml`，业务链不依赖。
 
 ## 8. AI 工作约定
 
-1. 涉及需求/外观的改动：先读 `doc/开发文档/` 里对应模块的三份文档，再动代码。
+1. 涉及需求/外观的改动：先查 `../docs/NovaTrader/` 对应设计文档与 [04-落地检查清单](../docs/NovaTrader/design/04-落地检查清单.md)，再动代码。
 2. 改码前先画数据流：理清 proto → service → biz → data → ent 的调用链，确认表结构影响面。
 3. 小步迭代：一次只聚焦一个明确问题；完成后全局搜索残留引用，不只看当前文件。
 4. 新增/修改表结构必须同步：ent Schema + 生成代码 + data 层 Repo，三者一起交付。
 5. 不擅自引入新框架/新中间件；不擅自改 `app/discovery/`。
-6. 数据纪律「没取到≠0」：取数失败/为空/未知一律显式表达缺失（`dataformat.Result[T]`），禁止用 0 冒充。细则见 `doc/开发文档/0.数据纪律.md`。
+6. 数据纪律「没取到≠0」：取数失败/为空/未知一律显式表达缺失（`dataformat.Result[T]`），禁止用 0 冒充。细则见 [0.数据纪律.md](../docs/NovaTrader/design/0.数据纪律.md)。
 
-## 9. 已知技术债（现状注意）
+## 9. 一句话总结
 
-- 已清偿（2026-10-18/19 逐一核实，勿再按旧账处理）：
-  - `backend/api/admin/v1/` 模板 proto 已全部清除：现仅存 config/environment/observability 三个业务 proto，`api/` 按服务分域（trade/risk/market/intel/brain/strategy/datahub/backtest/notify/broker/platform）；新增接口一律 proto-first，业务路由走 `internal/gateway` in-gate 聚合。
-  - `go.mod` 无 GORM/mysql/mongo/mssqld：直接 DB 依赖仅 ent + pgx/v5；全仓（含 third_party、app/discovery）零 gorm/mongo/mssqld 导入；go.sum 保留 go-sql-driver/mysql 校验和属 ent 模块图合法要求，不 prune。
-  - web 纯 JS 门面清零：router/index.js、store/confirm.js 迁 TS 并删源文件；零引用门面 utils/request.js 已删；src 下无 .js 业务文件（vite/eslint 工程配置按惯例保留 JS）。
-  - admin 服务编译（data.go 模板引用已裁剪）、main.go 头注释、web 登录页+骨架（P1–P6 重构完成，27 面板驾驶舱）。
-  - admin 模板死链四件套已删（用户批准后执行，2026-10-19）：`app/admin/internal/core/topic.go` 死主题常量、`app/admin/internal/biz/` 死 NatsCase/TopicCase 链（整包）、`app/admin/internal/data/nats.go` 死 NatsCoreRepo、`backend/utils/natserver/` 孤儿包；删除后 admin 限定 build/vet/test 与隔离PG集成仍绿。
-
-## 10. 一句话总结
-
-**Tauri(Rust) 桌面壳 + Vue3 前端，Go(Kratos) 后端，PostgreSQL + ent 自动建库建表** —— 私有化 A 股超短线量化交易系统。
+**Tauri(Rust) 桌面壳 + Vue3 前端（曜石 Obsidian），Go(Kratos) 后端，PostgreSQL + ent 自动建库建表** —— 私有化 A 股超短线量化交易系统。

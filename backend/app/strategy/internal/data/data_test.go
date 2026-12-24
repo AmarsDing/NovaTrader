@@ -159,6 +159,33 @@ func TestSignalRepo(t *testing.T) {
 	if list, _ := repo.List(ctx, biz.SignalFilter{Status: biz.StatusClosed, Limit: 10}); len(list) != 1 {
 		t.Fatalf("status filter %d", len(list))
 	}
+
+	// 验证 V2 运行态透传字段（exit_tier / order_style / role_tag）写入 outbox 载荷不被 toSignal 清空
+	v2Sig := *sig
+	v2Sig.Side = rules.SideSell
+	v2Sig.ExitKind = rules.ExitLogicInvalid
+	v2Sig.ExitTier = string(rules.ExitTierP0)
+	v2Sig.OrderStyle = rules.OrderStyleBest5Cancel
+	v2Sig.RoleTag = biz.RoleSpaceLeader
+	v2Env := func(s *biz.Signal, from biz.Status) (events.Envelope, error) {
+		return events.New("strategy", events.SubjectSignal, s.TraceID, map[string]any{
+			"signal_id":   s.ID,
+			"exit_tier":   s.ExitTier,
+			"order_style": s.OrderStyle,
+			"role_tag":    s.RoleTag,
+		})
+	}
+	if _, err := repo.Create(ctx, &v2Sig, v2Env); err != nil {
+		t.Fatal(err)
+	}
+	outRows, _ := d.client.Outbox.Query().Order(outbox.ByID()).All(ctx)
+	var v2Payload map[string]any
+	_ = json.Unmarshal(outRows[len(outRows)-1].Payload, &v2Payload)
+	if v2Payload["exit_tier"] != string(rules.ExitTierP0) ||
+		v2Payload["order_style"] != rules.OrderStyleBest5Cancel ||
+		v2Payload["role_tag"] != biz.RoleSpaceLeader {
+		t.Fatalf("outbox lost V2 fields: %v", v2Payload)
+	}
 }
 
 func TestCandidateRepo(t *testing.T) {

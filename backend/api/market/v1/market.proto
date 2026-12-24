@@ -51,6 +51,12 @@ service Market {
       get: "/v1/market/sectors/membership"
     };
   }
+  // 业务深度方案 N-06：监管风险。连续 3 日、10 日的偏离值，距离异常波动还差多少，风险警示。
+  rpc GetRegRisk(GetRegRiskRequest) returns (RegRiskReply) {
+    option (google.api.http) = {
+      get: "/v1/market/reg-risk"
+    };
+  }
   // 三大指数快照（BE-10）：上证/深成/创指，实时快照优先、缺当日快照回退最近 1d 收盘行。
   rpc GetIndexSnapshot(IndexSnapshotRequest) returns (IndexSnapshotReply) {
     option (google.api.http) = {
@@ -272,7 +278,7 @@ message Sentiment {
   int32 up_count = 3;
   int32 down_count = 4;
   int32 broken_count = 5;
-  double broken_rate = 6;
+  double broken_rate = 6; // 炸板率，分数，0.25 表示 25%
   int32 max_height = 7;
   double profit_effect = 8;
   int32 advance = 9;
@@ -340,6 +346,12 @@ message SectorHeat {
   string leader_reason = 11;
   double overseas_impulse = 12;
   string as_of = 13;
+  // 业务深度方案 E-02。中军：上涨成员里成交额最大、且不是龙头的一只；没有为空。
+  string core_symbol = 14;
+  // 连续几个交易日收盘排进热度前 10（含当日；当日不在前 10 为 0）。读历史失败时缺省。
+  optional int32 top_streak = 15;
+  // 历史读到了头（缺截面或回看满 20 个交易日），实际天数可能更长。
+  bool top_streak_capped = 16;
 }
 
 message GetSectorHeatReply {
@@ -540,7 +552,7 @@ message EmotionPathPoint {
   int32 up = 3;           // 涨停家数
   int32 down = 4;         // 跌停家数
   int32 broken = 5;       // 炸板家数
-  double broken_rate = 6; // 炸板率 %
+  double broken_rate = 6; // 炸板率，分数，0.25 表示 25%（E-09 改正：原注释误写为 %）
   int32 max_height = 7;   // 最高连板
   double profit_effect = 8; // 昨涨停今平均涨幅 %
   int32 advance = 9;      // 上涨家数
@@ -637,6 +649,38 @@ message Quote {
   // 窗口有效行不足 20 或含缺因子行不可复权时不返回——「没取到≠0」。不含当日未成 K 的盘中值。
   optional double high_52w = 29;
   optional double low_52w = 30;
+  // 量比（业务深度方案 E-06）：每分钟成交量相对前 5 个交易日日均每分钟成交量的倍数。
+  // 前 5 日日线不全、或盘前还没有成交时不返回。收盘后和 1d 口径按全天 240 分钟算。
+  optional double volume_ratio = 31;
+}
+
+/* ---------- 监管风险（业务深度方案 N-06） ---------- */
+
+message GetRegRiskRequest {
+  string symbol = 1;
+}
+
+message RegRiskDay {
+  string trade_date = 1;
+  double pct = 2;       // 个股涨跌幅，百分点
+  double bench_pct = 3; // 基准涨跌幅，百分点
+  double dev = 4;       // 偏离值 = pct − bench_pct
+  bool proxy = 5;       // 这一天的基准是同板块等权近似（指数日线没入库）
+}
+
+message RegRiskReply {
+  string symbol = 1;
+  string board = 2;           // main / chinext / star / bse
+  bool st = 3;                // 风险警示（ST）
+  double threshold = 4;       // 3 日累计偏离的异常波动阈值，百分点
+  optional double dev3 = 5;   // 最近 3 个交易日累计偏离；不足 3 日缺省
+  optional double dev10 = 6;  // 最近 10 个交易日累计偏离；不足 10 日缺省
+  optional double next_up = 7;   // 下一个交易日偏离再达到多少触发正向异常波动
+  optional double next_down = 8; // 下一个交易日偏离到多少触发负向异常波动
+  string status = 9;          // normal / near / abnormal / severe / unknown
+  string benchmark = 10;      // index / board_equal_weight / mixed；空为没有可用基准
+  string benchmark_code = 11; // 交易所口径的基准指数代码
+  repeated RegRiskDay days = 12;
 }
 
 /* ---------- 名称字典（UI 显示方案 §6.2 / 附录 B-1） ---------- */

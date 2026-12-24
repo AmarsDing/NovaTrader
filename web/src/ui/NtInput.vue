@@ -78,46 +78,62 @@ function onBlur(event: FocusEvent) {
 .nt-input__box {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 12px;
+  gap: 6px;
+  height: var(--nt-ctl-h, 32px);
+  padding: 0 10px;
   background: var(--nt-field-bg, var(--nt-bg-0));
-  border: 1px solid var(--nt-field-border, var(--nt-border-2));
-  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
+  border: 1px solid var(--nt-field-border, var(--nt-border-1));
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-m));
   color: var(--nt-text-3);
-  transition: border-color var(--nt-transition);
+  transition:
+    border-color var(--nt-transition),
+    box-shadow var(--nt-transition);
+}
+
+.nt-input__box:hover:not(:has(input:disabled)) {
+  border-color: var(--nt-border-2);
 }
 
 .nt-input__box:focus-within {
   border-color: var(--nt-accent);
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
-.nt-input__box:has(input:focus-visible) {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px var(--nt-focus-ring);
+.nt-input__box:has(input:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .nt-input__box--invalid {
   border-color: var(--nt-danger);
 }
 
+.nt-input__box--invalid:focus-within {
+  border-color: var(--nt-danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nt-danger) 35%, transparent);
+}
+
 .nt-input__box input {
   flex: 1;
   width: 100%;
   min-width: 0;
-  height: 30px;
+  height: 100%;
   min-height: 0;
   padding: 0;
   font: inherit;
-  font-size: var(--nt-fs-panel);
-  line-height: 30px;
+  font-size: var(--nt-fs-body);
+  line-height: 1.3;
   color: var(--nt-text-1);
   background: transparent;
   border: 0;
   border-radius: 0;
   outline: none;
   box-shadow: none;
+}
+
+.nt-input__box input::placeholder {
+  color: var(--nt-text-3);
+  opacity: 0.85;
 }
 
 .nt-input__field--mono {

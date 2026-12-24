@@ -132,3 +132,54 @@ func TestExitPrice(t *testing.T) {
 		t.Fatal(d.Reason)
 	}
 }
+
+func TestWatchP1LimitUpLockExemption(t *testing.T) {
+	sealStrong := 0.025 // 2.5% >= 1.5%
+	sealWeak := 0.008   // 0.8% < 1.5%
+	dropHigh := 0.78    // 78% > 70%
+	leaderTrue := true
+
+	// 1. 强封涨停（SealToFloatMV=2.5%）：豁免 ExitIndexPlunge、ExitTrailing、ExitTakeProfit、ExitTimeStop。
+	w := watchInput(11.00)
+	w.Quote.Bid1 = 11.00
+	w.Quote.Ask1 = 0
+	w.High = 12.00 // 模拟旧高点导致 >3% 回撤
+	w.Market.Index5mChange = -0.02
+	w.Session.Late = true
+	w.Holding.HeldDays = 5
+	w.SealToFloatMV = &sealStrong
+	wantExit(t, w, "")
+
+	// 2. 纯 L1 盘口强封涨停（SealToFloatMV=nil，但 Last==11.00, Bid1==11.00, Ask1==0）：同样豁免。
+	wL1 := w
+	wL1.SealToFloatMV = nil
+	wantExit(t, wL1, "")
+
+	// 3. 封单薄弱（SealToFloatMV=0.8% < 1.5%）：即使 Ask1==0 也不豁免，应正常触发。
+	wWeak := w
+	wWeak.SealToFloatMV = &sealWeak
+	wantExit(t, wWeak, ExitIndexPlunge)
+
+	// 4. 封单 10 秒骤降 78%（>70%）：解除 P1 豁免，恢复触发。
+	wCollapse := w
+	wCollapse.SealDrop10sPct = &dropHigh
+	wantExit(t, wCollapse, ExitIndexPlunge)
+
+	// 5. P0 硬止损与突发利空永不豁免，即使强封涨停也必须触发。
+	wBadNews := w
+	wBadNews.NegativeNews = true
+	wantExit(t, wBadNews, ExitBadNews)
+
+	wStop := w
+	wStop.Holding.StopPrice = 11.00
+	wantExit(t, wStop, ExitStopLoss)
+
+	// 6. 非涨停标的，但板块龙头封死（LeaderSealed=true）：仅抑制指数误杀 ExitIndexPlunge，不抑制移动止盈。
+	wMisprice := watchInput(10.20)
+	wMisprice.Market.Index5mChange = -0.02
+	wMisprice.LeaderSealed = &leaderTrue
+	wantExit(t, wMisprice, "")
+
+	wMisprice.High = 10.65 // 回撤 > 3% → 仍正常触发 ExitTrailing
+	wantExit(t, wMisprice, ExitTrailing)
+}

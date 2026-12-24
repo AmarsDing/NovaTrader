@@ -10,6 +10,38 @@ export async function listSignals(): Promise<SignalItem[]> {
   return asList(data, 'items', 'signals').map(normalizeSignal)
 }
 
+/** 区间查询的条件；start、end 为 YYYY-MM-DD，闭区间，最长 366 天（业务深度方案 E-03）。 */
+export interface SignalHistoryQuery {
+  start: string
+  end: string
+  symbol?: string
+  status?: string
+  side?: string
+  limit?: number
+  offset?: number
+}
+
+export interface SignalPage {
+  items: SignalItem[]
+  hasMore: boolean
+}
+
+export async function listSignalHistory(q: SignalHistoryQuery): Promise<SignalPage> {
+  const data = await request('/api/strategy/signals', {
+    query: {
+      start_date: q.start,
+      end_date: q.end,
+      symbol: q.symbol || undefined,
+      status: q.status || undefined,
+      side: q.side || undefined,
+      limit: q.limit ?? 50,
+      offset: q.offset || undefined,
+    },
+  })
+  const raw = (data && typeof data === 'object' ? data : {}) as RawRecord
+  return { items: asList(data, 'items', 'signals').map(normalizeSignal), hasMore: !!pick(raw, 'hasMore', 'has_more') }
+}
+
 export async function getSignal(id: string): Promise<SignalItem> {
   const raw = await request(`/api/strategy/signals/${encodeURIComponent(id)}`)
   return normalizeSignal((raw && typeof raw === 'object' ? raw : {}) as RawRecord)

@@ -130,7 +130,7 @@ func NewUsecase(repo Repo, model Model, c *conf.Intel, logger log.Logger) *Useca
 	return u
 }
 
-// Warm 预热去重索引和关联词典，服务启动时调用。
+// Warm 预热去重索引、关联词典，并幂等初始化双时态因果图谱种子。服务启动时调用。
 func (u *Usecase) Warm(ctx context.Context) error {
 	now := u.Now()
 	fps, err := u.repo.Fingerprints(ctx, now.Add(-u.cfg.DedupWindow))
@@ -140,8 +140,17 @@ func (u *Usecase) Warm(ctx context.Context) error {
 	for _, fp := range fps {
 		u.index.Add(fp, now)
 	}
-	_, err = u.ReloadDictionary(ctx)
-	return err
+	if _, err := u.ReloadDictionary(ctx); err != nil {
+		return err
+	}
+	if _, ok := u.repo.(CausalGraphStore); ok {
+		if res, serr := u.EnsureSeedCausalGraph(ctx); serr != nil {
+			u.log.Warnf("seed causal graph failed on startup: %v", serr)
+		} else if res.NodesUpserted > 0 || res.EdgesUpserted > 0 {
+			u.log.Infof("seeded causal graph: nodes=%d edges=%d", res.NodesUpserted, res.EdgesUpserted)
+		}
+	}
+	return nil
 }
 
 // ReloadDictionary 从 stock_basic 与 stock_alias 重建词典。
@@ -348,6 +357,23 @@ func (u *Usecase) scoreAndSave(ctx context.Context, it *Item) error {
 		return err
 	}
 	mScored.Inc()
+	// 簇首条评分落库后自动产出 9D 事件画像、更新叙事线程并跑 1-3 跳因果扩散（非致命旁路）。
+	if it.Head {
+		if _, ok := u.repo.(EventImpactStore); ok {
+			if _, perr := u.AnalyzeAndPersistEvent(ctx, EventAnalyzeInput{
+				ClusterID:   it.ClusterID,
+				Title:       it.Title,
+				Content:     it.Content,
+				Kind:        it.Kind,
+				Source:      it.Source,
+				Sentiment:   s.Sentiment,
+				Importance:  s.Importance,
+				PublishTime: it.PublishTime,
+			}); perr != nil {
+				u.log.Warnf("event 9D profile skipped: cluster=%d err=%v", it.ClusterID, perr)
+			}
+		}
+	}
 	return nil
 }
 
@@ -453,6 +479,42 @@ func (u *Usecase) Timeline(ctx context.Context, code string, since, until time.T
 		return "", 0, nil, err
 	}
 	return code, Composite(inputs, now), items, nil
+}
+
+// maxHotBuckets 是热词时序最多分几段。
+const maxHotBuckets = 12
+
+// HotWordSeries 给排好的热词补时序：把 [now-window, now) 等分 buckets 段，每段数一次簇数。
+// 只对已经选出的词取数，不影响排名。buckets ≤ 0 时原样返回。
+func (u *Usecase) HotWordSeries(ctx context.Context, words []HotWord, window time.Duration, buckets int) ([]HotWord, error) {
+	if buckets <= 0 || len(words) == 0 {
+		return words, nil
+	}
+	if window <= 0 {
+		window = 2 * time.Hour
+	}
+	buckets = min(buckets, maxHotBuckets)
+	now := u.Now()
+	step := window / time.Duration(buckets)
+	from := now.Add(-window)
+	for i := range words {
+		words[i].Series = make([]int, buckets)
+	}
+	for b := 0; b < buckets; b++ {
+		lo := from.Add(time.Duration(b) * step)
+		hi := lo.Add(step)
+		if b == buckets-1 {
+			hi = now
+		}
+		counts, err := u.repo.HotCounts(ctx, lo, hi)
+		if err != nil {
+			return nil, err
+		}
+		for i := range words {
+			words[i].Series[b] = counts[[2]string{words[i].Type, words[i].Target}]
+		}
+	}
+	return words, nil
 }
 
 // HotWords 比较本窗口与上一窗口。kind 为空时不按类型过滤。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -224,6 +225,209 @@ type lhbSeatAgg struct {
 	tag   string
 	alias string
 	name  string
+}
+
+// LhbSeatAppearance 表示某席位在某交易日某标的上的龙虎榜上榜记录（用于席位协同图谱与条件超额收益统计）。
+type LhbSeatAppearance struct {
+	Date        string   `json:"date"`
+	Symbol      string   `json:"symbol"`
+	SeatName    string   `json:"seat_name"`
+	Tag         string   `json:"tag,omitempty"`
+	Alias       string   `json:"alias,omitempty"`
+	NetBuy      float64  `json:"net_buy"`
+	ExcessRetT1 *float64 `json:"excess_ret_t1,omitempty"`
+	ExcessRetT5 *float64 `json:"excess_ret_t5,omitempty"`
+}
+
+// SeatPairSynergy 刻画两席位在同日同标的买方共现的协同强度（PMI / Jaccard / Lift 与条件超额收益增量）。
+type SeatPairSynergy struct {
+	SeatA           string   `json:"seat_a"`
+	SeatB           string   `json:"seat_b"`
+	TagA            string   `json:"tag_a,omitempty"`
+	TagB            string   `json:"tag_b,omitempty"`
+	CoOccurrences   int      `json:"co_occurrences"`
+	CountA          int      `json:"count_a"`
+	CountB          int      `json:"count_b"`
+	TotalEvents     int      `json:"total_events"`
+	Jaccard         float64  `json:"jaccard"`
+	PMI             float64  `json:"pmi"`
+	Lift            float64  `json:"lift"`
+	CondExcessRetT1 *float64 `json:"cond_excess_ret_t1,omitempty"`
+	CondExcessRetT5 *float64 `json:"cond_excess_ret_t5,omitempty"`
+	SynergyDeltaT1  *float64 `json:"synergy_delta_t1,omitempty"` // E[AR_T1 | A∩B] - max(E[AR_T1 | A], E[AR_T1 | B])
+	SynergyDeltaT5  *float64 `json:"synergy_delta_t5,omitempty"` // E[AR_T5 | A∩B] - max(E[AR_T5 | A], E[AR_T5 | B])
+	SynergyScore    float64  `json:"synergy_score"`
+}
+
+// ComputeSeatPairSynergy 计算龙虎榜买方席位共现协同指标：
+// - Lift = P(A,B) / (P(A) * P(B))
+// - PMI = log2(Lift)
+// - Jaccard = |A∩B| / |A∪B|
+// - 条件超额收益 E[AR|A∩B] 及相对单席位最优基准的协同增量 delta = E[AR|A∩B] - max(E[AR|A], E[AR|B])。
+// 遵循「没取到≠0」：若共现或单席位无有效超额收益样本，对应收益字段严格保持 nil。
+func ComputeSeatPairSynergy(appearances []LhbSeatAppearance, minCoOccurrences int) []SeatPairSynergy {
+	if minCoOccurrences < 1 {
+		minCoOccurrences = 1
+	}
+	type eventRec struct {
+		seats map[string]bool
+		retT1 *float64
+		retT5 *float64
+	}
+	events := map[string]*eventRec{}
+	seatTag := map[string]string{}
+	seatEvents := map[string]map[string]bool{}
+
+	for _, a := range appearances {
+		seat := strings.TrimSpace(a.SeatName)
+		date := strings.TrimSpace(a.Date)
+		sym := strings.TrimSpace(a.Symbol)
+		if seat == "" || date == "" || sym == "" || a.NetBuy <= 0 {
+			continue
+		}
+		evKey := date + "|" + sym
+		ev, ok := events[evKey]
+		if !ok {
+			ev = &eventRec{seats: map[string]bool{}}
+			events[evKey] = ev
+		}
+		ev.seats[seat] = true
+		if ev.retT1 == nil && a.ExcessRetT1 != nil && !math.IsNaN(*a.ExcessRetT1) && !math.IsInf(*a.ExcessRetT1, 0) {
+			v := *a.ExcessRetT1
+			ev.retT1 = &v
+		}
+		if ev.retT5 == nil && a.ExcessRetT5 != nil && !math.IsNaN(*a.ExcessRetT5) && !math.IsInf(*a.ExcessRetT5, 0) {
+			v := *a.ExcessRetT5
+			ev.retT5 = &v
+		}
+		if seatTag[seat] == "" && a.Tag != "" {
+			seatTag[seat] = a.Tag
+		}
+		if seatEvents[seat] == nil {
+			seatEvents[seat] = map[string]bool{}
+		}
+		seatEvents[seat][evKey] = true
+	}
+
+	totalEvents := len(events)
+	if totalEvents == 0 || len(seatEvents) < 2 {
+		return nil
+	}
+
+	meanEventRet := func(evKeys map[string]bool, pick func(*eventRec) *float64) *float64 {
+		var sum float64
+		cnt := 0
+		for k := range evKeys {
+			if v := pick(events[k]); v != nil {
+				sum += *v
+				cnt++
+			}
+		}
+		if cnt == 0 {
+			return nil
+		}
+		m := round(sum/float64(cnt), 6)
+		return &m
+	}
+
+	pickT1 := func(e *eventRec) *float64 { return e.retT1 }
+	pickT5 := func(e *eventRec) *float64 { return e.retT5 }
+
+	seatMeanT1 := make(map[string]*float64, len(seatEvents))
+	seatMeanT5 := make(map[string]*float64, len(seatEvents))
+	seatNames := make([]string, 0, len(seatEvents))
+	for s, evs := range seatEvents {
+		seatNames = append(seatNames, s)
+		seatMeanT1[s] = meanEventRet(evs, pickT1)
+		seatMeanT5[s] = meanEventRet(evs, pickT5)
+	}
+	sort.Strings(seatNames)
+
+	var out []SeatPairSynergy
+	for i := 0; i < len(seatNames); i++ {
+		sa := seatNames[i]
+		evsA := seatEvents[sa]
+		for j := i + 1; j < len(seatNames); j++ {
+			sb := seatNames[j]
+			evsB := seatEvents[sb]
+
+			inter := map[string]bool{}
+			for k := range evsA {
+				if evsB[k] {
+					inter[k] = true
+				}
+			}
+			co := len(inter)
+			if co < minCoOccurrences {
+				continue
+			}
+			cntA := len(evsA)
+			cntB := len(evsB)
+			union := cntA + cntB - co
+			jaccard := 0.0
+			if union > 0 {
+				jaccard = float64(co) / float64(union)
+			}
+			lift := (float64(co) * float64(totalEvents)) / (float64(cntA) * float64(cntB))
+			pmi := math.Log2(lift)
+
+			condT1 := meanEventRet(inter, pickT1)
+			condT5 := meanEventRet(inter, pickT5)
+
+			var deltaT1, deltaT5 *float64
+			if condT1 != nil && seatMeanT1[sa] != nil && seatMeanT1[sb] != nil {
+				d := round(*condT1-math.Max(*seatMeanT1[sa], *seatMeanT1[sb]), 6)
+				deltaT1 = &d
+			}
+			if condT5 != nil && seatMeanT5[sa] != nil && seatMeanT5[sb] != nil {
+				d := round(*condT5-math.Max(*seatMeanT5[sa], *seatMeanT5[sb]), 6)
+				deltaT5 = &d
+			}
+
+			// 综合协同评分：结合标准化 PMI、Jaccard 与（如有）条件超额收益增量
+			normPMI := math.Max(0, math.Min(1, pmi/3.0))
+			score := 0.5*normPMI + 0.5*jaccard
+			if deltaT5 != nil {
+				score += math.Max(-0.25, math.Min(0.25, *deltaT5*5.0))
+			} else if deltaT1 != nil {
+				score += math.Max(-0.25, math.Min(0.25, *deltaT1*5.0))
+			}
+			score = round(math.Max(0, math.Min(1, score)), 4)
+
+			out = append(out, SeatPairSynergy{
+				SeatA:           sa,
+				SeatB:           sb,
+				TagA:            seatTag[sa],
+				TagB:            seatTag[sb],
+				CoOccurrences:   co,
+				CountA:          cntA,
+				CountB:          cntB,
+				TotalEvents:     totalEvents,
+				Jaccard:         round(jaccard, 4),
+				PMI:             round(pmi, 4),
+				Lift:            round(lift, 4),
+				CondExcessRetT1: condT1,
+				CondExcessRetT5: condT5,
+				SynergyDeltaT1:  deltaT1,
+				SynergyDeltaT5:  deltaT5,
+				SynergyScore:    score,
+			})
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SynergyScore != out[j].SynergyScore {
+			return out[i].SynergyScore > out[j].SynergyScore
+		}
+		if out[i].CoOccurrences != out[j].CoOccurrences {
+			return out[i].CoOccurrences > out[j].CoOccurrences
+		}
+		if out[i].SeatA != out[j].SeatA {
+			return out[i].SeatA < out[j].SeatA
+		}
+		return out[i].SeatB < out[j].SeatB
+	})
+	return out
 }
 
 func (uc *Usecase) segLHBFacts(ctx context.Context, day time.Time) (facts []Fact, missing []string) {

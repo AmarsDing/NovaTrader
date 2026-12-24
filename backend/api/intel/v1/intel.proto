@@ -34,6 +34,36 @@ service Intel {
       get: "/v1/intel/hotwords"
     };
   }
+  // 业务深度方案 N-07：事件日历。有明确日期的解禁、业绩披露、减持窗口、股东大会、分红等。
+  rpc ListCalendar(ListCalendarRequest) returns (ListCalendarReply) {
+    option (google.api.http) = {
+      get: "/v1/intel/calendar"
+    };
+  }
+  rpc CreateCalendar(CreateCalendarRequest) returns (CalendarEvent) {
+    option (google.api.http) = {
+      post: "/v1/intel/calendar"
+      body: "*"
+    };
+  }
+  rpc DeleteCalendar(DeleteCalendarRequest) returns (DeleteCalendarReply) {
+    option (google.api.http) = {
+      post: "/v1/intel/calendar/{id}/delete"
+      body: "*"
+    };
+  }
+  // 业务深度方案 N-05：涨停原因的人工修正。机器归类在前端算，这里只存人改过的题材。
+  rpc ListLimitReasons(ListLimitReasonsRequest) returns (ListLimitReasonsReply) {
+    option (google.api.http) = {
+      get: "/v1/intel/limit-reasons"
+    };
+  }
+  rpc SaveLimitReason(SaveLimitReasonRequest) returns (SaveLimitReasonReply) {
+    option (google.api.http) = {
+      post: "/v1/intel/limit-reasons"
+      body: "*"
+    };
+  }
   // 新增或修改一条人工别名。
   rpc UpsertAlias(UpsertAliasRequest) returns (UpsertAliasReply) {
     option (google.api.http) = {
@@ -117,6 +147,11 @@ message Item {
   int32 cluster_size = 19;
   repeated Link links = 20;
   repeated Fact facts = 21;
+  // 业务深度方案 E-07。来源等级：A 法定披露（公告、交易所与巨潮）；B 媒体与研报；C 快讯与社交。
+  string source_tier = 22;
+  // 同一事件（簇）最早一条的发布时间与来源，用来判断这条是不是首发、晚了多久。只在时间线里返回。
+  string first_publish_time = 23;
+  string first_source = 24;
 }
 
 message GetItemRequest {
@@ -146,6 +181,8 @@ message HotWordsRequest {
   int32 limit = 2;
   // stock / concept / event；为空时全部
   string type = 3;
+  // 业务深度方案 E-07：把当前窗口等分成几段给出时序，0 不给，最多 12。
+  int32 buckets = 4;
 }
 
 message HotWord {
@@ -154,6 +191,8 @@ message HotWord {
   int32 count = 3;
   int32 prev_count = 4;
   double score = 5;
+  // 当前窗口按 buckets 等分、由早到晚每段出现的簇数；请求没要时序为空。
+  repeated int32 series = 6;
 }
 
 message HotWordsReply {
@@ -182,3 +221,72 @@ message ReloadAliasesReply {
   int32 aliases = 2;
   int32 concepts = 3;
 }
+
+/* ---------- 事件日历（业务深度方案 N-07） ---------- */
+
+message CalendarEvent {
+  int64 id = 1;
+  string event_date = 2; // YYYY-MM-DD
+  string symbol = 3;     // 空为全市场事件
+  // unlock / earnings / holding_decrease / meeting / dividend / policy / other
+  string kind = 4;
+  string title = 5;
+  string origin = 6;     // manual / intel
+  int64 news_id = 7;     // 从情报登记时的情报编号，人工登记为 0
+  string operator = 8;
+  string created_at = 9;
+}
+
+message ListCalendarRequest {
+  string start = 1;  // YYYY-MM-DD，默认今天
+  string end = 2;    // YYYY-MM-DD，默认 start 往后 30 天；最多一年
+  string symbol = 3; // 只看这只票（含全市场事件）
+}
+
+message ListCalendarReply {
+  repeated CalendarEvent events = 1;
+}
+
+message CreateCalendarRequest {
+  string event_date = 1;
+  string symbol = 2;
+  string kind = 3;
+  string title = 4;
+  int64 news_id = 5;
+  string operator = 6;
+}
+
+message DeleteCalendarRequest {
+  int64 id = 1;
+}
+
+message DeleteCalendarReply {}
+
+/* ---------- 涨停原因人工修正（业务深度方案 N-05） ---------- */
+
+message LimitReason {
+  string trade_date = 1;
+  string symbol = 2;
+  string theme = 3;
+  string note = 4;
+  string operator = 5;
+}
+
+message ListLimitReasonsRequest {
+  string start = 1; // YYYY-MM-DD，默认今天
+  string end = 2;   // YYYY-MM-DD，默认等于 start；最多 31 天
+}
+
+message ListLimitReasonsReply {
+  repeated LimitReason reasons = 1;
+}
+
+message SaveLimitReasonRequest {
+  string trade_date = 1;
+  string symbol = 2;
+  string theme = 3; // 空表示撤销修正
+  string note = 4;
+  string operator = 5;
+}
+
+message SaveLimitReasonReply {}

@@ -95,6 +95,9 @@ func (r *signalRepo) Create(ctx context.Context, s *biz.Signal, env biz.Envelope
 		return 0, err
 	}
 	saved := toSignal(row)
+	// V2 运行态透传字段（exit_tier / order_style / role_tag）暂未持久化到 trade_signal 列，
+	// 写 outbox 事件前显式从入参保留，确保下游 EMS/trade 收到完整 V2 执行元数据。
+	preserveV2SignalFields(saved, s)
 	if err := writeEvent(ctx, tx, saved, "", "创建："+s.Reason, biz.ActorStrategy, s.TraceID, env); err != nil {
 		return 0, err
 	}
@@ -103,6 +106,15 @@ func (r *signalRepo) Create(ctx context.Context, s *biz.Signal, env biz.Envelope
 	}
 	s.ID, s.CreatedAt, s.UpdatedAt = saved.ID, saved.CreatedAt, saved.UpdatedAt
 	return saved.ID, nil
+}
+
+func preserveV2SignalFields(dst, src *biz.Signal) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.ExitTier = src.ExitTier
+	dst.OrderStyle = src.OrderStyle
+	dst.RoleTag = src.RoleTag
 }
 
 func nameOr(name, symbol string) string {
@@ -258,7 +270,9 @@ func (r *signalRepo) List(ctx context.Context, f biz.SignalFilter) ([]*biz.Signa
 	if f.Book != "" {
 		q.Where(tradesignal.Book(f.Book))
 	}
-	if !f.Day.IsZero() {
+	if !f.From.IsZero() && !f.To.IsZero() {
+		q.Where(tradesignal.TradeDateGTE(f.From), tradesignal.TradeDateLTE(f.To))
+	} else if !f.Day.IsZero() {
 		q.Where(tradesignal.TradeDate(f.Day))
 	}
 	if f.Status != "" {
@@ -266,6 +280,12 @@ func (r *signalRepo) List(ctx context.Context, f biz.SignalFilter) ([]*biz.Signa
 	}
 	if f.Side != "" {
 		q.Where(tradesignal.SignalTypeEQ(tradesignal.SignalType(f.Side)))
+	}
+	if f.Symbol != "" {
+		q.Where(tradesignal.StockCode(f.Symbol))
+	}
+	if f.Offset > 0 {
+		q.Offset(f.Offset)
 	}
 	rows, err := q.Order(tradesignal.ByID(sql.OrderDesc())).Limit(f.Limit).All(ctx)
 	if err != nil {

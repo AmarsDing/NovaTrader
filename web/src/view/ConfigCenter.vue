@@ -64,8 +64,26 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const auth = useAuthStore()
 const risk = useRiskStore()
 const settings = useSettingsStore()
-/** 当前是否启用曜石皮肤（index.html 的 <html data-skin>），外观说明随之换文案 */
-const obsidianSkin = typeof document !== 'undefined' && document.documentElement.dataset.skin === 'obsidian'
+/** 当前是否启用曜石皮肤（index.html 的 <html data-skin>），外观说明随明暗主题动态切换 */
+function isObsidianSkin(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.skin === 'obsidian'
+}
+
+const materialPreviewTitle = computed(() => {
+  if (!isObsidianSkin()) {
+    return settings.theme === 'light' ? '清透玻璃（亮色高对比）' : '深海霓虹玻璃'
+  }
+  return settings.theme === 'light'
+    ? '曜石 · 晨曦精简（亮色高对比）'
+    : '曜石 · 夜航墨蓝（暗色专业终端）'
+})
+
+const materialPreviewSub = computed(() => {
+  if (!isObsidianSkin()) return '壳层透光 · 数据清晰 · 状态可辨'
+  return settings.theme === 'light'
+    ? '晨雾亮底 · 锐利边界 · 状态可辨'
+    : '实底舱面 · 浮层玻璃 · 状态可辨'
+})
 
 const themeOptions: { value: ThemeName; label: string }[] = [
   { value: 'dark', label: '深色' },
@@ -632,7 +650,7 @@ onBeforeUnmount(() => {
           </p>
           <div class="material-preview" aria-hidden="true">
             <span class="material-preview__rail"></span>
-            <div><b>{{ obsidianSkin ? '曜石 · 夜航墨蓝' : '深海霓虹玻璃' }}</b><small>{{ obsidianSkin ? '实底舱面 · 浮层玻璃 · 状态可辨' : '壳层透光 · 数据清晰 · 状态可辨' }}</small></div>
+            <div><b>{{ materialPreviewTitle }}</b><small>{{ materialPreviewSub }}</small></div>
           </div>
           <div class="pref">
             <span>预警声</span>

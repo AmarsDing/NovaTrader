@@ -4,6 +4,8 @@ import (
 	"context"
 	"sort"
 	"time"
+
+	"server/pkg/market"
 )
 
 // AuctionRow 是一只股票的集合竞价截面（stock_factor kind=auction，09:25 落库）。
@@ -261,9 +263,10 @@ type LadderDay struct {
 	Steps []LadderStep
 }
 
-// Ladder 统计最近 days 个交易日（默认 5，上限 20）的连板晋级率：1进2、2进3、3进4。
-// 每个交易日 t：取 t-1 收盘连板表（SealedOn），其中连板数=k 的股票，若 t 日仍封板且连板数=k+1，记晋级。
-// 样本为 0 的档 Rate=0，由前端写「无样本」。3 板以上合并进 3进4（连板数≥3 且次日≥4 算晋级）。
+// Ladder 统计最近 days 个交易日（默认 5，上限 20）的连板晋级率：1进2、2进3、3进4、4+进5+。
+// 每个交易日 t：取 t-1 收盘连板表（SealedOn），其中连板数=h 的股票，若 t 日仍封板且连板数精确等于 h+1（4+ 档对应 >=5），记晋级。
+// 盘中实时模式：若 t 为引擎当前交易日且引擎已有实时封板数据，直接以 eng.Boards() 对比 t-1 SealedOn。
+// 样本为 0 的档 Rate=0，由前端写「无样本」。
 //
 // 回溯有界（D-01）：days 只约束「统计出的天数」，不能约束回溯深度。
 // 连板池整段为空时循环会一路退到日历覆盖范围之外（2024 年无放假表）并让接口 500，
@@ -281,8 +284,9 @@ func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderD
 	if days > 20 {
 		days = 20
 	}
+	buckets := []int{1, 2, 3, 4}
 	out := make([]LadderDay, 0, days)
-	total := map[int]*LadderStep{1: {From: 1}, 2: {From: 2}, 3: {From: 3}}
+	total := map[int]*LadderStep{1: {From: 1}, 2: {From: 2}, 3: {From: 3}, 4: {From: 4}}
 	cur := to
 	attempts, idle := 0, 0
 	for len(out) < days && attempts < maxLadderLookback {
@@ -295,9 +299,26 @@ func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderD
 		if err != nil {
 			return nil, nil, err
 		}
-		curSealed, err := u.repo.SealedOn(ctx, cur)
-		if err != nil {
-			return nil, nil, err
+		var curSealed map[string]int
+		if eng, ok := u.live(cur, time.Time{}); ok {
+			liveBoards := eng.Boards()
+			if len(liveBoards) > 0 {
+				liveMap := make(map[string]int, len(liveBoards))
+				for _, b := range liveBoards {
+					if b.Direction == market.DirUp && b.Status == market.StatusSealed && b.Consecutive > 0 {
+						liveMap[b.Symbol] = b.Consecutive
+					}
+				}
+				if len(liveMap) > 0 {
+					curSealed = liveMap
+				}
+			}
+		}
+		if len(curSealed) == 0 {
+			curSealed, err = u.repo.SealedOn(ctx, cur)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		attempts++
 		if len(prevSealed) == 0 {
@@ -320,27 +341,27 @@ func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderD
 			continue
 		}
 		idle = 0
-		steps := map[int]*LadderStep{1: {From: 1}, 2: {From: 2}, 3: {From: 3}}
+		steps := map[int]*LadderStep{1: {From: 1}, 2: {From: 2}, 3: {From: 3}, 4: {From: 4}}
 		for sym, h := range prevSealed {
+			if h <= 0 {
+				continue
+			}
 			bucket := h
-			if bucket > 3 {
-				bucket = 3
+			if bucket > 4 {
+				bucket = 4
 			}
 			step := steps[bucket]
 			step.Sample++
 			total[bucket].Sample++
 			next := curSealed[sym]
-			want := h + 1
-			if h >= 3 {
-				want = 4 // 3 板以上次日 ≥4 连板算晋级
-			}
-			if next >= want {
+			// 严格校验精确晋级 next == h+1（4+ 档自然满足 next >= 5 且杜绝 5 板停留在 5 或掉到 4 被误算为晋级）
+			if next == h+1 && (h < 4 || next >= 5) {
 				step.Succeeded++
 				total[bucket].Succeeded++
 			}
 		}
 		day := LadderDay{Day: cur}
-		for _, k := range []int{1, 2, 3} {
+		for _, k := range buckets {
 			s := steps[k]
 			if s.Sample > 0 {
 				s.Rate = float64(s.Succeeded) / float64(s.Sample)
@@ -350,8 +371,8 @@ func (u *Usecase) Ladder(ctx context.Context, to time.Time, days int) ([]LadderD
 		out = append(out, day)
 		cur = prev
 	}
-	totals := make([]LadderStep, 0, 3)
-	for _, k := range []int{1, 2, 3} {
+	totals := make([]LadderStep, 0, len(buckets))
+	for _, k := range buckets {
 		s := total[k]
 		if s.Sample > 0 {
 			s.Rate = float64(s.Succeeded) / float64(s.Sample)

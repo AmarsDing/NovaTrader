@@ -1,4 +1,5 @@
-// Package risk 是事前风控的纯规则：参数、规则链 R01–R16、盯盘、Kill Switch 状态和速度计数。
+// Package risk 是事前风控的纯规则：参数、规则链 R01–R17（含 2025.07 合规红线与危机流动性降仓）、
+// 公司行动避雷器、盯盘、Kill Switch 状态和速度计数。
 // 这里不访问数据库和网络。risk 服务把内存里的账户、行情拼成 Input 再调用 Check；回测直接调用。
 package risk
 
@@ -74,6 +75,19 @@ type Order struct {
 	Source                 Source      `json:"source"`
 	Operator               string      `json:"operator,omitempty"`
 	Sector                 string      `json:"sector,omitempty"`
+
+	// 2025.07 R14 合规 / R17 危机降仓 / 公司行动避雷可选元数据（零值完全向后兼容）。
+	// IsCancel 为 true 时表示撤单校验（或撤改单），CancelPlacedAt 为原委托挂单时间。
+	// ProtectiveStop 为 true 表示保护性止损单，豁免 R14 最小挂单留存时间与撤单率拦截。
+	IsCancel       bool       `json:"is_cancel,omitempty"`
+	CancelPlacedAt *time.Time `json:"cancel_placed_at,omitempty"`
+	ProtectiveStop bool       `json:"protective_stop,omitempty"`
+	// StrategyTag 策略类别标签，如 "short_term"/"firstboard"/"leader_relay"/"core_factor"/"etf_rotation"/"bond_repo"。
+	StrategyTag string `json:"strategy_tag,omitempty"`
+	// ExpectedHoldDays 策略预计持有交易日数；nil 表示未知（严守「没取到 != 0」）。
+	ExpectedHoldDays *int `json:"expected_hold_days,omitempty"`
+	// MarketCapTier 标的市值/资产分档："large"/"mid"/"small"/"micro"/"bond"/"repo"/"etf"，空串表示未知。
+	MarketCapTier string `json:"market_cap_tier,omitempty"`
 }
 
 // Quote 是一只股票的最新行情。ListedDays 含上市当日，0 表示不知道。
@@ -89,6 +103,13 @@ type Quote struct {
 	Suspended  bool      `json:"suspended"`
 	ListedDays int       `json:"listed_days"`
 	Time       time.Time `json:"time"`
+
+	// R14 2025.07 1 分钟量比硬门禁输入（指针语义遵循「没取到 != 0」）：
+	// MinuteVolume 最近 1 分钟全市场成交股数；MinuteAmount 最近 1 分钟全市场成交额（元）。
+	MinuteVolume *int64   `json:"minute_volume,omitempty"`
+	MinuteAmount *float64 `json:"minute_amount,omitempty"`
+	// Low10D 近 10 个交易日最低价（元），用于面值退市风险判定；nil 表示未知。
+	Low10D *float64 `json:"low_10d,omitempty"`
 }
 
 // Holding 是一只持仓。Available 已扣除当日买入（T+1），FrozenSell 是在途卖单占用。
@@ -157,10 +178,15 @@ type Market struct {
 }
 
 // Counters 是校验时的计数。BuysToday 是当日已放行买单数；LastSecond、Today 是申报加撤单笔数。
+// OrdersToday/CancelsToday 与 SymbolMinuteVolume/SymbolMinuteAmount 用于 R14 2025.07 合规门禁。
 type Counters struct {
-	BuysToday  int `json:"buys_today"`
-	LastSecond int `json:"last_second"`
-	Today      int `json:"today"`
+	BuysToday          int     `json:"buys_today"`
+	LastSecond         int     `json:"last_second"`
+	Today              int     `json:"today"`
+	OrdersToday        int     `json:"orders_today,omitempty"`
+	CancelsToday       int     `json:"cancels_today,omitempty"`
+	SymbolMinuteVolume int     `json:"symbol_minute_volume,omitempty"`
+	SymbolMinuteAmount float64 `json:"symbol_minute_amount,omitempty"`
 }
 
 // ProtectionView 是声明式保护规则（R16，借法 freqtrade protections）在校验时刻的
@@ -174,19 +200,22 @@ type ProtectionView struct {
 
 // Input 是一次校验看到的全部数据，原样写进审计。
 type Input struct {
-	ConfigRevision int              `json:"config_revision"`
-	Now            time.Time        `json:"now"`
-	Session        tradecal.Session `json:"session"`
-	Mode           Mode             `json:"mode"`
-	KillSwitch     bool             `json:"kill_switch"`
-	Breaker        string           `json:"breaker,omitempty"`
-	Order          Order            `json:"order"`
-	Account        Account          `json:"account"`
-	Quote          *Quote           `json:"quote,omitempty"`
-	Market         Market           `json:"market"`
-	Counters       Counters         `json:"counters"`
-	Reservations   []Reservation    `json:"reservations,omitempty"`
-	Protection     ProtectionView   `json:"protection,omitempty"`
+	ConfigRevision  int                  `json:"config_revision"`
+	Now             time.Time            `json:"now"`
+	Session         tradecal.Session     `json:"session"`
+	Mode            Mode                 `json:"mode"`
+	KillSwitch      bool                 `json:"kill_switch"`
+	Breaker         string               `json:"breaker,omitempty"`
+	Order           Order                `json:"order"`
+	Account         Account              `json:"account"`
+	Quote           *Quote               `json:"quote,omitempty"`
+	Market          Market               `json:"market"`
+	Counters        Counters             `json:"counters"`
+	Reservations    []Reservation        `json:"reservations,omitempty"`
+	Protection      ProtectionView       `json:"protection,omitempty"`
+	Crisis          *CrisisState         `json:"crisis,omitempty"`
+	CrisisMetrics   *CrisisMetrics       `json:"crisis_metrics,omitempty"`
+	CorporateAction *CorporateActionInfo `json:"corporate_action,omitempty"`
 }
 
 // Result 是一条规则的结论。Volume 是这条规则之后的数量。

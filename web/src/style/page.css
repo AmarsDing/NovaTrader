@@ -83,52 +83,50 @@
 
 .nt-panel {
   padding: var(--nt-pad-panel);
-  background: var(--nt-glass-sheen), var(--nt-data-bg);
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-l);
-  box-shadow: var(--nt-edge-light);
+  background: var(--nt-data-bg);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
 }
 
 .nt-panel__title {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   font-size: var(--nt-fs-panel);
   font-weight: 600;
   color: var(--nt-text-1);
 }
 
-/* 工作台的一张票保留原结构，壳/票头/阅读区分层，不给每张卡重复加 blur。 */
+/* 工作台的一张票保留原结构，与 .nt-terminal-card 统一 1px 发丝线与数据面层级，去除旧版玻璃顶边光。 */
 .nt-panel.desk {
-  background: var(--nt-glass-sheen), var(--nt-glass-bg);
-  box-shadow: var(--nt-edge-light), var(--nt-glow-soft);
+  background: var(--nt-bg-1);
+  border-color: var(--nt-border-1);
 }
 
 .desk .desk__body {
   background: var(--nt-data-bg);
-  border-color: var(--nt-glass-border);
-  box-shadow: var(--nt-edge-light);
+  border-color: var(--nt-border-1);
 }
 
 .desk .ticket__head {
   padding: 8px 12px;
   border-radius: var(--nt-radius-s);
-  background: var(--nt-glass-sheen), var(--nt-glass-raised);
-  border: 1px solid var(--nt-glass-border);
-  box-shadow: inset 2px 0 var(--nt-accent), var(--nt-edge-light);
+  background: var(--nt-bg-2);
+  border: 1px solid var(--nt-border-1);
+  box-shadow: inset 2px 0 0 var(--nt-accent);
 }
 
 .desk .lane h3 {
-  padding: 8px;
-  border-bottom: 1px solid var(--nt-glass-border);
-  background: var(--nt-glass-raised);
-  box-shadow: var(--nt-edge-light);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
 }
 
 .desk .lane li.on {
-  box-shadow: inset 2px 0 var(--nt-accent), var(--nt-glow-soft);
+  background: var(--nt-bg-2);
+  box-shadow: inset 2px 0 0 var(--nt-accent);
 }
 
 .desk .ticket__block {
-  padding: 12px;
+  padding: 10px 12px;
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-s);
   background: var(--nt-data-bg);
@@ -136,8 +134,8 @@
 
 .nt-panel.desk .action-plan {
   background: var(--nt-data-raised);
-  border-color: var(--nt-glass-border);
-  box-shadow: inset 3px 0 var(--nt-accent-2), var(--nt-edge-light);
+  border-color: var(--nt-border-1);
+  box-shadow: inset 2px 0 0 var(--nt-accent-2);
 }
 
 @media (max-width: 960px) {

@@ -245,6 +245,20 @@ func (_u *SectorHeatUpdate) SetNillableLeaderReason(v *string) *SectorHeatUpdate
 	return _u
 }
 
+// SetCoreSymbol sets the "core_symbol" field.
+func (_u *SectorHeatUpdate) SetCoreSymbol(v string) *SectorHeatUpdate {
+	_u.mutation.SetCoreSymbol(v)
+	return _u
+}
+
+// SetNillableCoreSymbol sets the "core_symbol" field if the given value is not nil.
+func (_u *SectorHeatUpdate) SetNillableCoreSymbol(v *string) *SectorHeatUpdate {
+	if v != nil {
+		_u.SetCoreSymbol(*v)
+	}
+	return _u
+}
+
 // SetOverseasImpulse sets the "overseas_impulse" field.
 func (_u *SectorHeatUpdate) SetOverseasImpulse(v float64) *SectorHeatUpdate {
 	_u.mutation.ResetOverseasImpulse()
@@ -313,6 +327,11 @@ func (_u *SectorHeatUpdate) check() error {
 	if v, ok := _u.mutation.LeaderReason(); ok {
 		if err := sectorheat.LeaderReasonValidator(v); err != nil {
 			return &ValidationError{Name: "leader_reason", err: fmt.Errorf(`ent: validator failed for field "SectorHeat.leader_reason": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.CoreSymbol(); ok {
+		if err := sectorheat.CoreSymbolValidator(v); err != nil {
+			return &ValidationError{Name: "core_symbol", err: fmt.Errorf(`ent: validator failed for field "SectorHeat.core_symbol": %w`, err)}
 		}
 	}
 	return nil
@@ -386,6 +405,9 @@ func (_u *SectorHeatUpdate) sqlSave(ctx context.Context) (_node int, err error) 
 	}
 	if value, ok := _u.mutation.LeaderReason(); ok {
 		_spec.SetField(sectorheat.FieldLeaderReason, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.CoreSymbol(); ok {
+		_spec.SetField(sectorheat.FieldCoreSymbol, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.OverseasImpulse(); ok {
 		_spec.SetField(sectorheat.FieldOverseasImpulse, field.TypeFloat64, value)
@@ -630,6 +652,20 @@ func (_u *SectorHeatUpdateOne) SetNillableLeaderReason(v *string) *SectorHeatUpd
 	return _u
 }
 
+// SetCoreSymbol sets the "core_symbol" field.
+func (_u *SectorHeatUpdateOne) SetCoreSymbol(v string) *SectorHeatUpdateOne {
+	_u.mutation.SetCoreSymbol(v)
+	return _u
+}
+
+// SetNillableCoreSymbol sets the "core_symbol" field if the given value is not nil.
+func (_u *SectorHeatUpdateOne) SetNillableCoreSymbol(v *string) *SectorHeatUpdateOne {
+	if v != nil {
+		_u.SetCoreSymbol(*v)
+	}
+	return _u
+}
+
 // SetOverseasImpulse sets the "overseas_impulse" field.
 func (_u *SectorHeatUpdateOne) SetOverseasImpulse(v float64) *SectorHeatUpdateOne {
 	_u.mutation.ResetOverseasImpulse()
@@ -711,6 +747,11 @@ func (_u *SectorHeatUpdateOne) check() error {
 	if v, ok := _u.mutation.LeaderReason(); ok {
 		if err := sectorheat.LeaderReasonValidator(v); err != nil {
 			return &ValidationError{Name: "leader_reason", err: fmt.Errorf(`ent: validator failed for field "SectorHeat.leader_reason": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.CoreSymbol(); ok {
+		if err := sectorheat.CoreSymbolValidator(v); err != nil {
+			return &ValidationError{Name: "core_symbol", err: fmt.Errorf(`ent: validator failed for field "SectorHeat.core_symbol": %w`, err)}
 		}
 	}
 	return nil
@@ -801,6 +842,9 @@ func (_u *SectorHeatUpdateOne) sqlSave(ctx context.Context) (_node *SectorHeat, 
 	}
 	if value, ok := _u.mutation.LeaderReason(); ok {
 		_spec.SetField(sectorheat.FieldLeaderReason, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.CoreSymbol(); ok {
+		_spec.SetField(sectorheat.FieldCoreSymbol, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.OverseasImpulse(); ok {
 		_spec.SetField(sectorheat.FieldOverseasImpulse, field.TypeFloat64, value)

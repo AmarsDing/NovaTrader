@@ -66,6 +66,11 @@ it('连接成功但未同步不显示实时或Kill Switch未触发，失败原�
   expect(wrapper.text()).toContain('不是实时')
   Object.assign(link, { sync: 'required', error: '恢复 position 失败：账户响应未核对' })
   await nextTick()
+  const wsCell = wrapper.get('.cell--ws')
+  expect(wsCell.attributes('role')).toBe('status')
+  expect(wsCell.text()).toContain('推送通道')
+  expect(wsCell.text()).toContain('账户响应未核对')
+  expect(wrapper.find('.recovery-error').exists()).toBe(false)
   expect(wrapper.get('[role="status"]').text()).toContain('账户响应未核对')
   expect(wrapper.text()).toContain('待恢复')
   Object.assign(link, { sync: 'ready', error: '' })
@@ -76,4 +81,23 @@ it('连接成功但未同步不显示实时或Kill Switch未触发，失败原�
   expect(wrapper.text()).toContain('账户已核对')
   expect(wrapper.text()).toContain('模式 L1')
   expect(wrapper.text()).toContain('Kill Switch 未触发')
+})
+
+it('StatusBar 离线时只在链路/同步主簇保留告警黄，下游账户/风控单元静默降噪且急停仍高亮危险色', async () => {
+  const risk = useRiskStore()
+  risk.mode = 'L1'
+  risk.ready = false
+  risk.killActive = false
+  Object.assign(link, { health: 'down', ws: 'closed', sync: 'required', error: '通道中断' })
+  const wrapper = mount(StatusBar)
+  wrappers.push(wrapper)
+
+  expect(wrapper.findAll('.cluster').length).toBeGreaterThanOrEqual(3)
+  expect(wrapper.get('.cluster--link').findAll('.pending').length).toBe(2)
+  expect(wrapper.get('.cluster--risk').findAll('.pending').length).toBe(0)
+  expect(wrapper.get('.cluster--risk').findAll('.muted').length).toBeGreaterThanOrEqual(3)
+
+  risk.killActive = true
+  await nextTick()
+  expect(wrapper.get('.cluster--risk').find('.warn').text()).toContain('Kill Switch')
 })

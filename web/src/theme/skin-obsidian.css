@@ -7,6 +7,7 @@
 /* ── 增量令牌（不带皮肤开关） ─────────────────────────────────────────────── */
 :root {
   --nt-border-0: color-mix(in srgb, var(--nt-border-1) 60%, transparent);
+  --nt-border: var(--nt-border-1);
   --nt-up-soft: color-mix(in srgb, var(--nt-up) 12%, transparent);
   --nt-down-soft: color-mix(in srgb, var(--nt-down) 12%, transparent);
   --nt-warn-soft: color-mix(in srgb, var(--nt-warn) 12%, transparent);
@@ -28,7 +29,17 @@
   --nt-row-h-lg: 40px; /* 决策台宽松行；盯盘密表仍用 --nt-row-h */
   --nt-row-h-2: 48px; /* 双行标的行 */
   --nt-rail-w: 64px;
-  --nt-topbar-h: 52px;
+  --nt-topbar-h: 44px;
+  --nt-card-head-h: 34px; /* 紧凑金融卡片单行标题栏（32–36px） */
+  --nt-footer-h: 26px; /* 底部状态条（≤28px） */
+
+  /* 机构终端滑块令牌（消除原生 range 外观） */
+  --nt-slider-track-h: 4px;
+  --nt-slider-thumb-size: 12px;
+  --nt-slider-track-bg: var(--nt-bg-3);
+  --nt-slider-fill-bg: var(--nt-accent);
+  --nt-slider-thumb-bg: var(--nt-text-0);
+  --nt-slider-thumb-border: var(--nt-accent);
 
   --nt-font-display: var(--nt-font-sans);
   --nt-fs-display: 40px; /* 每屏最多一处主指标 */
@@ -74,8 +85,11 @@
 :root[data-density='compact'] {
   --nt-gutter: 16px;
   --nt-ctl-h: 28px;
+  --nt-topbar-h: 40px;
   --nt-row-h-lg: 32px;
   --nt-row-h-2: 40px;
+  --nt-card-head-h: 32px;
+  --nt-footer-h: 24px;
 }
 
 /* ── 曜石的组件取值（与明暗无关，引用的语义令牌各自随主题变） ────────────────── */
@@ -109,19 +123,19 @@ html[data-skin='obsidian'] {
 
 /* ── 暗色（默认） ─────────────────────────────────────────────────────────── */
 :root[data-skin='obsidian'] {
-  /* 结构面四层：夜航墨蓝（2026-12-07 第二版）。初版近黑石墨被反馈「沉闷」，整体提亮约 0.05 个明度、
-     色度加到 0.026–0.032（252° 冷蓝），层间收紧，保证选中层 bg-3 上的语义小字仍 ≥ 4.5。 */
-  --nt-bg-0: #111a25; /* 0.215 0.026 252 · 画布 */
-  --nt-bg-1: #17212e; /* 0.245 0.028 252 · 舱面 */
-  --nt-bg-2: #1c2735; /* 0.270 0.030 252 · 悬停 / 抬升 */
-  --nt-bg-3: #202d3b; /* 0.292 0.032 252 · 选中 */
-  --nt-bg-glass: rgba(23, 33, 46, 0.94);
-  --nt-chrome: #111a25;
+  /* 结构面四层：夜航曜石（V2 机构终端精校）。深邃冷墨蓝画布与面板/数据面形成清晰阶梯，
+     1px 结构发丝线锐利清晰，同时保证选中层 bg-3 上的所有文字与语义色均 ≥ AA 4.5。 */
+  --nt-bg-0: #0d1520; /* 画布：深曜石底 */
+  --nt-bg-1: #141e2b; /* 舱面 / 面板壳层 */
+  --nt-bg-2: #1a2636; /* 悬停 / 抬升 */
+  --nt-bg-3: #1f2d3e; /* 选中 / 激活行 */
+  --nt-bg-glass: rgba(20, 30, 43, 0.95);
+  --nt-chrome: #0d1520;
 
-  /* 线：带一点冷蓝的白透明度，在墨蓝底上比纯白更干净。 */
-  --nt-border-0: rgba(170, 200, 240, 0.07);
-  --nt-border-1: rgba(170, 200, 240, 0.11);
-  --nt-border-2: rgba(170, 200, 240, 0.2);
+  /* 线：1px 机构级冷蓝发丝线，在深曜石底上干净锐利。 */
+  --nt-border-0: rgba(168, 202, 244, 0.08);
+  --nt-border-1: rgba(168, 202, 244, 0.14);
+  --nt-border-2: rgba(168, 202, 244, 0.24);
 
   --nt-text-0: #f5f8fc;
   --nt-text-1: #dfe5ec;
@@ -151,34 +165,36 @@ html[data-skin='obsidian'] {
   --nt-up: #ff6561; /* 0.705 0.190 25 */
   --nt-down: #37b671; /* 0.690 0.150 155 */
 
-  /* 材质：卡片实底 + 顶部 1px 冷光 + 极淡上方光，模糊只留给浮层令牌 --nt-overlay-*。 */
-  --nt-glass-bg: #17212e;
-  --nt-glass-raised: #1c2735;
-  --nt-glass-border: rgba(170, 200, 240, 0.12);
+  /* 材质：卡片实底 + 顶部 1px 冷光 + 数据面沉降分离，模糊只留给浮层令牌 --nt-overlay-*。 */
+  --nt-glass-bg: #141e2b;
+  --nt-glass-raised: #1a2636;
+  --nt-glass-border: rgba(168, 202, 244, 0.14);
   --nt-glass-highlight: rgba(200, 228, 255, 0.1);
   --nt-glass-sheen-color: rgba(200, 228, 255, 0.03);
   --nt-glass-blur: 0px;
   --nt-glass-filter: none;
   --nt-glass-sheen: linear-gradient(180deg, rgba(200, 228, 255, 0.03), transparent 120px);
-  --nt-data-bg: #17212e;
-  --nt-data-raised: #1c2735;
-  --nt-data-inset: #131c28;
-  --nt-scrim: rgba(6, 10, 16, 0.6);
-  --nt-scrim-light: rgba(6, 10, 16, 0.44);
-  --nt-shadow-depth: 0 16px 40px rgba(3, 8, 16, 0.45), 0 2px 6px rgba(3, 8, 16, 0.3);
+  --nt-data-bg: #111a26;
+  --nt-data-raised: #182332;
+  --nt-data-inset: #0b121b;
+  --nt-scrim: rgba(6, 10, 16, 0.64);
+  --nt-scrim-light: rgba(6, 10, 16, 0.46);
+  --nt-shadow-depth: 0 16px 40px rgba(3, 8, 16, 0.5), 0 2px 6px rgba(3, 8, 16, 0.34);
+  /* 曜石取消玻璃顶边光：用零尺寸透明阴影占位（不可写 none，防 comma-chained box-shadow 整条失效） */
+  --nt-edge-light: 0 0 0 0 transparent;
   --nt-glow-soft: 0 0 0 0 rgba(0, 0, 0, 0);
-  --nt-glow-active: 0 0 0 1px rgba(92, 195, 255, 0.36), 0 0 16px rgba(92, 195, 255, 0.14);
+  --nt-glow-active: 0 0 0 1px rgba(92, 195, 255, 0.38), 0 0 16px rgba(92, 195, 255, 0.14);
   --nt-space-cyan: rgba(92, 195, 255, 0.07);
   --nt-space-blue: rgba(124, 110, 255, 0.06);
-  --nt-space-grid: rgba(170, 200, 240, 0.035);
+  --nt-space-grid: rgba(168, 202, 244, 0.035);
   --nt-grid-opacity: 0.16;
   /* 画布：左上冰蓝、右下靛紫两团极淡环境光，加一层上方光，避免整面死黑 */
   --nt-space-bg: radial-gradient(70% 55% at 0% 0%, rgba(92, 195, 255, 0.075), transparent 70%),
     radial-gradient(60% 60% at 100% 100%, rgba(124, 110, 255, 0.06), transparent 70%),
     radial-gradient(120% 60% at 50% -10%, rgba(200, 228, 255, 0.04), transparent 60%), var(--nt-bg-0);
   --nt-stage-light: radial-gradient(120% 60% at 50% -10%, rgba(200, 228, 255, 0.05), transparent 60%);
-  --nt-overlay-bg: rgba(28, 39, 53, 0.84);
-  --nt-overlay-border: rgba(170, 200, 240, 0.16);
+  --nt-overlay-bg: rgba(24, 35, 50, 0.88);
+  --nt-overlay-border: rgba(168, 202, 244, 0.18);
   --nt-overlay-filter: blur(20px) saturate(140%);
 
   --nt-glow-accent: 0 0 14px rgba(92, 195, 255, 0.32);
@@ -206,25 +222,26 @@ html[data-skin='obsidian'] {
 
   --nt-scroll: rgba(255, 255, 255, 0.14);
   --nt-scroll-hover: rgba(255, 255, 255, 0.28);
+  --nt-slider-thumb-bg: var(--nt-text-0);
 }
 
-/* ── 亮色「晨雾」：独立校准 ───────────────────────────────────────────────── */
+/* ── 亮色「晨雾」：独立校准（高对比 + 清晰画布/面板层级分离 + 锐利 1px 发丝线） ── */
 :root[data-skin='obsidian'][data-theme='light'] {
-  --nt-bg-0: #f1f3f5;
-  --nt-bg-1: #fdfdfe;
-  --nt-bg-2: #ebeef2;
-  --nt-bg-3: #dfe3ea;
-  --nt-bg-glass: rgba(253, 253, 254, 0.94);
-  --nt-chrome: #f1f3f5;
+  --nt-bg-0: #eaeef3;
+  --nt-bg-1: #ffffff;
+  --nt-bg-2: #eef2f6;
+  --nt-bg-3: #e1e6ee;
+  --nt-bg-glass: rgba(255, 255, 255, 0.96);
+  --nt-chrome: #eaeef3;
 
-  --nt-border-0: rgba(14, 18, 23, 0.06);
-  --nt-border-1: rgba(14, 18, 23, 0.1);
-  --nt-border-2: rgba(14, 18, 23, 0.18);
+  --nt-border-0: rgba(14, 22, 34, 0.08);
+  --nt-border-1: rgba(14, 22, 34, 0.14);
+  --nt-border-2: rgba(14, 22, 34, 0.24);
 
-  --nt-text-0: #0e1217;
-  --nt-text-1: #22272d;
-  --nt-text-2: #4d535b;
-  --nt-text-3: #5d646c;
+  --nt-text-0: #0b1017;
+  --nt-text-1: #1c232d;
+  --nt-text-2: #444d59;
+  --nt-text-3: #57606d;
 
   --nt-accent: #005fbc; /* 0.490 0.170 252 */
   --nt-accent-2: #314ec7;
@@ -234,47 +251,50 @@ html[data-skin='obsidian'] {
   --nt-info: #0068a7;
   --nt-ai: #733fbf;
   --nt-ai-soft: rgba(115, 63, 191, 0.08);
-  --nt-ai-border: rgba(115, 63, 191, 0.32);
+  --nt-ai-border: rgba(115, 63, 191, 0.34);
   --nt-glow-ai: 0 0 0 0 rgba(0, 0, 0, 0);
   --nt-on-accent: #ffffff;
   --nt-on-danger: #ffffff;
   --nt-on-success: #ffffff;
-  --nt-accent-soft: rgba(0, 95, 188, 0.08);
-  --nt-accent-hover: rgba(0, 95, 188, 0.14);
-  --nt-accent-border: rgba(0, 95, 188, 0.36);
-  --nt-focus-ring: rgba(0, 95, 188, 0.32);
+  --nt-accent-soft: rgba(0, 95, 188, 0.09);
+  --nt-accent-hover: rgba(0, 95, 188, 0.15);
+  --nt-accent-border: rgba(0, 95, 188, 0.38);
+  --nt-focus-ring: rgba(0, 95, 188, 0.34);
   --nt-pulse-glow: #2f8fe0;
 
   --nt-up: #c70018; /* 0.520 0.215 26 */
   --nt-down: #006f49; /* 0.470 0.120 165 */
 
-  --nt-glass-bg: #fdfdfe;
-  --nt-glass-raised: #ebeef2;
-  --nt-glass-border: rgba(14, 18, 23, 0.1);
-  --nt-glass-highlight: rgba(255, 255, 255, 0.9);
+  --nt-glass-bg: #ffffff;
+  --nt-glass-raised: #eef2f6;
+  --nt-glass-border: rgba(14, 22, 34, 0.14);
+  --nt-glass-highlight: rgba(255, 255, 255, 0.94);
   --nt-glass-sheen-color: rgba(255, 255, 255, 0);
   --nt-glass-sheen: none;
-  --nt-data-bg: #fdfdfe;
-  --nt-data-raised: #ebeef2;
-  --nt-data-inset: #f1f3f5;
-  --nt-scrim: rgba(14, 18, 23, 0.32);
-  --nt-scrim-light: rgba(14, 18, 23, 0.22);
-  --nt-shadow-depth: 0 16px 40px rgba(14, 18, 23, 0.14), 0 2px 6px rgba(14, 18, 23, 0.08);
-  --nt-glow-active: 0 0 0 1px rgba(0, 95, 188, 0.28);
+  --nt-data-bg: #ffffff;
+  --nt-data-raised: #f2f5f9;
+  --nt-data-inset: #eaeef3;
+  --nt-scrim: rgba(14, 22, 34, 0.34);
+  --nt-scrim-light: rgba(14, 22, 34, 0.22);
+  --nt-shadow-depth: 0 14px 36px rgba(14, 22, 34, 0.13), 0 2px 6px rgba(14, 22, 34, 0.07);
+  --nt-edge-light: 0 0 0 0 transparent;
+  --nt-glow-active: 0 0 0 1px rgba(0, 95, 188, 0.3);
   --nt-space-cyan: rgba(255, 255, 255, 0);
   --nt-space-blue: rgba(255, 255, 255, 0);
-  --nt-space-grid: rgba(14, 18, 23, 0.04);
+  --nt-space-grid: rgba(14, 22, 34, 0.045);
   --nt-space-bg: var(--nt-bg-0);
   --nt-stage-light: none;
-  --nt-overlay-bg: rgba(253, 253, 254, 0.8);
-  --nt-overlay-border: rgba(14, 18, 23, 0.12);
+  --nt-overlay-bg: rgba(255, 255, 255, 0.88);
+  --nt-overlay-border: rgba(14, 22, 34, 0.16);
 
   --nt-glow-accent: 0 0 0 0 rgba(0, 0, 0, 0);
   --nt-glow-danger: 0 0 0 0 rgba(0, 0, 0, 0);
   --nt-glow-warn: 0 0 0 0 rgba(115, 95, 0, 0);
 
-  --nt-scroll: rgba(14, 18, 23, 0.18);
-  --nt-scroll-hover: rgba(14, 18, 23, 0.34);
+  --nt-scroll: rgba(14, 22, 34, 0.2);
+  --nt-scroll-hover: rgba(14, 22, 34, 0.38);
+  /* 亮色滑块头保持纯白内芯（与暗色 --nt-text-0 视觉对称，避免黑芯配深色描边发闷，对比度 ≥ 6.09:1） */
+  --nt-slider-thumb-bg: var(--nt-bg-1);
 }
 
 /* ── 色觉安全：暖涨冷跌（朱红 / 钴蓝），风险与正常归并到同一暖 / 冷族 ───── */
@@ -316,4 +336,271 @@ html[data-skin='obsidian'] {
   --nt-stage-light: none;
   --nt-overlay-bg: var(--nt-bg-2);
   --nt-overlay-filter: none;
+}
+
+/* ── 机构终端基础排版与精工实用类（零裸色，全部走 --nt-* 语义令牌） ─────────── */
+html[data-skin='obsidian'] h1,
+html[data-skin='obsidian'] h2,
+html[data-skin='obsidian'] h3,
+html[data-skin='obsidian'] h4,
+html[data-skin='obsidian'] h5,
+html[data-skin='obsidian'] h6 {
+  line-height: 1.3;
+  margin-block: 0;
+}
+
+/* 紧凑表格数字与右对齐（Bloomberg / Wind 终端标准） */
+.nt-tabular {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.nt-num-right {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 机构终端卡片容器与 32–36px 单行标题栏（同页并排底线齐平、零截断） */
+.nt-terminal-card {
+  background: var(--nt-bg-1);
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-m);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  min-height: 32px;
+  height: var(--nt-card-head-h, 34px);
+  max-height: 36px;
+  padding: 0 var(--nt-sp-3);
+  background: var(--nt-bg-1);
+  border-bottom: 1px solid var(--nt-border-1);
+  flex-shrink: 0;
+}
+
+.nt-card-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.nt-card-head__title {
+  font-size: var(--nt-fs-panel);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--nt-text-1);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nt-card-head__meta {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-caption);
+  line-height: 1.2;
+  color: var(--nt-text-2);
+  white-space: nowrap;
+}
+
+.nt-card-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-1);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* 曜石定制滑块（.nt-slider）：4px 轨道 + --nt-accent 进度填充 + 12px 精工滑块头 + 焦点环 */
+input[type='range'].nt-slider,
+.nt-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: var(--nt-slider-thumb-size, 12px);
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+  outline: none;
+}
+
+input[type='range'].nt-slider::-webkit-slider-runnable-track,
+.nt-slider::-webkit-slider-runnable-track {
+  height: var(--nt-slider-track-h, 4px);
+  border-radius: var(--nt-radius-pill);
+  border: 1px solid var(--nt-border-1);
+  background: linear-gradient(
+    90deg,
+    var(--nt-slider-fill-bg, var(--nt-accent)) 0%,
+    var(--nt-slider-fill-bg, var(--nt-accent)) var(--nt-slider-pct, 0%),
+    var(--nt-slider-track-bg, var(--nt-bg-3)) var(--nt-slider-pct, 0%),
+    var(--nt-slider-track-bg, var(--nt-bg-3)) 100%
+  );
+  transition: background-color var(--nt-dur-1) var(--nt-ease);
+}
+
+input[type='range'].nt-slider::-webkit-slider-thumb,
+.nt-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--nt-slider-thumb-size, 12px);
+  height: var(--nt-slider-thumb-size, 12px);
+  margin-top: -4px;
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-slider-thumb-bg, var(--nt-text-0));
+  border: 2px solid var(--nt-slider-thumb-border, var(--nt-accent));
+  box-shadow: 0 1px 4px var(--nt-scrim);
+  transition: transform var(--nt-dur-1) var(--nt-ease), box-shadow var(--nt-dur-1) var(--nt-ease);
+}
+
+input[type='range'].nt-slider::-moz-range-track,
+.nt-slider::-moz-range-track {
+  height: var(--nt-slider-track-h, 4px);
+  border-radius: var(--nt-radius-pill);
+  border: 1px solid var(--nt-border-1);
+  background: var(--nt-slider-track-bg, var(--nt-bg-3));
+}
+
+input[type='range'].nt-slider::-moz-range-progress,
+.nt-slider::-moz-range-progress {
+  height: var(--nt-slider-track-h, 4px);
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-slider-fill-bg, var(--nt-accent));
+}
+
+input[type='range'].nt-slider::-moz-range-thumb,
+.nt-slider::-moz-range-thumb {
+  width: var(--nt-slider-thumb-size, 12px);
+  height: var(--nt-slider-thumb-size, 12px);
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-slider-thumb-bg, var(--nt-text-0));
+  border: 2px solid var(--nt-slider-thumb-border, var(--nt-accent));
+  box-shadow: 0 1px 4px var(--nt-scrim);
+  transition: transform var(--nt-dur-1) var(--nt-ease), box-shadow var(--nt-dur-1) var(--nt-ease);
+}
+
+/* WebKit/Chromium (Edge WebView2 / Tauri) 与 Firefox (-moz) 必须分块声明：
+   CSS Selectors 规范下，逗号选择器里任一未知伪元素会导致整条规则在 Chromium 中被丢弃。 */
+input[type='range'].nt-slider:hover:not(:disabled)::-webkit-slider-thumb,
+.nt-slider:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--nt-accent-soft);
+}
+
+input[type='range'].nt-slider:hover:not(:disabled)::-moz-range-thumb,
+.nt-slider:hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--nt-accent-soft);
+}
+
+input[type='range'].nt-slider:active:not(:disabled)::-webkit-slider-thumb,
+.nt-slider:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 4px var(--nt-focus-ring);
+}
+
+input[type='range'].nt-slider:active:not(:disabled)::-moz-range-thumb,
+.nt-slider:active:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 4px var(--nt-focus-ring);
+}
+
+input[type='range'].nt-slider:focus-visible::-webkit-slider-thumb,
+.nt-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--nt-bg-1), 0 0 0 4px var(--nt-slider-thumb-border, var(--nt-accent));
+}
+
+input[type='range'].nt-slider:focus-visible::-moz-range-thumb,
+.nt-slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--nt-bg-1), 0 0 0 4px var(--nt-slider-thumb-border, var(--nt-accent));
+}
+
+input[type='range'].nt-slider:disabled,
+.nt-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nt-slider--warn {
+  --nt-slider-fill-bg: var(--nt-warn);
+  --nt-slider-thumb-border: var(--nt-warn);
+}
+
+.nt-slider--danger {
+  --nt-slider-fill-bg: var(--nt-danger);
+  --nt-slider-thumb-border: var(--nt-danger);
+}
+
+.nt-slider--ai {
+  --nt-slider-fill-bg: var(--nt-ai);
+  --nt-slider-thumb-border: var(--nt-ai);
+}
+
+.nt-slider-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-2);
+  min-width: 0;
+}
+
+.nt-slider-field__value {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-1);
+  text-align: right;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 后端离线结构化空态（零无限骨架屏，显式表达 — 与离线原因；实线发丝内嵌避免虚线套框） */
+.nt-offline-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nt-sp-2);
+  padding: var(--nt-sp-4) var(--nt-sp-3);
+  background: var(--nt-data-inset);
+  border: 1px solid var(--nt-border-1);
+  border-left: 2px solid var(--nt-warn);
+  border-radius: var(--nt-radius-m);
+  text-align: center;
+}
+
+.nt-offline-state__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-1);
+  padding: 2px var(--nt-sp-2);
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-warn-soft);
+  color: var(--nt-warn);
+  font-family: var(--nt-font-mono);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+}
+
+.nt-offline-state__title {
+  font-size: var(--nt-fs-body);
+  font-weight: 500;
+  color: var(--nt-text-1);
+}
+
+.nt-offline-state__meta {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-caption);
+  color: var(--nt-text-3);
 }

@@ -291,10 +291,66 @@ func TestComputeTrustBarZeroReportUnverified(t *testing.T) {
 	if tb.BlindVerified || tb.PboVerified {
 		t.Error("空报告必须双未验证")
 	}
-	if tb.TradeCount != 0 || tb.FeeBps != 0 || tb.CostModel != "" {
+	if tb.TradeCount != 0 || tb.FeeBps != 0 || tb.CostModel != "" || tb.BarsTotal != 0 || tb.TradingDays != 0 || tb.SlippageBps != 0 {
 		t.Errorf("空报告不得回填描述字段: %+v", tb)
 	}
 	if tb.WindowStart == "" || tb.WindowEnd == "" {
 		t.Error("窗口日期来自任务，空报告也应声明")
+	}
+}
+
+func TestComputeTrustBarPopulatesBarsTradingDaysAndImpactBps(t *testing.T) {
+	r := trustReport()
+	r.BarsTotal = 18420
+	r.Metrics.Days = 120
+	impBps := 14.25
+	r.TCA = &backtest.TCASummary{
+		ValidOrders: 10,
+		ImpactBps:   &impBps,
+	}
+	tb := computeTrustBar(trustTask(), r, trustSettings())
+	if tb.BarsTotal != 18420 || tb.TradingDays != 120 {
+		t.Fatalf("expected BarsTotal=18420 TradingDays=120, got %+v", tb)
+	}
+	if math.Abs(tb.SlippageBps-14.25) > 1e-9 {
+		t.Fatalf("expected SlippageBps=14.25 from Report.TCA.ImpactBps, got %v", tb.SlippageBps)
+	}
+
+	// Fallback to Config.SlippageTicks when Report.TCA is absent
+	r2 := trustReport()
+	r2.Metrics.Days = 60
+	r2.Config.SlippageTicks = 2
+	tb2 := computeTrustBar(trustTask(), r2, trustSettings())
+	if tb2.BarsTotal != 60 || tb2.TradingDays != 60 || tb2.SlippageBps != 20.0 {
+		t.Fatalf("unexpected fallback trustbar: %+v", tb2)
+	}
+}
+
+func TestSummarizeExposesMonteCarloCIFields(t *testing.T) {
+	rep := trustReport()
+	sNoMC := summarize(rep)
+	if sNoMC.DrawdownP2_5 != nil || sNoMC.DrawdownP95 != nil || sNoMC.DrawdownP97_5 != nil || sNoMC.DrawdownP99 != nil || sNoMC.DrawdownCVaR95 != nil {
+		t.Fatalf("without MonteCarlo, CI fields must stay nil: %+v", sNoMC)
+	}
+	rep.MonteCarlo = &backtest.MonteCarloResult{
+		Runs:           500,
+		Block:          5,
+		ReturnP2_5:     -0.08,
+		ReturnP97_5:    0.35,
+		DrawdownP2_5:   0.02,
+		DrawdownP95:    0.14,
+		DrawdownP97_5:  0.16,
+		DrawdownP99:    0.19,
+		DrawdownCVaR95: 0.17,
+	}
+	s := summarize(rep)
+	if s.ReturnP2_5 == nil || *s.ReturnP2_5 != -0.08 ||
+		s.ReturnP97_5 == nil || *s.ReturnP97_5 != 0.35 ||
+		s.DrawdownP2_5 == nil || *s.DrawdownP2_5 != 0.02 ||
+		s.DrawdownP95 == nil || *s.DrawdownP95 != 0.14 ||
+		s.DrawdownP97_5 == nil || *s.DrawdownP97_5 != 0.16 ||
+		s.DrawdownP99 == nil || *s.DrawdownP99 != 0.19 ||
+		s.DrawdownCVaR95 == nil || *s.DrawdownCVaR95 != 0.17 {
+		t.Fatalf("MonteCarlo CI fields not exposed in Summary: %+v", s)
 	}
 }

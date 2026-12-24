@@ -36,7 +36,7 @@ func (g *Gate) configPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "未登录")
 		return
 	}
-	if principal.Role == "viewer" {
+	if !isOwner(principal.Role) {
 		writeErr(w, 403, "当前是查看角色，不能改口令")
 		return
 	}
@@ -290,7 +290,7 @@ func (g *Gate) configTest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "未登录")
 		return
 	}
-	if principal.Role == "viewer" {
+	if !isOwner(principal.Role) {
 		writeErr(w, 403, "当前是查看角色，不能测试凭据")
 		return
 	}

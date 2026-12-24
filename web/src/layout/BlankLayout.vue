@@ -12,6 +12,7 @@
 .blank {
   position: relative;
   min-height: 100vh;
+  min-height: 100dvh;
   overflow: hidden;
   background: radial-gradient(ellipse 80% 60% at 50% -10%, var(--nt-accent-soft), transparent), var(--nt-bg-0);
 }
@@ -40,6 +41,7 @@
   position: relative;
   z-index: 1;
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;

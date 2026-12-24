@@ -37,6 +37,10 @@ type LimitBoard struct {
 	SealAmount  float64   `json:"seal_amount"`
 	Consecutive int       `json:"consecutive"`
 	AsOf        time.Time `json:"as_of"`
+	// 细粒度封板生命周期分类（区分「仅摸板未封」vs「真实封过再炸」vs「炸板后回封」）：
+	TouchedOnly      bool `json:"touched_only,omitempty"`
+	EverSealedBroken bool `json:"ever_sealed_broken,omitempty"`
+	Resealed         bool `json:"resealed,omitempty"`
 }
 
 // LimitEvent 是封板、炸板、回封。
@@ -158,6 +162,7 @@ func (sd *side) update(symbol string, s Snapshot, sealed, touched bool, amount f
 }
 
 // Boards 返回当前状态：封住为 SEALED，触板没封住为 BROKEN，没碰到不返回。
+// 同时通过 TouchedOnly / EverSealedBroken / Resealed 细粒度区分仅摸板、封后炸板与炸后回封。
 func (t *LimitTracker) Boards() []LimitBoard {
 	if !t.enabled {
 		return nil
@@ -176,6 +181,15 @@ func (t *LimitTracker) Boards() []LimitBoard {
 			b.Status = StatusSealed
 			if sd.dir == DirUp {
 				b.Consecutive = t.prevCon + 1
+			}
+			if sd.opens > 0 {
+				b.Resealed = true
+			}
+		} else {
+			if sd.first.IsZero() && sd.opens == 0 {
+				b.TouchedOnly = true
+			} else if sd.opens > 0 {
+				b.EverSealedBroken = true
 			}
 		}
 		out = append(out, b)

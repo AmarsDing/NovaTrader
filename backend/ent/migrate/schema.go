@@ -75,6 +75,40 @@ var (
 			},
 		},
 	}
+	// AlertIncidentsColumns holds the columns for the "alert_incidents" table.
+	AlertIncidentsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "incident_id", Type: field.TypeString, Unique: true, Size: 64},
+		{Name: "severity", Type: field.TypeString, Size: 8, Default: "P2"},
+		{Name: "root_cause_type", Type: field.TypeString, Size: 32},
+		{Name: "sector_code", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "affected_symbols", Type: field.TypeJSON, Nullable: true},
+		{Name: "bocpd_prob", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "cusum_z", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "composite_r", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "cooldown_until", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "user_feedback", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// AlertIncidentsTable holds the schema information for the "alert_incidents" table.
+	AlertIncidentsTable = &schema.Table{
+		Name:       "alert_incidents",
+		Columns:    AlertIncidentsColumns,
+		PrimaryKey: []*schema.Column{AlertIncidentsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "alertincident_severity_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{AlertIncidentsColumns[2], AlertIncidentsColumns[11]},
+			},
+			{
+				Name:    "alertincident_root_cause_type_sector_code_cooldown_until",
+				Unique:  false,
+				Columns: []*schema.Column{AlertIncidentsColumns[3], AlertIncidentsColumns[4], AlertIncidentsColumns[9]},
+			},
+		},
+	}
 	// AlertRuleColumns holds the columns for the "alert_rule" table.
 	AlertRuleColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -275,6 +309,121 @@ var (
 			},
 		},
 	}
+	// BrainRunCheckpointColumns holds the columns for the "brain_run_checkpoint" table.
+	BrainRunCheckpointColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "thread_id", Type: field.TypeString, Unique: true, Size: 64},
+		{Name: "symbol", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "mode", Type: field.TypeString, Size: 16, Default: "std"},
+		{Name: "status", Type: field.TypeString, Size: 16, Default: "running"},
+		{Name: "completed_stages", Type: field.TypeJSON, Nullable: true},
+		{Name: "missing_tasks", Type: field.TypeJSON, Nullable: true},
+		{Name: "validator_checks", Type: field.TypeJSON, Nullable: true},
+		{Name: "token_usage", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// BrainRunCheckpointTable holds the schema information for the "brain_run_checkpoint" table.
+	BrainRunCheckpointTable = &schema.Table{
+		Name:       "brain_run_checkpoint",
+		Columns:    BrainRunCheckpointColumns,
+		PrimaryKey: []*schema.Column{BrainRunCheckpointColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "brainruncheckpoint_symbol_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{BrainRunCheckpointColumns[2], BrainRunCheckpointColumns[10]},
+			},
+			{
+				Name:    "brainruncheckpoint_status_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{BrainRunCheckpointColumns[4], BrainRunCheckpointColumns[10]},
+			},
+		},
+	}
+	// CausalGraphEdgeColumns holds the columns for the "causal_graph_edge" table.
+	CausalGraphEdgeColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "src_node_id", Type: field.TypeInt},
+		{Name: "dst_node_id", Type: field.TypeInt},
+		{Name: "relation_type", Type: field.TypeString, Size: 32},
+		{Name: "polarity", Type: field.TypeInt8},
+		{Name: "weight", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "lag_days", Type: field.TypeInt, Nullable: true},
+		{Name: "source", Type: field.TypeString, Size: 16, Default: "seed"},
+		{Name: "confidence", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "valid_from", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "valid_to", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "recorded_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// CausalGraphEdgeTable holds the schema information for the "causal_graph_edge" table.
+	CausalGraphEdgeTable = &schema.Table{
+		Name:       "causal_graph_edge",
+		Columns:    CausalGraphEdgeColumns,
+		PrimaryKey: []*schema.Column{CausalGraphEdgeColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "causalgraphedge_src_node_id_dst_node_id_relation_type_valid_from",
+				Unique:  true,
+				Columns: []*schema.Column{CausalGraphEdgeColumns[1], CausalGraphEdgeColumns[2], CausalGraphEdgeColumns[3], CausalGraphEdgeColumns[9]},
+			},
+			{
+				Name:    "causalgraphedge_src_node_id_valid_from_valid_to",
+				Unique:  false,
+				Columns: []*schema.Column{CausalGraphEdgeColumns[1], CausalGraphEdgeColumns[9], CausalGraphEdgeColumns[10]},
+			},
+			{
+				Name:    "causalgraphedge_dst_node_id_valid_from_valid_to",
+				Unique:  false,
+				Columns: []*schema.Column{CausalGraphEdgeColumns[2], CausalGraphEdgeColumns[9], CausalGraphEdgeColumns[10]},
+			},
+			{
+				Name:    "causalgraphedge_recorded_at",
+				Unique:  false,
+				Columns: []*schema.Column{CausalGraphEdgeColumns[11]},
+			},
+		},
+	}
+	// CausalGraphNodeColumns holds the columns for the "causal_graph_node" table.
+	CausalGraphNodeColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "node_key", Type: field.TypeString, Unique: true, Size: 128},
+		{Name: "node_type", Type: field.TypeString, Size: 24},
+		{Name: "name", Type: field.TypeString, Size: 128},
+		{Name: "aliases", Type: field.TypeJSON, Nullable: true},
+		{Name: "embedding", Type: field.TypeOther, Nullable: true, SchemaType: map[string]string{"postgres": "vector(1024)"}},
+		{Name: "valid_from", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "valid_to", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// CausalGraphNodeTable holds the schema information for the "causal_graph_node" table.
+	CausalGraphNodeTable = &schema.Table{
+		Name:       "causal_graph_node",
+		Columns:    CausalGraphNodeColumns,
+		PrimaryKey: []*schema.Column{CausalGraphNodeColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "causalgraphnode_node_type_valid_from",
+				Unique:  false,
+				Columns: []*schema.Column{CausalGraphNodeColumns[2], CausalGraphNodeColumns[6]},
+			},
+			{
+				Name:    "causalgraphnode_name",
+				Unique:  false,
+				Columns: []*schema.Column{CausalGraphNodeColumns[3]},
+			},
+			{
+				Name:    "causalgraphnode_embedding",
+				Unique:  false,
+				Columns: []*schema.Column{CausalGraphNodeColumns[5]},
+				Annotation: &entsql.IndexAnnotation{
+					OpClass: "vector_cosine_ops",
+					Type:    "hnsw",
+				},
+			},
+		},
+	}
 	// CollectCursorColumns holds the columns for the "collect_cursor" table.
 	CollectCursorColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -448,6 +597,31 @@ var (
 			},
 		},
 	}
+	// DayPlanColumns holds the columns for the "day_plan" table.
+	DayPlanColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "book", Type: field.TypeString, Size: 16, Default: "paper"},
+		{Name: "trade_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "outlook", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "position_cap", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "items", Type: field.TypeJSON, Nullable: true},
+		{Name: "operator", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// DayPlanTable holds the schema information for the "day_plan" table.
+	DayPlanTable = &schema.Table{
+		Name:       "day_plan",
+		Columns:    DayPlanColumns,
+		PrimaryKey: []*schema.Column{DayPlanColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "dayplan_book_trade_date",
+				Unique:  true,
+				Columns: []*schema.Column{DayPlanColumns[1], DayPlanColumns[2]},
+			},
+		},
+	}
 	// DecisionPlansColumns holds the columns for the "decision_plans" table.
 	DecisionPlansColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -597,6 +771,36 @@ var (
 			},
 		},
 	}
+	// EventCalendarColumns holds the columns for the "event_calendar" table.
+	EventCalendarColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "event_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "symbol", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "kind", Type: field.TypeString, Size: 24},
+		{Name: "title", Type: field.TypeString, Size: 512},
+		{Name: "origin", Type: field.TypeString, Size: 16, Default: "manual"},
+		{Name: "news_id", Type: field.TypeInt, Nullable: true},
+		{Name: "operator", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventCalendarTable holds the schema information for the "event_calendar" table.
+	EventCalendarTable = &schema.Table{
+		Name:       "event_calendar",
+		Columns:    EventCalendarColumns,
+		PrimaryKey: []*schema.Column{EventCalendarColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventcalendar_event_date_symbol",
+				Unique:  false,
+				Columns: []*schema.Column{EventCalendarColumns[1], EventCalendarColumns[2]},
+			},
+			{
+				Name:    "eventcalendar_symbol_event_date_kind_title",
+				Unique:  true,
+				Columns: []*schema.Column{EventCalendarColumns[2], EventCalendarColumns[1], EventCalendarColumns[3], EventCalendarColumns[4]},
+			},
+		},
+	}
 	// EventDispositionsColumns holds the columns for the "event_dispositions" table.
 	EventDispositionsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -630,6 +834,101 @@ var (
 			},
 		},
 	}
+	// EventImpactProfileColumns holds the columns for the "event_impact_profile" table.
+	EventImpactProfileColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "cluster_id", Type: field.TypeInt, Unique: true},
+		{Name: "thread_id", Type: field.TypeInt, Nullable: true},
+		{Name: "taxonomy_code", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "act_or_threat", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "credibility_tier", Type: field.TypeString, Size: 8, Default: "T3"},
+		{Name: "novelty_score", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "surprise_score", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "mechanisms", Type: field.TypeJSON, Nullable: true},
+		{Name: "scope", Type: field.TypeString, Size: 24, Default: ""},
+		{Name: "horizon_type", Type: field.TypeString, Size: 24, Default: ""},
+		{Name: "decay_model", Type: field.TypeString, Size: 24, Default: "exponential"},
+		{Name: "half_life_hours", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "initial_magnitude", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "pre_event_car", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "priced_in_ratio", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "regime_at_event", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "embedding", Type: field.TypeOther, Nullable: true, SchemaType: map[string]string{"postgres": "vector(1024)"}},
+		{Name: "human_verified", Type: field.TypeBool, Default: false},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventImpactProfileTable holds the schema information for the "event_impact_profile" table.
+	EventImpactProfileTable = &schema.Table{
+		Name:       "event_impact_profile",
+		Columns:    EventImpactProfileColumns,
+		PrimaryKey: []*schema.Column{EventImpactProfileColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventimpactprofile_thread_id",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactProfileColumns[2]},
+			},
+			{
+				Name:    "eventimpactprofile_taxonomy_code_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactProfileColumns[3], EventImpactProfileColumns[19]},
+			},
+			{
+				Name:    "eventimpactprofile_horizon_type_credibility_tier",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactProfileColumns[10], EventImpactProfileColumns[5]},
+			},
+			{
+				Name:    "eventimpactprofile_embedding",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactProfileColumns[17]},
+				Annotation: &entsql.IndexAnnotation{
+					OpClass: "vector_cosine_ops",
+					Type:    "hnsw",
+				},
+			},
+		},
+	}
+	// EventPropagationHitColumns holds the columns for the "event_propagation_hit" table.
+	EventPropagationHitColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "profile_id", Type: field.TypeInt},
+		{Name: "target_node_id", Type: field.TypeInt},
+		{Name: "hop_count", Type: field.TypeInt},
+		{Name: "direction", Type: field.TypeInt8},
+		{Name: "propagated_score", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "causal_path", Type: field.TypeJSON, Nullable: true},
+		{Name: "hist_car_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "hist_car_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "hist_car_t20", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "hist_win_rate", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "hist_sample_n", Type: field.TypeInt, Default: 0},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventPropagationHitTable holds the schema information for the "event_propagation_hit" table.
+	EventPropagationHitTable = &schema.Table{
+		Name:       "event_propagation_hit",
+		Columns:    EventPropagationHitColumns,
+		PrimaryKey: []*schema.Column{EventPropagationHitColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventpropagationhit_profile_id_target_node_id_hop_count",
+				Unique:  true,
+				Columns: []*schema.Column{EventPropagationHitColumns[1], EventPropagationHitColumns[2], EventPropagationHitColumns[3]},
+			},
+			{
+				Name:    "eventpropagationhit_target_node_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{EventPropagationHitColumns[2], EventPropagationHitColumns[12]},
+			},
+			{
+				Name:    "eventpropagationhit_profile_id_propagated_score",
+				Unique:  false,
+				Columns: []*schema.Column{EventPropagationHitColumns[1], EventPropagationHitColumns[5]},
+			},
+		},
+	}
 	// ExecutionIntentsColumns holds the columns for the "execution_intents" table.
 	ExecutionIntentsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -654,6 +953,46 @@ var (
 				Name:    "executionintent_book_state",
 				Unique:  false,
 				Columns: []*schema.Column{ExecutionIntentsColumns[4], ExecutionIntentsColumns[7]},
+			},
+		},
+	}
+	// ExitRuleColumns holds the columns for the "exit_rule" table.
+	ExitRuleColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "book", Type: field.TypeString, Size: 16, Default: "paper"},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "kind", Type: field.TypeString, Size: 16},
+		{Name: "trail_pct", Type: field.TypeFloat64, Default: 0},
+		{Name: "at_time", Type: field.TypeString, Size: 5, Default: ""},
+		{Name: "price", Type: field.TypeFloat64, Default: 0},
+		{Name: "sell_ratio", Type: field.TypeFloat64, Default: 1},
+		{Name: "open_min_pct", Type: field.TypeFloat64, Default: 0},
+		{Name: "high_water", Type: field.TypeFloat64, Nullable: true},
+		{Name: "sealed_seen", Type: field.TypeBool, Default: false},
+		{Name: "status", Type: field.TypeString, Size: 16, Default: "active"},
+		{Name: "reason", Type: field.TypeString, Size: 1024, Default: ""},
+		{Name: "client_order_id", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "operator", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "valid_until", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "triggered_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// ExitRuleTable holds the schema information for the "exit_rule" table.
+	ExitRuleTable = &schema.Table{
+		Name:       "exit_rule",
+		Columns:    ExitRuleColumns,
+		PrimaryKey: []*schema.Column{ExitRuleColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "exitrule_book_status_symbol",
+				Unique:  false,
+				Columns: []*schema.Column{ExitRuleColumns[1], ExitRuleColumns[11], ExitRuleColumns[2]},
+			},
+			{
+				Name:    "exitrule_book_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{ExitRuleColumns[1], ExitRuleColumns[17]},
 			},
 		},
 	}
@@ -741,6 +1080,48 @@ var (
 				Name:    "hsgttop10_trade_date_symbol_channel",
 				Unique:  true,
 				Columns: []*schema.Column{HsgtTop10Columns[1], HsgtTop10Columns[2], HsgtTop10Columns[3]},
+			},
+		},
+	}
+	// HumanOverrideLogColumns holds the columns for the "human_override_log" table.
+	HumanOverrideLogColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "target_type", Type: field.TypeString, Size: 24},
+		{Name: "target_id", Type: field.TypeString, Size: 128},
+		{Name: "actor", Type: field.TypeString, Size: 64},
+		{Name: "action", Type: field.TypeString, Size: 32},
+		{Name: "reason_code", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "before_json", Type: field.TypeJSON, Nullable: true},
+		{Name: "after_json", Type: field.TypeJSON, Nullable: true},
+		{Name: "shadow_pnl_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "shadow_pnl_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "shadow_pnl_t20", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "actual_pnl_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "actual_pnl_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "actual_pnl_t20", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "override_alpha_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// HumanOverrideLogTable holds the schema information for the "human_override_log" table.
+	HumanOverrideLogTable = &schema.Table{
+		Name:       "human_override_log",
+		Columns:    HumanOverrideLogColumns,
+		PrimaryKey: []*schema.Column{HumanOverrideLogColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "humanoverridelog_target_type_target_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{HumanOverrideLogColumns[1], HumanOverrideLogColumns[2], HumanOverrideLogColumns[15]},
+			},
+			{
+				Name:    "humanoverridelog_actor_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{HumanOverrideLogColumns[3], HumanOverrideLogColumns[15]},
+			},
+			{
+				Name:    "humanoverridelog_reason_code_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{HumanOverrideLogColumns[5], HumanOverrideLogColumns[15]},
 			},
 		},
 	}
@@ -1092,6 +1473,34 @@ var (
 			},
 		},
 	}
+	// LhbSeatProfilesColumns holds the columns for the "lhb_seat_profiles" table.
+	LhbSeatProfilesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "seat_name", Type: field.TypeString, Unique: true, Size: 128},
+		{Name: "seat_tag", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "win_rate_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "avg_premium_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "sample_cnt", Type: field.TypeInt, Default: 0},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// LhbSeatProfilesTable holds the schema information for the "lhb_seat_profiles" table.
+	LhbSeatProfilesTable = &schema.Table{
+		Name:       "lhb_seat_profiles",
+		Columns:    LhbSeatProfilesColumns,
+		PrimaryKey: []*schema.Column{LhbSeatProfilesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "lhbseatprofile_seat_tag",
+				Unique:  false,
+				Columns: []*schema.Column{LhbSeatProfilesColumns[2]},
+			},
+			{
+				Name:    "lhbseatprofile_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{LhbSeatProfilesColumns[6]},
+			},
+		},
+	}
 	// LimitBoardColumns holds the columns for the "limit_board" table.
 	LimitBoardColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -1202,6 +1611,34 @@ var (
 				Name:    "limitpremium_trade_date_limit_again",
 				Unique:  false,
 				Columns: []*schema.Column{LimitPremiumColumns[2], LimitPremiumColumns[13]},
+			},
+		},
+	}
+	// LimitReasonColumns holds the columns for the "limit_reason" table.
+	LimitReasonColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "trade_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "theme", Type: field.TypeString, Size: 96},
+		{Name: "note", Type: field.TypeString, Size: 512, Default: ""},
+		{Name: "operator", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// LimitReasonTable holds the schema information for the "limit_reason" table.
+	LimitReasonTable = &schema.Table{
+		Name:       "limit_reason",
+		Columns:    LimitReasonColumns,
+		PrimaryKey: []*schema.Column{LimitReasonColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "limitreason_trade_date_symbol",
+				Unique:  true,
+				Columns: []*schema.Column{LimitReasonColumns[1], LimitReasonColumns[2]},
+			},
+			{
+				Name:    "limitreason_theme_trade_date",
+				Unique:  false,
+				Columns: []*schema.Column{LimitReasonColumns[3], LimitReasonColumns[1]},
 			},
 		},
 	}
@@ -1396,6 +1833,48 @@ var (
 			},
 		},
 	}
+	// MarketRegimeSnapshotColumns holds the columns for the "market_regime_snapshot" table.
+	MarketRegimeSnapshotColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "as_of", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "stage", Type: field.TypeString, Size: 16},
+		{Name: "hmm_probs", Type: field.TypeJSON, Nullable: true},
+		{Name: "limit_up_cnt", Type: field.TypeInt, Nullable: true},
+		{Name: "broken_rate", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "prev_limit_premium", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "max_streak", Type: field.TypeInt, Nullable: true},
+		{Name: "turnover_crowd_p90", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "overlay_state", Type: field.TypeString, Size: 24, Default: "normal"},
+		{Name: "grai_zscore", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "cn_offshore_zscore", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "style_scissors", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "cross_asset_alerts", Type: field.TypeJSON, Nullable: true},
+		{Name: "suggested_max_pos", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// MarketRegimeSnapshotTable holds the schema information for the "market_regime_snapshot" table.
+	MarketRegimeSnapshotTable = &schema.Table{
+		Name:       "market_regime_snapshot",
+		Columns:    MarketRegimeSnapshotColumns,
+		PrimaryKey: []*schema.Column{MarketRegimeSnapshotColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "marketregimesnapshot_as_of",
+				Unique:  true,
+				Columns: []*schema.Column{MarketRegimeSnapshotColumns[1]},
+			},
+			{
+				Name:    "marketregimesnapshot_stage_as_of",
+				Unique:  false,
+				Columns: []*schema.Column{MarketRegimeSnapshotColumns[2], MarketRegimeSnapshotColumns[1]},
+			},
+			{
+				Name:    "marketregimesnapshot_overlay_state_as_of",
+				Unique:  false,
+				Columns: []*schema.Column{MarketRegimeSnapshotColumns[9], MarketRegimeSnapshotColumns[1]},
+			},
+		},
+	}
 	// MarketSentimentColumns holds the columns for the "market_sentiment" table.
 	MarketSentimentColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -1476,6 +1955,37 @@ var (
 				Name:    "morningbriefing_date",
 				Unique:  false,
 				Columns: []*schema.Column{MorningBriefingsColumns[1]},
+			},
+		},
+	}
+	// NarrativeThreadColumns holds the columns for the "narrative_thread" table.
+	NarrativeThreadColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "thread_key", Type: field.TypeString, Unique: true, Size: 128},
+		{Name: "title", Type: field.TypeString, Size: 256},
+		{Name: "taxonomy_code", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "lifecycle_stage", Type: field.TypeString, Size: 24, Default: "emerging"},
+		{Name: "viral_velocity", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "posterior_prob", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "active_until", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// NarrativeThreadTable holds the schema information for the "narrative_thread" table.
+	NarrativeThreadTable = &schema.Table{
+		Name:       "narrative_thread",
+		Columns:    NarrativeThreadColumns,
+		PrimaryKey: []*schema.Column{NarrativeThreadColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "narrativethread_taxonomy_code_lifecycle_stage",
+				Unique:  false,
+				Columns: []*schema.Column{NarrativeThreadColumns[3], NarrativeThreadColumns[4]},
+			},
+			{
+				Name:    "narrativethread_active_until",
+				Unique:  false,
+				Columns: []*schema.Column{NarrativeThreadColumns[7]},
 			},
 		},
 	}
@@ -1759,6 +2269,35 @@ var (
 				Name:    "paramproposal_strategy_status",
 				Unique:  false,
 				Columns: []*schema.Column{ParamProposalColumns[1], ParamProposalColumns[8]},
+			},
+		},
+	}
+	// PolicyDiffRecordColumns holds the columns for the "policy_diff_record" table.
+	PolicyDiffRecordColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "source_doc_id", Type: field.TypeInt},
+		{Name: "prev_doc_id", Type: field.TypeInt, Nullable: true},
+		{Name: "hawkish_dovish_delta", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "added_phrases", Type: field.TypeJSON, Nullable: true},
+		{Name: "removed_phrases", Type: field.TypeJSON, Nullable: true},
+		{Name: "path_surprise_note", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// PolicyDiffRecordTable holds the schema information for the "policy_diff_record" table.
+	PolicyDiffRecordTable = &schema.Table{
+		Name:       "policy_diff_record",
+		Columns:    PolicyDiffRecordColumns,
+		PrimaryKey: []*schema.Column{PolicyDiffRecordColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "policydiffrecord_source_doc_id_prev_doc_id",
+				Unique:  true,
+				Columns: []*schema.Column{PolicyDiffRecordColumns[1], PolicyDiffRecordColumns[2]},
+			},
+			{
+				Name:    "policydiffrecord_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{PolicyDiffRecordColumns[7]},
 			},
 		},
 	}
@@ -2102,6 +2641,7 @@ var (
 		{Name: "member_count", Type: field.TypeInt, Default: 0},
 		{Name: "leader_symbol", Type: field.TypeString, Size: 16, Default: ""},
 		{Name: "leader_reason", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "core_symbol", Type: field.TypeString, Size: 16, Default: ""},
 		{Name: "overseas_impulse", Type: field.TypeFloat64, Default: 0},
 	}
 	// SectorHeatTable holds the schema information for the "sector_heat" table.
@@ -2295,6 +2835,35 @@ var (
 			},
 		},
 	}
+	// SourceStateLogColumns holds the columns for the "source_state_log" table.
+	SourceStateLogColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "domain", Type: field.TypeString, Size: 32},
+		{Name: "source", Type: field.TypeString, Size: 16},
+		{Name: "priority", Type: field.TypeInt, Default: 0},
+		{Name: "from_state", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "to_state", Type: field.TypeString, Size: 16},
+		{Name: "error", Type: field.TypeString, Size: 512, Default: ""},
+		{Name: "at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// SourceStateLogTable holds the schema information for the "source_state_log" table.
+	SourceStateLogTable = &schema.Table{
+		Name:       "source_state_log",
+		Columns:    SourceStateLogColumns,
+		PrimaryKey: []*schema.Column{SourceStateLogColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "sourcestatelog_domain_source_at",
+				Unique:  false,
+				Columns: []*schema.Column{SourceStateLogColumns[1], SourceStateLogColumns[2], SourceStateLogColumns[7]},
+			},
+			{
+				Name:    "sourcestatelog_at",
+				Unique:  false,
+				Columns: []*schema.Column{SourceStateLogColumns[7]},
+			},
+		},
+	}
 	// StockAliasColumns holds the columns for the "stock_alias" table.
 	StockAliasColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -2386,6 +2955,45 @@ var (
 				Name:    "stockblacklist_stock_code",
 				Unique:  true,
 				Columns: []*schema.Column{StockBlacklistColumns[1]},
+			},
+		},
+	}
+	// StockDriverAttributionsColumns holds the columns for the "stock_driver_attributions" table.
+	StockDriverAttributionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "ts", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "strategy", Type: field.TypeString, Size: 64},
+		{Name: "regime_stage", Type: field.TypeString, Size: 24, Default: ""},
+		{Name: "veto_passed", Type: field.TypeBool, Default: false},
+		{Name: "veto_reasons", Type: field.TypeJSON, Nullable: true},
+		{Name: "base_prob", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "final_prob", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "shap_drivers", Type: field.TypeJSON, Nullable: true},
+		{Name: "role_tag", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "invalidation_cond", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// StockDriverAttributionsTable holds the schema information for the "stock_driver_attributions" table.
+	StockDriverAttributionsTable = &schema.Table{
+		Name:       "stock_driver_attributions",
+		Columns:    StockDriverAttributionsColumns,
+		PrimaryKey: []*schema.Column{StockDriverAttributionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "stockdriverattribution_symbol_ts_strategy",
+				Unique:  true,
+				Columns: []*schema.Column{StockDriverAttributionsColumns[1], StockDriverAttributionsColumns[2], StockDriverAttributionsColumns[3]},
+			},
+			{
+				Name:    "stockdriverattribution_ts",
+				Unique:  false,
+				Columns: []*schema.Column{StockDriverAttributionsColumns[2]},
+			},
+			{
+				Name:    "stockdriverattribution_strategy_ts",
+				Unique:  false,
+				Columns: []*schema.Column{StockDriverAttributionsColumns[3], StockDriverAttributionsColumns[2]},
 			},
 		},
 	}
@@ -2794,16 +3402,66 @@ var (
 			},
 		},
 	}
+	// TradeTagColumns holds the columns for the "trade_tag" table.
+	TradeTagColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "book", Type: field.TypeString, Size: 16, Default: "paper"},
+		{Name: "trip_key", Type: field.TypeString, Size: 64},
+		{Name: "tags", Type: field.TypeJSON, Nullable: true},
+		{Name: "note", Type: field.TypeString, Size: 512, Default: ""},
+		{Name: "operator", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// TradeTagTable holds the schema information for the "trade_tag" table.
+	TradeTagTable = &schema.Table{
+		Name:       "trade_tag",
+		Columns:    TradeTagColumns,
+		PrimaryKey: []*schema.Column{TradeTagColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "tradetag_book_trip_key",
+				Unique:  true,
+				Columns: []*schema.Column{TradeTagColumns[1], TradeTagColumns[2]},
+			},
+		},
+	}
+	// WorkspaceUserPrefsColumns holds the columns for the "workspace_user_prefs" table.
+	WorkspaceUserPrefsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "user_id", Type: field.TypeString, Unique: true, Size: 64},
+		{Name: "dock_layouts", Type: field.TypeJSON, Nullable: true},
+		{Name: "kline_drawings", Type: field.TypeJSON, Nullable: true},
+		{Name: "table_columns", Type: field.TypeJSON, Nullable: true},
+		{Name: "plot_configs", Type: field.TypeJSON, Nullable: true},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// WorkspaceUserPrefsTable holds the schema information for the "workspace_user_prefs" table.
+	WorkspaceUserPrefsTable = &schema.Table{
+		Name:       "workspace_user_prefs",
+		Columns:    WorkspaceUserPrefsColumns,
+		PrimaryKey: []*schema.Column{WorkspaceUserPrefsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "workspaceuserpref_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{WorkspaceUserPrefsColumns[6]},
+			},
+		},
+	}
 	// Tables holds all the tables in the schema.
 	Tables = []*schema.Table{
 		AccountSnapshotsTable,
 		AgentDecisionsTable,
+		AlertIncidentsTable,
 		AlertRuleTable,
 		AuditLogTable,
 		BackfillJobTable,
 		BacktestReportTable,
 		BacktestTaskTable,
 		BacktestTradeTable,
+		BrainRunCheckpointTable,
+		CausalGraphEdgeTable,
+		CausalGraphNodeTable,
 		CollectCursorTable,
 		ConfigHeadsTable,
 		ConfigReceiptsTable,
@@ -2811,15 +3469,21 @@ var (
 		DataQualityIssueTable,
 		DatasetManifestTable,
 		DatasetRecordTable,
+		DayPlanTable,
 		DecisionPlansTable,
 		EmotionDayFrozenTable,
 		EquityUnlockTable,
 		EtfShareTable,
+		EventCalendarTable,
 		EventDispositionsTable,
+		EventImpactProfileTable,
+		EventPropagationHitTable,
 		ExecutionIntentsTable,
+		ExitRuleTable,
 		FinanceReportTable,
 		HotRankTable,
 		HsgtTop10Table,
+		HumanOverrideLogTable,
 		IntelClusterTable,
 		IntelFactTable,
 		IntelLinkTable,
@@ -2829,18 +3493,22 @@ var (
 		KBChunkTable,
 		KBDocumentTable,
 		LhbSeatTable,
+		LhbSeatProfilesTable,
 		LimitBoardTable,
 		LimitPoolTable,
 		LimitPremiumTable,
+		LimitReasonTable,
 		LlmCallLogTable,
 		MacroSeriesTable,
 		MarginDetailTable,
 		MarginMarketTable,
 		MarketBreadthTable,
 		MarketDataTable,
+		MarketRegimeSnapshotTable,
 		MarketSentimentTable,
 		MoneyFlowTable,
 		MorningBriefingsTable,
+		NarrativeThreadTable,
 		NewsSentimentTable,
 		NotifyMessageTable,
 		OrderTrailTable,
@@ -2849,6 +3517,7 @@ var (
 		OverseasQuoteTable,
 		PaperRunSampleTable,
 		ParamProposalTable,
+		PolicyDiffRecordTable,
 		PositionsTable,
 		PredictionCheckTable,
 		RawResponseTable,
@@ -2866,9 +3535,11 @@ var (
 		SignalEventsTable,
 		SimBarCursorTable,
 		SourceHealthTable,
+		SourceStateLogTable,
 		StockAliasTable,
 		StockBasicTable,
 		StockBlacklistTable,
+		StockDriverAttributionsTable,
 		StockFactorTable,
 		StockNameHistoryTable,
 		StrategyCandidatesTable,
@@ -2883,6 +3554,8 @@ var (
 		TradeLedgerLocksTable,
 		TradeOrderTable,
 		TradeSignalsTable,
+		TradeTagTable,
+		WorkspaceUserPrefsTable,
 	}
 )
 
@@ -2892,6 +3565,9 @@ func init() {
 	}
 	AgentDecisionsTable.Annotation = &entsql.Annotation{
 		Table: "agent_decisions",
+	}
+	AlertIncidentsTable.Annotation = &entsql.Annotation{
+		Table: "alert_incidents",
 	}
 	AlertRuleTable.Annotation = &entsql.Annotation{
 		Table: "alert_rule",
@@ -2911,6 +3587,15 @@ func init() {
 	BacktestTradeTable.Annotation = &entsql.Annotation{
 		Table: "backtest_trade",
 	}
+	BrainRunCheckpointTable.Annotation = &entsql.Annotation{
+		Table: "brain_run_checkpoint",
+	}
+	CausalGraphEdgeTable.Annotation = &entsql.Annotation{
+		Table: "causal_graph_edge",
+	}
+	CausalGraphNodeTable.Annotation = &entsql.Annotation{
+		Table: "causal_graph_node",
+	}
 	CollectCursorTable.Annotation = &entsql.Annotation{
 		Table: "collect_cursor",
 	}
@@ -2926,6 +3611,9 @@ func init() {
 	DatasetRecordTable.Annotation = &entsql.Annotation{
 		Table: "dataset_record",
 	}
+	DayPlanTable.Annotation = &entsql.Annotation{
+		Table: "day_plan",
+	}
 	EmotionDayFrozenTable.Annotation = &entsql.Annotation{
 		Table: "emotion_day_frozen",
 	}
@@ -2935,6 +3623,18 @@ func init() {
 	EtfShareTable.Annotation = &entsql.Annotation{
 		Table: "etf_share",
 	}
+	EventCalendarTable.Annotation = &entsql.Annotation{
+		Table: "event_calendar",
+	}
+	EventImpactProfileTable.Annotation = &entsql.Annotation{
+		Table: "event_impact_profile",
+	}
+	EventPropagationHitTable.Annotation = &entsql.Annotation{
+		Table: "event_propagation_hit",
+	}
+	ExitRuleTable.Annotation = &entsql.Annotation{
+		Table: "exit_rule",
+	}
 	FinanceReportTable.Annotation = &entsql.Annotation{
 		Table: "finance_report",
 	}
@@ -2943,6 +3643,9 @@ func init() {
 	}
 	HsgtTop10Table.Annotation = &entsql.Annotation{
 		Table: "hsgt_top10",
+	}
+	HumanOverrideLogTable.Annotation = &entsql.Annotation{
+		Table: "human_override_log",
 	}
 	IntelClusterTable.Annotation = &entsql.Annotation{
 		Table: "intel_cluster",
@@ -2973,6 +3676,9 @@ func init() {
 	LhbSeatTable.Annotation = &entsql.Annotation{
 		Table: "lhb_seat",
 	}
+	LhbSeatProfilesTable.Annotation = &entsql.Annotation{
+		Table: "lhb_seat_profiles",
+	}
 	LimitBoardTable.Annotation = &entsql.Annotation{
 		Table: "limit_board",
 	}
@@ -2981,6 +3687,9 @@ func init() {
 	}
 	LimitPremiumTable.Annotation = &entsql.Annotation{
 		Table: "limit_premium",
+	}
+	LimitReasonTable.Annotation = &entsql.Annotation{
+		Table: "limit_reason",
 	}
 	LlmCallLogTable.Annotation = &entsql.Annotation{
 		Table: "llm_call_log",
@@ -3000,6 +3709,9 @@ func init() {
 	MarketDataTable.Annotation = &entsql.Annotation{
 		Table: "market_data",
 	}
+	MarketRegimeSnapshotTable.Annotation = &entsql.Annotation{
+		Table: "market_regime_snapshot",
+	}
 	MarketSentimentTable.Annotation = &entsql.Annotation{
 		Table: "market_sentiment",
 	}
@@ -3008,6 +3720,9 @@ func init() {
 	}
 	MorningBriefingsTable.Annotation = &entsql.Annotation{
 		Table: "morning_briefings",
+	}
+	NarrativeThreadTable.Annotation = &entsql.Annotation{
+		Table: "narrative_thread",
 	}
 	NewsSentimentTable.Annotation = &entsql.Annotation{
 		Table: "news_sentiment",
@@ -3032,6 +3747,9 @@ func init() {
 	}
 	ParamProposalTable.Annotation = &entsql.Annotation{
 		Table: "param_proposal",
+	}
+	PolicyDiffRecordTable.Annotation = &entsql.Annotation{
+		Table: "policy_diff_record",
 	}
 	PositionsTable.Annotation = &entsql.Annotation{
 		Table: "positions",
@@ -3084,6 +3802,9 @@ func init() {
 	SourceHealthTable.Annotation = &entsql.Annotation{
 		Table: "source_health",
 	}
+	SourceStateLogTable.Annotation = &entsql.Annotation{
+		Table: "source_state_log",
+	}
 	StockAliasTable.Annotation = &entsql.Annotation{
 		Table: "stock_alias",
 	}
@@ -3092,6 +3813,9 @@ func init() {
 	}
 	StockBlacklistTable.Annotation = &entsql.Annotation{
 		Table: "stock_blacklist",
+	}
+	StockDriverAttributionsTable.Annotation = &entsql.Annotation{
+		Table: "stock_driver_attributions",
 	}
 	StockFactorTable.Annotation = &entsql.Annotation{
 		Table: "stock_factor",
@@ -3131,5 +3855,11 @@ func init() {
 	}
 	TradeSignalsTable.Annotation = &entsql.Annotation{
 		Table: "trade_signals",
+	}
+	TradeTagTable.Annotation = &entsql.Annotation{
+		Table: "trade_tag",
+	}
+	WorkspaceUserPrefsTable.Annotation = &entsql.Annotation{
+		Table: "workspace_user_prefs",
 	}
 }

@@ -208,7 +208,7 @@ func (g *Gate) config(w http.ResponseWriter, r *http.Request) {
 		g.writeConfig(w, r, store, current, nil)
 		return
 	}
-	if principal.Role == "viewer" {
+	if !isOwner(principal.Role) {
 		writeErr(w, 403, "当前是查看角色，不能改配置")
 		return
 	}

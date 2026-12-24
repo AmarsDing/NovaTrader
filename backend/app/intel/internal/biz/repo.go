@@ -48,6 +48,9 @@ type ItemView struct {
 	Links           []Link
 	Facts           []Fact
 	Effective       float64
+	// 同簇最早一条的发布时间与来源（E-07）；只在时间线里填，零值表示没查。
+	FirstPublishTime time.Time
+	FirstSource      string
 }
 
 type AliasInput struct {

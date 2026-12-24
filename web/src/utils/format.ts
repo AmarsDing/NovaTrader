@@ -48,8 +48,27 @@ export function signed(value: unknown): string {
   return n > 0 ? `+${text}` : text
 }
 
-export function price(value: unknown): string {
-  return amount(value)
+/**
+ * A 股价格小数位数：
+ * - ETF（51xxxx / 56xxxx / 58xxxx / 15xxxx）、LOF（16xxxx / 501xxx / 502xxx）、
+ *   可转债（11xxxx / 12xxxx）、公募 REITs（508xxx / 180xxx）返回 3 位；
+ * - 普通 A 股股票（60xxxx / 68xxxx / 00xxxx / 30xxxx / 北交所等）及未提供代码返回 2 位。
+ */
+const THREE_DECIMAL_RE = /^(?:51|56|58|15|16|11|12)\d{4}$|^(?:501|502|505|506|508|180)\d{3}$/
+
+export function pricePrecision(symbol?: string | null): 2 | 3 {
+  if (!symbol) return 2
+  const s = String(symbol).trim().toUpperCase()
+  if (!s) return 2
+  const code = s.replace(/^(SH|SZ|BJ)/, '').replace(/\.(SH|SZ|BJ)$/, '')
+  return THREE_DECIMAL_RE.test(code) ? 3 : 2
+}
+
+export function price(value: unknown, symbol?: string | null): string {
+  const n = num(value)
+  if (n === null) return '—'
+  const digits = pricePrecision(symbol)
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
 export function ratioPct(value: unknown, digits = 2): string {

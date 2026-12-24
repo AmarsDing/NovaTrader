@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type PropType } from 'vue'
 import {
   CandlestickSeries,
   ColorType,
@@ -16,15 +16,89 @@ import {
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type ITextWatermarkPluginApi,
+  type Logical,
+  type SeriesMarker,
   type Time,
 } from 'lightweight-charts'
+import NtHint from '@/ui/NtHint.vue'
+import NtMissing from '@/ui/NtMissing.vue'
 import { colorWithAlpha, useChartPalette } from '@/theme/tokens'
-import { chartTime, price } from '@/utils/format'
+import { chartTime, compactAmount, price } from '@/utils/format'
 import { withCostLine } from '@/utils/kline-transform'
-import { limitState } from '@/utils/limit'
+import { isBrokenLimitUp, limitState } from '@/utils/limit'
 import { createMeasurePrimitive, measureStats, type MeasurePrimitive, type MeasureStats } from './measure-box'
 import { createSessionBandPaneView, sessionBandData, type BandSeriesApi } from './session-bands'
+import {
+  evaluateMainPlot,
+  evaluateMainPlotLast,
+  evaluateSubplot,
+  evaluateSubplotLast,
+  normalizePlotConfig,
+  seriesPointsToMap,
+  type FactorSeriesPoint,
+  type MainPlotKind,
+  type MainPlotSpec,
+  type NormalizedBarRow,
+  type PaletteToken,
+  type PlotConfig,
+  type PlotLineStyle,
+  type SubplotSpec,
+} from './kline/plot-config'
+import {
+  createKronosFanPrimitive,
+  formatKronosHud,
+  sanitizeFanPoints,
+  type KronosFanPrimitive,
+  type KronosForecast,
+} from './kline/kronos-fan'
+import {
+  buildEventSeriesMarkers,
+  buildTimeToLogicalMap,
+  createSignalOverlayPrimitive,
+  resolveChangePoints,
+  resolveDivergenceBands,
+  type ChangePointMarker,
+  type DivergenceBand,
+  type EventMarker,
+  type SignalOverlayPrimitive,
+} from './kline/overlays'
+import {
+  buildPriceFormat,
+  createDrawingsPrimitive,
+  distanceToSegment,
+  DRAWING_RAIL_TOOLS,
+  hitTestDraggablePriceLine,
+  hitTestDrawing,
+  isPriceLineDraggable,
+  nextDrawingId,
+  priceLineColor,
+  priceLineTitle,
+  roundToTick,
+  type AdjustPriceLinePayload,
+  type DragPreviewState,
+  type DrawingTool,
+  type DrawingsPrimitive,
+  type HorizontalDrawing,
+  type InteractivePriceLine,
+  type KlineDrawing,
+  type TrendlineDrawing,
+} from './kline/drawings'
 import type { Bar, MarketIndicator } from '@/api/market'
+
+export type {
+  AdjustPriceLinePayload,
+  ChangePointMarker,
+  DivergenceBand,
+  DrawingTool,
+  EventMarker,
+  FactorSeriesPoint,
+  InteractivePriceLine,
+  KlineDrawing,
+  KronosForecast,
+  MainPlotSpec,
+  PlotConfig,
+  SubplotSpec,
+}
 
 export interface KlineMarker {
   time: string | number
@@ -45,14 +119,38 @@ export interface KlineLevel {
 const props = defineProps({
   bars: { type: Array as PropType<Bar[]>, default: () => [] },
   indicators: { type: Array as PropType<MarketIndicator[]>, default: () => [] },
+  /** 任意策略自定义因子时序（如 OFI / VPIN / 策略因子列）。 */
+  factors: { type: Array as PropType<FactorSeriesPoint[]>, default: () => [] },
+  /** FreqUI 风格声明式主/副图配置；缺省使用 DEFAULT_PLOT_CONFIG。 */
+  plotConfig: { type: Object as PropType<PlotConfig | null>, default: null },
   markers: { type: Array as PropType<KlineMarker[]>, default: () => [] },
+  /** 新闻 / 政策 / 叙事里程碑事件旗标。 */
+  eventMarkers: { type: Array as PropType<EventMarker[]>, default: () => [] },
+  /** BOCPD 变点竖线标记。 */
+  changePoints: { type: Array as PropType<ChangePointMarker[]>, default: () => [] },
+  /** OFI<0 新高 / VPIN>90% 背离高亮带。 */
+  divergenceBands: { type: Array as PropType<DivergenceBand[]>, default: () => [] },
   levels: { type: Array as PropType<KlineLevel[]>, default: () => [] },
+  /** 可拖拽/交互式价格线（活动挂单 / 成本 / 止损 / 止盈 / 预警）。 */
+  interactiveLines: { type: Array as PropType<InteractivePriceLine[]>, default: () => [] },
+  /** 视觉画线列表（水平支撑阻力 / 趋势线 / 预警线）。 */
+  drawings: { type: Array as PropType<KlineDrawing[]>, default: () => [] },
   /** W6a 持仓成本线：null/价非正不画（未持仓不显线，不伪造 0 成本）；与 levels 同价时成本语义优先。 */
   cost: { type: Object as PropType<{ price: number; title?: string } | null>, default: null },
+  /** Kronos 蒙特卡洛概率扇形锥预测数据。 */
+  kronos: { type: Object as PropType<KronosForecast | null>, default: null },
+  /** Kronos 概率扇形锥初始开关状态（仅在提供 kronos 数据时默认开启）。 */
+  kronosEnabled: { type: Boolean, default: true },
+  /** 同色联动组十字线时间戳（来自外部同组 K 线）。 */
+  crosshairTime: { type: [Number, String] as PropType<number | string | null>, default: null },
+  /** 是否显示 32px 紧凑指标与画线工具栏。 */
+  showToolbar: { type: Boolean, default: true },
   /** 图表中央的法式水印文本（通常传证券代码）；空串不画。 */
   watermark: { type: String, default: '' },
-  /** 证券代码：推断涨跌幅档做「封板」高亮；空串不推断。与 watermark 各自独立传参。 */
+  /** 证券代码：推断涨跌幅档做「封板」高亮 + ETF/可转债 3 位价格精度；空串不推断。 */
   symbol: { type: String, default: '' },
+  /** 昨收价：分时模式绘 0% 虚线基准线，且供分钟图（1m/5m）精确判涨跌停/炸板与涨跌幅。 */
+  preClose: { type: Number as PropType<number | null>, default: null },
   freq: { type: String, default: '1d' },
   /** 图表模式：kline（默认 K 线）或 timeshare（A 股分时走势 + VWAP 均价线）。 */
   mode: { type: String as PropType<'kline' | 'timeshare'>, default: 'kline' },
@@ -64,36 +162,143 @@ const props = defineProps({
 })
 
 const emit = defineEmits<{
-  (e: 'crosshair', time: number | null, price: number | null): void
+  (e: 'crosshair', time: number | string | null, priceVal: number | null): void
+  (e: 'update:crosshairTime', time: number | string | null): void
+  (e: 'adjust-price-line', payload: AdjustPriceLinePayload): void
+  (e: 'update:drawings', drawings: KlineDrawing[]): void
+  (e: 'toggle-kronos', visible: boolean): void
 }>()
 
 const el = ref<HTMLDivElement | null>(null)
 const palette = useChartPalette()
+
+/* ---------- 声明式 plotConfig 状态 ---------- */
+const normalizedConfig = computed(() => normalizePlotConfig(props.plotConfig))
+const mainVisibility = reactive<Record<string, boolean>>({})
+const subVisibility = reactive<Record<string, boolean>>({})
+/** 用户手动点击激活过的副图/主图，允许无后端指标时客户端实时计算。 */
+const userActivatedMain = reactive<Record<string, boolean>>({})
+const userActivatedSub = reactive<Record<string, boolean>>({})
+/** 响应式副图挂载状态表：驱动工具条副图芯片的激活样式与 aria-pressed。 */
+const activeSubPanes = reactive<Record<string, boolean>>({})
+
+function syncConfigVisibility() {
+  for (const spec of normalizedConfig.value.mainPlot) {
+    if (mainVisibility[spec.id] === undefined) {
+      mainVisibility[spec.id] = spec.visible !== false
+    }
+  }
+  for (const spec of normalizedConfig.value.subplots) {
+    if (subVisibility[spec.id] === undefined) {
+      subVisibility[spec.id] = spec.visible !== false
+    }
+  }
+}
+syncConfigVisibility()
+
+const toolbarMainSpecs = computed(() => normalizedConfig.value.mainPlot.filter((s) => s.inToolbar !== false))
+const toolbarSubSpecs = computed(() => normalizedConfig.value.subplots.filter((s) => s.inToolbar !== false))
+
+/* ---------- Kronos & Overlay 开关状态 ---------- */
+const kronosVisible = ref<boolean>(props.kronos != null && props.kronosEnabled)
+let userToggledKronos = false
+let kronosRightOffsetApplied = false
+const showEvents = ref<boolean>(true)
+const showChangePoints = ref<boolean>(true)
+const showDivergence = ref<boolean>(true)
+
+const kronosHud = computed(() => formatKronosHud(props.kronos))
+
+/* ---------- 视觉画线 & 交互拖拽状态 ---------- */
+const activeTool = ref<DrawingTool>('none')
+const localDrawings = ref<KlineDrawing[]>([...props.drawings])
+const selectedDrawingId = ref<string | null>(null)
+const hoverDraggable = ref<boolean>(false)
+let draftTrendAnchor: { logical: number; price: number } | null = null
+let draftTrendline: TrendlineDrawing | null = null
+let draggingLine: InteractivePriceLine | null = null
+let dragPreview: DragPreviewState | null = null
+
+/* ---------- lightweight-charts 实例与序列句柄 ---------- */
+type PrimarySeries = ISeriesApi<'Candlestick'> | ISeriesApi<'Line'>
 let chart: IChartApi | null = null
 let candle: ISeriesApi<'Candlestick'> | null = null
 let volume: ISeriesApi<'Histogram'> | null = null
-let ma5: ISeriesApi<'Line'> | null = null
-let ma10: ISeriesApi<'Line'> | null = null
-let ma20: ISeriesApi<'Line'> | null = null
 let tsLine: ISeriesApi<'Line'> | null = null
 let vwapLine: ISeriesApi<'Line'> | null = null
-/** v5：标记层是挂在 series 上的插件，不再是 series.setMarkers。 */
 let markersApi: ISeriesMarkersPluginApi<Time> | null = null
-/** 法式水印（pane 级 primitive）与价格参考线，随 apply()/主题切换整体重建。 */
 let watermarkApi: ITextWatermarkPluginApi<Time> | null = null
 let priceLines: IPriceLine[] = []
-
-/** 副图（v5 pane）：MACD 柱+DIF/DEA 线一窗，RSI6 一窗；随指标数据有无建/拆。 */
-let macdPane: IPaneApi<Time> | null = null
-let rsiPane: IPaneApi<Time> | null = null
-let macdHist: ISeriesApi<'Histogram'> | null = null
-let difLine: ISeriesApi<'Line'> | null = null
-let deaLine: ISeriesApi<'Line'> | null = null
-let rsiLine: ISeriesApi<'Line'> | null = null
-/** 集合竞价色带序列（v5 custom series）：挂载即建（保证最底层），数据按 freq 在 apply() 维护。 */
+let priceLineHost: PrimarySeries | null = null
 let bandSeries: BandSeriesApi | null = null
 
-/** 色带颜色在 draw 时实时读：换主题不需要重建序列，下一次重绘自动吃新 token。 */
+function activePrimarySeries(): PrimarySeries | null {
+  return props.mode === 'timeshare' && tsLine ? tsLine : candle
+}
+
+/** 主图动态序列：spec.id -> { kind, series }。 */
+interface ManagedMainSeries {
+  kind: MainPlotKind
+  series: Record<string, ISeriesApi<'Line'>>
+}
+const mainSeriesMap = new Map<string, ManagedMainSeries>()
+
+/** 副图动态窗格：spec.id -> { spec, signature, pane, series }。 */
+interface ManagedSubPane {
+  spec: SubplotSpec
+  signature: string
+  pane: IPaneApi<Time>
+  series: Map<string, ISeriesApi<'Line'> | ISeriesApi<'Histogram'>>
+}
+const subPanesMap = new Map<string, ManagedSubPane>()
+
+function subPaneSignature(spec: SubplotSpec): string {
+  return JSON.stringify({
+    stretchFactor: spec.stretchFactor ?? 0.25,
+    series: spec.series,
+    guides: spec.guides ?? [],
+    compute: spec.compute ?? null,
+    params: spec.params ?? null,
+  })
+}
+
+/** 惰性挂载的 primitives（仅在有数据/激活时附着，避免闲置开销；支持 K 线/分时切换跟随主序列）。 */
+let measurePrim: MeasurePrimitive | null = null
+let measureHost: PrimarySeries | null = null
+let kronosPrim: KronosFanPrimitive | null = null
+let kronosHost: PrimarySeries | null = null
+let overlayPrim: SignalOverlayPrimitive | null = null
+let overlayHost: PrimarySeries | null = null
+let drawingsPrim: DrawingsPrimitive | null = null
+let drawingsHost: PrimarySeries | null = null
+
+/** 测量读数、十字线 HUD 状态与本地滚动账本。 */
+const measureReadout = ref<MeasureStats | null>(null)
+const hoveredTime = ref<string | number | null>(null)
+const hudVersion = ref(0)
+let lastRows: NormalizedBarRow[] = []
+let lastPrevCloses: (number | null)[] = []
+const barIndexByTime = new Map<string | number, number>()
+const vwapByTime = new Map<string | number, number>()
+const mainEvalCache = new Map<string, Record<string, Map<string | number, number>>>()
+const subEvalCache = new Map<string, Record<string, Map<string | number, number>>>()
+let lastTimeNum: number | null = null
+let fittedFreq: string | null = null
+let lastIsTs = false
+let lastPricePrecision: 2 | 3 | null = null
+let syncingCrosshair = false
+
+const LINE_STYLE_MAP: Record<PlotLineStyle, LineStyle> = {
+  solid: LineStyle.Solid,
+  dashed: LineStyle.Dashed,
+  dotted: LineStyle.Dotted,
+}
+
+function tokenColor(token: PaletteToken | undefined): string {
+  const p = palette.value
+  return token && token in p ? p[token] : p.accent
+}
+
 function bandColors() {
   const p = palette.value
   return {
@@ -103,94 +308,235 @@ function bandColors() {
   }
 }
 
-/** 封板行的单项着色：琥珀描边+影线（实体仍吃系列默认的红涨绿跌）。 */
-function limitFrame(close: number | null, high: number | null, low: number | null, prevClose: number | null) {
-  return limitState(close, high, low, prevClose, props.symbol)
-    ? { borderColor: palette.value.warn, wickColor: palette.value.warn }
-    : {}
+function isDailyLikeFreq(freq: string): boolean {
+  return freq === '1d' || freq === '1w'
 }
 
-/** —— 框选测量：拖拽状态在组件侧，画框走 measure-box primitive，读数走 overlay chip。 —— */
-let measurePrim: MeasurePrimitive | null = null
-const measureReadout = ref<MeasureStats | null>(null)
-/** 最近一次 apply() 的全量行：行数组下标 = lwc 逻辑索引，测量统计按它对齐。 */
-let lastRows: (Bar & { time: string | number })[] = []
-let measureAnchor: { logical: number; price: number } | null = null
-
-function measureStyle() {
-  const p = palette.value
-  return { fill: colorWithAlpha(p.accent, 0.08), stroke: colorWithAlpha(p.accent, 0.55) }
+function tradingDayKey(time: string | number): string | number {
+  if (typeof time === 'string') return time.slice(0, 10)
+  return Math.floor(time / 86400)
 }
 
-function clearMeasure() {
-  measureAnchor = null
-  measureReadout.value = null
-  if (measurePrim && candle) candle.detachPrimitive(measurePrim)
-  measurePrim = null
-}
-
-/** 指针位置 → (逻辑索引, 价格)；越出刻度区返回 null（本次移动不更新框）。 */
-function measurePoint(event: PointerEvent): { logical: number; price: number } | null {
-  if (!chart || !candle || !el.value) return null
-  const frame = el.value.getBoundingClientRect()
-  const logical = chart.timeScale().coordinateToLogical(event.clientX - frame.left)
-  const rawPrice = candle.coordinateToPrice(event.clientY - frame.top)
-  const point = rawPrice == null ? NaN : Number(rawPrice)
-  if (logical == null || !Number.isFinite(point)) return null
-  return { logical: logical as number, price: point }
-}
-
-function pushMeasure(point: { logical: number; price: number }) {
-  if (!measureAnchor) return
-  if (!measurePrim && candle) {
-    measurePrim = createMeasurePrimitive(measureStyle)
-    candle.attachPrimitive(measurePrim)
+/** 计算每根 K 线的昨收基准：日/周线取前一根收盘；分钟/分时优先用今日 preClose，跨日旧段取前一日末根收盘。 */
+function buildPrevCloses(data: readonly NormalizedBarRow[]): (number | null)[] {
+  const out: (number | null)[] = new Array(data.length).fill(null)
+  if (!data.length) return out
+  if (isDailyLikeFreq(props.freq)) {
+    for (let i = 1; i < data.length; i += 1) {
+      out[i] = data[i - 1].close
+    }
+    return out
   }
-  measurePrim?.setBox({
-    fromLogical: measureAnchor.logical,
-    toLogical: point.logical,
-    fromPrice: measureAnchor.price,
-    toPrice: point.price,
-  })
-  measureReadout.value = measureStats(lastRows, measureAnchor.logical, point.logical)
+  const hasPreClose = props.preClose != null && Number.isFinite(props.preClose) && props.preClose > 0
+  const lastDay = tradingDayKey(data[data.length - 1].time)
+  let curDay: string | number | null = null
+  let priorDayClose: number | null = null
+  for (let i = 0; i < data.length; i += 1) {
+    const day = tradingDayKey(data[i].time)
+    if (curDay !== null && day !== curDay) {
+      priorDayClose = data[i - 1].close ?? priorDayClose
+    }
+    curDay = day
+    out[i] = day === lastDay && hasPreClose ? props.preClose! : priorDayClose
+  }
+  return out
 }
 
-// 测量拖拽用捕获相拦截：lwc 的平移/缩放手势挂在内层 canvas 上，bubble 相抢不过。
-function onMeasureDown(event: PointerEvent) {
-  if (!props.measure) return
-  const point = measurePoint(event)
-  if (!point) return
-  event.stopPropagation()
-  event.preventDefault()
-  measureAnchor = point
-  pushMeasure(point)
+/** 封板行的单项着色：涨停琥珀金描边+影线、跌停冷青描边+影线，直观区分涨跌停封死。 */
+function limitFrame(close: number | null, high: number | null, low: number | null, prevClose: number | null) {
+  const state = limitState(close, high, low, prevClose, props.symbol)
+  if (state === 'up') return { borderColor: palette.value.warn, wickColor: palette.value.warn }
+  if (state === 'down') return { borderColor: palette.value.info, wickColor: palette.value.info }
+  return {}
 }
 
-function onMeasureMove(event: PointerEvent) {
-  if (!measureAnchor) return
-  const point = measurePoint(event)
-  if (!point) return
-  event.stopPropagation()
-  pushMeasure(point)
+function compactVol(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  const abs = Math.abs(v)
+  if (abs >= 1e8) return `${(v / 1e8).toFixed(2)}亿`
+  if (abs >= 1e4) return `${(v / 1e4).toFixed(2)}万`
+  return String(Math.round(v))
 }
 
-function onMeasureUp(event: PointerEvent) {
-  if (!measureAnchor) return
-  event.stopPropagation()
-  measureAnchor = null
+function formatHudTime(time: string | number): string {
+  if (typeof time === 'string') return time
+  if (!Number.isFinite(time)) return ''
+  const d = new Date(time * 1000)
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(d.getUTCDate()).padStart(2, '0')
+  const hh = String(d.getUTCHours()).padStart(2, '0')
+  const mi = String(d.getUTCMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
 }
 
-function onMeasureKey(event: KeyboardEvent) {
-  if (event.key === 'Escape' && props.measure) clearMeasure()
+function formatSubValue(specId: string, val: number | null | undefined): string {
+  if (val == null || !Number.isFinite(val)) return '—'
+  if (specId === 'macd' || specId === 'vpin') return val.toFixed(3)
+  if (Math.abs(val) >= 100) return val.toFixed(1)
+  return val.toFixed(2)
 }
 
-/** 增量更新的本地账本：收盘价序列（算 MA）与末根时间（判 新根/同根/旧帧）。 */
-let closes: number[] = []
-let lastTimeNum: number | null = null
-/** fitContent 只跑一次 + 换 freq 再跑；用户缩放不再被数据回流重置。 */
-let fittedFreq: string | null = null
-/** 记录上一次渲染模式，仅在 kline/timeshare 切换时改序列可见性，避免主题切换覆盖 candle 配置。 */
-let lastIsTs = false
+interface HudBarSummary {
+  timeText: string
+  openText: string
+  highText: string
+  lowText: string
+  closeText: string
+  chgText: string | null
+  chgPctText: string | null
+  ampText: string | null
+  volText: string
+  amtText: string | null
+  vwapText: string | null
+  toneClass: 'is-up' | 'is-down' | ''
+  limitBadge: { text: string; toneClass: 'is-up' | 'is-down' | 'is-warn' } | null
+  rowTime: string | number
+}
+
+const hudBar = computed<HudBarSummary | null>(() => {
+  void hudVersion.value
+  if (!lastRows.length) return null
+  const t = hoveredTime.value
+  const idx = t != null && barIndexByTime.has(t) ? barIndexByTime.get(t)! : lastRows.length - 1
+  const row = lastRows[idx]
+  if (!row) return null
+  const refPrev = lastPrevCloses[idx] ?? null
+  const chg = row.close != null && refPrev != null && refPrev > 0 ? row.close - refPrev : null
+  const chgPct = chg != null && refPrev != null && refPrev > 0 ? (chg / refPrev) * 100 : null
+  const amp =
+    row.high != null && row.low != null && refPrev != null && refPrev > 0
+      ? ((row.high - row.low) / refPrev) * 100
+      : null
+  const toneClass: 'is-up' | 'is-down' | '' =
+    chg != null
+      ? chg > 0
+        ? 'is-up'
+        : chg < 0
+          ? 'is-down'
+          : ''
+      : row.close != null && row.open != null
+        ? row.close > row.open
+          ? 'is-up'
+          : row.close < row.open
+            ? 'is-down'
+            : ''
+        : ''
+
+  const sym = props.symbol
+  const lState = sym ? limitState(row.close, row.high, row.low, refPrev, sym) : null
+  const broken = !lState && sym ? isBrokenLimitUp(row.close, row.high, refPrev, sym) : false
+  const limitBadge: HudBarSummary['limitBadge'] =
+    lState === 'up'
+      ? { text: '涨停', toneClass: 'is-up' }
+      : lState === 'down'
+        ? { text: '跌停', toneClass: 'is-down' }
+        : broken
+          ? { text: '炸', toneClass: 'is-warn' }
+          : null
+
+  const vwapVal = vwapByTime.get(row.time) ?? mainEvalCache.get('vwap')?.main?.get(row.time) ?? null
+  const sign = chg != null && chg > 0 ? '+' : ''
+  return {
+    timeText: formatHudTime(row.time),
+    openText: row.open != null ? price(row.open, sym) : '—',
+    highText: row.high != null ? price(row.high, sym) : '—',
+    lowText: row.low != null ? price(row.low, sym) : '—',
+    closeText: row.close != null ? price(row.close, sym) : '—',
+    chgText: chg != null ? `${sign}${price(chg, sym)}` : null,
+    chgPctText: chgPct != null ? `${sign}${chgPct.toFixed(2)}%` : null,
+    ampText: amp != null ? `${amp.toFixed(2)}%` : null,
+    volText: compactVol(row.volume),
+    amtText: row.amount != null && Number.isFinite(row.amount) && row.amount > 0 ? compactAmount(row.amount) : null,
+    vwapText: vwapVal != null && Number.isFinite(vwapVal) ? price(vwapVal, sym) : null,
+    toneClass,
+    limitBadge,
+    rowTime: row.time,
+  }
+})
+
+interface HudMainIndicatorItem {
+  id: string
+  label: string
+  colorToken: PaletteToken
+  valueText: string
+}
+
+const hudMainIndicators = computed<HudMainIndicatorItem[]>(() => {
+  void hudVersion.value
+  const bar = hudBar.value
+  if (!bar || props.mode === 'timeshare') return []
+  const items: HudMainIndicatorItem[] = []
+  for (const spec of normalizedConfig.value.mainPlot) {
+    if (mainVisibility[spec.id] === false) continue
+    const cache = mainEvalCache.get(spec.id)
+    if (!cache) continue
+    if (spec.kind === 'band') {
+      const hasAny = (cache.upper?.size ?? 0) > 0 || (cache.mid?.size ?? 0) > 0 || (cache.lower?.size ?? 0) > 0
+      if (!hasAny) continue
+      const u = cache.upper?.get(bar.rowTime)
+      const m = cache.mid?.get(bar.rowTime)
+      const l = cache.lower?.get(bar.rowTime)
+      items.push({
+        id: spec.id,
+        label: spec.label,
+        colorToken: spec.color,
+        valueText: `${u != null ? price(u, props.symbol) : '—'}/${m != null ? price(m, props.symbol) : '—'}/${l != null ? price(l, props.symbol) : '—'}`,
+      })
+    } else {
+      if ((cache.main?.size ?? 0) === 0) continue
+      const v = cache.main?.get(bar.rowTime)
+      items.push({
+        id: spec.id,
+        label: spec.label,
+        colorToken: spec.color,
+        valueText: v != null ? price(v, props.symbol) : '—',
+      })
+    }
+  }
+  return items
+})
+
+interface HudSubplotSeriesItem {
+  id: string
+  label: string
+  colorToken: PaletteToken
+  valueText: string
+}
+
+interface HudSubplotGroup {
+  id: string
+  label: string
+  items: HudSubplotSeriesItem[]
+}
+
+const hudSubplots = computed<HudSubplotGroup[]>(() => {
+  void hudVersion.value
+  const bar = hudBar.value
+  if (!bar) return []
+  const groups: HudSubplotGroup[] = []
+  for (const spec of normalizedConfig.value.subplots) {
+    if (!activeSubPanes[spec.id]) continue
+    const cache = subEvalCache.get(spec.id)
+    if (!cache) continue
+    const items: HudSubplotSeriesItem[] = spec.series.map((sSpec) => {
+      const val = cache[sSpec.id]?.get(bar.rowTime)
+      const colorToken: PaletteToken =
+        sSpec.upColor && sSpec.downColor && val != null
+          ? val >= 0
+            ? sSpec.upColor
+            : sSpec.downColor
+          : sSpec.color
+      return {
+        id: sSpec.id,
+        label: spec.series.length === 1 ? spec.label : sSpec.id.toUpperCase(),
+        colorToken,
+        valueText: formatSubValue(spec.id, val),
+      }
+    })
+    groups.push({ id: spec.id, label: spec.label, items })
+  }
+  return groups
+})
 
 function timeNum(time: string | number): number {
   if (typeof time === 'number') return time
@@ -198,16 +544,16 @@ function timeNum(time: string | number): number {
   return Number.isFinite(parsed) ? parsed : NaN
 }
 
-function seriesRows(): (Bar & { time: string | number })[] {
+function seriesRows(): NormalizedBarRow[] {
   const list = props.bars
     .map((bar) => {
       const time = chartTime(bar.time, props.freq)
       if (time == null || bar.open == null || bar.high == null || bar.low == null || bar.close == null) return null
       return { ...bar, time }
     })
-    .filter((row): row is Bar & { time: string | number } => row !== null)
+    .filter((row): row is NormalizedBarRow => row !== null)
     .sort((a, b) => (a.time > b.time ? 1 : a.time < b.time ? -1 : 0))
-  const unique: (Bar & { time: string | number })[] = []
+  const unique: NormalizedBarRow[] = []
   list.forEach((row) => {
     if (unique.length && unique[unique.length - 1].time === row.time) unique[unique.length - 1] = row
     else unique.push(row)
@@ -228,77 +574,682 @@ function watermarkOptions(text: string) {
   }
 }
 
-const LEVEL_STYLE = { solid: LineStyle.Solid, dashed: LineStyle.Dashed, dotted: LineStyle.Dotted } as const
+/* ---------- 框选测量 ---------- */
+let measureAnchor: { logical: number; price: number } | null = null
 
-function ensureSubPanes() {
-  if (!chart || macdPane) return
+function measureStyle() {
   const p = palette.value
-  macdPane = chart.addPane()
-  macdPane.setStretchFactor(0.35)
-  macdHist = macdPane.addSeries(HistogramSeries, {})
-  difLine = macdPane.addSeries(LineSeries, { lineWidth: 1, color: p.accent2, priceLineVisible: false, lastValueVisible: false })
-  deaLine = macdPane.addSeries(LineSeries, { lineWidth: 1, color: p.warn, priceLineVisible: false, lastValueVisible: false })
-  rsiPane = chart.addPane()
-  rsiPane.setStretchFactor(0.25)
-  rsiLine = rsiPane.addSeries(LineSeries, { lineWidth: 1, color: p.accent, priceLineVisible: false })
-  const guide = { color: colorWithAlpha(p.text3, 0.5), lineWidth: 1 as const, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: '' }
-  rsiLine.createPriceLine({ price: 80, ...guide })
-  rsiLine.createPriceLine({ price: 20, ...guide })
+  return { fill: colorWithAlpha(p.accent, 0.08), stroke: colorWithAlpha(p.accent, 0.55) }
 }
 
-/** 拆副图：先拆高索引 pane（指数实时取，防错位）。 */
-function destroySubPanes() {
-  if (!chart || !macdPane) return
-  if (rsiPane) chart.removePane(rsiPane.paneIndex())
-  chart.removePane(macdPane.paneIndex())
-  macdPane = rsiPane = macdHist = difLine = deaLine = rsiLine = null
+function clearMeasure() {
+  measureAnchor = null
+  measureReadout.value = null
+  if (measurePrim && measureHost) measureHost.detachPrimitive(measurePrim)
+  measurePrim = null
+  measureHost = null
 }
 
-/** 指标行 → 副图序列；mac/dif/dea/rsi6 全空的指标数据视为无副图。 */
-function feedSubPanes(data: (Bar & { time: string | number })[], byTime: Map<string | number, MarketIndicator>) {
-  const hasSub = props.indicators.some((point) => point.macd != null || point.dif != null || point.dea != null || point.rsi6 != null)
-  if (!hasSub) {
-    destroySubPanes()
+function pointerToChartPoint(event: PointerEvent): { logical: number; price: number; x: number; y: number } | null {
+  const host = activePrimarySeries()
+  if (!chart || !host || !el.value) return null
+  const frame = el.value.getBoundingClientRect()
+  const x = event.clientX - frame.left
+  const y = event.clientY - frame.top
+  const logical = chart.timeScale().coordinateToLogical(x)
+  const rawPrice = host.coordinateToPrice(y)
+  const point = rawPrice == null ? NaN : Number(rawPrice)
+  if (logical == null || !Number.isFinite(point)) return null
+  return { logical: logical as number, price: point, x, y }
+}
+
+function pushMeasure(point: { logical: number; price: number }) {
+  if (!measureAnchor) return
+  const host = activePrimarySeries()
+  if (!host) return
+  if (measurePrim && measureHost && measureHost !== host) {
+    measureHost.detachPrimitive(measurePrim)
+    measurePrim = null
+    measureHost = null
+  }
+  if (!measurePrim) {
+    measurePrim = createMeasurePrimitive(measureStyle)
+    host.attachPrimitive(measurePrim)
+    measureHost = host
+  }
+  measurePrim?.setBox({
+    fromLogical: measureAnchor.logical,
+    toLogical: point.logical,
+    fromPrice: measureAnchor.price,
+    toPrice: point.price,
+  })
+  measureReadout.value = measureStats(lastRows, measureAnchor.logical, point.logical)
+}
+
+/* ---------- 交互价格线 + 视觉画线管理 ---------- */
+function allDraggableLines(): InteractivePriceLine[] {
+  const fromProps = props.interactiveLines.filter((line) => isPriceLineDraggable(line) && Number.isFinite(line.price) && line.price > 0)
+  const fromAlertDrawings: InteractivePriceLine[] = localDrawings.value
+    .filter((d): d is HorizontalDrawing => d.type === 'alert' && Number.isFinite(d.price) && d.price > 0)
+    .map((d) => ({
+      id: d.id,
+      kind: 'alert' as const,
+      price: d.price,
+      title: d.label || '预警价',
+      draggable: true,
+      symbol: props.symbol || undefined,
+    }))
+  return [...fromProps, ...fromAlertDrawings]
+}
+
+function syncDrawingsPrimitive() {
+  const host = activePrimarySeries()
+  if (!host) return
+  const needsPrimitive = localDrawings.value.length > 0 || draftTrendline != null || dragPreview != null
+  if (!needsPrimitive) {
+    if (drawingsPrim && drawingsHost) {
+      drawingsHost.detachPrimitive(drawingsPrim)
+      drawingsPrim = null
+      drawingsHost = null
+    }
     return
   }
-  ensureSubPanes()
-  const rows = (key: 'dif' | 'dea' | 'rsi6') =>
-    data
-      .map((row) => {
-        const value = byTime.get(row.time)?.[key]
-        return value == null ? null : { time: row.time as Time, value }
-      })
-      .filter((point): point is { time: Time; value: number } => point !== null)
-  macdHist?.setData(
-    data
-      .map((row) => {
-        const value = byTime.get(row.time)?.macd
-        if (value == null) return null
-        return { time: row.time as Time, value, color: colorWithAlpha(value >= 0 ? palette.value.up : palette.value.down, 0.55) }
-      })
-      .filter((point): point is { time: Time; value: number; color: string } => point !== null),
-  )
-  difLine?.setData(rows('dif'))
-  deaLine?.setData(rows('dea'))
-  rsiLine?.setData(rows('rsi6'))
+  if (drawingsPrim && drawingsHost && drawingsHost !== host) {
+    drawingsHost.detachPrimitive(drawingsPrim)
+    drawingsPrim = null
+    drawingsHost = null
+  }
+  if (!drawingsPrim) {
+    drawingsPrim = createDrawingsPrimitive(() => palette.value)
+    host.attachPrimitive(drawingsPrim)
+    drawingsHost = host
+  }
+  drawingsPrim.setState({
+    drawings: localDrawings.value,
+    draftTrendline,
+    dragPreview,
+    symbol: props.symbol,
+    selectedDrawingId: selectedDrawingId.value,
+  })
 }
 
-/** 价格参考线整体重建：lines 数量少（≤一手数），重建比逐条 diff 简单且无残留。 */
+function clearDrawings() {
+  localDrawings.value = []
+  selectedDrawingId.value = null
+  draftTrendAnchor = null
+  draftTrendline = null
+  emit('update:drawings', [])
+  syncDrawingsPrimitive()
+}
+
+function deleteSelectedDrawing(): boolean {
+  const id = selectedDrawingId.value
+  if (!id) return false
+  const next = localDrawings.value.filter((d) => d.id !== id)
+  selectedDrawingId.value = null
+  if (next.length === localDrawings.value.length) {
+    syncDrawingsPrimitive()
+    return false
+  }
+  localDrawings.value = next
+  emit('update:drawings', next)
+  syncDrawingsPrimitive()
+  return true
+}
+
+function setDrawingTool(tool: DrawingTool) {
+  activeTool.value = activeTool.value === tool ? 'none' : tool
+  if (activeTool.value !== 'none') selectedDrawingId.value = null
+  draftTrendAnchor = null
+  draftTrendline = null
+  syncDrawingsPrimitive()
+}
+
+/* ---------- 指针事件路由（测量 > 价格线拖拽 > 画线工具） ---------- */
+function onPointerDown(event: PointerEvent) {
+  // 1. 框选测量模式优先
+  if (props.measure) {
+    const point = pointerToChartPoint(event)
+    if (!point) return
+    event.stopPropagation()
+    event.preventDefault()
+    measureAnchor = { logical: point.logical, price: point.price }
+    pushMeasure(measureAnchor)
+    return
+  }
+
+  // 2. 激活画线工具时：点击落点（水平线/预警线单点完成，趋势线两点完成）
+  if (activeTool.value !== 'none') {
+    const point = pointerToChartPoint(event)
+    if (!point) return
+    event.stopPropagation()
+    event.preventDefault()
+    const snappedPrice = roundToTick(point.price, props.symbol)
+    if (activeTool.value === 'hline' || activeTool.value === 'alert') {
+      const next: KlineDrawing = {
+        id: nextDrawingId(activeTool.value === 'alert' ? 'al' : 'hl'),
+        type: activeTool.value,
+        price: snappedPrice,
+        label: activeTool.value === 'alert' ? '预警价' : '支撑/阻力',
+        tone: activeTool.value === 'alert' ? 'warn' : 'accent',
+      }
+      localDrawings.value = [...localDrawings.value, next]
+      emit('update:drawings', localDrawings.value)
+      activeTool.value = 'none'
+      syncDrawingsPrimitive()
+      return
+    }
+    if (activeTool.value === 'trendline') {
+      if (!draftTrendAnchor) {
+        draftTrendAnchor = { logical: point.logical, price: snappedPrice }
+        draftTrendline = {
+          id: nextDrawingId('tl'),
+          type: 'trendline',
+          fromLogical: point.logical,
+          fromPrice: snappedPrice,
+          toLogical: point.logical,
+          toPrice: snappedPrice,
+          tone: 'accent',
+        }
+        syncDrawingsPrimitive()
+      } else {
+        const finalized: TrendlineDrawing = {
+          id: draftTrendline?.id || nextDrawingId('tl'),
+          type: 'trendline',
+          fromLogical: draftTrendAnchor.logical,
+          fromPrice: draftTrendAnchor.price,
+          toLogical: point.logical,
+          toPrice: snappedPrice,
+          tone: 'accent',
+        }
+        localDrawings.value = [...localDrawings.value, finalized]
+        emit('update:drawings', localDrawings.value)
+        draftTrendAnchor = null
+        draftTrendline = null
+        activeTool.value = 'none'
+        syncDrawingsPrimitive()
+      }
+      return
+    }
+  }
+
+  // 3. 检测可拖拽的止损 / 止盈 / 预警价格线
+  const host = activePrimarySeries()
+  if (host && el.value) {
+    const frame = el.value.getBoundingClientRect()
+    const x = event.clientX - frame.left
+    const y = event.clientY - frame.top
+    const draggable = allDraggableLines()
+    if (draggable.length) {
+      const hit = hitTestDraggablePriceLine(y, draggable, (p) => host.priceToCoordinate(p))
+      if (hit) {
+        event.stopPropagation()
+        event.preventDefault()
+        draggingLine = hit
+        dragPreview = {
+          lineId: hit.id,
+          kind: hit.kind,
+          price: hit.price,
+          label: priceLineTitle(hit),
+        }
+        syncDrawingsPrimitive()
+        return
+      }
+    }
+
+    // 4. 点选单条视觉画线（水平线 / 趋势线 distanceToSegment），支持按 Delete 删除单条
+    if (chart && localDrawings.value.length) {
+      const ts = chart.timeScale()
+      const hitDraw = hitTestDrawing(
+        x,
+        y,
+        localDrawings.value,
+        (l) => ts.logicalToCoordinate(l as Logical),
+        (p) => host.priceToCoordinate(p),
+      )
+      if (hitDraw) {
+        if (hitDraw.type === 'trendline') {
+          const x1 = ts.logicalToCoordinate(hitDraw.fromLogical as Logical)
+          const x2 = ts.logicalToCoordinate(hitDraw.toLogical as Logical)
+          const y1 = host.priceToCoordinate(hitDraw.fromPrice)
+          const y2 = host.priceToCoordinate(hitDraw.toPrice)
+          if (x1 != null && x2 != null && y1 != null && y2 != null && distanceToSegment(x, y, x1, y1, x2, y2) <= 7) {
+            event.stopPropagation()
+          }
+        } else {
+          event.stopPropagation()
+        }
+        selectedDrawingId.value = hitDraw.id
+        syncDrawingsPrimitive()
+        return
+      }
+      if (selectedDrawingId.value != null) {
+        selectedDrawingId.value = null
+        syncDrawingsPrimitive()
+      }
+    }
+  }
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (measureAnchor) {
+    const point = pointerToChartPoint(event)
+    if (!point) return
+    event.stopPropagation()
+    pushMeasure({ logical: point.logical, price: point.price })
+    return
+  }
+
+  const host = activePrimarySeries()
+  if (draggingLine && host && el.value) {
+    const frame = el.value.getBoundingClientRect()
+    const rawPrice = host.coordinateToPrice(event.clientY - frame.top)
+    const numeric = rawPrice == null ? NaN : Number(rawPrice)
+    if (Number.isFinite(numeric) && numeric > 0) {
+      event.stopPropagation()
+      dragPreview = {
+        lineId: draggingLine.id,
+        kind: draggingLine.kind,
+        price: roundToTick(numeric, props.symbol),
+        label: priceLineTitle(draggingLine),
+      }
+      syncDrawingsPrimitive()
+    }
+    return
+  }
+
+  if (draftTrendAnchor && draftTrendline) {
+    const point = pointerToChartPoint(event)
+    if (!point) return
+    event.stopPropagation()
+    draftTrendline = {
+      ...draftTrendline,
+      toLogical: point.logical,
+      toPrice: roundToTick(point.price, props.symbol),
+    }
+    syncDrawingsPrimitive()
+    return
+  }
+
+  // 悬停提示：经过可拖拽止损/预警线时切 ns-resize 光标
+  if (host && el.value && activeTool.value === 'none' && !props.measure) {
+    const draggable = allDraggableLines()
+    if (draggable.length) {
+      const frame = el.value.getBoundingClientRect()
+      const hit = hitTestDraggablePriceLine(event.clientY - frame.top, draggable, (p) => host.priceToCoordinate(p))
+      hoverDraggable.value = hit != null
+    } else if (hoverDraggable.value) {
+      hoverDraggable.value = false
+    }
+  }
+}
+
+function onPointerUp(event: PointerEvent) {
+  if (measureAnchor) {
+    event.stopPropagation()
+    measureAnchor = null
+    return
+  }
+
+  if (draggingLine && dragPreview) {
+    event.stopPropagation()
+    const targetLine = draggingLine
+    const nextPrice = dragPreview.price
+    draggingLine = null
+    dragPreview = null
+
+    // 未移动（单击自画预警线）：选中以便 Delete 删除
+    if (nextPrice === targetLine.price) {
+      if (localDrawings.value.some((d) => d.id === targetLine.id)) {
+        selectedDrawingId.value = targetLine.id
+      }
+      syncDrawingsPrimitive()
+      return
+    }
+
+    syncDrawingsPrimitive()
+
+    // 仅当价格有效且确有变化时发出 adjust-price-line，由父级打开预填的 M08 试算单，绝不自动提交。
+    if (Number.isFinite(nextPrice) && nextPrice > 0 && nextPrice !== targetLine.price) {
+      // 若拖拽的是用户自画预警线，同步更新本地画线位置
+      const idx = localDrawings.value.findIndex((d) => d.id === targetLine.id && d.type === 'alert')
+      if (idx >= 0) {
+        const updated = [...localDrawings.value]
+        const prev = updated[idx]
+        if (prev.type === 'alert') {
+          updated[idx] = { ...prev, price: nextPrice }
+          localDrawings.value = updated
+          emit('update:drawings', updated)
+          syncDrawingsPrimitive()
+        }
+      }
+      emit('adjust-price-line', {
+        id: targetLine.id,
+        kind: targetLine.kind,
+        refId: targetLine.refId,
+        symbol: targetLine.symbol || props.symbol || undefined,
+        oldPrice: targetLine.price,
+        newPrice: nextPrice,
+        title: priceLineTitle(targetLine),
+      })
+    }
+  }
+}
+
+function onPointerCancel() {
+  if (measureAnchor) {
+    measureAnchor = null
+  }
+  if (draggingLine || dragPreview) {
+    draggingLine = null
+    dragPreview = null
+    syncDrawingsPrimitive()
+  }
+}
+
+function onPointerLeave() {
+  hoveredTime.value = null
+}
+
+function onContextMenu(event: MouseEvent) {
+  // 遵循全局禁原生右键红线：画线/拖拽态下右键优雅取消，其他态静默拦截。
+  event.preventDefault()
+  if (draggingLine || draftTrendAnchor || activeTool.value !== 'none' || selectedDrawingId.value != null) {
+    draggingLine = null
+    dragPreview = null
+    draftTrendAnchor = null
+    draftTrendline = null
+    selectedDrawingId.value = null
+    activeTool.value = 'none'
+    syncDrawingsPrimitive()
+  }
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if ((event.key === 'Delete' || event.key === 'Backspace') && selectedDrawingId.value) {
+    const target = event.target as HTMLElement | null
+    const tag = target?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
+    event.preventDefault()
+    deleteSelectedDrawing()
+    return
+  }
+  if (event.key !== 'Escape') return
+  if (props.measure) clearMeasure()
+  if (draggingLine || draftTrendAnchor || activeTool.value !== 'none' || selectedDrawingId.value != null) {
+    draggingLine = null
+    dragPreview = null
+    draftTrendAnchor = null
+    draftTrendline = null
+    selectedDrawingId.value = null
+    activeTool.value = 'none'
+    syncDrawingsPrimitive()
+  }
+}
+
+/* ---------- 动态主图序列管理 ---------- */
+function safeRemoveSeries(series: ISeriesApi<'Line'> | ISeriesApi<'Histogram'>) {
+  if (!chart) return
+  if (typeof chart.removeSeries === 'function') {
+    chart.removeSeries(series)
+  } else {
+    series.setData([])
+    series.applyOptions({ visible: false })
+  }
+}
+
+function ensureMainPlotSeries(spec: MainPlotSpec): Record<string, ISeriesApi<'Line'>> | null {
+  if (!chart) return null
+  const existing = mainSeriesMap.get(spec.id)
+  if (existing) {
+    if (existing.kind === spec.kind) return existing.series
+    for (const s of Object.values(existing.series)) safeRemoveSeries(s)
+    mainSeriesMap.delete(spec.id)
+  }
+
+  const fmt = buildPriceFormat(props.symbol)
+  const baseOpts = {
+    lineWidth: spec.lineWidth ?? 1,
+    lineStyle: LINE_STYLE_MAP[spec.lineStyle ?? 'solid'],
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: fmt,
+  } as const
+
+  if (spec.kind === 'band') {
+    const edgeColor = tokenColor(spec.bandEdgeColor ?? spec.color)
+    const midColor = tokenColor(spec.color)
+    const upper = chart.addSeries(LineSeries, { ...baseOpts, color: edgeColor, lineStyle: LineStyle.Dashed })
+    const mid = chart.addSeries(LineSeries, { ...baseOpts, color: midColor, lineStyle: LineStyle.Solid })
+    const lower = chart.addSeries(LineSeries, { ...baseOpts, color: edgeColor, lineStyle: LineStyle.Dashed })
+    const series = { upper, mid, lower }
+    mainSeriesMap.set(spec.id, { kind: spec.kind, series })
+    return series
+  }
+
+  const line = chart.addSeries(LineSeries, { ...baseOpts, color: tokenColor(spec.color) })
+  const series = { main: line }
+  mainSeriesMap.set(spec.id, { kind: spec.kind, series })
+  return series
+}
+
+function ensureTimeshareSeries() {
+  if (!chart) return
+  const fmt = buildPriceFormat(props.symbol)
+  if (!tsLine) {
+    tsLine = chart.addSeries(LineSeries, {
+      lineWidth: 2,
+      color: palette.value.accent,
+      priceLineVisible: true,
+      lastValueVisible: true,
+      visible: false,
+      priceFormat: fmt,
+    })
+  }
+  if (!vwapLine) {
+    vwapLine = chart.addSeries(LineSeries, {
+      lineWidth: 1,
+      color: palette.value.warn,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      visible: false,
+      priceFormat: fmt,
+    })
+  }
+}
+
+/* ---------- 动态副图窗格管理 ---------- */
+function removeSubPane(id: string) {
+  const managed = subPanesMap.get(id)
+  if (!managed || !chart) return
+  chart.removePane(managed.pane.paneIndex())
+  subPanesMap.delete(id)
+  activeSubPanes[id] = false
+}
+
+function destroyAllSubPanes() {
+  if (!chart || subPanesMap.size === 0) return
+  // 逆序按高索引先拆，防止 paneIndex 位移错位。
+  const sorted = [...subPanesMap.entries()].sort((a, b) => b[1].pane.paneIndex() - a[1].pane.paneIndex())
+  for (const [id, entry] of sorted) {
+    chart.removePane(entry.pane.paneIndex())
+    subPanesMap.delete(id)
+    activeSubPanes[id] = false
+  }
+}
+
+function ensureSubPane(spec: SubplotSpec): ManagedSubPane | null {
+  if (!chart) return null
+  const signature = subPaneSignature(spec)
+  const existing = subPanesMap.get(spec.id)
+  if (existing) {
+    if (existing.signature === signature) {
+      existing.spec = spec
+      activeSubPanes[spec.id] = true
+      return existing
+    }
+    removeSubPane(spec.id)
+  }
+
+  const pane = chart.addPane()
+  pane.setStretchFactor(spec.stretchFactor ?? 0.25)
+  const series = new Map<string, ISeriesApi<'Line'> | ISeriesApi<'Histogram'>>()
+
+  for (const sSpec of spec.series) {
+    if (sSpec.type === 'histogram') {
+      const hist = pane.addSeries(HistogramSeries, {
+        priceLineVisible: false,
+        lastValueVisible: false,
+      })
+      series.set(sSpec.id, hist)
+    } else {
+      const line = pane.addSeries(LineSeries, {
+        lineWidth: sSpec.lineWidth ?? 1,
+        lineStyle: LINE_STYLE_MAP[sSpec.lineStyle ?? 'solid'],
+        color: tokenColor(sSpec.color),
+        priceLineVisible: false,
+        lastValueVisible: spec.series.length === 1,
+      })
+      series.set(sSpec.id, line)
+    }
+  }
+
+  // 在该副图首条序列上加水平参考线（如 RSI 80/20、OFI 0、VPIN 90%）
+  const anchorSeries = series.values().next().value
+  if (anchorSeries && spec.guides?.length) {
+    for (const g of spec.guides) {
+      anchorSeries.createPriceLine({
+        price: g.price,
+        color: colorWithAlpha(tokenColor(g.color ?? 'text3'), 0.5),
+        lineWidth: 1,
+        lineStyle: LINE_STYLE_MAP[g.lineStyle ?? 'dotted'],
+        axisLabelVisible: true,
+        title: g.title ?? '',
+      })
+    }
+  }
+
+  const managed: ManagedSubPane = { spec, signature, pane, series }
+  subPanesMap.set(spec.id, managed)
+  activeSubPanes[spec.id] = true
+  return managed
+}
+
+function feedSubPanes(
+  data: NormalizedBarRow[],
+  indicatorByTime: Map<string | number, MarketIndicator>,
+  factorByTime: Map<string | number, Record<string, number | null | undefined>>,
+) {
+  const activeIds = new Set<string>()
+  subEvalCache.clear()
+
+  for (const spec of normalizedConfig.value.subplots) {
+    const visible = subVisibility[spec.id] !== false
+    if (!visible) continue
+    const allowClientFallback = Boolean(spec.forceCompute || userActivatedSub[spec.id])
+    const evaluated = evaluateSubplot(spec, data, indicatorByTime, factorByTime, allowClientFallback)
+    if (!evaluated.hasData) continue
+
+    activeIds.add(spec.id)
+    const managed = ensureSubPane(spec)
+    if (!managed) continue
+
+    const cacheRecord: Record<string, Map<string | number, number>> = {}
+    for (const sSpec of spec.series) {
+      const target = managed.series.get(sSpec.id)
+      const pts = evaluated.seriesData[sSpec.id] ?? []
+      cacheRecord[sSpec.id] = seriesPointsToMap(pts)
+      if (!target) continue
+      if (sSpec.type === 'histogram') {
+        const alpha = sSpec.alpha ?? 0.55
+        const histSeries = target as ISeriesApi<'Histogram'>
+        histSeries.setData(
+          pts.map((pt) => {
+            const baseColor =
+              sSpec.upColor && sSpec.downColor
+                ? pt.value >= 0
+                  ? tokenColor(sSpec.upColor)
+                  : tokenColor(sSpec.downColor)
+                : tokenColor(sSpec.color)
+            return { time: pt.time as Time, value: pt.value, color: colorWithAlpha(baseColor, alpha) }
+          }),
+        )
+      } else {
+        const lineSeries = target as ISeriesApi<'Line'>
+        lineSeries.setData(pts.map((pt) => ({ time: pt.time as Time, value: pt.value })))
+        lineSeries.applyOptions({ color: tokenColor(sSpec.color) })
+      }
+    }
+    subEvalCache.set(spec.id, cacheRecord)
+  }
+
+  // 拆除不再需要显示的副图（高索引先拆防错位）
+  const toRemove = [...subPanesMap.entries()]
+    .filter(([id]) => !activeIds.has(id))
+    .sort((a, b) => b[1].pane.paneIndex() - a[1].pane.paneIndex())
+  for (const [id] of toRemove) {
+    removeSubPane(id)
+  }
+}
+
+/* ---------- 价格参考线与交互线重建 ---------- */
 function applyLevels() {
-  if (!candle) return
-  priceLines.forEach((line) => candle!.removePriceLine(line))
+  if (priceLineHost) {
+    priceLines.forEach((line) => priceLineHost!.removePriceLine(line))
+  }
   priceLines = []
-  const seen = new Set<number>()
-  // W6a：成本线先并入（同价时占位优先，实线），未持仓则原样。
-  withCostLine(props.levels, props.cost, palette.value.accent).forEach((level) => {
-    if (!Number.isFinite(level.price) || level.price <= 0 || seen.has(level.price)) return
-    seen.add(level.price)
+  const host = activePrimarySeries()
+  priceLineHost = host
+  if (!host) return
+
+  // 分时模式：绘制昨收 0% 虚线基准线（preClose 缺失时不画，严守「没取到 ≠ 0」）
+  if (props.mode === 'timeshare' && props.preClose != null && Number.isFinite(props.preClose) && props.preClose > 0) {
     priceLines.push(
-      candle!.createPriceLine({
+      host.createPriceLine({
+        price: props.preClose,
+        color: colorWithAlpha(palette.value.text3, 0.8),
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: '昨收 0%',
+      }),
+    )
+  }
+
+  const seen = new Set<number>()
+
+  // 1. 活动挂单 / 成本 / 止损 / 止盈 / 预警交互线（优先占位，带语义色与拖拽改价能力）
+  for (const line of props.interactiveLines) {
+    if (!Number.isFinite(line.price) || line.price <= 0) continue
+    const snapped = roundToTick(line.price, props.symbol)
+    if (seen.has(snapped)) continue
+    seen.add(snapped)
+    const defaultStyle: PlotLineStyle =
+      line.kind === 'cost' || line.kind === 'order' ? 'solid' : line.kind === 'alert' ? 'dotted' : 'dashed'
+    priceLines.push(
+      host.createPriceLine({
+        price: line.price,
+        color: priceLineColor(line.kind, palette.value),
+        lineWidth: 1,
+        lineStyle: LINE_STYLE_MAP[line.lineStyle ?? defaultStyle],
+        axisLabelVisible: true,
+        title: priceLineTitle(line),
+      }),
+    )
+  }
+
+  // 2. W6a：成本线与静态水平参考线（与 interactiveLines 同价自动去重，不叠画重影）
+  withCostLine(props.levels, props.cost, palette.value.accent).forEach((level) => {
+    if (!Number.isFinite(level.price) || level.price <= 0) return
+    const snapped = roundToTick(level.price, props.symbol)
+    if (seen.has(snapped)) return
+    seen.add(snapped)
+    priceLines.push(
+      host.createPriceLine({
         price: level.price,
         color: level.color || palette.value.accent,
         lineWidth: 1,
-        lineStyle: LEVEL_STYLE[level.lineStyle ?? 'dashed'],
+        lineStyle: LINE_STYLE_MAP[level.lineStyle ?? 'dashed'],
         axisLabelVisible: true,
         title: level.title ?? '',
       }),
@@ -306,21 +1257,153 @@ function applyLevels() {
   })
 }
 
+/* ---------- Kronos 扇形锥同步 ---------- */
+function syncKronosFan() {
+  const host = activePrimarySeries()
+  if (!host || !chart) return
+  const ts = chart.timeScale() as unknown as { applyOptions?: (opts: Record<string, unknown>) => void }
+  const pts = sanitizeFanPoints(props.kronos?.points)
+  const shouldRender = kronosVisible.value && pts.length > 0 && lastRows.length > 0
+  if (!shouldRender) {
+    if (kronosPrim && kronosHost) {
+      kronosHost.detachPrimitive(kronosPrim)
+      kronosPrim = null
+      kronosHost = null
+    }
+    if (kronosRightOffsetApplied) {
+      ts.applyOptions?.({ rightOffset: 0 })
+      kronosRightOffsetApplied = false
+    }
+    return
+  }
+  const lastRow = lastRows[lastRows.length - 1]
+  const anchorPrice =
+    props.kronos?.anchorPrice != null && Number.isFinite(props.kronos.anchorPrice)
+      ? props.kronos.anchorPrice
+      : lastRow.close
+  if (anchorPrice == null || !Number.isFinite(anchorPrice)) return
+
+  if (kronosPrim && kronosHost && kronosHost !== host) {
+    kronosHost.detachPrimitive(kronosPrim)
+    kronosPrim = null
+    kronosHost = null
+  }
+  if (!kronosPrim) {
+    kronosPrim = createKronosFanPrimitive(() => ({
+      ai: palette.value.ai,
+      separator: palette.value.border2,
+    }))
+    host.attachPrimitive(kronosPrim)
+    kronosHost = host
+  }
+  kronosPrim.setForecast({
+    anchorLogical: lastRows.length - 1,
+    anchorPrice,
+    points: pts,
+  })
+  // 留出右侧预测锥显示空间（兼容 mock 中无 applyOptions 的精简 timeScale）
+  ts.applyOptions?.({ rightOffset: Math.max(12, pts.length + 4) })
+  kronosRightOffsetApplied = true
+}
+
+/* ---------- BOCPD 变点 + OFI/VPIN 背离带同步 ---------- */
+function syncSignalOverlays(data: NormalizedBarRow[]) {
+  const host = activePrimarySeries()
+  if (!host) return
+  const timeToLogical = buildTimeToLogicalMap(data.map((r) => r.time))
+  const changePoints = showChangePoints.value ? resolveChangePoints(props.changePoints, props.freq, timeToLogical) : []
+  const divergenceBands = showDivergence.value ? resolveDivergenceBands(props.divergenceBands, props.freq, timeToLogical) : []
+
+  if (!changePoints.length && !divergenceBands.length) {
+    if (overlayPrim && overlayHost) {
+      overlayHost.detachPrimitive(overlayPrim)
+      overlayPrim = null
+      overlayHost = null
+    }
+    return
+  }
+  if (overlayPrim && overlayHost && overlayHost !== host) {
+    overlayHost.detachPrimitive(overlayPrim)
+    overlayPrim = null
+    overlayHost = null
+  }
+  if (!overlayPrim) {
+    overlayPrim = createSignalOverlayPrimitive(() => palette.value)
+    host.attachPrimitive(overlayPrim)
+    overlayHost = host
+  }
+  overlayPrim.setOverlays({ changePoints, divergenceBands })
+}
+
+/* ---------- 外部同色联动组十字线同步 ---------- */
+function syncExternalCrosshair(targetTime: number | string | null) {
+  if (!chart || !candle) return
+  const api = chart as unknown as {
+    setCrosshairPosition?: (priceVal: number, horzPos: Time, series: ISeriesApi<'Candlestick'> | ISeriesApi<'Line'>) => void
+    clearCrosshairPosition?: () => void
+  }
+  if (typeof api.setCrosshairPosition !== 'function' || typeof api.clearCrosshairPosition !== 'function') return
+
+  syncingCrosshair = true
+  try {
+    if (targetTime == null || !lastRows.length) {
+      api.clearCrosshairPosition()
+      return
+    }
+    const normalized = chartTime(targetTime, props.freq)
+    if (normalized == null) {
+      api.clearCrosshairPosition()
+      return
+    }
+    const exact = lastRows.find((r) => r.time === normalized)
+    const fallback = exact ?? lastRows[lastRows.length - 1]
+    const closeVal = fallback?.close
+    if (closeVal == null || !Number.isFinite(closeVal)) {
+      api.clearCrosshairPosition()
+      return
+    }
+    const targetSeries = props.mode === 'timeshare' && tsLine ? tsLine : candle
+    api.setCrosshairPosition(closeVal, normalized as Time, targetSeries)
+  } finally {
+    syncingCrosshair = false
+  }
+}
+
+/* ---------- 全量套用 ---------- */
 function apply(fitViewport = true) {
-  if (!candle || !volume || !ma5 || !ma10 || !ma20) return
+  if (!candle || !volume) return
+  syncConfigVisibility()
   const data = seriesRows()
   lastRows = data
+  barIndexByTime.clear()
+  for (let i = 0; i < data.length; i += 1) {
+    barIndexByTime.set(data[i].time, i)
+  }
+  const prevCloses = buildPrevCloses(data)
+  lastPrevCloses = prevCloses
+
+  const fmt = buildPriceFormat(props.symbol)
+  if (lastPricePrecision !== fmt.precision) {
+    lastPricePrecision = fmt.precision
+    candle.applyOptions({ priceFormat: fmt })
+  }
+
   const isTs = props.mode === 'timeshare'
+  if (isTs) ensureTimeshareSeries()
   if (isTs !== lastIsTs) {
     lastIsTs = isTs
     candle.applyOptions({ visible: !isTs })
-    ma5.applyOptions({ visible: !isTs })
-    ma10.applyOptions({ visible: !isTs })
-    ma20.applyOptions({ visible: !isTs })
+    for (const managed of mainSeriesMap.values()) {
+      for (const s of Object.values(managed.series)) s.applyOptions({ visible: !isTs })
+    }
     tsLine?.applyOptions({ visible: isTs })
     vwapLine?.applyOptions({ visible: isTs })
   }
+
+  vwapByTime.clear()
   if (isTs) {
+    tsLine?.applyOptions({ priceFormat: fmt })
+    vwapLine?.applyOptions({ priceFormat: fmt })
     tsLine?.setData(
       data
         .filter((row) => row.close != null)
@@ -340,53 +1423,91 @@ function apply(fitViewport = true) {
       } else {
         uniqueVwap.push(pt)
       }
+      vwapByTime.set(pt.time as string | number, pt.value)
     }
     vwapLine?.setData(uniqueVwap)
   } else {
     tsLine?.setData([])
     vwapLine?.setData([])
   }
+
   candle.setData(
     data.map((row, index) => ({
       time: row.time as Time,
-      open: row.open,
-      high: row.high,
-      low: row.low,
-      close: row.close,
-      ...limitFrame(row.close, row.high, row.low, index > 0 ? data[index - 1].close : null),
+      open: row.open!,
+      high: row.high!,
+      low: row.low!,
+      close: row.close!,
+      ...limitFrame(row.close, row.high, row.low, prevCloses[index]),
     })),
   )
+
   // 分钟图与分时图铺集合竞价色带；切回日/周线立即清空，不残留。
   bandSeries?.setData(props.freq === '1m' || props.mode === 'timeshare' ? sessionBandData(data.map((row) => row.time)) : [])
+
   volume.setData(
     data.map((row) => ({
       time: row.time as Time,
-      // 「没取到≠0」哨兵（P3-10c 复核）：缺量画 0 高柱（停牌真 0 同形）是视觉降级，不产数字；
-      // 着色 ?? 0 实际不可达——seriesRows() 已把 OHLC 任一为 null 的 bar 整体过滤。
       value: row.volume || 0,
       color: colorWithAlpha((row.close ?? 0) >= (row.open ?? 0) ? palette.value.up : palette.value.down, 0.4),
     })),
   )
-  const byTime = new Map<string | number, MarketIndicator>()
+
+  // 构建指标与自定义因子查找表
+  const indicatorByTime = new Map<string | number, MarketIndicator>()
   props.indicators.forEach((point) => {
     const time = chartTime(point.time, props.freq)
-    if (time != null) byTime.set(time, point)
+    if (time != null) indicatorByTime.set(time, point)
   })
-  const line = (series: ISeriesApi<'Line'>, key: keyof MarketIndicator) => {
-    series.setData(
-      data
-        .map((row) => {
-          const value = byTime.get(row.time)?.[key]
-          return value == null ? null : { time: row.time as Time, value }
-        })
-        .filter((point): point is { time: Time; value: number } => point !== null),
-    )
+
+  const factorByTime = new Map<string | number, Record<string, number | null | undefined>>()
+  props.factors.forEach((point) => {
+    const time = chartTime(point.time, props.freq)
+    if (time != null) factorByTime.set(time, point.values)
+  })
+
+  // 动态主图指标渲染（MA5/10/20 与后端指标缺席时允许客户端严格按真实收盘价回补，消除芯片激活与画线脱节）
+  mainEvalCache.clear()
+  for (const spec of normalizedConfig.value.mainPlot) {
+    const visible = mainVisibility[spec.id] !== false
+    if (!visible) {
+      const existing = mainSeriesMap.get(spec.id)
+      if (existing) {
+        for (const s of Object.values(existing.series)) s.applyOptions({ visible: false })
+      }
+      continue
+    }
+    const group = ensureMainPlotSeries(spec)
+    if (!group) continue
+    const allowClientFallback = Boolean(spec.compute)
+    const evaluated = evaluateMainPlot(spec, data, indicatorByTime, factorByTime, allowClientFallback)
+    const cacheRecord: Record<string, Map<string | number, number>> = {}
+    for (const [key, series] of Object.entries(group)) {
+      series.applyOptions({
+        visible: !isTs,
+        priceFormat: fmt,
+        color: key === 'upper' || key === 'lower' ? tokenColor(spec.bandEdgeColor ?? spec.color) : tokenColor(spec.color),
+      })
+      const pts = evaluated[key] ?? []
+      cacheRecord[key] = seriesPointsToMap(pts)
+      series.setData(pts.map((pt) => ({ time: pt.time as Time, value: pt.value })))
+    }
+    mainEvalCache.set(spec.id, cacheRecord)
   }
-  line(ma5, 'ma5')
-  line(ma10, 'ma10')
-  line(ma20, 'ma20')
-  feedSubPanes(data, byTime)
-  const marks = props.markers
+
+  // 清理配置中被移除的主图序列
+  for (const [id, managed] of [...mainSeriesMap.entries()]) {
+    if (!normalizedConfig.value.mainPlot.some((s) => s.id === id)) {
+      for (const s of Object.values(managed.series)) safeRemoveSeries(s)
+      mainSeriesMap.delete(id)
+    }
+  }
+
+  // 动态副图窗格渲染
+  feedSubPanes(data, indicatorByTime, factorByTime)
+
+  // 合并普通标记 + 涨跌停/炸板紧凑标记 + 事件旗标（按时间升序）
+  const baseMarks: SeriesMarker<Time>[] = props.markers
     .map((mark) => {
       const time = chartTime(mark.time, props.freq)
       if (time == null) return null
@@ -396,60 +1517,90 @@ function apply(fitViewport = true) {
         color: mark.color || palette.value.accent,
         shape: mark.shape || 'circle',
         text: mark.text || '',
-      }
+      } as SeriesMarker<Time>
     })
-    .filter((mark): mark is NonNullable<typeof mark> => mark !== null)
-    .sort((a, b) => (a.time > b.time ? 1 : -1))
-  markersApi?.setMarkers(marks)
-  watermarkApi?.applyOptions(watermarkOptions(props.watermark))
+    .filter((mark): mark is SeriesMarker<Time> => mark !== null)
+
+  const limitMarks: SeriesMarker<Time>[] = []
+  if (!isTs && props.symbol.trim()) {
+    for (let i = 0; i < data.length; i += 1) {
+      const row = data[i]
+      const prev = prevCloses[i]
+      if (prev == null) continue
+      const st = limitState(row.close, row.high, row.low, prev, props.symbol)
+      if (st === 'up') {
+        limitMarks.push({
+          time: row.time as Time,
+          position: 'aboveBar',
+          color: palette.value.up,
+          shape: 'circle',
+          text: '涨停',
+        })
+      } else if (st === 'down') {
+        limitMarks.push({
+          time: row.time as Time,
+          position: 'belowBar',
+          color: palette.value.down,
+          shape: 'circle',
+          text: '跌停',
+        })
+      } else if (isBrokenLimitUp(row.close, row.high, prev, props.symbol)) {
+        limitMarks.push({
+          time: row.time as Time,
+          position: 'aboveBar',
+          color: palette.value.warn,
+          shape: 'circle',
+          text: '炸',
+        })
+      }
+    }
+  }
+
+  const eventMarks = showEvents.value ? buildEventSeriesMarkers(props.eventMarkers, props.freq, palette.value) : []
+  const mergedMarks = [...baseMarks, ...limitMarks, ...eventMarks].sort((a, b) => (a.time > b.time ? 1 : a.time < b.time ? -1 : 0))
+  markersApi?.setMarkers(mergedMarks)
+
+  watermarkApi?.applyOptions(watermarkOptions(data.length ? props.watermark : ''))
   applyLevels()
-  // 全量套用后签收增量账本，updateLast 从此接着走。
-  closes = data.map((row) => row.close).filter((close): close is number => close != null)
+  syncSignalOverlays(data)
+  syncKronosFan()
+  syncDrawingsPrimitive()
+
   lastTimeNum = data.length ? timeNum(data[data.length - 1].time) : null
+  hudVersion.value += 1
   if (fitViewport && data.length && fittedFreq !== props.freq) {
     fittedFreq = props.freq
     chart?.timeScale().fitContent()
   }
 }
 
-function updateMa(time: Time) {
-  const mean = (n: number): number | null => {
-    if (closes.length < n) return null
-    let sum = 0
-    for (let i = closes.length - n; i < closes.length; i++) sum += closes[i]
-    return sum / n
-  }
-  const rows: [ISeriesApi<'Line'> | null, number][] = [
-    [ma5, 5],
-    [ma10, 10],
-    [ma20, 20],
-  ]
-  rows.forEach(([series, n]) => {
-    const value = mean(n)
-    if (series && value != null) series.update({ time, value })
-  })
-}
-
 /**
  * 推送帧直接喂末根：同根替换、新根追加、旧帧忽略。
- * 只做 update()，不 setData、不动视口；MA 用本地收盘价即时续算。
+ * 只做 update()，不 setData、不动视口；同步增量更新主图指标（MA/EMA/BOLL/VWAP/自定义因子）
+ * 与全部激活的副图序列（MACD/RSI/KDJ/量比/OFI/VPIN/自定义因子）。
  */
-function updateLast(bar: Bar): boolean {
+function updateLast(bar: Bar, factorPatch?: Record<string, number | null | undefined>): boolean {
   if (!candle || !volume) return false
   const time = chartTime(bar.time, props.freq)
   if (time == null || bar.open == null || bar.high == null || bar.low == null || bar.close == null) return false
   const keyNum = timeNum(time)
   if (!Number.isFinite(keyNum)) return false
   if (lastTimeNum != null && keyNum < lastTimeNum) return false
-  // 封板判定的昨收：同根替换取前一根、新根追加取当前末根；须在 closes 账本更新前算。
-  const prevClose =
-    lastTimeNum != null && keyNum === lastTimeNum
-      ? closes.length >= 2
-        ? closes[closes.length - 2]
+
+  const isReplace = lastTimeNum != null && keyNum === lastTimeNum && lastRows.length > 0
+  // 封板判定的昨收：日/周线取前一根收盘；分钟/分时优先用 props.preClose，缺失则不猜。
+  const prevClose = isDailyLikeFreq(props.freq)
+    ? isReplace
+      ? lastRows.length >= 2
+        ? lastRows[lastRows.length - 2].close
         : null
-      : closes.length
-        ? closes[closes.length - 1]
+      : lastRows.length
+        ? lastRows[lastRows.length - 1].close
         : null
+    : props.preClose != null && Number.isFinite(props.preClose) && props.preClose > 0
+      ? props.preClose
+      : null
+
   candle.update({
     time: time as Time,
     open: bar.open,
@@ -458,20 +1609,100 @@ function updateLast(bar: Bar): boolean {
     close: bar.close,
     ...limitFrame(bar.close, bar.high, bar.low, prevClose),
   })
+
   if (props.mode === 'timeshare') {
     tsLine?.update({ time: time as Time, value: bar.close })
+    const vwapVal = factorPatch?.vwap
+    if (vwapVal != null && Number.isFinite(vwapVal)) {
+      vwapLine?.update({ time: time as Time, value: vwapVal })
+      vwapByTime.set(time, vwapVal)
+    }
   }
+
   volume.update({
     time: time as Time,
     value: bar.volume || 0,
     color: colorWithAlpha(bar.close >= bar.open ? palette.value.up : palette.value.down, 0.4),
   })
-  if (lastTimeNum != null && keyNum === lastTimeNum && closes.length) closes[closes.length - 1] = bar.close
-  else closes.push(bar.close)
+
+  const nextRow: NormalizedBarRow = { ...bar, time }
+  if (isReplace) {
+    lastRows[lastRows.length - 1] = nextRow
+    lastPrevCloses[lastPrevCloses.length - 1] = prevClose
+  } else {
+    lastRows.push(nextRow)
+    lastPrevCloses.push(prevClose)
+    barIndexByTime.set(time, lastRows.length - 1)
+  }
   lastTimeNum = keyNum
-  // 盘中一天最多几百根，账本封顶防长会话漂移；超限走下一次全量重载对齐。
-  if (closes.length > 2000) closes.splice(0, closes.length - 2000)
-  updateMa(time as Time)
+  if (lastRows.length > 2000) {
+    const cut = lastRows.length - 2000
+    lastRows.splice(0, cut)
+    lastPrevCloses.splice(0, cut)
+    barIndexByTime.clear()
+    for (let i = 0; i < lastRows.length; i += 1) barIndexByTime.set(lastRows[i].time, i)
+  }
+
+  // 增量更新全部激活的主图叠加指标
+  for (const spec of normalizedConfig.value.mainPlot) {
+    if (mainVisibility[spec.id] === false) continue
+    const managed = mainSeriesMap.get(spec.id)
+    if (!managed) continue
+    const latest = evaluateMainPlotLast(spec, lastRows, factorPatch)
+    let cache = mainEvalCache.get(spec.id)
+    if (!cache) {
+      cache = {}
+      mainEvalCache.set(spec.id, cache)
+    }
+    for (const [key, series] of Object.entries(managed.series)) {
+      const val = latest[key]
+      if (val != null && Number.isFinite(val)) {
+        series.update({ time: time as Time, value: val })
+        if (!cache[key]) cache[key] = new Map()
+        cache[key].set(time, val)
+      }
+    }
+  }
+
+  // 增量更新全部激活的副图序列
+  for (const managed of subPanesMap.values()) {
+    const latest = evaluateSubplotLast(managed.spec, lastRows, factorPatch)
+    let cache = subEvalCache.get(managed.spec.id)
+    if (!cache) {
+      cache = {}
+      subEvalCache.set(managed.spec.id, cache)
+    }
+    for (const sSpec of managed.spec.series) {
+      const val = latest[sSpec.id]
+      if (val == null || !Number.isFinite(val)) continue
+      const target = managed.series.get(sSpec.id)
+      if (!target) continue
+      if (!cache[sSpec.id]) cache[sSpec.id] = new Map()
+      cache[sSpec.id].set(time, val)
+      if (sSpec.type === 'histogram') {
+        const baseColor =
+          sSpec.upColor && sSpec.downColor
+            ? val >= 0
+              ? tokenColor(sSpec.upColor)
+              : tokenColor(sSpec.downColor)
+            : tokenColor(sSpec.color)
+        ;(target as ISeriesApi<'Histogram'>).update({
+          time: time as Time,
+          value: val,
+          color: colorWithAlpha(baseColor, sSpec.alpha ?? 0.55),
+        })
+      } else {
+        ;(target as ISeriesApi<'Line'>).update({ time: time as Time, value: val })
+      }
+    }
+  }
+
+  // 若 Kronos 概率锥开启，实时重锚定到最新收盘价与逻辑索引
+  if (kronosVisible.value && kronosPrim) {
+    syncKronosFan()
+  }
+
+  hudVersion.value += 1
   return true
 }
 
@@ -481,7 +1712,44 @@ function refit() {
   chart?.timeScale().fitContent()
 }
 
-defineExpose({ updateLast, refit })
+/* ---------- 顶栏工具条切换处理 ---------- */
+function toggleMainSpec(id: string) {
+  const next = !(mainVisibility[id] !== false)
+  mainVisibility[id] = next
+  if (next) userActivatedMain[id] = true
+  apply(false)
+}
+
+function toggleSubSpec(id: string) {
+  const isActive = Boolean(activeSubPanes[id])
+  subVisibility[id] = !isActive
+  userActivatedSub[id] = !isActive
+  apply(false)
+}
+
+function toggleKronos() {
+  userToggledKronos = true
+  kronosVisible.value = !kronosVisible.value
+  emit('toggle-kronos', kronosVisible.value)
+  syncKronosFan()
+}
+
+function toggleEvents() {
+  showEvents.value = !showEvents.value
+  apply(false)
+}
+
+function toggleChangePoints() {
+  showChangePoints.value = !showChangePoints.value
+  syncSignalOverlays(lastRows)
+}
+
+function toggleDivergence() {
+  showDivergence.value = !showDivergence.value
+  syncSignalOverlays(lastRows)
+}
+
+defineExpose({ updateLast, refit, clearDrawings, deleteSelectedDrawing, setDrawingTool })
 
 function applyTheme() {
   const p = palette.value
@@ -503,15 +1771,23 @@ function applyTheme() {
     wickUpColor: p.up,
     wickDownColor: p.down,
   })
-  ma5?.applyOptions({ color: p.accent })
-  ma10?.applyOptions({ color: p.accent2 })
-  ma20?.applyOptions({ color: p.warn })
+  for (const spec of normalizedConfig.value.mainPlot) {
+    const managed = mainSeriesMap.get(spec.id)
+    if (!managed) continue
+    for (const [key, series] of Object.entries(managed.series)) {
+      series.applyOptions({
+        color: key === 'upper' || key === 'lower' ? tokenColor(spec.bandEdgeColor ?? spec.color) : tokenColor(spec.color),
+      })
+    }
+  }
   tsLine?.applyOptions({ color: p.accent })
   vwapLine?.applyOptions({ color: p.warn })
 }
 
 onMounted(() => {
   if (!el.value) return
+  const fmt = buildPriceFormat(props.symbol)
+  lastPricePrecision = fmt.precision
   chart = createChart(el.value, {
     autoSize: true,
     layout: {
@@ -530,7 +1806,7 @@ onMounted(() => {
     rightPriceScale: { borderColor: palette.value.border2 },
     timeScale: { borderColor: palette.value.border2 },
   })
-  watermarkApi = createTextWatermark(chart.panes()[0], watermarkOptions(props.watermark))
+  watermarkApi = createTextWatermark(chart.panes()[0], watermarkOptions(props.bars.length ? props.watermark : ''))
   // 色带必须第一个建：v5 序列按创建顺序分层（无 zIndex），先建者渲染在最底层。
   bandSeries = chart.addCustomSeries(createSessionBandPaneView(bandColors))
   candle = chart.addSeries(CandlestickSeries, {
@@ -540,6 +1816,7 @@ onMounted(() => {
     borderDownColor: palette.value.down,
     wickUpColor: palette.value.up,
     wickDownColor: palette.value.down,
+    priceFormat: fmt,
   })
   markersApi = createSeriesMarkers(candle, [])
   volume = chart.addSeries(HistogramSeries, {
@@ -547,39 +1824,122 @@ onMounted(() => {
     priceScaleId: 'vol',
   })
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } })
-  const lineOpts = { lineWidth: 1, priceLineVisible: false, lastValueVisible: false } as const
-  ma5 = chart.addSeries(LineSeries, { ...lineOpts, color: palette.value.accent })
-  ma10 = chart.addSeries(LineSeries, { ...lineOpts, color: palette.value.accent2 })
-  ma20 = chart.addSeries(LineSeries, { ...lineOpts, color: palette.value.warn })
-  tsLine = chart.addSeries(LineSeries, { lineWidth: 2, color: palette.value.accent, priceLineVisible: true, lastValueVisible: true, visible: false })
-  vwapLine = chart.addSeries(LineSeries, { lineWidth: 1, color: palette.value.warn, priceLineVisible: false, lastValueVisible: true, visible: false })
+  chart.priceScale('right').applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 } })
+
+  // 按默认可见顺序初始化主图均线（MA5/10/20 居前）
+  for (const spec of normalizedConfig.value.mainPlot) {
+    if (mainVisibility[spec.id] !== false) {
+      ensureMainPlotSeries(spec)
+    }
+  }
+
   chart.subscribeCrosshairMove((param) => {
+    if (syncingCrosshair) return
     const candleData = candle ? (param.seriesData.get(candle) as { close?: number } | undefined) : undefined
     const tsData = tsLine ? (param.seriesData.get(tsLine) as { value?: number } | undefined) : undefined
     const val = props.mode === 'timeshare' ? (tsData?.value ?? candleData?.close ?? null) : (candleData?.close ?? null)
-    emit('crosshair', (param.time as number) ?? null, val)
+    const t = (param.time as number | string | undefined) ?? null
+    hoveredTime.value = t
+    emit('crosshair', t, val)
+    emit('update:crosshairTime', t)
   })
+
   applyTheme()
   apply()
-  // 测量手势用捕获相绑定（先于 lwc 自己的输入处理触发）。
-  el.value.addEventListener('pointerdown', onMeasureDown, true)
-  el.value.addEventListener('pointermove', onMeasureMove, true)
-  el.value.addEventListener('pointerup', onMeasureUp, true)
-  window.addEventListener('keydown', onMeasureKey)
+
+  // 测量 / 画线 / 拖拽止损手势统一用捕获相绑定（同时挂 el 与 window 的 pointerup，防拖出画布卡死且兼容离屏容器）。
+  el.value.addEventListener('pointerdown', onPointerDown, true)
+  el.value.addEventListener('pointermove', onPointerMove, true)
+  el.value.addEventListener('pointerup', onPointerUp, true)
+  el.value.addEventListener('pointerleave', onPointerLeave)
+  window.addEventListener('pointerup', onPointerUp, true)
+  window.addEventListener('pointercancel', onPointerCancel, true)
+  el.value.addEventListener('contextmenu', onContextMenu)
+  window.addEventListener('keydown', onKeyDown)
 })
 
-// 非 deep 监听：数组整体替换（首载/重载/切 symbol/freq）才全量套用；
-// 盘中 tick 在同一个引用上原地改，由父级走 updateLast 增量通道。
 watch(
-  () => [props.bars, props.indicators, props.markers, props.levels, props.cost, props.watermark, props.symbol, props.freq, props.mode, props.vwap] as const,
+  () =>
+    [
+      props.bars,
+      props.indicators,
+      props.factors,
+      props.markers,
+      props.eventMarkers,
+      props.changePoints,
+      props.divergenceBands,
+      props.levels,
+      props.interactiveLines,
+      props.cost,
+      props.watermark,
+      props.symbol,
+      props.preClose,
+      props.freq,
+      props.mode,
+      props.vwap,
+    ] as const,
   () => apply(),
+)
+
+watch(
+  () => props.plotConfig,
+  (next) => {
+    const norm = normalizePlotConfig(next)
+    for (const spec of norm.mainPlot) {
+      const explicit = Boolean(next?.mainPlot && Object.prototype.hasOwnProperty.call(next.mainPlot, spec.id))
+      mainVisibility[spec.id] = spec.visible !== false
+      if (explicit && spec.visible !== false) userActivatedMain[spec.id] = true
+    }
+    for (const spec of norm.subplots) {
+      const explicit = Boolean(next?.subplots && Object.prototype.hasOwnProperty.call(next.subplots, spec.id))
+      subVisibility[spec.id] = spec.visible !== false
+      if (explicit && spec.visible !== false && spec.compute) userActivatedSub[spec.id] = true
+    }
+    // 清除已被新 plotConfig 替换或改结构的副图，由 apply(false) 按新配置重建
+    destroyAllSubPanes()
+    apply(false)
+  },
+  { deep: true },
+)
+
+watch(
+  () => props.kronos,
+  (next) => {
+    if (next != null && props.kronosEnabled && !userToggledKronos) {
+      kronosVisible.value = true
+    }
+    syncKronosFan()
+  },
+)
+
+watch(
+  () => props.kronosEnabled,
+  (enabled) => {
+    userToggledKronos = false
+    kronosVisible.value = Boolean(enabled && props.kronos != null)
+    syncKronosFan()
+  },
+)
+
+watch(
+  () => props.drawings,
+  (next) => {
+    localDrawings.value = [...next]
+    syncDrawingsPrimitive()
+  },
+)
+
+watch(
+  () => props.crosshairTime,
+  (next) => {
+    syncExternalCrosshair(next)
+  },
 )
 
 watch(palette, () => {
   applyTheme()
-  // 副图序列颜色在建图时固化，换主题先拆掉，下面的 apply(false) 按新色重建。
-  destroySubPanes()
-  // A color switch must preserve the user's zoom and visible time window.
+  // 副图序列颜色与参考线在建图时固化，换主题先拆掉，下面的 apply(false) 按新色重建。
+  destroyAllSubPanes()
   apply(false)
 })
 
@@ -591,16 +1951,33 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  el.value?.removeEventListener('pointerdown', onMeasureDown, true)
-  el.value?.removeEventListener('pointermove', onMeasureMove, true)
-  el.value?.removeEventListener('pointerup', onMeasureUp, true)
-  window.removeEventListener('keydown', onMeasureKey)
+  el.value?.removeEventListener('pointerdown', onPointerDown, true)
+  el.value?.removeEventListener('pointermove', onPointerMove, true)
+  el.value?.removeEventListener('pointerup', onPointerUp, true)
+  el.value?.removeEventListener('pointerleave', onPointerLeave)
+  window.removeEventListener('pointerup', onPointerUp, true)
+  window.removeEventListener('pointercancel', onPointerCancel, true)
+  el.value?.removeEventListener('contextmenu', onContextMenu)
+  window.removeEventListener('keydown', onKeyDown)
   clearMeasure()
+  if (kronosPrim && kronosHost) kronosHost.detachPrimitive(kronosPrim)
+  if (overlayPrim && overlayHost) overlayHost.detachPrimitive(overlayPrim)
+  if (drawingsPrim && drawingsHost) drawingsHost.detachPrimitive(drawingsPrim)
+  kronosPrim = null
+  kronosHost = null
+  overlayPrim = null
+  overlayHost = null
+  drawingsPrim = null
+  drawingsHost = null
+  priceLineHost = null
   markersApi = null
   watermarkApi = null
   priceLines = []
-  destroySubPanes()
+  mainSeriesMap.clear()
+  destroyAllSubPanes()
   bandSeries = null
+  tsLine = null
+  vwapLine = null
   chart?.remove()
   chart = null
 })
@@ -608,23 +1985,534 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="nt-kline-frame" :style="{ height }">
-    <div ref="el" class="nt-kline" />
-    <div v-if="measureReadout" class="nt-kline__chip">
-      <b>{{ measureReadout.bars }} 根</b>
-      <span :style="{ color: measureReadout.delta >= 0 ? palette.up : palette.down }">
-        {{ measureReadout.delta >= 0 ? '+' : '' }}{{ price(measureReadout.delta) }}
-        ({{ measureReadout.deltaPct >= 0 ? '+' : '' }}{{ measureReadout.deltaPct.toFixed(2) }}%)
-      </span>
-      <span class="nt-kline__chip-dim">振幅 {{ measureReadout.amplitudePct.toFixed(2) }}%</span>
-      <button type="button" class="nt-kline__chip-clear" aria-label="清除测量" @click="clearMeasure">×</button>
+    <!-- 紧凑自适应曜石指标与 Kronos 叠加条：自动折行至 24px 紧凑芯片，窄窗绝不裁切 Kronos -->
+    <div v-if="showToolbar" class="nt-kline-bar" role="toolbar" aria-label="K 线指标与预测叠加工具">
+      <div class="nt-kline-bar__group" role="group" aria-label="主图叠加指标">
+        <button
+          v-for="spec in toolbarMainSpecs"
+          :key="spec.id"
+          type="button"
+          class="nt-kline-pill"
+          :class="{ 'is-active': mainVisibility[spec.id] !== false }"
+          :aria-pressed="mainVisibility[spec.id] !== false"
+          @click="toggleMainSpec(spec.id)"
+        >
+          <span class="nt-kline-pill__dot" :class="`is-token-${spec.color}`" aria-hidden="true" />
+          <span>{{ spec.label }}</span>
+        </button>
+      </div>
+
+      <span class="nt-kline-bar__sep" aria-hidden="true" />
+
+      <div class="nt-kline-bar__group" role="group" aria-label="副图指标">
+        <button
+          v-for="spec in toolbarSubSpecs"
+          :key="spec.id"
+          type="button"
+          class="nt-kline-pill"
+          :class="{ 'is-active': Boolean(activeSubPanes[spec.id]) }"
+          :aria-pressed="Boolean(activeSubPanes[spec.id])"
+          @click="toggleSubSpec(spec.id)"
+        >
+          <span>{{ spec.label }}</span>
+        </button>
+      </div>
+
+      <span class="nt-kline-bar__sep" aria-hidden="true" />
+
+      <!-- Kronos 概率锥 & 情报叠加层开关 -->
+      <div class="nt-kline-bar__group" role="group" aria-label="预测与事件叠加层">
+        <button
+          type="button"
+          class="nt-kline-pill nt-kline-pill--ai"
+          :class="{ 'is-active': kronosVisible }"
+          :aria-pressed="kronosVisible"
+          @click="toggleKronos"
+        >
+          <span class="nt-kline-pill__dot is-token-ai" aria-hidden="true" />
+          <span>Kronos</span>
+        </button>
+        <button
+          v-if="eventMarkers.length"
+          type="button"
+          class="nt-kline-pill"
+          :class="{ 'is-active': showEvents }"
+          :aria-pressed="showEvents"
+          @click="toggleEvents"
+        >
+          <span>事件 {{ eventMarkers.length }}</span>
+        </button>
+        <button
+          v-if="changePoints.length"
+          type="button"
+          class="nt-kline-pill nt-kline-pill--warn"
+          :class="{ 'is-active': showChangePoints }"
+          :aria-pressed="showChangePoints"
+          @click="toggleChangePoints"
+        >
+          <span>变点 {{ changePoints.length }}</span>
+        </button>
+        <button
+          v-if="divergenceBands.length"
+          type="button"
+          class="nt-kline-pill nt-kline-pill--danger"
+          :class="{ 'is-active': showDivergence }"
+          :aria-pressed="showDivergence"
+          @click="toggleDivergence"
+        >
+          <span>背离 {{ divergenceBands.length }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="nt-kline-body">
+      <!-- TradingView Pro 风格 28px 左侧竖向画线工具栏：常驻可见绝不越界裁切 -->
+      <div
+        v-if="showToolbar"
+        class="nt-kline-rail"
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label="视觉画线工具"
+      >
+        <button
+          v-for="item in DRAWING_RAIL_TOOLS"
+          :key="item.tool"
+          type="button"
+          class="nt-kline-rail__btn nt-kline-pill"
+          :class="{
+            'nt-kline-pill--warn': item.tone === 'warn',
+            'is-active': activeTool === item.tool,
+          }"
+          :aria-pressed="activeTool === item.tool"
+          :aria-label="item.label"
+          :title="item.title"
+          @click="setDrawingTool(item.tool)"
+        >
+          <svg
+            v-if="item.tool === 'hline'"
+            class="nt-kline-rail__ico"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line x1="2" y1="8" x2="14" y2="8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            <circle cx="8" cy="8" r="2" fill="currentColor" />
+          </svg>
+          <svg
+            v-else-if="item.tool === 'trendline'"
+            class="nt-kline-rail__ico"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line x1="3" y1="12.5" x2="13" y2="3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            <circle cx="3.2" cy="12.3" r="1.6" fill="currentColor" />
+            <circle cx="12.8" cy="3.7" r="1.6" fill="currentColor" />
+          </svg>
+          <svg
+            v-else
+            class="nt-kline-rail__ico"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line
+              x1="2"
+              y1="9"
+              x2="14"
+              y2="9"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-dasharray="2.2 1.8"
+              stroke-linecap="round"
+            />
+            <path d="M8 2.5L10.4 6.5H5.6L8 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+          </svg>
+          <span class="sr-only">{{ item.label }}</span>
+        </button>
+
+        <span class="nt-kline-rail__sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          class="nt-kline-rail__btn nt-kline-pill nt-kline-pill--danger"
+          :disabled="!localDrawings.length"
+          aria-label="清空全部画线"
+          title="清除全部画线"
+          @click="clearDrawings"
+        >
+          <svg class="nt-kline-rail__ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M3.5 4.5H12.5M6 4.5V3.2C6 2.8 6.3 2.5 6.7 2.5H9.3C9.7 2.5 10 2.8 10 3.2V4.5M5 6.5V12.2C5 12.7 5.4 13 5.8 13H10.2C10.6 13 11 12.7 11 12.2V6.5"
+              stroke="currentColor"
+              stroke-width="1.3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="sr-only">清空</span>
+        </button>
+      </div>
+
+      <div
+        class="nt-kline-stage"
+        :class="{
+          'is-drawing': activeTool !== 'none',
+          'is-drag-ready': hoverDraggable,
+        }"
+      >
+        <div ref="el" class="nt-kline" />
+
+        <div v-if="!bars.length && $slots.empty" class="nt-kline__empty-layer">
+          <slot name="empty" />
+        </div>
+
+        <!-- 左上角紧凑 HUD 栈（OHLCV 十字线图例 + 主/副图实时指标 + Kronos 概率先验 + 测量读数） -->
+        <div
+          v-if="hudBar || hudSubplots.length || kronosVisible || measureReadout || selectedDrawingId"
+          class="nt-kline__hud-stack"
+        >
+          <!-- OHLCV + 涨跌额(%) + 振幅% + 量/额 + VWAP 实时图例 -->
+          <div v-if="hudBar" class="nt-kline__ohlc-hud" data-testid="kline-ohlc-hud">
+            <span v-if="hudBar.timeText" class="nt-kline__hud-time">{{ hudBar.timeText }}</span>
+            <template v-if="mode === 'timeshare'">
+              <span class="nt-kline__hud-kv">
+                <em>价</em><strong :class="hudBar.toneClass">{{ hudBar.closeText }}</strong>
+              </span>
+              <span class="nt-kline__hud-kv">
+                <em>涨跌</em>
+                <strong :class="hudBar.toneClass">
+                  {{ hudBar.chgText != null && hudBar.chgPctText != null ? `${hudBar.chgText} (${hudBar.chgPctText})` : '—' }}
+                </strong>
+              </span>
+              <span class="nt-kline__hud-kv">
+                <em>VWAP</em><strong class="is-token-warn">{{ hudBar.vwapText ?? '—' }}</strong>
+              </span>
+            </template>
+            <template v-else>
+              <span class="nt-kline__hud-kv"><em>开</em><strong>{{ hudBar.openText }}</strong></span>
+              <span class="nt-kline__hud-kv"><em>高</em><strong :class="hudBar.toneClass">{{ hudBar.highText }}</strong></span>
+              <span class="nt-kline__hud-kv"><em>低</em><strong :class="hudBar.toneClass">{{ hudBar.lowText }}</strong></span>
+              <span class="nt-kline__hud-kv"><em>收</em><strong :class="hudBar.toneClass">{{ hudBar.closeText }}</strong></span>
+              <span class="nt-kline__hud-kv">
+                <em>涨跌</em>
+                <strong :class="hudBar.toneClass">
+                  {{ hudBar.chgText != null && hudBar.chgPctText != null ? `${hudBar.chgText} (${hudBar.chgPctText})` : '—' }}
+                </strong>
+              </span>
+              <span class="nt-kline__hud-kv"><em>振</em><strong>{{ hudBar.ampText ?? '—' }}</strong></span>
+              <span v-if="hudBar.vwapText" class="nt-kline__hud-kv">
+                <em>VWAP</em><strong class="is-token-warn">{{ hudBar.vwapText }}</strong>
+              </span>
+            </template>
+            <span class="nt-kline__hud-kv"><em>量</em><strong>{{ hudBar.volText }}</strong></span>
+            <span v-if="hudBar.amtText" class="nt-kline__hud-kv"><em>额</em><strong>{{ hudBar.amtText }}</strong></span>
+            <span
+              v-if="hudBar.limitBadge"
+              class="nt-kline__limit-badge"
+              :class="hudBar.limitBadge.toneClass"
+              data-testid="kline-limit-badge"
+            >
+              {{ hudBar.limitBadge.text }}
+            </span>
+          </div>
+
+          <!-- 激活主图叠加指标实时数值（MA5/10/20/EMA/BOLL/VWAP） -->
+          <div v-if="hudMainIndicators.length" class="nt-kline__ind-hud" data-testid="kline-main-ind-hud">
+            <span
+              v-for="item in hudMainIndicators"
+              :key="item.id"
+              class="nt-kline__ind-item"
+              :class="`is-token-text-${item.colorToken}`"
+            >
+              <em>{{ item.label }}</em><strong>{{ item.valueText }}</strong>
+            </span>
+          </div>
+
+          <!-- 激活副图实时数值图例（MACD / RSI / KDJ / 量比 / OFI / VPIN） -->
+          <div v-if="hudSubplots.length" class="nt-kline__sub-hud" data-testid="kline-sub-hud">
+            <span v-for="grp in hudSubplots" :key="grp.id" class="nt-kline__sub-group">
+              <em class="nt-kline__sub-name">{{ grp.label }}</em>
+              <span
+                v-for="it in grp.items"
+                :key="it.id"
+                class="nt-kline__ind-item"
+                :class="`is-token-text-${it.colorToken}`"
+              >
+                <em v-if="grp.items.length > 1">{{ it.label }}</em>
+                <strong>{{ it.valueText }}</strong>
+              </span>
+            </span>
+          </div>
+
+          <div v-if="kronosVisible" class="nt-kline__kronos-hud" role="status" aria-live="polite">
+            <span class="nt-kline__kronos-tag">{{ kronosHud?.model || 'Kronos' }}</span>
+            <span class="nt-kline__kronos-metric">
+              上涨概率
+              <strong v-if="kronosHud?.upsidePctText" class="nt-kline__kronos-val">{{ kronosHud.upsidePctText }}</strong>
+              <NtMissing v-else label="—" reason="未返回" />
+            </span>
+            <span class="nt-kline__kronos-sep" aria-hidden="true">·</span>
+            <span class="nt-kline__kronos-metric">
+              波动放大
+              <strong v-if="kronosHud?.volAmpText" class="nt-kline__kronos-val">{{ kronosHud.volAmpText }}</strong>
+              <NtMissing v-else label="—" reason="未返回" />
+            </span>
+            <NtHint
+              :text="
+                kronosHud?.hintText ||
+                'Kronos 时序先验（蒙特卡洛 N=30 采样）：当前标的尚未返回概率扇形锥数据，不虚构 0 值；仅供辅助参考，绝不直接下单。'
+              "
+              placement="bottom"
+            />
+          </div>
+
+          <div v-if="measureReadout" class="nt-kline__chip">
+            <b>{{ measureReadout.bars }} 根</b>
+            <span :class="measureReadout.delta >= 0 ? 'is-up' : 'is-down'">
+              {{ measureReadout.delta >= 0 ? '+' : '' }}{{ price(measureReadout.delta, symbol) }}
+              ({{ measureReadout.deltaPct >= 0 ? '+' : '' }}{{ measureReadout.deltaPct.toFixed(2) }}%)
+            </span>
+            <span class="nt-kline__chip-dim">振幅 {{ measureReadout.amplitudePct.toFixed(2) }}%</span>
+            <button type="button" class="nt-kline__chip-clear" aria-label="清除测量" @click="clearMeasure">×</button>
+          </div>
+
+          <div v-if="selectedDrawingId" class="nt-kline__chip" data-testid="kline-selected-drawing">
+            <span>已选画线</span>
+            <span class="nt-kline__chip-dim">按 Delete 删除</span>
+            <button
+              type="button"
+              class="nt-kline__chip-clear"
+              aria-label="删除选中画线"
+              @click="deleteSelectedDrawing"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .nt-kline-frame {
-  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
+  background: var(--nt-data-bg);
+  border-radius: var(--nt-radius-m);
+  overflow: hidden;
+}
+
+/* 自适应紧凑指标芯片条：常规宽单行 32px，窄窗自动折行 24px 芯片，Kronos 永不越界裁切 */
+.nt-kline-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-height: 32px;
+  padding: 4px var(--nt-sp-2);
+  background: var(--nt-bg-1);
+  border-bottom: 1px solid var(--nt-border-1);
+}
+
+.nt-kline-bar__group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nt-kline-bar__sep {
+  width: 1px;
+  height: 14px;
+  background: var(--nt-border-1);
+  flex-shrink: 0;
+}
+
+.nt-kline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-1);
+  height: 24px;
+  min-height: 0;
+  padding: 0 7px;
+  border: 1px solid var(--nt-border-1);
+  border-radius: var(--nt-radius-pill);
+  background: var(--nt-bg-2);
+  color: var(--nt-text-2);
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--nt-dur-1) var(--nt-ease),
+    border-color var(--nt-dur-1) var(--nt-ease),
+    color var(--nt-dur-1) var(--nt-ease);
+}
+
+.nt-kline-pill:hover {
+  background: var(--nt-bg-3);
+  border-color: var(--nt-border-2);
+  color: var(--nt-text-1);
+}
+
+.nt-kline-pill:active {
+  background: var(--nt-bg-1);
+}
+
+.nt-kline-pill:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+.nt-kline-pill.is-active {
+  background: var(--nt-accent-soft);
+  border-color: var(--nt-accent-border);
+  color: var(--nt-text-0);
+}
+
+.nt-kline-pill--ai.is-active {
+  background: var(--nt-ai-soft);
+  border-color: var(--nt-ai-border);
+  color: var(--nt-ai);
+}
+
+.nt-kline-pill--warn.is-active {
+  background: var(--nt-warn-soft);
+  border-color: var(--nt-warn);
+  color: var(--nt-warn);
+}
+
+.nt-kline-pill--danger.is-active,
+.nt-kline-pill--danger:not(:disabled):hover {
+  background: var(--nt-danger-soft);
+  border-color: var(--nt-danger);
+  color: var(--nt-danger);
+}
+
+.nt-kline-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nt-radius-pill);
+  flex-shrink: 0;
+  background: var(--nt-accent);
+}
+
+.nt-kline-pill__dot.is-token-accent {
+  background: var(--nt-accent);
+}
+.nt-kline-pill__dot.is-token-accent2 {
+  background: var(--nt-accent-2);
+}
+.nt-kline-pill__dot.is-token-warn {
+  background: var(--nt-warn);
+}
+.nt-kline-pill__dot.is-token-danger {
+  background: var(--nt-danger);
+}
+.nt-kline-pill__dot.is-token-success {
+  background: var(--nt-success);
+}
+.nt-kline-pill__dot.is-token-info {
+  background: var(--nt-info);
+}
+.nt-kline-pill__dot.is-token-ai {
+  background: var(--nt-ai);
+}
+.nt-kline-pill__dot.is-token-up {
+  background: var(--nt-up);
+}
+.nt-kline-pill__dot.is-token-down {
+  background: var(--nt-down);
+}
+
+.nt-kline-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* TradingView Pro 风格 28px 左侧竖向画线工具栏 */
+.nt-kline-rail {
+  width: 28px;
+  flex: 0 0 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+  background: var(--nt-bg-1);
+  border-right: 1px solid var(--nt-border-1);
+}
+
+.nt-kline-rail__btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--nt-radius-s);
+  border-color: transparent;
+  background: transparent;
+}
+
+.nt-kline-rail__btn:hover:not(:disabled) {
+  border-color: var(--nt-border-1);
+  background: var(--nt-bg-2);
+}
+
+.nt-kline-rail__btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.nt-kline-rail__ico {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.nt-kline-rail__sep {
+  width: 16px;
+  height: 1px;
+  margin: 2px 0;
+  background: var(--nt-border-0);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.nt-kline-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+}
+
+.nt-kline-stage.is-drawing {
+  cursor: crosshair;
+}
+
+.nt-kline-stage.is-drag-ready {
+  cursor: ns-resize;
 }
 
 .nt-kline {
@@ -632,16 +2520,204 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
-/* 测量读数气泡：bg-1 背板 + mono 数字，数据区可读性合同内 */
-.nt-kline__chip {
+/* 无 K 线数据时叠加微弱网格底纹与居中机构空态插槽 */
+.nt-kline__empty-layer {
   position: absolute;
-  top: 8px;
-  left: 8px;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--nt-sp-4);
+  background-color: var(--nt-data-bg);
+  background-image:
+    linear-gradient(to right, var(--nt-border-0) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--nt-border-0) 1px, transparent 1px);
+  background-size: 48px 36px;
+}
+
+/* 左上角浮层 HUD 栈：不互挡、高对比数据区背板 */
+.nt-kline__hud-stack {
+  position: absolute;
+  top: var(--nt-sp-1);
+  left: var(--nt-sp-2);
+  right: 68px;
   z-index: 5;
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.nt-kline__ohlc-hud,
+.nt-kline__ind-hud,
+.nt-kline__sub-hud {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: var(--nt-radius-s);
+  background: color-mix(in srgb, var(--nt-bg-1) 82%, transparent);
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-micro);
+  line-height: 1.35;
+  color: var(--nt-text-2);
+}
+
+.nt-kline__hud-time {
+  color: var(--nt-text-3);
+  white-space: nowrap;
+}
+
+.nt-kline__hud-kv,
+.nt-kline__ind-item {
+  display: inline-flex;
   align-items: baseline;
-  padding: 4px 12px;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.nt-kline__hud-kv em,
+.nt-kline__ind-item em {
+  font-style: normal;
+  color: var(--nt-text-3);
+}
+
+.nt-kline__hud-kv strong,
+.nt-kline__ind-item strong {
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.nt-kline__hud-kv strong.is-up {
+  color: var(--nt-up);
+}
+
+.nt-kline__hud-kv strong.is-down {
+  color: var(--nt-down);
+}
+
+.nt-kline__hud-kv strong.is-token-warn {
+  color: var(--nt-warn);
+}
+
+.nt-kline__limit-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--nt-radius-s);
+  font-size: var(--nt-fs-micro);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.nt-kline__limit-badge.is-up {
+  color: var(--nt-up);
+  background: color-mix(in srgb, var(--nt-up) 16%, transparent);
+}
+
+.nt-kline__limit-badge.is-down {
+  color: var(--nt-down);
+  background: color-mix(in srgb, var(--nt-down) 16%, transparent);
+}
+
+.nt-kline__limit-badge.is-warn {
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+}
+
+.nt-kline__sub-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.nt-kline__sub-name {
+  font-style: normal;
+  color: var(--nt-text-3);
+  font-weight: 600;
+}
+
+.is-token-text-accent strong {
+  color: var(--nt-accent);
+}
+.is-token-text-accent2 strong {
+  color: var(--nt-accent-2);
+}
+.is-token-text-warn strong {
+  color: var(--nt-warn);
+}
+.is-token-text-danger strong {
+  color: var(--nt-danger);
+}
+.is-token-text-success strong {
+  color: var(--nt-success);
+}
+.is-token-text-info strong {
+  color: var(--nt-info);
+}
+.is-token-text-ai strong {
+  color: var(--nt-ai);
+}
+.is-token-text-up strong {
+  color: var(--nt-up);
+}
+.is-token-text-down strong {
+  color: var(--nt-down);
+}
+
+.nt-kline__kronos-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nt-sp-2);
+  padding: var(--nt-sp-1) var(--nt-sp-2);
+  background: var(--nt-bg-1);
+  border: 1px solid var(--nt-ai-border);
+  border-radius: var(--nt-radius-m);
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-caption);
+  line-height: 1.35;
+  color: var(--nt-text-2);
+  pointer-events: auto;
+}
+
+.nt-kline__kronos-tag {
+  padding: 1px 6px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-ai-soft);
+  color: var(--nt-ai);
+  font-weight: 600;
+  font-size: var(--nt-fs-micro);
+}
+
+.nt-kline__kronos-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--nt-sp-1);
+  white-space: nowrap;
+}
+
+.nt-kline__kronos-val {
+  color: var(--nt-ai);
+  font-weight: 600;
+}
+
+.nt-kline__kronos-sep {
+  color: var(--nt-border-2);
+}
+
+/* 测量读数气泡：bg-1 背板 + mono 数字，数据区可读性合同内 */
+.nt-kline__chip {
+  display: inline-flex;
+  gap: var(--nt-sp-2);
+  align-items: baseline;
+  padding: var(--nt-sp-1) var(--nt-sp-3);
   background: var(--nt-bg-1);
   border: 1px solid var(--nt-border-2);
   border-radius: var(--nt-radius-m);
@@ -649,11 +2725,20 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-2);
+  pointer-events: auto;
 }
 
 .nt-kline__chip b {
   color: var(--nt-text-1);
   font-weight: 600;
+}
+
+.nt-kline__chip .is-up {
+  color: var(--nt-up);
+}
+
+.nt-kline__chip .is-down {
+  color: var(--nt-down);
 }
 
 .nt-kline__chip-dim {
@@ -662,7 +2747,7 @@ onBeforeUnmount(() => {
 
 .nt-kline__chip-clear {
   margin-left: 2px;
-  padding: 0 4px;
+  padding: 0 var(--nt-sp-1);
   color: var(--nt-text-3);
   background: none;
   border: none;
@@ -673,5 +2758,14 @@ onBeforeUnmount(() => {
 
 .nt-kline__chip-clear:hover {
   color: var(--nt-text-1);
+}
+
+.nt-kline__chip-clear:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
+}
+
+:global(:root[data-motion='reduced']) .nt-kline-pill {
+  transition: none;
 }
 </style>

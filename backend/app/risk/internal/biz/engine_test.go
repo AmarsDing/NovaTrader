@@ -598,3 +598,174 @@ func TestProtectionStaleCloseDoesNotAlert(t *testing.T) {
 		t.Fatalf("expired lock must not block buys: %s %s", d.Rule, d.Reason)
 	}
 }
+
+func (r *rig) accountFor(account risk.AccountType, equity, dayStart, avail float64, holdings ...risk.Holding) {
+	r.generation++
+	if holdings == nil {
+		holdings = []risk.Holding{}
+	}
+	for i := range holdings {
+		if holdings[i].MarketValue == 0 && holdings[i].Quantity > 0 {
+			holdings[i].MarketValue = float64(holdings[i].Quantity) * holdings[i].AvgCost
+		}
+	}
+	cash := equity
+	for _, h := range holdings {
+		cash -= h.MarketValue
+	}
+	if err := r.e.OnAccount(context.Background(), AccountPayload{
+		Version: 1, Kind: "full", AccountID: "default", SnapshotID: fmt.Sprintf("%s-%d", account, r.generation), Generation: r.generation,
+		TradingDay: r.clock.In(tradecal.Shanghai()).Format("2006-01-02"), Cash: cash, FrozenCash: cash - avail, DayStartKnown: true,
+		AccountType: account, Equity: equity, Available: avail, DayStartEquity: dayStart,
+		Holdings: holdings, AsOf: r.clock, OpenOrders: []risk.OpenOrder{}, ObservedOrders: []string{},
+		Reconciliation: accountstate.Reconciliation{Status: "matched", AsOf: r.clock},
+	}); err != nil {
+		panic(err)
+	}
+}
+
+func TestEngineWiresR14RateComplianceAndCheckCancel(t *testing.T) {
+	repo := &fakeRepo{mode: risk.L1, haveMode: true, params: map[string]string{
+		"risk.max_daily_buys":     "50",
+		"risk.max_orders_per_sec": "100",
+	}}
+	r := newRig(t, repo)
+	ctx := context.Background()
+	r.account(1_000_000, 900_000, risk.Holding{Symbol: "000001.SZ", Quantity: 10_000, Available: 10_000, AvgCost: 10})
+
+	// 放行 20 笔真实卖单（推进时钟避开每秒上限）→ RecordOrder 记满 OrdersToday = 20。
+	for i := 0; i < 20; i++ {
+		r.clock = r.clock.Add(2 * time.Second)
+		r.q.m["000001.SZ"] = r.snap(10)
+		r.account(1_000_000, 900_000, risk.Holding{Symbol: "000001.SZ", Quantity: 10_000, Available: 10_000, AvgCost: 10})
+		s := buy(fmt.Sprintf("s%d", i), 100)
+		s.Side = risk.Sell
+		if d, _ := r.e.Check(ctx, s); !d.Approved {
+			t.Fatalf("sell %d rejected unexpectedly: %s %s", i, d.Rule, d.Reason)
+		}
+	}
+
+	// 独立 CheckCancel：留存 1s < 3s → 被 R14 拦截；保护性止损豁免；留存 5s 放行并累计 CancelsToday。
+	if d, _ := r.e.CheckCancel(ctx, risk.SIM, r.clock.Add(-1*time.Second), false); d.Approved || d.Rule != "R14" {
+		t.Fatalf("1s rest cancel must be rejected by R14: %+v", d)
+	}
+	if d, _ := r.e.CheckCancel(ctx, risk.SIM, r.clock.Add(-500*time.Millisecond), true); !d.Approved {
+		t.Fatalf("protective stop cancel must be exempt: %+v", d)
+	}
+
+	// 通过 OnOrderAction 再累计 8 笔撤单（共 9 笔，9/20 = 45% > 40%）。
+	for i := 0; i < 8; i++ {
+		r.e.OnOrderAction(OrderActionPayload{ClientID: fmt.Sprintf("c%d", i), AccountType: risk.SIM, Action: "cancel"})
+	}
+	// 下一笔正常委托必须因真实 OrdersToday=20, CancelsToday=9（45% > 40%）被 R14 拦截！
+	r.clock = r.clock.Add(2 * time.Second)
+	r.q.m["000001.SZ"] = r.snap(10)
+	r.account(1_000_000, 900_000)
+	if d, _ := r.e.Check(ctx, buy("after-cancel-storm", 100)); d.Approved || d.Rule != "R14" {
+		t.Fatalf("45%% cancel ratio must be enforced live by R14, got %+v", d)
+	}
+}
+
+func TestEngineWiresCorpActionLow10DCrisisAndSevereAnomaly(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+	r.account(1_000_000, 500_000)
+
+	// 1. 公司行动 + Low10D 接入 R03：核验通过放行，Low10D < 1.00 触发面值退市拦截。
+	r.e.UpdateCorporateAction(risk.CorporateActionInfo{
+		Symbol:       "000001.SZ",
+		DataVerified: true,
+	})
+	if d, _ := r.e.Check(ctx, buy("ca-ok", 100)); !d.Approved {
+		t.Fatalf("verified clean corp action should pass: %+v", d)
+	}
+	r.e.UpdateLow10D("000001.SZ", 0.96)
+	if d, _ := r.e.Check(ctx, buy("ca-low10d", 100)); d.Approved || d.Rule != "R03" {
+		t.Fatalf("Low10D=0.96 must fail R03 face-value delisting check: %+v", d)
+	}
+	// 恢复正常 Low10D 并测试全量替换 Fail-Closed：未在名单中的标的禁止买入。
+	r.e.SetLow10D(map[string]float64{"000001.SZ": 9.50})
+	r.e.ReplaceCorporateActions([]risk.CorporateActionInfo{
+		{Symbol: "600519.SH", DataVerified: true},
+	})
+	if d, _ := r.e.Check(ctx, buy("ca-missing", 100)); d.Approved || d.Rule != "R03" {
+		t.Fatalf("missing symbol after ReplaceCorporateActions must fail-closed at R03: %+v", d)
+	}
+	// 重新把 000001.SZ 加入核验表。
+	r.e.UpdateCorporateAction(risk.CorporateActionInfo{Symbol: "000001.SZ", DataVerified: true})
+
+	// 2. 严重异动余量接入 R03：余量 2% < 4% 拦截买入。
+	hr := 0.02
+	r.e.UpdateSevereAnomaly("000001.SZ", risk.SevereAnomalyState{Headroom10D: &hr})
+	if d, _ := r.e.Check(ctx, buy("sa-block", 100)); d.Approved || d.Rule != "R03" {
+		t.Fatalf("severe anomaly headroom 2%% must block at R03: %+v", d)
+	}
+	r.e.ReplaceSevereAnomaly(nil)
+
+	// 3. R17 危机流动性守卫接入：盘中触发 3 项指标升级 Lv3 → 权益买单被 R17 拦截，卖出仍放行。
+	ld := 85
+	micro := -0.08
+	disc := 0.20
+	st := r.e.OnCrisisMetricsIntraday(risk.CrisisMetrics{
+		LimitDownCount:            &ld,
+		MicroVsCSI300Excess3D:     &micro,
+		FuturesAnnualizedDiscount: &disc,
+	})
+	if st.Tier != risk.CrisisLv3 {
+		t.Fatalf("want CrisisLv3, got %+v", st)
+	}
+	if d, _ := r.e.Check(ctx, buy("crisis-block", 100)); d.Approved || d.Rule != "R17" {
+		t.Fatalf("Lv3 crisis must block equity buy at R17: %+v", d)
+	}
+	r.account(1_000_000, 500_000, risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10})
+	sell := buy("crisis-sell", 500)
+	sell.Side = risk.Sell
+	if d, _ := r.e.Check(ctx, sell); !d.Approved {
+		t.Fatalf("Lv3 crisis must never block sells: %+v", d)
+	}
+}
+
+func TestEngineHighsWatermarkClearedOnCloseAndRollDay(t *testing.T) {
+	r := newRig(t, nil)
+	ctx := context.Background()
+
+	// 1. SIM 和 LIVE 同时持有 000001.SZ，拉高到 12.00 写入 e.highs 水位线。
+	r.accountFor(risk.SIM, 1_000_000, 1_000_000, 500_000,
+		risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10.00})
+	r.accountFor(risk.LIVE, 1_000_000, 1_000_000, 500_000,
+		risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10.00})
+	r.q.m["000001.SZ"] = Snapshot{Symbol: "000001.SZ", Time: r.clock, AsOf: r.clock, PreClose: 11.50, Last: 12.00, Bid1: 11.99, Ask1: 12.00, Amount: 3e8}
+	r.e.OnSnapshot(ctx, SnapshotMetaPayload{})
+	if r.e.highs["SIM|000001.SZ"] != 12.00 || r.e.highs["LIVE|000001.SZ"] != 12.00 {
+		t.Fatalf("expected both watermarks at 12.00, got %+v", r.e.highs)
+	}
+
+	// 2. SIM 清仓（持仓表不再包含 000001.SZ）→ installAccount 必须立刻清理 SIM|000001.SZ，同时保留 LIVE|000001.SZ。
+	r.accountFor(risk.SIM, 1_000_000, 1_000_000, 1_000_000)
+	if _, exists := r.e.highs["SIM|000001.SZ"]; exists {
+		t.Fatalf("closed position watermark must be pruned on installAccount: %+v", r.e.highs)
+	}
+	if r.e.highs["LIVE|000001.SZ"] != 12.00 {
+		t.Fatalf("other account watermark must stay intact: %+v", r.e.highs)
+	}
+
+	// 3. SIM 同日重新以 10.00 买入，现价 10.10 不得因旧 12.00 水位线误触发 ExitTrailing！
+	r.pub.msgs = nil
+	r.accountFor(risk.SIM, 1_000_000, 1_000_000, 500_000,
+		risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10.00})
+	r.q.m["000001.SZ"] = Snapshot{Symbol: "000001.SZ", Time: r.clock, AsOf: r.clock, PreClose: 10.00, Last: 10.10, Bid1: 10.09, Ask1: 10.10, Amount: 3e8}
+	r.e.OnSnapshot(ctx, SnapshotMetaPayload{})
+	for _, msg := range r.pub.msgs {
+		ex := msg.(ExitPayload)
+		if ex.Account == risk.SIM && ex.Trigger == risk.ExitTrailing {
+			t.Fatalf("re-entered position must not trigger stale ExitTrailing: %+v", ex)
+		}
+	}
+
+	// 4. 换日 rollDay 清空全部水位线（含 LIVE）。
+	r.clock = time.Date(2026, 10, 12, 10, 0, 0, 0, tradecal.Shanghai())
+	r.e.rollDay(r.clock)
+	if len(r.e.highs) != 0 {
+		t.Fatalf("rollDay must clear all highs watermarks, got %+v", r.e.highs)
+	}
+}

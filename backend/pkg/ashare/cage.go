@@ -38,7 +38,7 @@ func CageBenchmark(sell bool, bid1, ask1, last, prevClose float64) float64 {
 }
 
 // Cage 返回连续竞价阶段的有效申报价格边界：买入时是上限，卖出时是下限。
-// 主板、创业板：基准价 ±2% 与 ±10 个价位取宽。科创板：±2%，没有 10 个价位兜底。
+// 主板：基准价 ±2% 与 ±10 个价位取宽。创业板（300/301）、科创板（688/689）：严格 ±2%，没有 10 个价位兜底。
 // 北交所：±5% 与 ±10 个价位取宽。边界按分取整到合法一侧：上限向下取，下限向上取。
 func Cage(raw string, sell bool, benchmark float64) (float64, error) {
 	sym, err := symbol.Parse(raw)
@@ -51,7 +51,7 @@ func Cage(raw string, sell bool, benchmark float64) (float64, error) {
 	}
 	pct, floorTicks := int64(2), int64(10)
 	switch {
-	case isSTAR(sym.Code):
+	case isSTAR(sym.Code), isChiNext(sym):
 		floorTicks = 0
 	case sym.Market == "BJ":
 		pct = 5
@@ -71,6 +71,10 @@ func Cage(raw string, sell bool, benchmark float64) (float64, error) {
 		byPct = 1
 	}
 	return float64(byPct) / 100, nil
+}
+
+func isChiNext(sym symbol.Symbol) bool {
+	return sym.Market == "SZ" && len(sym.Code) >= 2 && sym.Code[:2] == "30"
 }
 
 // OnTick 判断价格是否落在 0.01 元价位上。

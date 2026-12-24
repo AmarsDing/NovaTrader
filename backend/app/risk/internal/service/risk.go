@@ -75,6 +75,21 @@ func (s *RiskService) CheckOrder(ctx context.Context, req *v1.CheckOrderRequest)
 	return out, nil
 }
 
+// CheckCancel 执行独立撤单合规校验（R14 2025.07：最小挂单留存 + 撤单率 + 速度上限）。
+func (s *RiskService) CheckCancel(ctx context.Context, account risk.AccountType, placedAt time.Time, protectiveStop bool) (*v1.CheckOrderReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	d, lat := s.e.CheckCancel(ctx, account, placedAt, protectiveStop)
+	out := &v1.CheckOrderReply{
+		Approved: d.Approved, Volume: int32(d.Volume), Adjusted: d.Adjusted,
+		Rule: d.Rule, Reason: d.Reason, LatencyUs: lat.Microseconds(),
+	}
+	for _, r := range d.Results {
+		out.Results = append(out.Results, &v1.RuleResult{Rule: r.Rule, Name: r.Name, Pass: r.Pass, Note: r.Note, Volume: int32(r.Volume)})
+	}
+	return out, nil
+}
+
 // PreviewOrder 干跑试算（G7）：与 CheckOrder 同一装配与守卫，但不落单、不占预约、不进审计。
 func (s *RiskService) PreviewOrder(ctx context.Context, req *v1.CheckOrderRequest) (*v1.PreviewOrderReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
@@ -261,10 +276,12 @@ func (s *RiskService) ListRejectRecords(ctx context.Context, req *v1.RejectRecor
 	return out, nil
 }
 
-// Limits 返回各项限额的上限与当前用量（监控驾驶舱 P1，只读）。
+// Limits 返回单一隔离账本的各项限额上限与当前用量（监控驾驶舱 P1，只读）。
+// account_type 为空时解析为默认隔离账本并在响应中明确回传，绝不混算 SIM 与 LIVE。
 func (s *RiskService) Limits(_ context.Context, req *v1.LimitsRequest) (*v1.LimitsReply, error) {
-	out := &v1.LimitsReply{AccountType: strings.ToUpper(strings.TrimSpace(req.GetAccountType()))}
-	for _, item := range s.e.Limits(req.GetAccountType()) {
+	resolved := s.e.ResolveLimitsAccount(req.GetAccountType())
+	out := &v1.LimitsReply{AccountType: string(resolved)}
+	for _, item := range s.e.Limits(string(resolved)) {
 		out.Items = append(out.Items, &v1.LimitItem{
 			Key: item.Key, Name: item.Name, Unit: item.Unit,
 			Limit: item.Limit, Used: item.Used, Ratio: item.Ratio, Note: item.Note,

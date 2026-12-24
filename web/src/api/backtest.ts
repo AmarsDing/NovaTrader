@@ -1,9 +1,16 @@
 import { request } from '@/api/http'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
-import type { BacktestReport, BacktestTask, BacktestTaskDetail, BacktestTrade, StrategyMeta, TrustBar } from './types/backtest'
+import type {
+  BacktestReport as BaseBacktestReport,
+  BacktestTask,
+  BacktestTaskDetail,
+  BacktestTrade,
+  ReportMetrics,
+  StrategyMeta,
+  TrustBar,
+} from './types/backtest'
 
 export type {
-  BacktestReport,
   BacktestTask,
   BacktestTaskDetail,
   BacktestTrade,
@@ -12,6 +19,87 @@ export type {
   StrategyMeta,
   TrustBar,
 } from './types/backtest'
+
+/** Brinson-Fachler (1985) 单行业三因子归因明细（没取到 ≠ 0，缺失字段保留 null）。 */
+export interface BrinsonSectorEffect {
+  sector: string
+  portfolioWeight: number | null
+  benchmarkWeight: number | null
+  activeWeight: number | null
+  portfolioReturn: number | null
+  benchmarkReturn: number | null
+  allocation: number | null
+  selection: number | null
+  interaction: number | null
+  totalEffect: number | null
+}
+
+/** 组合相对基准的 Brinson-Fachler 行业归因汇总。 */
+export interface BrinsonAttribution {
+  portfolioReturn: number | null
+  benchmarkReturn: number | null
+  excessReturn: number | null
+  allocation: number | null
+  selection: number | null
+  interaction: number | null
+  residual: number | null
+  sectors: BrinsonSectorEffect[]
+}
+
+/** Politis-Romano 平稳循环分块重采样 Monte Carlo 分位数与尾部风险。 */
+export interface MonteCarloSummary {
+  runs: number | null
+  block: number | null
+  method: string
+  returnP2_5: number | null
+  returnP5: number | null
+  returnP50: number | null
+  returnP95: number | null
+  returnP97_5: number | null
+  drawdownP2_5: number | null
+  drawdownP5: number | null
+  drawdownP50: number | null
+  drawdownP95: number | null
+  drawdownP97_5: number | null
+  drawdownP99: number | null
+  drawdownCVaR95: number | null
+  lossProb: number | null
+  ddThreshold: number | null
+  ddBreach: number | null
+}
+
+/** 滚动前推单窗（支持 Purge / Embargo 隔离带与 PBO 过拟合概率）。 */
+export interface WalkForwardWindow {
+  trainStart: string
+  trainEnd: string
+  testStart: string
+  testEnd: string
+  purgeDays: number | null
+  embargoDays: number | null
+  robustness: number | null
+  pbo: number | null
+  train?: ReportMetrics | null
+  test?: ReportMetrics | null
+}
+
+/** 滚动前推（Purged / Embargoed Walk-Forward）样本外拼接表现。 */
+export interface WalkForwardSummary {
+  purgeDays: number | null
+  embargoDays: number | null
+  oosSharpeRatio: number | null
+  meanIsSharpe: number | null
+  sharpeDecay: number | null
+  stitchedDsr: number | null
+  flags: string[]
+  combined?: ReportMetrics | null
+  windows: WalkForwardWindow[]
+}
+
+export interface BacktestReport extends BaseBacktestReport {
+  brinsonAttribution?: BrinsonAttribution | null
+  monteCarlo?: MonteCarloSummary | null
+  walkForward?: WalkForwardSummary | null
+}
 
 export async function listStrategies(): Promise<StrategyMeta[]> {
   const data = await request('/api/backtest/strategies')
@@ -30,22 +118,111 @@ export function createTask(body: Record<string, unknown>): Promise<unknown> {
   return request('/api/backtest/tasks', { method: 'POST', json: body })
 }
 
+function normalizeReportMetrics(raw: unknown): ReportMetrics {
+  const m = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
+  return {
+    totalReturn: num(pick(m, 'total_return', 'totalReturn')),
+    annualReturn: num(pick(m, 'annual_return', 'annualReturn')),
+    maxDrawdown: num(pick(m, 'max_drawdown', 'maxDrawdown')),
+    sharpe: num(pick(m, 'sharpe')),
+    winRate: num(pick(m, 'win_rate', 'winRate')),
+    profitFactor: num(pick(m, 'profit_factor', 'profitFactor')),
+    rounds: num(pick(m, 'rounds')),
+  }
+}
+
+export function normalizeBrinsonAttribution(raw: unknown): BrinsonAttribution | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as RawRecord
+  return {
+    portfolioReturn: num(pick(r, 'portfolio_return', 'portfolioReturn')),
+    benchmarkReturn: num(pick(r, 'benchmark_return', 'benchmarkReturn')),
+    excessReturn: num(pick(r, 'excess_return', 'excessReturn')),
+    allocation: num(pick(r, 'allocation')),
+    selection: num(pick(r, 'selection')),
+    interaction: num(pick(r, 'interaction')),
+    residual: num(pick(r, 'residual')),
+    sectors: asList<RawRecord>(r, 'sectors').map((s) => ({
+      sector: pick<string>(s, 'sector') || '',
+      portfolioWeight: num(pick(s, 'portfolio_weight', 'portfolioWeight')),
+      benchmarkWeight: num(pick(s, 'benchmark_weight', 'benchmarkWeight')),
+      activeWeight: num(pick(s, 'active_weight', 'activeWeight')),
+      portfolioReturn: num(pick(s, 'portfolio_return', 'portfolioReturn')),
+      benchmarkReturn: num(pick(s, 'benchmark_return', 'benchmarkReturn')),
+      allocation: num(pick(s, 'allocation')),
+      selection: num(pick(s, 'selection')),
+      interaction: num(pick(s, 'interaction')),
+      totalEffect: num(pick(s, 'total_effect', 'totalEffect')),
+    })),
+  }
+}
+
+export function normalizeMonteCarlo(raw: unknown): MonteCarloSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as RawRecord
+  return {
+    runs: num(pick(r, 'runs')),
+    block: num(pick(r, 'block')),
+    method: pick<string>(r, 'method') || '',
+    returnP2_5: num(pick(r, 'return_p2_5', 'returnP2_5')),
+    returnP5: num(pick(r, 'return_p5', 'returnP5')),
+    returnP50: num(pick(r, 'return_p50', 'returnP50')),
+    returnP95: num(pick(r, 'return_p95', 'returnP95')),
+    returnP97_5: num(pick(r, 'return_p97_5', 'returnP97_5')),
+    drawdownP2_5: num(pick(r, 'drawdown_p2_5', 'drawdownP2_5')),
+    drawdownP5: num(pick(r, 'drawdown_p5', 'drawdownP5')),
+    drawdownP50: num(pick(r, 'drawdown_p50', 'drawdownP50')),
+    drawdownP95: num(pick(r, 'drawdown_p95', 'drawdownP95')),
+    drawdownP97_5: num(pick(r, 'drawdown_p97_5', 'drawdownP97_5')),
+    drawdownP99: num(pick(r, 'drawdown_p99', 'drawdownP99')),
+    drawdownCVaR95: num(pick(r, 'drawdown_cvar95', 'drawdownCVaR95', 'drawdownCvar95')),
+    lossProb: num(pick(r, 'loss_prob', 'lossProb')),
+    ddThreshold: num(pick(r, 'dd_threshold', 'ddThreshold')),
+    ddBreach: num(pick(r, 'dd_breach', 'ddBreach')),
+  }
+}
+
+export function normalizeWalkForward(raw: unknown): WalkForwardSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as RawRecord
+  const combinedRaw = r.combined && typeof r.combined === 'object' ? (r.combined as RawRecord) : null
+  const combined = combinedRaw ? normalizeReportMetrics(combinedRaw) : null
+  return {
+    purgeDays: num(pick(r, 'purge_days', 'purgeDays')),
+    embargoDays: num(pick(r, 'embargo_days', 'embargoDays')),
+    oosSharpeRatio: num(pick(r, 'oos_sharpe_ratio', 'oosSharpeRatio', 'oos_sharpe', 'oosSharpe')) ?? combined?.sharpe ?? null,
+    meanIsSharpe: num(pick(r, 'mean_is_sharpe', 'meanIsSharpe')),
+    sharpeDecay: num(pick(r, 'sharpe_decay', 'sharpeDecay')),
+    stitchedDsr: num(pick(r, 'stitched_dsr', 'stitchedDsr')),
+    flags: Array.isArray(r.flags) ? r.flags.map(String) : [],
+    combined,
+    windows: asList<RawRecord>(r, 'windows').map((w) => ({
+      trainStart: pick<string>(w, 'train_start', 'trainStart') || '',
+      trainEnd: pick<string>(w, 'train_end', 'trainEnd') || '',
+      testStart: pick<string>(w, 'test_start', 'testStart') || '',
+      testEnd: pick<string>(w, 'test_end', 'testEnd') || '',
+      purgeDays: num(pick(w, 'purge_days', 'purgeDays')),
+      embargoDays: num(pick(w, 'embargo_days', 'embargoDays')),
+      robustness: num(pick(w, 'robustness')),
+      pbo: num(pick(w, 'pbo')),
+      train: w.train && typeof w.train === 'object' ? normalizeReportMetrics(w.train) : null,
+      test: w.test && typeof w.test === 'object' ? normalizeReportMetrics(w.test) : null,
+    })),
+  }
+}
+
 export async function getReport(id: string): Promise<BacktestReport> {
   const data = await request(`/api/backtest/tasks/${encodeURIComponent(id)}/report`)
   const record = (data && typeof data === 'object' ? data : {}) as RawRecord
   const report = (record.report && typeof record.report === 'object' ? record.report : record) as RawRecord
-  const metrics = (report.metrics && typeof report.metrics === 'object' ? report.metrics : {}) as RawRecord
   const equity = Array.isArray(report.equity) ? (report.equity as RawRecord[]) : []
+  const brinsonAttribution = normalizeBrinsonAttribution(
+    report.brinson ?? report.brinson_attribution ?? report.brinsonAttribution,
+  )
+  const monteCarlo = normalizeMonteCarlo(report.monte_carlo ?? report.monteCarlo)
+  const walkForward = normalizeWalkForward(report.walk_forward ?? report.walkForward)
   return {
-    metrics: {
-      totalReturn: num(pick(metrics, 'total_return', 'totalReturn')),
-      annualReturn: num(pick(metrics, 'annual_return', 'annualReturn')),
-      maxDrawdown: num(pick(metrics, 'max_drawdown', 'maxDrawdown')),
-      sharpe: num(pick(metrics, 'sharpe')),
-      winRate: num(pick(metrics, 'win_rate', 'winRate')),
-      profitFactor: num(pick(metrics, 'profit_factor', 'profitFactor')),
-      rounds: num(pick(metrics, 'rounds')),
-    },
+    metrics: normalizeReportMetrics(report.metrics),
     equity: equity.map((raw) => ({
       day: String(pick(raw, 'day') || '').slice(0, 10),
       equity: num(pick(raw, 'equity')),
@@ -54,6 +231,9 @@ export async function getReport(id: string): Promise<BacktestReport> {
     })),
     warnings: Array.isArray(report.warnings) ? report.warnings.map(String) : [],
     assumptions: Array.isArray(report.assumptions) ? report.assumptions.map(String) : [],
+    ...(brinsonAttribution ? { brinsonAttribution } : {}),
+    ...(monteCarlo ? { monteCarlo } : {}),
+    ...(walkForward ? { walkForward } : {}),
   }
 }
 
@@ -332,5 +512,103 @@ export async function getAdmission(strategy = ''): Promise<Admission> {
     tradingDays: num(pick(record, 'tradingDays', 'trading_days', 'days')) ?? (days ? Number(days[1]) : null),
     requiredDays: num(pick(record, 'requiredDays', 'required_days', 'target')) ?? (required ? Number(required[1]) : null),
     items: mapped,
+  }
+}
+
+/* ---------- 业务深度方案 D5（只读）：周报 / 月报（backtest PeriodReport，此前前端零调用） ---------- */
+
+export interface PeriodBook {
+  book: string
+  days: number
+  startEquity: number | null
+  endEquity: number | null
+  /** 小数 */
+  ret: number | null
+  maxDrawdown: number | null
+}
+
+export interface PeriodIntro {
+  day: string
+  sampleCount: number
+  winRate: number | null
+  avgReturn: number | null
+  missedCount: number
+  triggered: boolean
+}
+
+export interface PeriodTask {
+  id: string
+  kind: string
+  name: string
+  strategy: string
+  status: string
+  finishedAt: string
+  totalReturn: number | null
+  maxDrawdown: number | null
+  sharpe: number | null
+}
+
+export interface PeriodProposal {
+  id: string
+  strategy: string
+  status: string
+  reason: string
+  createdAt: string
+  decidedBy: string
+}
+
+export interface PeriodReport {
+  period: string
+  start: string
+  end: string
+  books: PeriodBook[]
+  introspections: PeriodIntro[]
+  tasks: PeriodTask[]
+  proposals: PeriodProposal[]
+}
+
+export async function getPeriodReport(period: 'week' | 'month', date = ''): Promise<PeriodReport> {
+  const data = await request('/api/backtest/reports/period', { query: { period, date: date || undefined } })
+  const raw = (data ?? {}) as RawRecord
+  const rep = (raw.report && typeof raw.report === 'object' ? raw.report : {}) as RawRecord
+  return {
+    period: pick<string>(raw, 'period') || period,
+    start: pick<string>(raw, 'start') || '',
+    end: pick<string>(raw, 'end') || '',
+    books: asList<RawRecord>(rep, 'books').map((b) => ({
+      book: pick<string>(b, 'book') || '',
+      days: num(pick(b, 'days')) ?? 0,
+      startEquity: num(pick(b, 'start_equity', 'startEquity')),
+      endEquity: num(pick(b, 'end_equity', 'endEquity')),
+      ret: num(pick(b, 'return')),
+      maxDrawdown: num(pick(b, 'max_drawdown', 'maxDrawdown')),
+    })),
+    introspections: asList<RawRecord>(rep, 'introspections').map((r) => ({
+      day: pick<string>(r, 'day') || '',
+      sampleCount: num(pick(r, 'sample_count', 'sampleCount')) ?? 0,
+      winRate: num(pick(r, 'win_rate', 'winRate')),
+      avgReturn: num(pick(r, 'avg_return', 'avgReturn')),
+      missedCount: num(pick(r, 'missed_count', 'missedCount')) ?? 0,
+      triggered: !!r.triggered,
+    })),
+    tasks: asList<RawRecord>(rep, 'tasks').map((t) => ({
+      id: String(pick(t, 'id') ?? ''),
+      kind: pick<string>(t, 'kind') || '',
+      name: pick<string>(t, 'name') || '',
+      strategy: pick<string>(t, 'strategy') || '',
+      status: pick<string>(t, 'status') || '',
+      finishedAt: pick<string>(t, 'finished_at', 'finishedAt') || '',
+      totalReturn: num(pick(t, 'total_return', 'totalReturn')),
+      maxDrawdown: num(pick(t, 'max_drawdown', 'maxDrawdown')),
+      sharpe: num(pick(t, 'sharpe')),
+    })),
+    proposals: asList<RawRecord>(rep, 'proposals').map((p) => ({
+      id: String(pick(p, 'id') ?? ''),
+      strategy: pick<string>(p, 'strategy') || '',
+      status: pick<string>(p, 'status') || '',
+      reason: pick<string>(p, 'reason') || '',
+      createdAt: pick<string>(p, 'created_at', 'createdAt') || '',
+      decidedBy: pick<string>(p, 'decided_by', 'decidedBy') || '',
+    })),
   }
 }

@@ -1,5 +1,5 @@
-// M13-T04 实盘回报轮询回路：交易时段 2s / 非交易时段 30s 拉取 broker-gw
-// 快照，交给 biz.ApplyBrokerReport 归并入账。
+// 实盘回报轮询回路：交易时段 2s / 非交易时段 30s 拉取实盘通道（MiniQMT 主通道的
+// PollEvents + Snapshot，或降级 emfile 的 broker-gw 快照），交给 biz.ApplyBrokerReport 归并入账。
 //
 // 纪律（对齐 M13 设计 T04 与包级 live_channel 注释）：
 //   - broker 未连接（健康链 Tracker 停在 idle/down）时明示休眠——不发起调用、
@@ -13,10 +13,12 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"server/app/trade/internal/biz"
 	"server/pkg/brokerif"
+	"server/pkg/brokerif/qmt"
 	"server/pkg/brokerif/remote"
 	"server/pkg/events"
 	"server/pkg/observe"
@@ -24,7 +26,7 @@ import (
 	"server/pkg/tradecal"
 )
 
-// ReportSource 是实盘回报的只读来源：remote.Client 天然实现，
+// ReportSource 是东财文件单实盘回报的只读来源：remote.Client 天然实现，
 // 测试注入 broker-gw simulator 语义的回放器（同一协议载荷，不经网络）。
 type ReportSource interface {
 	Snapshot(context.Context) (json.RawMessage, error)
@@ -35,7 +37,7 @@ const (
 	reportTickNonTrading = 30 * time.Second
 )
 
-// reportSource 选择回报来源：测试注入优先，否则用装配好的 emfile 客户端。
+// reportSource 选择 emfile 回报来源：测试注入优先，否则用装配好的 emfile 客户端。
 func (r *Runner) reportSource() ReportSource {
 	if r.reportSrc != nil {
 		return r.reportSrc
@@ -46,10 +48,14 @@ func (r *Runner) reportSource() ReportSource {
 	return nil
 }
 
+func (r *Runner) hasReportChannel() bool {
+	return (r.live != nil && r.live.QMTClient != nil) || r.reportSource() != nil
+}
+
 // reportLoop 与 loop/liveProbeLoop 同一派发纪律：Start 内统一 wg.Add+go，
-// ctx 取消即退出。通道未装配（nil 客户端）时如实缺席不占循环。
+// ctx 取消即退出。通道未装配时如实缺席不占循环。
 func (r *Runner) reportLoop(ctx context.Context) {
-	if r.reportSource() == nil {
+	if !r.hasReportChannel() {
 		return
 	}
 	next := time.Duration(0)
@@ -112,12 +118,28 @@ func (t reportTick) halted() bool {
 	return t.out.Reconciled != nil && !*t.out.Reconciled
 }
 
-// reportOnce 执行一拍：休眠判定 → 快照 → 解析 → 归并。错误全部显式返回，
-// 「没取到」不写成「没有」。
+// reportOnce 执行一拍：优先消费 MiniQMT 主通道（PollEvents + Snapshot），
+// 主通道未配置或停机时再走 emfile 备通道。错误全部显式返回，「没取到」不写成「没有」。
 func (r *Runner) reportOnce(ctx context.Context) (tick reportTick) {
+	if r.live != nil && r.live.QMTClient != nil {
+		qmtActive := true
+		if r.live.QMTTracker != nil {
+			st, _ := r.live.QMTTracker.Current()
+			if st == brokerif.Idle || st == brokerif.Down {
+				qmtActive = false
+			}
+		}
+		if qmtActive {
+			return r.qmtReportOnce(ctx)
+		}
+		if r.reportSource() == nil {
+			st, _ := r.live.QMTTracker.Current()
+			return reportTick{dormant: true, reason: "MiniQMT 未连接（" + string(st) + "），回报轮询休眠"}
+		}
+	}
 	src := r.reportSource()
 	if src == nil {
-		return reportTick{dormant: true, reason: "emfile 通道未装配"}
+		return reportTick{dormant: true, reason: "实盘回报通道未装配"}
 	}
 	if tr := r.liveTracker(); tr != nil {
 		status, _ := tr.Current()
@@ -148,6 +170,169 @@ func (r *Runner) reportOnce(ctx context.Context) (tick reportTick) {
 	done(observe.Succeeded)
 	tick.out, tick.merged = out, true
 	return tick
+}
+
+// qmtReportOnce 拉取 MiniQMT 异步事件队列（PollEvents）+ 实时快照（Snapshot），
+// 合并成交与委托终态后归并进 Engine.ApplyBrokerReport，并在归并成功后推进事件游标。
+func (r *Runner) qmtReportOnce(ctx context.Context) (tick reportTick) {
+	if r.live == nil || r.live.QMTClient == nil {
+		return reportTick{dormant: true, reason: "MiniQMT 通道未装配"}
+	}
+	done := observe.ForService("trade").Op("broker_report").Begin()
+	r.qmtSeqMu.Lock()
+	since := r.qmtEventSeq
+	r.qmtSeqMu.Unlock()
+
+	evRes, evErr := r.live.QMTClient.PollEvents(ctx, since, 200)
+	snap, err := r.live.QMTClient.Snapshot(ctx)
+	if err != nil {
+		done(observe.Failed)
+		tick.err = err
+		return tick
+	}
+	var polled []qmt.BrokerEvent
+	if evErr == nil {
+		polled = evRes.Events
+	}
+	rep := qmtSnapshotToBrokerReport(snap, polled)
+	ctx = events.OpenTrace(ctx)
+	out, err := r.e.ApplyBrokerReport(ctx, rep)
+	if err != nil {
+		observe.FinishError(done, err)
+		tick.err = err
+		return tick
+	}
+	if evErr == nil && evRes.NextSeq > since {
+		r.qmtSeqMu.Lock()
+		if evRes.NextSeq > r.qmtEventSeq {
+			r.qmtEventSeq = evRes.NextSeq
+		}
+		r.qmtSeqMu.Unlock()
+	}
+	done(observe.Succeeded)
+	tick.out, tick.merged = out, true
+	return tick
+}
+
+// qmtSnapshotToBrokerReport 将 MiniQMT 的 AccountSnapshot 与 PollEvents 增量回调事件
+// 合并转换为 biz.BrokerReport，供 Engine.ApplyBrokerReport 幂等入账成交、推进委托状态
+// （含 StatusCancelling → StatusCancelled 终态确认触发追价重报）与持仓对账。
+func qmtSnapshotToBrokerReport(snap qmt.AccountSnapshot, evs []qmt.BrokerEvent) biz.BrokerReport {
+	asOf := time.Now()
+	if snap.ObservedAt > 0 {
+		asOf = time.Unix(int64(snap.ObservedAt), 0)
+	}
+	rep := biz.BrokerReport{
+		Account: snap.AccountID,
+		AsOf:    asOf,
+		Orders: biz.ReportSection[biz.BrokerOrderReport]{
+			Ready: true,
+		},
+		Executions: biz.ReportSection[biz.BrokerExecution]{
+			Ready: true,
+		},
+		Positions: biz.ReportSection[biz.RemotePosition]{
+			Ready: true,
+		},
+		Cash: biz.ReportSection[biz.BrokerCash]{
+			Ready: true,
+			Records: []biz.BrokerCash{{
+				Balance:   snap.Balance,
+				Available: snap.Available,
+				Frozen:    snap.Frozen,
+			}},
+		},
+	}
+
+	for _, p := range snap.Positions {
+		sym := p.Symbol
+		if parsed, err := symbol.Parse(sym); err == nil {
+			sym = parsed.Tongdaxin()
+		}
+		rep.Positions.Records = append(rep.Positions.Records, biz.RemotePosition{
+			Symbol:    sym,
+			Quantity:  p.Quantity,
+			Available: p.Available,
+		})
+	}
+
+	orderIdx := make(map[string]int, len(snap.Orders))
+	upsertOrder := func(o qmt.OrderReceipt) {
+		sid := strings.TrimSpace(o.ClientID)
+		if sid == "" {
+			return
+		}
+		sym := o.Symbol
+		if parsed, err := symbol.Parse(sym); err == nil {
+			sym = parsed.Tongdaxin()
+		}
+		row := biz.BrokerOrderReport{
+			SID:          sid,
+			Symbol:       sym,
+			Side:         strings.ToLower(strings.TrimSpace(o.Side)),
+			State:        strings.ToUpper(strings.TrimSpace(o.State)),
+			Price:        o.Price,
+			Volume:       o.Volume,
+			Filled:       o.FilledVolume,
+			RejectDetail: o.Reason,
+		}
+		if idx, exists := orderIdx[sid]; exists {
+			rep.Orders.Records[idx] = row
+		} else {
+			orderIdx[sid] = len(rep.Orders.Records)
+			rep.Orders.Records = append(rep.Orders.Records, row)
+		}
+	}
+	for _, o := range snap.Orders {
+		upsertOrder(o)
+	}
+
+	execSeen := make(map[string]bool, len(snap.Trades))
+	addTrade := func(tr qmt.TradeReceipt) {
+		eid := strings.TrimSpace(tr.ExecID)
+		if eid == "" || execSeen[eid] {
+			return
+		}
+		execSeen[eid] = true
+		sym := tr.Symbol
+		if parsed, err := symbol.Parse(sym); err == nil {
+			sym = parsed.Tongdaxin()
+		}
+		amt := tr.Amount
+		if amt <= 0 && tr.Volume > 0 && tr.Price > 0 {
+			amt = tr.Price * float64(tr.Volume)
+		}
+		rep.Executions.Records = append(rep.Executions.Records, biz.BrokerExecution{
+			SID:    strings.TrimSpace(tr.ClientID),
+			ExecID: eid,
+			Symbol: sym,
+			Side:   strings.ToLower(strings.TrimSpace(tr.Side)),
+			Kind:   "FILL",
+			Qty:    tr.Volume,
+			Price:  tr.Price,
+			Amount: amt,
+		})
+	}
+	for _, tr := range snap.Trades {
+		addTrade(tr)
+	}
+
+	// 合并异步回调队列（PollEvents）中的最新 order/trade 事件，确保实时终态与成交不遗漏。
+	for _, ev := range evs {
+		switch ev.Type {
+		case "order":
+			var o qmt.OrderReceipt
+			if err := json.Unmarshal(ev.Payload, &o); err == nil {
+				upsertOrder(o)
+			}
+		case "trade":
+			var tr qmt.TradeReceipt
+			if err := json.Unmarshal(ev.Payload, &tr); err == nil {
+				addTrade(tr)
+			}
+		}
+	}
+	return rep
 }
 
 func (r *Runner) liveTracker() *brokerif.Tracker {

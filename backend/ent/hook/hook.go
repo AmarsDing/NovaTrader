@@ -32,6 +32,18 @@ func (f AgentDecisionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AgentDecisionMutation", m)
 }
 
+// The AlertIncidentFunc type is an adapter to allow the use of ordinary
+// function as AlertIncident mutator.
+type AlertIncidentFunc func(context.Context, *ent.AlertIncidentMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AlertIncidentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AlertIncidentMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AlertIncidentMutation", m)
+}
+
 // The AlertRuleFunc type is an adapter to allow the use of ordinary
 // function as AlertRule mutator.
 type AlertRuleFunc func(context.Context, *ent.AlertRuleMutation) (ent.Value, error)
@@ -102,6 +114,42 @@ func (f BacktestTradeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.BacktestTradeMutation", m)
+}
+
+// The BrainRunCheckpointFunc type is an adapter to allow the use of ordinary
+// function as BrainRunCheckpoint mutator.
+type BrainRunCheckpointFunc func(context.Context, *ent.BrainRunCheckpointMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f BrainRunCheckpointFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.BrainRunCheckpointMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.BrainRunCheckpointMutation", m)
+}
+
+// The CausalGraphEdgeFunc type is an adapter to allow the use of ordinary
+// function as CausalGraphEdge mutator.
+type CausalGraphEdgeFunc func(context.Context, *ent.CausalGraphEdgeMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CausalGraphEdgeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.CausalGraphEdgeMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.CausalGraphEdgeMutation", m)
+}
+
+// The CausalGraphNodeFunc type is an adapter to allow the use of ordinary
+// function as CausalGraphNode mutator.
+type CausalGraphNodeFunc func(context.Context, *ent.CausalGraphNodeMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CausalGraphNodeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.CausalGraphNodeMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.CausalGraphNodeMutation", m)
 }
 
 // The CollectCursorFunc type is an adapter to allow the use of ordinary
@@ -188,6 +236,18 @@ func (f DatasetRecordFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DatasetRecordMutation", m)
 }
 
+// The DayPlanFunc type is an adapter to allow the use of ordinary
+// function as DayPlan mutator.
+type DayPlanFunc func(context.Context, *ent.DayPlanMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DayPlanFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DayPlanMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DayPlanMutation", m)
+}
+
 // The DecisionPlanFunc type is an adapter to allow the use of ordinary
 // function as DecisionPlan mutator.
 type DecisionPlanFunc func(context.Context, *ent.DecisionPlanMutation) (ent.Value, error)
@@ -236,6 +296,18 @@ func (f EtfShareFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, er
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EtfShareMutation", m)
 }
 
+// The EventCalendarFunc type is an adapter to allow the use of ordinary
+// function as EventCalendar mutator.
+type EventCalendarFunc func(context.Context, *ent.EventCalendarMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventCalendarFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventCalendarMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventCalendarMutation", m)
+}
+
 // The EventDispositionFunc type is an adapter to allow the use of ordinary
 // function as EventDisposition mutator.
 type EventDispositionFunc func(context.Context, *ent.EventDispositionMutation) (ent.Value, error)
@@ -248,6 +320,30 @@ func (f EventDispositionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventDispositionMutation", m)
 }
 
+// The EventImpactProfileFunc type is an adapter to allow the use of ordinary
+// function as EventImpactProfile mutator.
+type EventImpactProfileFunc func(context.Context, *ent.EventImpactProfileMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventImpactProfileFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventImpactProfileMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventImpactProfileMutation", m)
+}
+
+// The EventPropagationHitFunc type is an adapter to allow the use of ordinary
+// function as EventPropagationHit mutator.
+type EventPropagationHitFunc func(context.Context, *ent.EventPropagationHitMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventPropagationHitFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventPropagationHitMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventPropagationHitMutation", m)
+}
+
 // The ExecutionIntentFunc type is an adapter to allow the use of ordinary
 // function as ExecutionIntent mutator.
 type ExecutionIntentFunc func(context.Context, *ent.ExecutionIntentMutation) (ent.Value, error)
@@ -258,6 +354,18 @@ func (f ExecutionIntentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Va
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ExecutionIntentMutation", m)
+}
+
+// The ExitRuleFunc type is an adapter to allow the use of ordinary
+// function as ExitRule mutator.
+type ExitRuleFunc func(context.Context, *ent.ExitRuleMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ExitRuleFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ExitRuleMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ExitRuleMutation", m)
 }
 
 // The FinanceReportFunc type is an adapter to allow the use of ordinary
@@ -294,6 +402,18 @@ func (f HsgtTop10Func) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, e
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.HsgtTop10Mutation", m)
+}
+
+// The HumanOverrideLogFunc type is an adapter to allow the use of ordinary
+// function as HumanOverrideLog mutator.
+type HumanOverrideLogFunc func(context.Context, *ent.HumanOverrideLogMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f HumanOverrideLogFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.HumanOverrideLogMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.HumanOverrideLogMutation", m)
 }
 
 // The IntelClusterFunc type is an adapter to allow the use of ordinary
@@ -404,6 +524,18 @@ func (f LhbSeatFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, err
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LhbSeatMutation", m)
 }
 
+// The LhbSeatProfileFunc type is an adapter to allow the use of ordinary
+// function as LhbSeatProfile mutator.
+type LhbSeatProfileFunc func(context.Context, *ent.LhbSeatProfileMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f LhbSeatProfileFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.LhbSeatProfileMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LhbSeatProfileMutation", m)
+}
+
 // The LimitBoardFunc type is an adapter to allow the use of ordinary
 // function as LimitBoard mutator.
 type LimitBoardFunc func(context.Context, *ent.LimitBoardMutation) (ent.Value, error)
@@ -438,6 +570,18 @@ func (f LimitPremiumFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LimitPremiumMutation", m)
+}
+
+// The LimitReasonFunc type is an adapter to allow the use of ordinary
+// function as LimitReason mutator.
+type LimitReasonFunc func(context.Context, *ent.LimitReasonMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f LimitReasonFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.LimitReasonMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LimitReasonMutation", m)
 }
 
 // The LlmCallLogFunc type is an adapter to allow the use of ordinary
@@ -512,6 +656,18 @@ func (f MarketDataFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, 
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MarketDataMutation", m)
 }
 
+// The MarketRegimeSnapshotFunc type is an adapter to allow the use of ordinary
+// function as MarketRegimeSnapshot mutator.
+type MarketRegimeSnapshotFunc func(context.Context, *ent.MarketRegimeSnapshotMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f MarketRegimeSnapshotFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.MarketRegimeSnapshotMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MarketRegimeSnapshotMutation", m)
+}
+
 // The MarketSentimentFunc type is an adapter to allow the use of ordinary
 // function as MarketSentiment mutator.
 type MarketSentimentFunc func(context.Context, *ent.MarketSentimentMutation) (ent.Value, error)
@@ -546,6 +702,18 @@ func (f MorningBriefingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Va
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.MorningBriefingMutation", m)
+}
+
+// The NarrativeThreadFunc type is an adapter to allow the use of ordinary
+// function as NarrativeThread mutator.
+type NarrativeThreadFunc func(context.Context, *ent.NarrativeThreadMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f NarrativeThreadFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.NarrativeThreadMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NarrativeThreadMutation", m)
 }
 
 // The NewsSentimentFunc type is an adapter to allow the use of ordinary
@@ -642,6 +810,18 @@ func (f ParamProposalFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ParamProposalMutation", m)
+}
+
+// The PolicyDiffRecordFunc type is an adapter to allow the use of ordinary
+// function as PolicyDiffRecord mutator.
+type PolicyDiffRecordFunc func(context.Context, *ent.PolicyDiffRecordMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PolicyDiffRecordFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PolicyDiffRecordMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PolicyDiffRecordMutation", m)
 }
 
 // The PositionFunc type is an adapter to allow the use of ordinary
@@ -848,6 +1028,18 @@ func (f SourceHealthFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.SourceHealthMutation", m)
 }
 
+// The SourceStateLogFunc type is an adapter to allow the use of ordinary
+// function as SourceStateLog mutator.
+type SourceStateLogFunc func(context.Context, *ent.SourceStateLogMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f SourceStateLogFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.SourceStateLogMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.SourceStateLogMutation", m)
+}
+
 // The StockAliasFunc type is an adapter to allow the use of ordinary
 // function as StockAlias mutator.
 type StockAliasFunc func(context.Context, *ent.StockAliasMutation) (ent.Value, error)
@@ -882,6 +1074,18 @@ func (f StockBlacklistFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Val
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.StockBlacklistMutation", m)
+}
+
+// The StockDriverAttributionFunc type is an adapter to allow the use of ordinary
+// function as StockDriverAttribution mutator.
+type StockDriverAttributionFunc func(context.Context, *ent.StockDriverAttributionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f StockDriverAttributionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.StockDriverAttributionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.StockDriverAttributionMutation", m)
 }
 
 // The StockFactorFunc type is an adapter to allow the use of ordinary
@@ -1050,6 +1254,30 @@ func (f TradeSignalFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value,
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.TradeSignalMutation", m)
+}
+
+// The TradeTagFunc type is an adapter to allow the use of ordinary
+// function as TradeTag mutator.
+type TradeTagFunc func(context.Context, *ent.TradeTagMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f TradeTagFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.TradeTagMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.TradeTagMutation", m)
+}
+
+// The WorkspaceUserPrefFunc type is an adapter to allow the use of ordinary
+// function as WorkspaceUserPref mutator.
+type WorkspaceUserPrefFunc func(context.Context, *ent.WorkspaceUserPrefMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f WorkspaceUserPrefFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.WorkspaceUserPrefMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.WorkspaceUserPrefMutation", m)
 }
 
 // Condition is a hook condition function.

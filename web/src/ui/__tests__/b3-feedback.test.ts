@@ -8,6 +8,9 @@
  *  - NtConfirm：open 透传、confirm/cancel emit、loading 锁取消钮、danger 换主钮色；
  *  - NtButton disabledReason：禁用+原因才包 span.nt-btn-why，否则 DOM 结构零变化。
  */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import NtButton from '../NtButton.vue'
@@ -153,5 +156,23 @@ describe('B3 NtButton disabledReason 包裹协定', () => {
   it('lg 档类名落位', () => {
     const w = mount(NtButton, { props: { size: 'lg' }, slots: { default: '提交委托' } })
     expect(w.get('button').classes()).toContain('nt-btn--lg')
+  })
+
+  it('曜石精工守卫：NtButton 零 filter:brightness、防折行；NtEmpty 零虚线框；deck/page 零玻璃顶边光残留', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const btnSrc = readFileSync(join(here, '../NtButton.vue'), 'utf8')
+    const emptySrc = readFileSync(join(here, '../NtEmpty.vue'), 'utf8')
+    const deckCss = readFileSync(join(here, '../../style/deck.css'), 'utf8')
+    const pageCss = readFileSync(join(here, '../../style/page.css'), 'utf8')
+
+    expect(btnSrc).not.toContain('filter: brightness')
+    expect(btnSrc).toContain('color-mix(in srgb,')
+    expect(btnSrc).toContain('white-space: nowrap;')
+    expect(btnSrc).toContain('flex-shrink: 0;')
+    expect(emptySrc).not.toMatch(/border[^;]*dashed/)
+    expect(emptySrc).toContain('var(--nt-data-inset)')
+    expect(deckCss).not.toContain('--nt-edge-light')
+    expect(pageCss).not.toContain('--nt-edge-light')
+    expect(pageCss).not.toContain('--nt-glass-sheen')
   })
 })

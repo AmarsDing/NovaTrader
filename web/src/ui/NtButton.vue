@@ -59,11 +59,13 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 16px;
-  font-size: var(--nt-fs-panel);
+  flex-shrink: 0;
+  gap: 6px;
+  min-height: var(--nt-ctl-h, 32px);
+  padding: 0 12px;
+  font-size: var(--nt-fs-body);
   font-weight: var(--nt-btn-weight, 600);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   /* 默认（次操作）颜色走组件令牌：Aether 是冰青柔底，曜石是中性底（theme/skin-obsidian.css） */
   color: var(--nt-btn-fg);
@@ -73,21 +75,36 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background var(--nt-transition),
+    background-color var(--nt-transition),
     border-color var(--nt-transition),
-    filter var(--nt-transition);
+    color var(--nt-transition),
+    box-shadow var(--nt-transition);
+}
+
+.nt-btn__label {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
 }
 
 /* 禁用原因包裹（B3）：自身不可点，悬停把原因托给 title；不影响内层按钮布局。
    tabindex=0+aria-label：disabled 钮不可聚焦，禁态原因须键盘/读屏可达（B3 走查 P2 销号，直觉5）。 */
 .nt-btn-why {
   display: inline-flex;
+  flex-shrink: 0;
   cursor: not-allowed;
+}
+
+.nt-btn-why:focus-visible {
+  outline: none;
+  border-radius: var(--nt-ctl-radius, var(--nt-radius-s));
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
 /* block+disabled+disabledReason 组合：包裹 shrink-to-fit 会吞掉 width:100%，显式补回整宽（B3 走查 P2 销号）。 */
 .nt-btn-why:has(> .nt-btn--block) {
   display: flex;
+  flex-shrink: 1;
   width: 100%;
 }
 
@@ -101,8 +118,8 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  border-color: var(--nt-accent);
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 
@@ -112,27 +129,28 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn--with-icon {
-  padding-left: 12px;
+  padding-left: 10px;
 }
 
 .nt-btn--sm {
-  min-height: 26px;
-  padding: 0 12px;
+  min-height: 24px;
+  padding: 0 9px;
+  gap: 5px;
   font-size: var(--nt-fs-caption);
 }
 
 .nt-btn--sm.nt-btn--with-icon {
-  padding-left: 8px;
+  padding-left: 7px;
 }
 
 .nt-btn--lg {
-  min-height: 44px;
-  padding: 0 20px;
+  min-height: var(--nt-ctl-h-lg, 44px);
+  padding: 0 18px;
   font-size: var(--nt-fs-title); /* 阶梯走查（B3 走查 P1 销号）：裸 14px 钉死会绕过 compact 密度等比缩放，归 title 档随密度联动。 */
 }
 
 .nt-btn--lg.nt-btn--with-icon {
-  padding-left: 16px;
+  padding-left: 14px;
 }
 
 @media (pointer: coarse) {
@@ -142,6 +160,7 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn--block {
+  flex-shrink: 1;
   width: 100%;
 }
 
@@ -153,8 +172,8 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn--primary:hover:not(:disabled) {
-  background: var(--nt-accent);
-  filter: brightness(0.94);
+  background: color-mix(in srgb, var(--nt-accent) 86%, var(--nt-text-0));
+  border-color: transparent;
 }
 
 .nt-btn--danger {
@@ -165,8 +184,8 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn--danger:hover:not(:disabled) {
-  background: var(--nt-danger);
-  filter: brightness(1.12);
+  background: color-mix(in srgb, var(--nt-danger) 86%, var(--nt-text-0));
+  border-color: transparent;
 }
 
 .nt-btn--success {
@@ -176,14 +195,14 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 }
 
 .nt-btn--success:hover:not(:disabled) {
-  background: var(--nt-success);
-  filter: brightness(1.1);
+  background: color-mix(in srgb, var(--nt-success) 86%, var(--nt-text-0));
+  border-color: transparent;
 }
 
 .nt-btn--quiet {
   color: var(--nt-text-2);
   background: transparent;
-  border-color: var(--nt-border-2);
+  border-color: var(--nt-border-1);
 }
 
 .nt-btn--quiet:hover:not(:disabled) {
@@ -195,6 +214,7 @@ const why = computed(() => (props.disabled && props.disabledReason ? props.disab
 .nt-btn__spin {
   width: 12px;
   height: 12px;
+  flex-shrink: 0;
   border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;

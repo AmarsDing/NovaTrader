@@ -57,7 +57,7 @@ func newWeeklyEnv(t *testing.T, reply func(llm.Request) (string, error)) (*Useca
 		amounts:     flatAmounts(25, 1e12),
 		saved:       map[string]savedReview{},
 	}
-	uc := NewUsecase(NewSettings(nil), e.llm, e.market, e.decisions, e.briefings, rv, stubLlmCalls{}, e.progress, nil, log.DefaultLogger)
+	uc := NewUsecase(NewSettings(nil), e.llm, e.market, e.decisions, e.briefings, rv, stubLlmCalls{}, nil, e.progress, nil, log.DefaultLogger)
 	uc.now = func() time.Time { return time.Date(2026, 10, 16, 15, 55, 0, 0, locShanghai()) }
 	return uc, e.llm, rv
 }
@@ -156,7 +156,7 @@ func TestGenerateWeeklyReviewNoDataSkipsModelAndEvent(t *testing.T) {
 		sentiByDay:  map[string]*SentimentRow{},
 		saved:       map[string]savedReview{},
 	}
-	uc := NewUsecase(NewSettings(nil), e.llm, e.market, e.decisions, e.briefings, rv, stubLlmCalls{}, e.progress, nil, log.DefaultLogger)
+	uc := NewUsecase(NewSettings(nil), e.llm, e.market, e.decisions, e.briefings, rv, stubLlmCalls{}, nil, e.progress, nil, log.DefaultLogger)
 	uc.now = func() time.Time { return time.Date(2026, 10, 16, 15, 55, 0, 0, locShanghai()) }
 	if err := uc.GenerateWeeklyReview(context.Background(), weeklyDay(t, "2026-10-16")); err != nil {
 		t.Fatal(err)

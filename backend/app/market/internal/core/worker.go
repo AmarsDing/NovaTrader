@@ -41,6 +41,7 @@ type Worker struct {
 	watchSub *nats.Subscription
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+	now      func() time.Time
 }
 
 func NewWorker(uc *biz.Usecase, store scheduler.Store, bus *events.Bus, cfg biz.Config, logger log.Logger) (*Worker, error) {

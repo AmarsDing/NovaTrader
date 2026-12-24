@@ -206,7 +206,15 @@ func (e *Engine) LiveEnabled() bool {
 
 // SetBrokerConnected/BrokerConnected 是实盘通道闸的运行期读写口：只由 runner 的
 // broker-gw 健康探测置位/复位，探测失败立即回落 false（fail-closed，T05）。
-func (e *Engine) SetBrokerConnected(v bool) { e.mu.Lock(); e.set.BrokerConnected = v; e.mu.Unlock() }
+func (e *Engine) SetBrokerConnected(v bool) {
+	e.mu.Lock()
+	e.set.BrokerConnected = v
+	if !v {
+		// 断线回落时重置启动对账标记，重连后必须重新通过启动三方对账才允许开仓。
+		e.liveStartupReconciled = false
+	}
+	e.mu.Unlock()
+}
 
 func (e *Engine) BrokerConnected() bool {
 	e.mu.Lock()

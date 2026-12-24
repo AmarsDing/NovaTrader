@@ -154,3 +154,127 @@ function normalizeSource(raw: RawRecord): DataSource {
     lastError,
   }
 }
+
+/* ---------- 业务深度方案 D6：回补任务（Backfill / GetBackfill 的结构化读写） ---------- */
+
+export interface BackfillJob {
+  id: string
+  domain: string
+  startDate: string
+  endDate: string
+  symbols: string[]
+  source: string
+  /** pending / running / success / failed */
+  status: string
+  total: number
+  done: number
+  rows: number
+  error: string
+  createdAt: string
+  finishedAt: string
+}
+
+export function normalizeBackfillJob(raw: unknown): BackfillJob {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
+  return {
+    id: String(pick(r, 'id') ?? ''),
+    domain: pick<string>(r, 'domain') || '',
+    startDate: pick<string>(r, 'startDate', 'start_date') || '',
+    endDate: pick<string>(r, 'endDate', 'end_date') || '',
+    symbols: asList(r, 'symbols').map((s) => String(s)),
+    source: pick<string>(r, 'source') || '',
+    status: pick<string>(r, 'status') || '',
+    total: num(pick(r, 'total')) ?? 0,
+    done: num(pick(r, 'done')) ?? 0,
+    rows: num(pick(r, 'rows')) ?? 0,
+    error: pick<string>(r, 'error') || '',
+    createdAt: pick<string>(r, 'createdAt', 'created_at') || '',
+    finishedAt: pick<string>(r, 'finishedAt', 'finished_at') || '',
+  }
+}
+
+/** 发起回补：domain 必填，日期 YYYY-MM-DD；symbols 空为全市场。 */
+export async function startBackfill(body: { domain: string; startDate: string; endDate: string; symbols?: string[]; requestedBy?: string }): Promise<BackfillJob> {
+  return normalizeBackfillJob(
+    await request('/api/datahub/backfill', {
+      method: 'POST',
+      json: { domain: body.domain, start_date: body.startDate, end_date: body.endDate, symbols: body.symbols ?? [], requested_by: body.requestedBy || undefined },
+    }),
+  )
+}
+
+export async function getBackfill(id: string): Promise<BackfillJob> {
+  return normalizeBackfillJob(await request(`/api/datahub/backfill/${encodeURIComponent(id)}`))
+}
+
+/** 可回补的数据域（与 datahub.proto BackfillRequest 注释一致）。 */
+export const BACKFILL_DOMAINS: { value: string; label: string }[] = [
+  { value: 'daily_bar', label: '日线' },
+  { value: 'adj_factor', label: '复权因子' },
+  { value: 'minute_bar', label: '分钟线' },
+  { value: 'money_flow', label: '资金流' },
+  { value: 'lhb', label: '龙虎榜' },
+  { value: 'margin', label: '两融' },
+  { value: 'hsgt_top10', label: '沪深股通十大' },
+  { value: 'limit_pool', label: '涨跌停池' },
+  { value: 'finance', label: '财务' },
+  { value: 'security', label: '证券基础信息' },
+  { value: 'sector', label: '板块成分' },
+]
+
+/* ── 数据源历史可用率（业务深度方案 N-08） ─────────────────────────────── */
+
+export interface SourceAvailability {
+  domain: string
+  source: string
+  priority: number
+  state: string
+  /** 分数；没有可观察的时段为 null */
+  availability: number | null
+  outages: number
+  lastOutageAt: string
+  /** 有记录的起点；晚于窗口起点说明记录从那时才开始 */
+  since: string
+}
+
+export interface SourceInterruption {
+  domain: string
+  source: string
+  state: string
+  error: string
+  at: string
+  /** 空串表示还没恢复 */
+  backAt: string
+}
+
+export interface SourceAvailabilityReport {
+  from: string
+  items: SourceAvailability[]
+  interruptions: SourceInterruption[]
+}
+
+export async function listSourceAvailability(days = 7): Promise<SourceAvailabilityReport> {
+  const data = await request('/api/datahub/source-availability', { query: { days } })
+  const raw = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+  return {
+    from: pick<string>(raw, 'from') || '',
+    items: asList(raw, 'items').map((r) => ({
+      domain: pick<string>(r, 'domain') || '',
+      source: pick<string>(r, 'source') || '',
+      priority: num(pick(r, 'priority')) ?? 0,
+      state: pick<string>(r, 'state') || '',
+      availability: num(pick(r, 'availability')),
+      outages: num(pick(r, 'outages')) ?? 0,
+      lastOutageAt: pick<string>(r, 'lastOutageAt', 'last_outage_at') || '',
+      since: pick<string>(r, 'since') || '',
+    })),
+    interruptions: asList(raw, 'interruptions').map((r) => ({
+      domain: pick<string>(r, 'domain') || '',
+      source: pick<string>(r, 'source') || '',
+      state: pick<string>(r, 'state') || '',
+      error: pick<string>(r, 'error') || '',
+      at: pick<string>(r, 'at') || '',
+      backAt: pick<string>(r, 'backAt', 'back_at') || '',
+    })),
+  }
+}

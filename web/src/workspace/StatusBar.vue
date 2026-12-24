@@ -43,6 +43,10 @@ const healthStatus = computed<DotStatus>(() => (link.health === 'ok' ? 'ok' : li
 const wsStatus = computed<DotStatus>(() =>
   isLive() ? 'live' : link.ws === 'open' || link.ws === 'connecting' ? 'stale' : link.ws === 'idle' ? 'off' : 'down',
 )
+const wsTooltip = computed(() => {
+  const base = `推送通道 ${getWsPort()} · ${linkStatus(wsStatus.value).text}`
+  return link.error ? `${base} · ${link.error}` : base
+})
 const recoveryText = computed(() => {
   if (link.sync === 'ready') return '同步已完成'
   if (link.sync === 'syncing') return '权威状态同步中'
@@ -106,42 +110,66 @@ onBeforeUnmount(() => {
 
 <template>
   <footer class="bar">
-    <div class="cell">
-      <NtStatusDot :status="healthStatus" />
-      admin {{ getHttpPort() }} · {{ linkStatus(healthStatus).text }}
+    <!-- 簇 1：链路与权威同步（主告警色只落在此处，下游单元保持静默层级） -->
+    <div class="cluster cluster--link">
+      <div class="cell">
+        <NtStatusDot :status="healthStatus" />
+        <span>admin {{ getHttpPort() }} · {{ linkStatus(healthStatus).text }}</span>
+      </div>
+      <div
+        class="cell cell--ws"
+        :class="{ pending: Boolean(link.error) }"
+        :role="link.error ? 'status' : undefined"
+        :title="wsTooltip"
+      >
+        <NtStatusDot :status="wsStatus" />
+        <span class="cell__ws-main">推送通道 {{ getWsPort() }} · {{ linkStatus(wsStatus).text }}</span>
+        <span v-if="link.error" class="cell__ws-err">· {{ link.error }}</span>
+      </div>
+      <div
+        class="cell"
+        :class="{ pending: link.sync === 'required' || link.sync === 'syncing', muted: link.sync === 'idle' }"
+        :title="link.error || recoveryText"
+      >{{ recoveryText }}</div>
     </div>
-    <div class="cell">
-      <NtStatusDot :status="wsStatus" />
-      推送通道 {{ getWsPort() }} · {{ linkStatus(wsStatus).text }}
+
+    <!-- 簇 2：账本、授权、风控模式与急停 -->
+    <div class="cluster cluster--risk">
+      <div class="cell book" :class="{ live: account.book === 'LIVE', muted: !account.accountOk || !isLive() }" :title="accountHint">
+        {{ account.book === 'LIVE' ? 'LIVE 实盘' : 'SIM 模拟' }} · {{ account.accountOk && isLive() ? '账户已核对' : '账户待核对' }}
+      </div>
+      <button
+        type="button"
+        class="cell authz"
+        :class="authzClass"
+        :title="authzHint"
+        @click="getWorkbench()?.openPanel('trade-bar')"
+      >授权 {{ authzText }}</button>
+      <div class="cell" :class="{ muted: !riskCurrent }" :title="riskHint">模式 {{ riskCurrent ? risk.mode : '待核对' }}</div>
+      <div class="cell" :class="{ warn: risk.killActive, muted: !riskCurrent && !risk.killActive }" :title="riskHint">Kill Switch {{ killText }}</div>
+      <button type="button" class="cell bell" :class="{ has: notify.unread > 0 }" @click="openNotify">
+        通知<template v-if="notify.unread > 0"> {{ ' ' }}{{ notify.unread > 99 ? '99+' : notify.unread }}</template>
+      </button>
     </div>
-    <div class="cell" :class="{ pending: link.sync !== 'ready' }" :title="link.error || recoveryText">{{ recoveryText }}</div>
-    <div class="cell book" :class="{ live: account.book === 'LIVE', pending: !account.accountOk || !isLive() }" :title="accountHint">
-      {{ account.book === 'LIVE' ? 'LIVE 实盘' : 'SIM 模拟' }} · {{ account.accountOk && isLive() ? '账户已核对' : '账户待核对' }}
+
+    <!-- 簇 3：核心指数 -->
+    <div v-if="indices.length" class="cluster cluster--indices">
+      <div class="cell indices mono">
+        <span v-for="idx in indices" :key="idx.code" class="idx-item">
+          {{ idx.name }}
+          <strong :class="pnlClass(idx.pctChg)">
+            {{ price(idx.last) }} {{ idx.pctChg > 0 ? '+' : '' }}{{ ppText(idx.pctChg, 2) }}
+          </strong>
+        </span>
+      </div>
     </div>
-    <button
-      type="button"
-      class="cell authz"
-      :class="authzClass"
-      :title="authzHint"
-      @click="getWorkbench()?.openPanel('trade-bar')"
-    >授权 {{ authzText }}</button>
-    <div class="cell" :class="{ pending: !riskCurrent }" :title="riskHint">模式 {{ riskCurrent ? risk.mode : '待核对' }}</div>
-    <div class="cell" :class="{ warn: risk.killActive, pending: !riskCurrent }" :title="riskHint">Kill Switch {{ killText }}</div>
-    <button type="button" class="cell bell" :class="{ has: notify.unread > 0 }" @click="openNotify">
-      通知<template v-if="notify.unread > 0"> {{ ' ' }}{{ notify.unread > 99 ? '99+' : notify.unread }}</template>
-    </button>
-    <div v-if="indices.length" class="cell indices mono">
-      <span v-for="idx in indices" :key="idx.code" class="idx-item">
-        {{ idx.name }}
-        <strong :class="pnlClass(idx.pctChg)">
-          {{ price(idx.last) }} {{ idx.pctChg > 0 ? '+' : '' }}{{ ppText(idx.pctChg, 2) }}
-        </strong>
-      </span>
+
+    <!-- 簇 4：实时性、订阅与上海时段钟 -->
+    <div class="cluster cluster--meta">
+      <div class="cell dim" :class="{ live: isLive() }">{{ isLive() ? '数据实时' : '不是实时' }}</div>
+      <div class="cell topics" :title="topics">订阅 {{ topics }}</div>
+      <div class="cell clock">{{ sessionText }} · {{ clockText }}</div>
     </div>
-    <div class="cell dim">{{ isLive() ? '数据实时' : '不是实时' }}</div>
-    <div class="cell topics" :title="topics">订阅 {{ topics }}</div>
-    <div class="cell clock">{{ sessionText }} · {{ clockText }}</div>
-    <div v-if="link.error" class="recovery-error" role="status">{{ link.error }}</div>
   </footer>
 </template>
 
@@ -149,63 +177,125 @@ onBeforeUnmount(() => {
 .bar {
   display: flex;
   align-items: center;
-  gap: 4px 12px;
-  padding: 4px 12px;
-  flex-wrap: wrap;
+  gap: 8px;
+  height: var(--nt-footer-h, 26px);
+  max-height: var(--nt-footer-h, 26px);
+  padding: 0 12px;
+  flex-wrap: nowrap;
+  overflow: hidden;
   font-size: var(--nt-fs-micro);
+  line-height: 1;
   color: var(--nt-text-3);
+  background: var(--nt-bg-1);
   border-top: 1px solid var(--nt-border-1);
 }
 
-.cell {
-  display: flex;
+.cluster {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.cluster + .cluster {
+  border-left: 1px solid var(--nt-border-0);
+  padding-left: 8px;
+}
+
+.cluster--link {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.cluster--indices {
+  flex: 0 2 auto;
+  overflow: hidden;
+}
+
+.cluster--meta {
+  margin-left: auto;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
   white-space: nowrap;
+}
+
+.cell--ws {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+
+.cell__ws-main {
+  flex-shrink: 0;
+}
+
+.cell__ws-err {
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nt-warn);
 }
 
 .cell.warn {
   color: var(--nt-danger);
+  font-weight: 600;
 }
 
-.cell.pending,
-.recovery-error {
+.cell.pending {
   color: var(--nt-warn);
 }
 
-.recovery-error {
-  flex-basis: 100%;
-  overflow-wrap: anywhere;
-  line-height: 1.5;
-  font-size: var(--nt-fs-micro);
+.cell.muted {
+  color: var(--nt-text-3);
 }
 
 .book {
   font-weight: 600;
-  color: var(--nt-text-1);
-  padding: 2px 8px;
-  border: 1px solid var(--nt-glass-border);
-  border-radius: var(--nt-radius-s);
-  background: var(--nt-data-raised);
+  color: var(--nt-text-2);
 }
 
 .book.live {
   color: var(--nt-warn);
 }
 
+.book.muted {
+  font-weight: 500;
+  color: var(--nt-text-3);
+}
+
 .authz {
-  padding: 2px 8px;
-  border: 1px solid var(--nt-glass-border);
+  height: calc(var(--nt-footer-h, 26px) - 6px);
+  min-height: 0;
+  line-height: 1;
+  padding: 0 4px;
+  border: none;
   border-radius: var(--nt-radius-s);
-  background: var(--nt-data-raised);
+  background: transparent;
   font: inherit;
-  font-size: var(--nt-fs-caption);
+  font-size: var(--nt-fs-micro);
+  font-weight: 500;
   cursor: pointer;
+  transition: background var(--nt-transition), color var(--nt-transition);
 }
 
 .authz:hover {
   text-decoration: none;
-  border-color: var(--nt-accent);
+  background: var(--nt-bg-2);
+}
+
+.authz:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 1px;
 }
 
 .authz.accent {
@@ -217,11 +307,16 @@ onBeforeUnmount(() => {
 }
 
 .bell {
-  padding: 0;
+  height: calc(var(--nt-footer-h, 26px) - 6px);
+  min-height: 0;
+  line-height: 1;
+  padding: 0 4px;
   border: none;
+  border-radius: var(--nt-radius-s);
   background: none;
   color: var(--nt-text-3);
   font: inherit;
+  font-size: var(--nt-fs-micro);
   cursor: pointer;
 }
 
@@ -234,14 +329,16 @@ onBeforeUnmount(() => {
   text-decoration: underline;
 }
 
-.cell.dim {
-  margin-left: auto;
+.cell.dim.live {
+  color: var(--nt-text-2);
 }
 
 .topics {
+  min-width: 0;
+  flex-shrink: 2;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 16vw;
+  max-width: 14vw;
   color: var(--nt-text-3);
 }
 
@@ -252,8 +349,11 @@ onBeforeUnmount(() => {
 }
 
 .indices {
-  display: flex;
-  gap: 12px;
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 2;
+  overflow: hidden;
+  gap: 10px;
   font-family: var(--nt-font-mono);
   font-variant-numeric: tabular-nums;
 }

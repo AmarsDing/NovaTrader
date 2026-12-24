@@ -111,6 +111,9 @@ type Signal struct {
 	AIDegraded     bool
 	HighValue      bool
 	ExitKind       string
+	ExitTier       string // V2 五态退出层级（P0..P4，买入信号为空）
+	OrderStyle     string // V2 执行风格建议（limit / best5_cancel / auction_queue）
+	RoleTag        string // V2 题材位阶角色（space_leader / turnover_leader / core / follower）
 	Reason         string
 	ExitPrice      *float64
 	PnlPct         *float64 // 百分比，3.2 表示 +3.2%
@@ -146,6 +149,9 @@ type SignalUpdated struct {
 	AIDegraded     bool       `json:"ai_degraded"`
 	HighValue      bool       `json:"high_value"`
 	ExitKind       string     `json:"exit_kind,omitempty"`
+	ExitTier       string     `json:"exit_tier,omitempty"`
+	OrderStyle     string     `json:"order_style,omitempty"`
+	RoleTag        string     `json:"role_tag,omitempty"`
 	ValidUntil     *time.Time `json:"valid_until,omitempty"`
 	ExitPrice      *float64   `json:"exit_price,omitempty"`
 	PnlPct         *float64   `json:"pnl_pct,omitempty"`
@@ -192,6 +198,7 @@ func signalEnvelope(s *Signal, from Status) (events.Envelope, error) {
 		Strategy: s.Strategy, SignalType: s.Side, SignalTime: s.Time, EntryPrice: s.Entry, Reasoning: s.Reason,
 		From: from, StopLoss: s.StopLoss, TakeProfit: s.TakeProfit, PositionPct: s.PositionPct,
 		FinalScore: s.FinalScore, AIDegraded: s.AIDegraded, HighValue: s.HighValue, ExitKind: s.ExitKind,
+		ExitTier: s.ExitTier, OrderStyle: s.OrderStyle, RoleTag: s.RoleTag,
 		ExitPrice: s.ExitPrice, PnlPct: s.PnlPct, HoldingDays: s.HoldingDays,
 		ExecutedPrice: s.ExecutedPrice, ExecutedVolume: s.ExecutedVolume,
 	}
@@ -262,7 +269,9 @@ func terminalAttribution(s *Signal, phase rules.Stage, phaseOK bool) string {
 		switch {
 		case phaseOK && (phase == rules.StageIce || phase == rules.StageFade):
 			return AttrEmotionMismatch
-		case s.ExitKind == rules.ExitBadNews || s.Dims["news"] >= 70:
+		case s.ExitKind == rules.ExitContagion || s.ExitKind == rules.ExitSentiment:
+			return AttrEmotionMismatch
+		case s.ExitKind == rules.ExitBadNews || s.ExitKind == rules.ExitLogicInvalid || s.Dims["news"] >= 70:
 			return AttrNewsMisread
 		default:
 			return AttrIndicatorFailed

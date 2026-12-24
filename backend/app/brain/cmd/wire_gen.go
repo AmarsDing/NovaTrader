@@ -33,6 +33,7 @@ func wireApp(brain *conf.Brain, postgres *conf.Postgres, nats *conf.Nats, logger
 	briefingRepo := data.NewBriefingRepo(client)
 	reviewRepo := data.NewReviewRepo(client)
 	llmCallRepo := data.NewLlmCallRepo(client)
+	checkpointRepo := data.NewCheckpointRepo(client)
 	bus, cleanup2, err := data.NewBus(nats)
 	if err != nil {
 		cleanup()
@@ -45,7 +46,7 @@ func wireApp(brain *conf.Brain, postgres *conf.Postgres, nats *conf.Nats, logger
 		cleanup()
 		return nil, nil, err
 	}
-	usecase := biz.NewUsecase(settings, gateway, marketRepo, decisionRepo, briefingRepo, reviewRepo, llmCallRepo, progress, knowledgeClient, logger)
+	usecase := biz.NewUsecase(settings, gateway, marketRepo, decisionRepo, briefingRepo, reviewRepo, llmCallRepo, checkpointRepo, progress, knowledgeClient, logger)
 	brainService := service.NewBrainService(usecase)
 	httpServer := server.NewHTTPServer(brain, brainService, logger)
 	grpcServer := server.NewGRPCServer(brain, brainService, logger)

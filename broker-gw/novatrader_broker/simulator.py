@@ -7,7 +7,7 @@ import io
 import os
 import tempfile
 
-from .protocol import ALIASES, CANCEL_HEADER, HEADERS, ORDER_HEADER, ProtocolError, decimal, encode_rows, integer, order
+from .protocol import ALIASES, CANCEL_HEADER, HEADERS, ORDER_HEADER, ProtocolError, _tick_size_for_symbol, decimal, encode_rows, integer, order
 from .storage import Storage, safe_path
 
 
@@ -16,9 +16,44 @@ class Simulator:
         self.storage = Storage(root, account_id)
         self.orders, self.positions = {}, {}
         self.executions, self.changes, self.seen = [], [], set()
+        self.reference_prices = {}
         self.cash = Decimal("100000.00")
         self.sequence = 0
         self.write_all()
+
+    def _validate_cage(self, request):
+        ref = self.reference_prices.get(request["symbol"])
+        if not ref:
+            return
+        px = decimal(request["price"], nonnegative=True)
+        tick = _tick_size_for_symbol(request["symbol"])
+        scale = int((Decimal("1") / tick).to_integral_value())
+        market, code = request["symbol"].split(".", 1)
+        order_keys = ("bid1", "ask1", "last", "prev_close") if request["side"] == "sell" else ("ask1", "bid1", "last", "prev_close")
+        bench = None
+        for k in order_keys:
+            v = ref.get(k)
+            if v is not None and decimal(v, nonnegative=True) > 0:
+                bench = decimal(v, nonnegative=True)
+                break
+        if bench is not None:
+            bench_u = int((bench * scale).to_integral_value())
+            floor_ticks = 0 if (market == "SHSE" and code.startswith(("688", "689"))) else 10
+            px_u = int((px * scale).to_integral_value())
+            if request["side"] == "buy":
+                max_u = max(bench_u * 10200 // 10000, bench_u + floor_ticks)
+                if px_u > max_u:
+                    raise ProtocolError("SIMULATOR_PRICE_CAGE_VIOLATION")
+            else:
+                min_u = max(1, min((bench_u * 9800 + 9999) // 10000, bench_u - floor_ticks))
+                if px_u < min_u:
+                    raise ProtocolError("SIMULATOR_PRICE_CAGE_VIOLATION")
+        limit_up = ref.get("limit_up")
+        if limit_up is not None and decimal(limit_up, nonnegative=True) > 0 and px > decimal(limit_up, nonnegative=True):
+            raise ProtocolError("SIMULATOR_PRICE_LIMIT_VIOLATION")
+        limit_down = ref.get("limit_down")
+        if limit_down is not None and decimal(limit_down, nonnegative=True) > 0 and px < decimal(limit_down, nonnegative=True):
+            raise ProtocolError("SIMULATOR_PRICE_LIMIT_VIOLATION")
 
     def _timestamp(self):
         self.sequence += 1
@@ -83,6 +118,7 @@ class Simulator:
                     continue
                 request = order({"sid": value["sid"], "symbol": value["symbol"], "side": "buy" if value["order_business(order_biz)"] == "1" else "sell",
                                  "price": value["price"], "volume": value["volume"]})
+                self._validate_cage(request)
                 if request["sid"] not in self.orders:
                     row = self._row("order_status.csv")
                     row.update(sid=request["sid"], symbol=request["symbol"], order_type="1", order_business=value["order_business(order_biz)"],

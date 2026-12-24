@@ -196,11 +196,49 @@ describe('live chart theme', () => {
     wrappers.push(wrapper)
     await switchTheme('light')
     const rendered = mocks.echarts.setOption.mock.lastCall?.[0]
-    expect(rendered.tooltip).toMatchObject({ trigger: 'axis', backgroundColor: '#edf4f8', textStyle: { color: '#212223' } })
+    expect(rendered.backgroundColor).toBe('transparent')
+    expect(rendered.tooltip).toMatchObject({
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: '#edf4f8',
+      textStyle: { color: '#212223' },
+      axisPointer: { type: 'cross' },
+    })
     expect(rendered.series[0].data).toEqual([1, 2])
     expect(rendered.color.slice(0, 2)).toEqual(['#654321', '#765432'])
     await wrapper.setProps({ option: { color: ['#aabbcc'], series: [{ type: 'line', data: [1, 2] }] } })
     expect(mocks.echarts.setOption.mock.lastCall?.[0].color).toEqual(['#aabbcc'])
+  })
+
+  it('guards NtEChart ResizeObserver against 0x0 containers via requestAnimationFrame', () => {
+    const roState: { cb: (() => void) | null } = { cb: null }
+    const rafQueue: FrameRequestCallback[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { roState.cb = cb }
+      observe() {}
+      disconnect() {}
+    })
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    const wrapper = mount(NtEChart, { props: { option: { series: [{ type: 'line', data: [1, 2] }] } } })
+    wrappers.push(wrapper)
+    const root = wrapper.element as HTMLElement
+
+    Object.defineProperty(root, 'clientWidth', { configurable: true, value: 0 })
+    Object.defineProperty(root, 'clientHeight', { configurable: true, value: 0 })
+    roState.cb?.()
+    rafQueue.splice(0).forEach((cb) => cb(0))
+    expect(mocks.echarts.resize).not.toHaveBeenCalled()
+
+    Object.defineProperty(root, 'clientWidth', { configurable: true, value: 480 })
+    Object.defineProperty(root, 'clientHeight', { configurable: true, value: 240 })
+    roState.cb?.()
+    rafQueue.splice(0).forEach((cb) => cb(16))
+    expect(mocks.echarts.resize).toHaveBeenCalledTimes(1)
   })
 
   it('updates K-line, volume and default markers but keeps zoom and market values', async () => {

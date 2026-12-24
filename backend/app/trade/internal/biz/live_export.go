@@ -1,79 +1,89 @@
 package biz
 
 // =============================================================================
-// M13-T03 实盘文件单出口链（trade/biz ← pkg/brokerif/remote.Client）
-// 契约（对齐 M13 设计 T03 与 M09 文件单 / UNKNOWN 纪律）：
+// 实盘多通道出口链（trade/biz ← LiveBroker: MiniQMT 主 / 东财文件单 emfile 备）
+// 契约（对齐 M13 设计 T03 与 M09 文件单 / MiniQMT / UNKNOWN 纪律）：
 //   - 三道闸（BrokerConnected / LiveEnabled / 运行证据准入）仍在 place() 拦截；
-//     闸后委托进 pending_confirm，30 秒人工确认窗不变。
-//   - 出口只发生在确认与撤单两条链，按「先落本地意图、后写文件、再把传输回执
+//     闸后委托进 pending_confirm，30 秒人工确认窗不变（或按 L0-L3 自主闸门路由）。
+//   - 出口只发生在确认与撤单两条链，按「先落本地意图、后发柜台、再把传输回执
 //     入账」组织：confirm 先把 submitted 落库（第一笔账本事务），网络调用在账本
 //     事务之外，回执再入第二笔事务——发布永远发生在意图已持久化之后。
-//   - 回执只有两类语义：FILE_PUBLISHED（文件已发布，受理真值等柜台回报）与
-//     UNKNOWN（发布结局未知）。UNKNOWN 纪律：订单保持 submitted + order_trail
-//     记 transport_unknown + notify critical，绝不自动重发；同一 SID 的重交由
-//     网关传输占用保证返回原回执，但本层不发起第二次调用（残余留人核）。
-//   - 明确错误（网关 4xx 语义拒绝、本地非法载荷）意味文件确定未发布：
-//     委托 → rejected（出口失败）+ notify critical，与状态机终态语义闭合并由
-//     T04 归并器保持终态不回退。
-//   - 撤单对称：active 实盘委托的 Cancel 只发撤单文件，本地不预支终态——柜台
-//     撤单回报经 T04 归并器落定 cancelled；撤单 UNKNOWN 同样不重发。
-//   - 崩溃间隙（submitted 已落、回执未入账）不算决议：order_trail 缺发布记录
-//     本身就是人核锚点，处置只许按原 SID 只读查询。
+//   - UNKNOWN 纪律：订单保持非终态 + order_trail 记 transport_unknown +
+//     notify critical，绝不自动重发；处置只许按原 ClientOrderID 只读查询。
+//   - 明确错误（网关 4xx 语义拒绝、本地非法载荷）意味委托确定未发布：
+//     委托 → rejected（出口失败）+ notify critical。
+//   - 撤单对称：实盘撤单由柜台撤单回报落定终态 cancelled；追价超时撤单先入
+//     StatusCancelling 中间态，防止重复撤单且仅在收到确认终态 CANCELLED 回执并
+//     核验未成交数量后才重报。
 // =============================================================================
 
 import (
 	"context"
 	"fmt"
-	"math"
-	"strconv"
 
 	"server/pkg/brokerif/remote"
 	"server/pkg/events"
-	"server/pkg/symbol"
 )
 
-// FileBroker 是东财文件单出口端口。biz 只见提交/撤单意图与传输回执；实现由
-// core 装配（remote.Client）。回执不是柜台受理，受理真值只来自柜台回报链。
+// FileBroker 是东财文件单出口端口（兼容旧装配与单测）；推荐经 AttachLiveBroker 挂载。
 type FileBroker interface {
 	Submit(ctx context.Context, order remote.Order) (remote.Receipt, error)
 	Cancel(ctx context.Context, requestID, sid string) (remote.Receipt, error)
 }
 
-// AttachFileBroker 把文件单出口挂进引擎。装配期调用（Runner 创建时）；双闸
-// （LiveEnabled/BrokerConnected）仍是任何实盘出口的必经门禁，本接线不放行。
-func (e *Engine) AttachFileBroker(b FileBroker) {
+// AttachLiveBroker 把统一实盘通道（MiniQMT 主 / emfile 备）挂进引擎。
+func (e *Engine) AttachLiveBroker(b LiveBroker) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.fileBroker = b
+	e.liveBroker = b
+}
+
+// AttachFileBroker 兼容旧装配口：将东财文件单出口适配为 LiveBroker 后挂载。
+func (e *Engine) AttachFileBroker(b FileBroker) {
+	e.AttachLiveBroker(NewEMFileLiveBroker(b))
+}
+
+// LiveChannelName 返回当前已装配的实盘通道名；未装配时返回空串。
+func (e *Engine) LiveChannelName() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.liveBroker == nil {
+		return ""
+	}
+	return e.liveBroker.ChannelName()
+}
+
+func (e *Engine) liveChannelNameLocked() string {
+	if e.liveBroker == nil {
+		return ""
+	}
+	return e.liveBroker.ChannelName()
 }
 
 const (
-	trailExportPublished  = "文件单已发布，等待柜台回报"
-	trailCancelPublished  = "撤单文件已发布，等待柜台撤单回报"
-	trailTransportUnknown = "transport_unknown"
-	notifyExportUnknown   = "实盘文件单传输回执未知"
-	notifyExportFailed    = "实盘文件单出口失败"
-	notifyCancelUnknown   = "实盘撤单传输回执未知"
-	notifyCancelFailed    = "实盘撤单出口失败"
+	trailExportPublished    = "文件单已发布，等待柜台回报"
+	trailCancelPublished    = "撤单文件已发布，等待柜台撤单回报"
+	trailQMTExportPublished = "MiniQMT 委托已受理，等待柜台回报"
+	trailQMTCancelPublished = "MiniQMT 撤单已提交，等待柜台终态确认"
+	trailTransportUnknown   = "transport_unknown"
+	notifyExportUnknown     = "实盘委托传输回执未知"
+	notifyExportFailed      = "实盘委托出口失败"
+	notifyCancelUnknown     = "实盘撤单传输回执未知"
+	notifyCancelFailed      = "实盘撤单出口失败"
 )
 
-// liveBrokerOrder 把本地委托翻成文件单载荷。价格必须是合法的 0.01 最小变动
-// 价位——传输层契约不许代为入舍，入不了位的本地直接判明确错误。
-func liveBrokerOrder(order Order) (remote.Order, error) {
-	parsed, err := symbol.Parse(order.Symbol)
-	if err != nil {
-		return remote.Order{}, fmt.Errorf("证券代码非法：%v", err)
+func submitPublishedTrail(channel string) string {
+	if channel == ChannelQMT {
+		return trailQMTExportPublished
 	}
-	if order.Price <= 0 || math.Abs(round2(order.Price)-order.Price) > 1e-9 {
-		return remote.Order{}, fmt.Errorf("价格 %.4f 不是 0.01 最小变动价位", order.Price)
+	return trailExportPublished
+}
+
+func cancelPublishedTrail(channel string) string {
+	if channel == ChannelQMT {
+		return trailQMTCancelPublished
 	}
-	return remote.Order{
-		SID:    order.ClientOrderID,
-		Symbol: parsed.EastMoney(),
-		Side:   order.Side,
-		Price:  strconv.FormatFloat(order.Price, 'f', 2, 64),
-		Volume: order.Volume,
-	}, nil
+	return trailCancelPublished
 }
 
 func cancelRequestID(clientOrderID string) string {
@@ -87,35 +97,52 @@ func clipRunes(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// settleLiveSubmit 在账本事务之外发文件，再把传输回执入第二笔事务。
+func isAcceptedSubmitState(state string) bool {
+	switch state {
+	case "FILE_PUBLISHED", "ACKNOWLEDGED", "PENDING", "SUBMITTED", "PARTIAL", "FILLED":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAcceptedCancelState(rcpt LiveCancelReceipt) bool {
+	if rcpt.State == "FILE_PUBLISHED" || rcpt.State == "CANCELLED" || rcpt.State == "CANCELLING" {
+		return true
+	}
+	return rcpt.Cancelled && rcpt.State != "UNKNOWN"
+}
+
+// settleLiveSubmit 在账本事务之外向实盘通道发单，再把传输回执入第二笔事务。
 func (e *Engine) settleLiveSubmit(ctx context.Context, order Order) (Order, error) {
-	cmd, buildErr := liveBrokerOrder(order)
-	var receipt remote.Receipt
+	broker := e.liveBroker
+	var receipt LiveSubmitReceipt
 	var serr error
-	if buildErr != nil {
-		serr = buildErr
+	if broker == nil {
+		serr = fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
 	} else {
-		receipt, serr = e.fileBroker.Submit(ctx, cmd)
+		receipt, serr = broker.SubmitLive(ctx, order)
 	}
 	err := e.withLedger(ctx, "global", func(c context.Context) error {
 		var err error
-		order, err = e.recordSubmitReceipt(c, order, receipt, serr)
+		order, err = e.recordSubmitReceipt(c, broker, order, receipt, serr)
 		return err
 	})
 	return order, err
 }
 
 // recordSubmitReceipt 按 UNKNOWN 纪律把提交回执入账（第二笔账本事务内）。
-// 三类归属只按传输证据裁决：发布、结局未知、明确失败。
-func (e *Engine) recordSubmitReceipt(c context.Context, order Order, receipt remote.Receipt, serr error) (Order, error) {
-	if serr == nil && receipt.State == "FILE_PUBLISHED" {
-		batch := Batch{Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: trailExportPublished}}}
+// 三类归属只按传输证据裁决：受理/发布、结局未知、明确失败。
+func (e *Engine) recordSubmitReceipt(c context.Context, broker LiveBroker, order Order, receipt LiveSubmitReceipt, serr error) (Order, error) {
+	if serr == nil && isAcceptedSubmitState(receipt.State) {
+		batch := Batch{Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: submitPublishedTrail(order.Channel)}}}
 		if err := e.store.Commit(c, batch); err != nil {
 			return Order{}, err
 		}
 		return order, nil
 	}
-	if serr == nil || remote.IsTransportUnknown(serr) {
+	isUnknown := serr == nil || (broker != nil && broker.IsTransportUnknown(serr)) || remote.IsTransportUnknown(serr)
+	if isUnknown {
 		cause := receipt.Reason
 		if serr != nil {
 			cause = serr.Error()
@@ -123,7 +150,7 @@ func (e *Engine) recordSubmitReceipt(c context.Context, order Order, receipt rem
 		batch := Batch{
 			Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: trailTransportUnknown}},
 			Events: []Event{notifyCritical("trade:live-export-unknown:"+order.ClientOrderID, notifyExportUnknown,
-				fmt.Sprintf("委托 %s %s %s %d股 @%.2f 的文件发布结局未知（%s）。严禁重发同一 SID；请上机核对成交回报，只读查询原 SID。",
+				fmt.Sprintf("委托 %s %s %s %d股 @%.2f 的实盘传输结局未知（%s）。严禁重发同一 ClientOrderID；请只读查询原委托并核对成交回报。",
 					order.ClientOrderID, order.Symbol, order.Side, order.Volume, order.Price, clipRunes(cause, 120)))},
 		}
 		if err := e.store.Commit(c, batch); err != nil {
@@ -139,7 +166,7 @@ func (e *Engine) recordSubmitReceipt(c context.Context, order Order, receipt rem
 		Events: []Event{
 			{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)},
 			notifyCritical("trade:live-export-failed:"+order.ClientOrderID, notifyExportFailed,
-				fmt.Sprintf("委托 %s 被文件单出口明确拒绝：%s。文件未发布；请人工核对重新下单。", order.ClientOrderID, order.Reason)),
+				fmt.Sprintf("委托 %s 被实盘通道明确拒绝：%s。委托未发出；请人工核对后重新下单。", order.ClientOrderID, order.Reason)),
 		},
 	}
 	if err := e.store.Commit(c, batch); err != nil {
@@ -148,10 +175,17 @@ func (e *Engine) recordSubmitReceipt(c context.Context, order Order, receipt rem
 	return order, nil
 }
 
-// settleLiveCancel 发撤单文件并把回执入账：本地不预支终态，柜台撤单回报经
-// T04 归并器落定 cancelled。cause 只进人核文案，不改语义。
+// settleLiveCancel 发撤单请求并把回执入账：本地不预支终态，柜台撤单回报经
+// 归并器落定 cancelled。cause 只进人核文案，不改语义。
 func (e *Engine) settleLiveCancel(ctx context.Context, order Order, cause string) (Order, error) {
-	receipt, serr := e.fileBroker.Cancel(ctx, cancelRequestID(order.ClientOrderID), order.ClientOrderID)
+	broker := e.liveBroker
+	var receipt LiveCancelReceipt
+	var serr error
+	if broker == nil {
+		serr = fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
+	} else {
+		receipt, serr = broker.CancelLive(ctx, cancelRequestID(order.ClientOrderID), order)
+	}
 	err := e.withLedger(ctx, "global", func(c context.Context) error {
 		fresh, ok, err := e.store.LoadOrder(c, order.ClientOrderID)
 		if err != nil {
@@ -160,24 +194,25 @@ func (e *Engine) settleLiveCancel(ctx context.Context, order Order, cause string
 		if !ok {
 			return ErrNotFound
 		}
-		order, err = e.recordCancelReceipt(c, fresh, receipt, serr, cause)
+		order, err = e.recordCancelReceipt(c, broker, fresh, receipt, serr, cause)
 		return err
 	})
 	return order, err
 }
 
-// recordCancelReceipt 把撤单回执入账（第二笔账本事务内）。撤单文件发布后本地
-// 保持 working：真值由柜台撤单回报落定。明确错误意味撤单文件确定未发布——
-// 委托仍有效，按人核路径处理。
-func (e *Engine) recordCancelReceipt(c context.Context, order Order, receipt remote.Receipt, serr error, cause string) (Order, error) {
-	if serr == nil && receipt.State == "FILE_PUBLISHED" {
-		batch := Batch{Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: trailCancelPublished}}}
+// recordCancelReceipt 把撤单回执入账（第二笔账本事务内）。撤单请求发出后本地
+// 不预支终态 cancelled：真值由柜台撤单回报落定。若处于 StatusCancelling 且收到
+// 明确拒绝（非 transport_unknown），则回退到原活动态以便继续监控。
+func (e *Engine) recordCancelReceipt(c context.Context, broker LiveBroker, order Order, receipt LiveCancelReceipt, serr error, cause string) (Order, error) {
+	if serr == nil && isAcceptedCancelState(receipt) {
+		batch := Batch{Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: cancelPublishedTrail(order.Channel)}}}
 		if err := e.store.Commit(c, batch); err != nil {
 			return Order{}, err
 		}
 		return order, nil
 	}
-	if serr == nil || remote.IsTransportUnknown(serr) {
+	isUnknown := serr == nil || (broker != nil && broker.IsTransportUnknown(serr)) || remote.IsTransportUnknown(serr)
+	if isUnknown {
 		detail := receipt.Reason
 		if serr != nil {
 			detail = serr.Error()
@@ -185,7 +220,7 @@ func (e *Engine) recordCancelReceipt(c context.Context, order Order, receipt rem
 		batch := Batch{
 			Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: trailTransportUnknown}},
 			Events: []Event{notifyCritical("trade:live-cancel-unknown:"+order.ClientOrderID, notifyCancelUnknown,
-				fmt.Sprintf("委托 %s 的撤单（%s）文件发布结局未知（%s）。严禁重发撤单；请上机核对委托回报。",
+				fmt.Sprintf("委托 %s 的撤单（%s）传输结局未知（%s）。严禁盲目重发撤单；请只读查询委托回报。",
 					order.ClientOrderID, cause, clipRunes(detail, 120)))},
 		}
 		if err := e.store.Commit(c, batch); err != nil {
@@ -197,8 +232,18 @@ func (e *Engine) recordCancelReceipt(c context.Context, order Order, receipt rem
 	batch := Batch{
 		Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: note}},
 		Events: []Event{notifyCritical("trade:live-cancel-failed:"+order.ClientOrderID, notifyCancelFailed,
-			fmt.Sprintf("委托 %s 的撤单（%s）被文件单出口明确拒绝：%s。撤单文件未发布，委托仍在柜台有效；请人工处置。",
+			fmt.Sprintf("委托 %s 的撤单（%s）被实盘通道明确拒绝：%s。撤单未发出，委托仍在柜台有效；请人工处置。",
 				order.ClientOrderID, cause, note))},
+	}
+	if order.Status == StatusCancelling {
+		if order.Filled > 0 {
+			order.Status = StatusPartial
+		} else {
+			order.Status = StatusSubmitted
+		}
+		order.Reason = note
+		batch.Orders = []Order{order}
+		batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)})
 	}
 	if err := e.store.Commit(c, batch); err != nil {
 		return Order{}, err

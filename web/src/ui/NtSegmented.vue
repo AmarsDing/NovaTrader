@@ -38,33 +38,45 @@ function pick(value: string | number) {
 </template>
 
 <style scoped>
-/* 外 8px、内边距 2px、内 6px：同心圆角 */
+/* 外 8px、内边距 2px、内 6px：同心圆角 + 曜石发丝框与单焦点环 */
 .nt-seg {
   display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
   gap: 2px;
   padding: 2px;
-  background: var(--nt-field-bg, var(--nt-bg-0));
+  background: var(--nt-data-inset, var(--nt-field-bg, var(--nt-bg-0)));
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
+  transition: border-color var(--nt-transition);
+}
+
+.nt-seg:focus-within {
+  border-color: var(--nt-border-2);
 }
 
 .nt-seg__item {
-  min-height: 26px;
-  padding: 0 12px;
+  min-height: 24px;
+  padding: 0 10px;
   font-size: var(--nt-fs-body);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--nt-text-2);
   background: transparent;
-  border: none;
+  border: 0;
   border-radius: var(--nt-radius-s);
   cursor: pointer;
   transition:
     color var(--nt-transition),
-    background var(--nt-transition);
+    background-color var(--nt-transition),
+    box-shadow var(--nt-transition);
 }
 
 .nt-seg--sm .nt-seg__item {
-  min-height: 22px;
+  min-height: 20px;
   padding: 0 8px;
   font-size: var(--nt-fs-caption);
 }
@@ -76,10 +88,11 @@ function pick(value: string | number) {
 .nt-seg__item.on {
   color: var(--nt-choice-on-fg);
   background: var(--nt-choice-on-bg);
+  box-shadow: inset 0 0 0 1px var(--nt-border-1);
 }
 
 .nt-seg__item:focus-visible {
-  outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--nt-focus-ring);
 }
 </style>

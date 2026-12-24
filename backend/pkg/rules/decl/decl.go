@@ -97,7 +97,7 @@ type Expr struct {
 	Name string   `json:"name,omitempty"`
 }
 
-// numFields 是 field 算子可取的白名单字段（今日/昨日量价 + 短线情绪/连板 + 79 表因子映射）。
+// numFields 是 field 算子可取的白名单字段（今日/昨日量价 + 短线情绪/连板 + 14 组短线特征 + Kronos + 缠波结构）。
 // 所有扩展因子取不到时一律返回 ok=false（「没取到≠0」），绝不以 0 冒充。
 var numFields = map[string]bool{
 	// 基础量价
@@ -108,12 +108,28 @@ var numFields = map[string]bool{
 	"pct_chg": true, "gap_pct": true, "amp_pct": true, "intraday_gain": true,
 	"prev_pct_chg": true, "prev_amount": true, "prev_volume": true,
 	"stage_num": true, "limit_streak": true,
-	// Snapshot.Factors 扩展因子白名单（换手/量比/板块/龙虎榜/筹码/资金/竞价/封单/情绪）
+	// 存量 Snapshot.Factors 扩展因子白名单
 	"turnover_rate": true, "vol_ratio": true,
 	"sector_pct": true, "sector_rank": true,
 	"lhb_net_buy": true, "chip_profit_ratio": true,
 	"main_net_inflow": true, "seal_amount": true,
 	"emotion_score": true, "auction_pct": true, "auction_vol_ratio": true,
+	// 14 组高价值 A 股短线核心因子
+	"promo_12": true, "promo_23": true, "promo_high": true,
+	"prev_tier_red_rate": true, "prev_tier_avg_ret": true, "ladder_has_gap": true,
+	"sector_limit_count": true, "is_sector_leader": true,
+	"first_seal_minute": true, "prev_open_count": true, "seal_to_float_mv": true,
+	"chip_resistance_dist": true, "lhb_quant_ratio": true, "lhb_lasa_ratio": true,
+	"reg_next_up_headroom": true,
+	"auction_withdraw_ratio": true, "auction_to_prev_amt": true, "auction_unmatched_buy_mv": true,
+	"gap_surprise": true,
+	"ofi_z": true, "vpin_pct": true, "sector_crowding_pct": true,
+	"novelty_score": true, "lockup_ratio": true, "leader_broken": true, "prev_one_word": true, "vwap": true,
+	// Kronos 时序基础模型先验因子
+	"kronos_up_prob": true, "kronos_vol_amp": true,
+	// 缠论 / 波浪结构因子
+	"chan_bi_dir": true, "chan_pivot_pos": true, "chan_beichi_score": true, "chan_buy_point": true,
+	"wave_stage": true, "wave_ret_ratio": true,
 }
 
 var errSyntax = func(path, format string, args ...any) error {

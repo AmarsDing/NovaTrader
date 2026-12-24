@@ -837,7 +837,13 @@ func (u *Usecase) SeatStatsClose(ctx context.Context, now time.Time) error {
 			Source: SourceMarketAgg,
 		})
 	}
-	return u.repo.SaveSeatStats(ctx, rows)
+	if err := u.repo.SaveSeatStats(ctx, rows); err != nil {
+		return err
+	}
+	if err := u.SyncLhbSeatProfiles(ctx, now, rows); err != nil {
+		u.log.Warnf("sync lhb_seat_profiles: %v", err)
+	}
+	return nil
 }
 
 // SeatStatsReport 是席位胜率快照读结果。

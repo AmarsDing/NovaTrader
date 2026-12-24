@@ -225,6 +225,18 @@ html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host {
   background: var(--nt-bg-1);
 }
 
+/* 承载边到边 .nt-terminal-card 面板时剥离外层宿主内边距与卡片外框，杜绝双层套框与无效留白 */
+.dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card),
+html[data-skin='obsidian'] .dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.dockview-theme-nt .nt-panel-host:has(> .nt-terminal-card) > .nt-terminal-card {
+  border: none;
+  border-radius: 0;
+}
+
 html[data-skin='obsidian'] .dockview-theme-nt .nt-tab__close:hover {
   background: var(--nt-bg-2);
 }

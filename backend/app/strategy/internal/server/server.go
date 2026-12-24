@@ -3,6 +3,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	v1 "server/api/strategy/v1"
 	"server/app/strategy/internal/service"
@@ -43,6 +44,13 @@ func NewHTTPServer(c *conf.Strategy, svc *service.StrategyService, logger log.Lo
 		_ = metrics.Write(w)
 	})
 	v1.RegisterStrategyHTTPServer(srv, svc)
+	svc.RegisterExtraHTTP(func(pattern string, h func(http.ResponseWriter, *http.Request)) {
+		if strings.HasSuffix(pattern, "/") {
+			srv.HandlePrefix(pattern, http.HandlerFunc(h))
+		} else {
+			srv.HandleFunc(pattern, h)
+		}
+	})
 	observe.RegisterHTTP(srv, observe.ForService("strategy"))
 	return srv
 }

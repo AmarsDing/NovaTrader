@@ -23,15 +23,17 @@ type Range struct {
 
 // SearchConfig 是参数搜索、前推、进化共用的设置。见设计文档第 8 节。
 type SearchConfig struct {
-	Method    string           `json:"method"`
-	Objective string           `json:"objective"`
-	MaxRuns   int              `json:"max_runs"`
-	MinTrades int              `json:"min_trades"`
-	Ranges    map[string]Range `json:"ranges"`
-	ISRatio   float64          `json:"is_ratio"`
-	TrainDays int              `json:"train_days"`
-	TestDays  int              `json:"test_days"`
-	Workers   int              `json:"workers"`
+	Method      string           `json:"method"`
+	Objective   string           `json:"objective"`
+	MaxRuns     int              `json:"max_runs"`
+	MinTrades   int              `json:"min_trades"`
+	Ranges      map[string]Range `json:"ranges"`
+	ISRatio     float64          `json:"is_ratio"`
+	TrainDays   int              `json:"train_days"`
+	TestDays    int              `json:"test_days"`
+	PurgeDays   int              `json:"purge_days,omitempty"`
+	EmbargoDays int              `json:"embargo_days,omitempty"`
+	Workers     int              `json:"workers"`
 }
 
 func (s *SearchConfig) normalize() error {
@@ -61,6 +63,12 @@ func (s *SearchConfig) normalize() error {
 	}
 	if s.TestDays <= 0 {
 		s.TestDays = 40
+	}
+	if s.PurgeDays < 0 {
+		s.PurgeDays = 0
+	}
+	if s.EmbargoDays < 0 {
+		s.EmbargoDays = 0
 	}
 	if s.Workers <= 0 {
 		s.Workers = 1
@@ -115,21 +123,29 @@ type OptimizeResult struct {
 
 // Window 是滚动前推的一窗。
 type Window struct {
-	TrainStart string             `json:"train_start"`
-	TrainEnd   string             `json:"train_end"`
-	TestStart  string             `json:"test_start"`
-	TestEnd    string             `json:"test_end"`
-	Best       map[string]float64 `json:"best"`
-	Train      Metrics            `json:"train"`
-	Test       Metrics            `json:"test"`
-	Robustness float64            `json:"robustness"`
+	TrainStart  string             `json:"train_start"`
+	TrainEnd    string             `json:"train_end"`
+	TestStart   string             `json:"test_start"`
+	TestEnd     string             `json:"test_end"`
+	PurgeDays   int                `json:"purge_days,omitempty"`
+	EmbargoDays int                `json:"embargo_days,omitempty"`
+	Best        map[string]float64 `json:"best"`
+	Train       Metrics            `json:"train"`
+	Test        Metrics            `json:"test"`
+	Robustness  float64            `json:"robustness"`
+	PBO         *float64           `json:"pbo,omitempty"`
 }
 
 // WalkForwardResult 是全部测试窗拼接后的表现。
 type WalkForwardResult struct {
-	Windows  []Window `json:"windows"`
-	Combined Metrics  `json:"combined"`
-	Flags    []string `json:"flags"`
+	Windows      []Window `json:"windows"`
+	Combined     Metrics  `json:"combined"`
+	Flags        []string `json:"flags"`
+	PurgeDays    int      `json:"purge_days,omitempty"`
+	EmbargoDays  int      `json:"embargo_days,omitempty"`
+	MeanISSharpe *float64 `json:"mean_is_sharpe,omitempty"`
+	SharpeDecay  *float64 `json:"sharpe_decay,omitempty"` // OOS_Sharpe / Mean_IS_Sharpe
+	StitchedDSR  *float64 `json:"stitched_dsr,omitempty"`
 }
 
 // EvolveResult 是自省触发的有界参数进化：样本内选最优候选，样本外与当前参数比较。
@@ -433,8 +449,10 @@ func Optimize(ctx context.Context, cfg Config, sc SearchConfig, src Source, prog
 	}
 	days := cache.Days()
 	split := int(float64(len(days)) * sc.ISRatio)
-	if split < 20 || len(days)-split < 10 {
-		return nil, nil, fmt.Errorf("backtest: %d 个交易日不够切样本内外（样本内至少 20、样本外至少 10）", len(days))
+	gap := sc.PurgeDays + sc.EmbargoDays
+	oosIdx := split + gap
+	if split < 20 || len(days)-oosIdx < 10 {
+		return nil, nil, fmt.Errorf("backtest: %d 个交易日不够切样本内外（样本内至少 20、隔离 %d、样本外至少 10）", len(days), gap)
 	}
 	dims, err := space(spec, sc.Ranges)
 	if err != nil {
@@ -460,7 +478,7 @@ func Optimize(ctx context.Context, cfg Config, sc SearchConfig, src Source, prog
 	out := &OptimizeResult{
 		Method: sc.Method, Objective: sc.Objective,
 		ISStart: dayKey(days[0]), ISEnd: dayKey(days[split-1]),
-		OOSStart: dayKey(days[split]), OOSEnd: dayKey(days[len(days)-1]),
+		OOSStart: dayKey(days[oosIdx]), OOSEnd: dayKey(days[len(days)-1]),
 		Points: pts,
 	}
 	b := best(pts)
@@ -505,36 +523,59 @@ func decayedByOOS(objectiveName string, is, oos Metrics) bool {
 	return isObj > 0 && oosObj < 0.5*isObj
 }
 
-// WalkForward 按 train_days 训练、test_days 测试滚动，测试窗步进。返回结果和拼接后的测试窗运行。
+// WalkForward 按 train_days 训练、purge+embargo 隔离、test_days 测试滚动，测试窗步进。返回结果和拼接后的测试窗运行。
 func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, progress Progress) (*WalkForwardResult, *Result, error) {
 	spec, cache, err := prepare(ctx, &cfg, &sc, src)
 	if err != nil {
 		return nil, nil, err
 	}
 	days := cache.Days()
-	if len(days) < sc.TrainDays+sc.TestDays {
-		return nil, nil, fmt.Errorf("backtest: %d 个交易日不够一窗（训练 %d + 测试 %d）", len(days), sc.TrainDays, sc.TestDays)
+	gap := sc.PurgeDays + sc.EmbargoDays
+	if len(days) < sc.TrainDays+gap+sc.TestDays {
+		return nil, nil, fmt.Errorf("backtest: %d 个交易日不够一窗（训练 %d + 隔离 %d + 测试 %d）", len(days), sc.TrainDays, gap, sc.TestDays)
 	}
 	dims, err := space(spec, sc.Ranges)
 	if err != nil {
 		return nil, nil, err
 	}
-	windows := (len(days) - sc.TrainDays) / sc.TestDays
-	out := &WalkForwardResult{}
+	windows := (len(days) - sc.TrainDays - gap) / sc.TestDays
+	out := &WalkForwardResult{
+		PurgeDays:   sc.PurgeDays,
+		EmbargoDays: sc.EmbargoDays,
+	}
 	combined := &Result{Config: cfg, RejectWhy: map[string]int{}}
 	equity := cfg.InitialCash
+	var sumISSharpe float64
+	validTrainCount := 0
+	maxTrials := 1
 	for w := 0; w < windows; w++ {
 		tr0, tr1 := w*sc.TestDays, w*sc.TestDays+sc.TrainDays-1
-		te0, te1 := tr1+1, tr1+sc.TestDays
-		// seg=0：前推的 pbo 判据走窗失效率不走 CSCV，窗内候选的段指标不落报告，不采。
+		te0, te1 := tr1+1+gap, tr1+gap+sc.TestDays
 		pts, err := points(dims, cfg.Params, sc, cfg.Seed+int64(w))
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := evaluate(ctx, cfg, cache, pts, days[tr0], days[tr1], sc, 0, nil); err != nil {
+		if len(pts) > maxTrials {
+			maxTrials = len(pts)
+		}
+		seg := 0
+		if len(pts) >= 2 && (sc.Objective == "" || sc.Objective == "sharpe") {
+			seg = CSCVSegments(sc.TrainDays)
+		}
+		if err := evaluate(ctx, cfg, cache, pts, days[tr0], days[tr1], sc, seg, nil); err != nil {
 			return nil, nil, err
 		}
-		win := Window{TrainStart: dayKey(days[tr0]), TrainEnd: dayKey(days[tr1]), TestStart: dayKey(days[te0]), TestEnd: dayKey(days[te1])}
+		win := Window{
+			TrainStart:  dayKey(days[tr0]),
+			TrainEnd:    dayKey(days[tr1]),
+			TestStart:   dayKey(days[te0]),
+			TestEnd:     dayKey(days[te1]),
+			PurgeDays:   sc.PurgeDays,
+			EmbargoDays: sc.EmbargoDays,
+		}
+		if seg >= 4 {
+			win.PBO = computeWindowPBO(pts, seg)
+		}
 		b := best(pts)
 		if b < 0 {
 			win.Best = cfg.Params
@@ -542,6 +583,8 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 			win.Best = pts[b].Params
 			win.Robustness = robustness(pts, b, dims, sc.Method == "grid")
 			win.Train = Metrics{TotalReturn: pts[b].TotalReturn, MaxDrawdown: pts[b].MaxDrawdown, Sharpe: pts[b].Sharpe, Rounds: pts[b].Rounds}
+			sumISSharpe += pts[b].Sharpe
+			validTrainCount++
 		}
 		tc := cfg
 		tc.Params, tc.Start, tc.End = win.Best, win.TestStart, win.TestEnd
@@ -567,6 +610,8 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 			combined.Trades = append(combined.Trades, t)
 		}
 		combined.Rounds = append(combined.Rounds, res.Rounds...)
+		combined.TCAOrders = append(combined.TCAOrders, res.TCAOrders...)
+		combined.BarsTotal += res.BarsTotal
 		combined.Rejects += res.Rejects
 		for k, v := range res.RejectWhy {
 			combined.RejectWhy[k] += v
@@ -579,10 +624,52 @@ func WalkForward(ctx context.Context, cfg Config, sc SearchConfig, src Source, p
 	}
 	combined.FillsHash = FillsHash(combined.Trades)
 	out.Combined = Compute(cfg.InitialCash, cfg.RiskFree, combined.Equity, combined.Rounds, combined.Trades)
-	if out.Combined.TotalReturn <= 0 {
+	if len(combined.Equity) >= 4 {
+		dsrRes := ComputeDSR(DSRInput{
+			Returns:  dailyReturns(cfg.InitialCash, combined.Equity),
+			RiskFree: cfg.RiskFree,
+			Trials:   maxTrials,
+		})
+		out.StitchedDSR = dsrRes.DSR
+	}
+	if validTrainCount > 0 {
+		meanIS := sumISSharpe / float64(validTrainCount)
+		out.MeanISSharpe = ptrFloat(meanIS)
+		if meanIS > 0 {
+			out.SharpeDecay = ptrFloat(out.Combined.Sharpe / meanIS)
+		}
+	}
+	if walkForwardDecayed(out.Combined, out.MeanISSharpe) {
 		out.Flags = append(out.Flags, "样本外衰减")
 	}
 	return out, combined, nil
+}
+
+// walkForwardDecayed 判断滚动前推拼接 OOS 是否衰减：
+// 1) 拼接 OOS 累计收益 <= 0；或
+// 2) 平均训练窗 IS Sharpe > 0 且 OOS_Sharpe / IS_Sharpe < 0.5。
+func walkForwardDecayed(combined Metrics, meanISSharpe *float64) bool {
+	if combined.TotalReturn <= 0 {
+		return true
+	}
+	if meanISSharpe != nil && *meanISSharpe > 0 && combined.Sharpe < 0.5*(*meanISSharpe) {
+		return true
+	}
+	return false
+}
+
+func computeWindowPBO(pts []Point, seg int) *float64 {
+	matrix := make([][]float64, 0, len(pts))
+	for _, p := range pts {
+		if p.Valid && len(p.Segments) == seg {
+			matrix = append(matrix, p.Segments)
+		}
+	}
+	res, err := CSCV(matrix)
+	if err != nil {
+		return nil
+	}
+	return ptrFloat(res.PBO)
 }
 
 // Evolve 在最后 oosDays 个交易日之前的 isDays 个交易日里选候选，再在样本外与当前参数比较。

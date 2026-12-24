@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"server/pkg/brokerif/sim"
 	"server/pkg/rules"
 	_ "server/pkg/rules/refstrat"
 	"server/pkg/tradecal"
@@ -625,5 +626,56 @@ func TestMonteCarlo(t *testing.T) {
 	}
 	if !(a.ReturnP5 <= a.ReturnP50 && a.ReturnP50 <= a.ReturnP95) || a.LossProb < 0 || a.LossProb > 1 {
 		t.Fatalf("%+v", a)
+	}
+}
+
+func TestEngineSquareRootImpactAndQueueFillTCA(t *testing.T) {
+	// 1. SquareRootImpact populates Report.TCA (ImpactBps/SlippageBps/TotalISBps) and Report.BarsTotal.
+	m := market(4, 60, 11, false)
+	cur = &script{buy: map[string]bool{sym: true}, shares: 2000, buys: 10}
+	cfg := scriptCfg(dayKey(m.Days[25]), dayKey(m.Days[55]))
+	cfg.Freq = Freq1d
+	cfg.Impact = &sim.SquareRootImpact{
+		ImpactCoeff:   0.8,
+		HalfSpreadPct: 0.0005, // 5 bps half spread
+	}
+	res, err := Run(context.Background(), cfg, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := BuildReport("single", res)
+	if rep.BarsTotal <= 0 {
+		t.Fatalf("expected BarsTotal > 0, got %d", rep.BarsTotal)
+	}
+	if rep.TCA == nil || rep.TCA.ValidOrders == 0 {
+		t.Fatalf("expected Report.TCA populated, got %+v", rep.TCA)
+	}
+	if rep.TCA.ImpactBps == nil || *rep.TCA.ImpactBps <= 5.0 {
+		t.Fatalf("expected realized ImpactBps > 5 bps (half spread + sqrt impact), got %v", rep.TCA.ImpactBps)
+	}
+	if rep.TCA.TotalISBps == nil || *rep.TCA.TotalISBps <= 0 {
+		t.Fatalf("expected positive TotalISBps, got %v", rep.TCA.TotalISBps)
+	}
+
+	// 2. QueueFillModel produces deterministic reproducible FillsHash across identical seeds.
+	cfg2 := cfg
+	cfg2.QueueFill = &sim.QueueFillModel{
+		SealToFloatMV:   0.04,
+		OpenCount:       1,
+		FirstSealMinute: 15,
+		Seed:            99,
+	}
+	cur = &script{buy: map[string]bool{sym: true}, shares: 2000, buys: 10}
+	r1, err := Run(context.Background(), cfg2, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur = &script{buy: map[string]bool{sym: true}, shares: 2000, buys: 10}
+	r2, err := Run(context.Background(), cfg2, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.FillsHash != r2.FillsHash {
+		t.Fatalf("QueueFillModel must keep FillsHash 100%% deterministic: %s vs %s", r1.FillsHash, r2.FillsHash)
 	}
 }

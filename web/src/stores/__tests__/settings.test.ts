@@ -124,3 +124,21 @@ it('受管弹窗同步主题/密度/质量，独立可见性与解绑清理', ()
   store.setVisualQuality('full')
   expect(child.documentElement.dataset.visualQuality).toBe('eco')
 })
+
+it('首次访问无 localStorage 偏好或偏好损坏时默认启用暗色曜石（dark / obsidian）', () => {
+  delete document.documentElement.dataset.skin
+  delete document.documentElement.dataset.theme
+  const store = settings()
+  store.init()
+  expect(store.theme).toBe('dark')
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  expect(document.documentElement.dataset.skin).toBe('obsidian')
+
+  localStorage.setItem('nt.settings.v1', '{broken-json')
+  store.load()
+  expect(store.theme).toBe('dark')
+
+  localStorage.setItem('nt.settings.v1', JSON.stringify({ theme: 'solarized' }))
+  store.load()
+  expect(store.theme).toBe('dark')
+})

@@ -6,6 +6,7 @@ import NtSchemaForm from '@/display/NtSchemaForm.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 const m = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), preview: vi.fn(), rollback: vi.fn(), schema: vi.fn() }))
+const settingsState = vi.hoisted(() => ({ theme: 'dark' as 'dark' | 'light', density: 'normal', visualQuality: 'full', colorVision: 'default', sound: false, systemReducedMotion: false }))
 vi.mock('@/api/config', () => ({
   getConfigSnapshot: m.get,
   saveConfig: m.save,
@@ -16,7 +17,7 @@ vi.mock('@/api/config', () => ({
 vi.mock('@/api/ops', () => ({ opsStatus: async () => ({ sources: [] }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isViewer: () => false, operatorName: 'owner' }) }))
 vi.mock('@/stores/risk', () => ({ useRiskStore: () => ({ params: {}, refresh: async () => true, mode: 'L1', switchMode: vi.fn() }) }))
-vi.mock('@/stores/settings', () => ({ useSettingsStore: () => ({ theme: 'dark', density: 'normal', visualQuality: 'full' }) }))
+vi.mock('@/stores/settings', () => ({ useSettingsStore: () => settingsState }))
 vi.mock('@/utils/tauri', () => ({ inTauri: () => false }))
 vi.mock('@/ws/hub', () => ({ restartLink: vi.fn() }))
 let w: VueWrapper | undefined
@@ -103,5 +104,30 @@ describe('configuration schema wiring (W7b)', () => {
     expect(w.find('[data-testid="schema-error"]').text()).toContain('网关 502')
     expect(w.findAll('nav button').some(b => b.text() === '评分与信号')).toBe(false)
     expect(w.findComponent(NtSchemaForm).exists()).toBe(false)
+  })
+})
+
+describe('appearance theme copy consistency', () => {
+  it('shows matching obsidian copy in dark mode and light mode without contradiction', async () => {
+    const prevSkin = document.documentElement.dataset.skin
+    document.documentElement.dataset.skin = 'obsidian'
+    try {
+      settingsState.theme = 'dark'
+      w = shallowMount(ConfigCenter, { global: { renderStubDefaultSlot: true } })
+      await flushPromises()
+      expect(w.find('.material-preview').text()).toContain('曜石 · 夜航墨蓝（暗色专业终端）')
+      expect(w.find('.material-preview').text()).not.toContain('晨曦精简')
+      w.unmount()
+
+      settingsState.theme = 'light'
+      w = shallowMount(ConfigCenter, { global: { renderStubDefaultSlot: true } })
+      await flushPromises()
+      expect(w.find('.material-preview').text()).toContain('曜石 · 晨曦精简（亮色高对比）')
+      expect(w.find('.material-preview').text()).not.toContain('夜航墨蓝')
+    } finally {
+      settingsState.theme = 'dark'
+      if (prevSkin === undefined) delete document.documentElement.dataset.skin
+      else document.documentElement.dataset.skin = prevSkin
+    }
   })
 })

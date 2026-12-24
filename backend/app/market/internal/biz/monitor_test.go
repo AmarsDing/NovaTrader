@@ -82,8 +82,11 @@ func TestLadder(t *testing.T) {
 	prev := time.Date(2026, 10, 12, 0, 0, 0, 0, tradecal.Shanghai())
 	cur := time.Date(2026, 10, 13, 0, 0, 0, 0, tradecal.Shanghai())
 	repo := &ladderRepo{byDay: map[string]map[string]int{
-		"2026-10-12": {"A": 1, "B": 1, "C": 2, "D": 3},
-		"2026-10-13": {"A": 2, "C": 3, "D": 5}, // A 1进2 成，B 失败；C 2进3 成；D 3进4+ 成
+		// 1板: A, B; 2板: C; 3板: D, E; 4板: F; 5板: G, H
+		"2026-10-12": {"A": 1, "B": 1, "C": 2, "D": 3, "E": 3, "F": 4, "G": 5, "H": 5},
+		// A 1进2 成，B 失；C 2进3 成；D 3进4 成，E 异常 3->5 严禁误算晋级；
+		// F 4进5 成，G 5进6 成，H 5板停留在 5（严禁再被旧逻辑误算成 3+ 晋级！）
+		"2026-10-13": {"A": 2, "C": 3, "D": 4, "E": 5, "F": 5, "G": 6, "H": 5},
 	}}
 	uc := NewUsecase(repo, nil, nil, NewConfig(nil), log.DefaultLogger)
 
@@ -91,26 +94,62 @@ func TestLadder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(days) != 1 {
-		t.Fatalf("days = %d, want 1", len(days))
+	if len(days) != 1 || len(days[0].Steps) != 4 || len(totals) != 4 {
+		t.Fatalf("expected 1 day with 4 buckets (1,2,3,4+), got days=%+v totals=%+v", days, totals)
 	}
 	steps := days[0].Steps
 	// 1进2：样本 A、B，成 1
-	if steps[0].Sample != 2 || steps[0].Succeeded != 1 || steps[0].Rate != 0.5 {
+	if steps[0].From != 1 || steps[0].Sample != 2 || steps[0].Succeeded != 1 || steps[0].Rate != 0.5 {
 		t.Fatalf("1进2 = %+v", steps[0])
 	}
 	// 2进3：样本 C，成 1
-	if steps[1].Sample != 1 || steps[1].Succeeded != 1 {
+	if steps[1].From != 2 || steps[1].Sample != 1 || steps[1].Succeeded != 1 {
 		t.Fatalf("2进3 = %+v", steps[1])
 	}
-	// 3进4：样本 D，成 1（D 到了 5 板，≥4 算晋级）
-	if steps[2].Sample != 1 || steps[2].Succeeded != 1 {
+	// 3进4：样本 D、E，仅 D(3->4) 精确晋级
+	if steps[2].From != 3 || steps[2].Sample != 2 || steps[2].Succeeded != 1 {
 		t.Fatalf("3进4 = %+v", steps[2])
 	}
-	if totals[0].Sample != 2 || totals[0].Succeeded != 1 {
+	// 4+进5+：样本 F(4->5 成)、G(5->6 成)、H(5->5 失)，3 中成 2
+	if steps[3].From != 4 || steps[3].Sample != 3 || steps[3].Succeeded != 2 {
+		t.Fatalf("4+进5+ = %+v", steps[3])
+	}
+	if totals[3].From != 4 || totals[3].Sample != 3 || totals[3].Succeeded != 2 {
 		t.Fatalf("totals = %+v", totals)
 	}
 	_ = prev
+}
+
+func TestLadderIntradayLiveMode(t *testing.T) {
+	// 当日盘中引擎已有实时封板时，Ladder 直接拿 eng.Boards() 对比前一日 SealedOn
+	cur := time.Date(2026, 10, 13, 0, 0, 0, 0, tradecal.Shanghai())
+	repo := &ladderRepo{byDay: map[string]map[string]int{
+		"2026-10-12": {"000001.SZ": 1, "000002.SZ": 3},
+		// 2026-10-13 库中尚未收盘落库（为空）
+	}}
+	uc := NewUsecase(repo, nil, nil, NewConfig(nil), log.DefaultLogger)
+	eng := market.NewEngine(cur, market.EngineConfig{})
+	eng.Load(market.StockInfo{Symbol: "000001.SZ", Adj: 1, PrevConsecutive: 1}, nil)
+	eng.Load(market.StockInfo{Symbol: "000002.SZ", Adj: 1, PrevConsecutive: 3}, nil)
+	ts := cur.Add(9*time.Hour + 40*time.Minute)
+	eng.Process([]market.Snapshot{
+		{Symbol: "000001.SZ", Time: ts, AsOf: ts, PreClose: 10, Open: 10.5, High: 11, Low: 10.5, Last: 11, Volume: 1000, Amount: 11000, Bid: [][2]float64{{11, 5000}}},
+		{Symbol: "000002.SZ", Time: ts, AsOf: ts, PreClose: 10, Open: 10.5, High: 11, Low: 10.5, Last: 11, Volume: 1000, Amount: 11000, Bid: [][2]float64{{11, 5000}}},
+	}, ts.Add(time.Second))
+	uc.mu.Lock()
+	uc.engine = eng
+	uc.mu.Unlock()
+
+	days, _, err := uc.Ladder(context.Background(), cur, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(days) != 1 || days[0].Day.Format("2006-01-02") != "2026-10-13" {
+		t.Fatalf("expected live intraday ladder for 2026-10-13, got %+v", days)
+	}
+	if days[0].Steps[0].Succeeded != 1 || days[0].Steps[2].Succeeded != 1 {
+		t.Fatalf("live 1->2 and 3->4 promotions missing: %+v", days[0].Steps)
+	}
 }
 
 func TestLadderNoSample(t *testing.T) {

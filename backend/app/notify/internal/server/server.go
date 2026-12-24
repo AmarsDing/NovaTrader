@@ -3,6 +3,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	v1 "server/api/notify/v1"
 	"server/app/notify/internal/service"
@@ -46,6 +47,13 @@ func NewHTTPServer(c *conf.Notify, svc *service.NotifyService, logger log.Logger
 		_ = metrics.Write(w)
 	})
 	v1.RegisterNotifyHTTPServer(srv, svc)
+	svc.RegisterExtraHTTP(func(pattern string, h func(http.ResponseWriter, *http.Request)) {
+		if strings.HasSuffix(pattern, "/") {
+			srv.HandlePrefix(pattern, http.HandlerFunc(h))
+		} else {
+			srv.HandleFunc(pattern, h)
+		}
+	})
 	observe.RegisterHTTP(srv, observe.ForService("notify"))
 	return srv
 }

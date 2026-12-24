@@ -9,6 +9,27 @@ import (
 	"server/pkg/rules"
 )
 
+// V2 扩展因子与退出上下文键名（补充 pkg/rules/factors.go 尚未声明的策略运行态字段）。
+// 严格遵守「没取到 ≠ 0」：键缺失表示未取到，严禁用 0 填充。
+const (
+	FactorEventDecayedImpact = "event_decayed_impact"
+	FactorEventElapsedHours  = "event_elapsed_hours"
+	FactorEventHalfLifeHours = "event_half_life_hours"
+	FactorEventCAR75P        = "event_car_reached_75p"
+	FactorFloatMV            = "float_mv"
+	FactorMainNetInflow      = "main_net_inflow"
+	FactorOBITop5            = "obi_top5"
+	FactorSealDrop10sPct     = "seal_drop_10s_pct"
+	FactorBrokenMinutes      = "broken_minutes"
+	FactorResealFailed       = "reseal_failed"
+	FactorPeakPrice          = "peak_price"
+	FactorDrop30sPct         = "drop_30s_pct"
+	FactorIndexDrop30sPct    = "index_drop_30s_pct"
+	FactorLeaderSealed       = "leader_sealed"
+	FactorContagionEntropy   = "contagion_entropy"
+	FactorBOCPDProb          = "bocpd_prob"
+)
+
 // ErrConflict 表示状态在读取后被别人改过，迁移没有执行。
 var ErrConflict = errors.New("strategy: signal status changed concurrently")
 
@@ -40,6 +61,32 @@ type MarketSource interface {
 type SentimentSource interface {
 	// Stage 返回 asOf 当日最新情绪阶段。
 	Stage(ctx context.Context, asOf time.Time) (stage rules.Stage, ok bool, err error)
+}
+
+// RegimeOverlaySource 是双轴状态机外盘/系统性冲击 Overlay 轴只读端口（可选）。
+// ok=false 表示源端无最新状态快照，消费方保持 Overlay 为空（按 1.0 处理，不编造）。
+type RegimeOverlaySource interface {
+	Overlay(ctx context.Context, asOf time.Time) (overlay rules.OverlayState, ok bool, err error)
+}
+
+// RegRiskSource 是单票监管异动停牌剩余涨幅空间只读端口（可选，对应 M02 /v1/market/reg-risk）。
+// headroom 为小数比例（如 0.035 表示 3.5%）；ok=false 表示未取到，严禁用 0 填充。
+type RegRiskSource interface {
+	RegHeadroom(ctx context.Context, symbol string) (headroom float64, ok bool, err error)
+}
+
+// EventImpactSnapshot 承载单票最新活跃事件的衰减冲击与半衰期上下文。
+// 指针字段为 nil 表示缺失（「没取到 ≠ 0」）。
+type EventImpactSnapshot struct {
+	DecayedImpact *float64
+	ElapsedHours  *float64
+	HalfLifeHours *float64
+	CARReached75P *bool
+}
+
+// EventImpactSource 提供批量单票事件衰减冲击（可选，供盘中快轨与 ExitV2 P4d 使用）。
+type EventImpactSource interface {
+	EventImpacts(ctx context.Context, symbols []string, asOf time.Time) (map[string]EventImpactSnapshot, error)
 }
 
 // NewsSource 是 M13-T01 接上的 M03 情报端口：当日突发利空。
@@ -137,6 +184,10 @@ type SignalFilter struct {
 	Status Status
 	Side   string
 	Limit  int
+	// From、To 都非零时按交易日闭区间查，Day 不参与过滤（业务深度方案 E-03）。
+	From, To time.Time
+	Symbol   string
+	Offset   int
 }
 
 // CandidateFilter 的零值字段不参与过滤。

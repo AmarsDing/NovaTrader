@@ -79,7 +79,7 @@ func (m *MemStore) ListOpen(_ context.Context, book, symbol string) ([]Order, er
 		if o.Book != book || (symbol != "" && o.Symbol != symbol) {
 			continue
 		}
-		if o.Status == StatusSubmitted || o.Status == StatusPartial {
+		if o.Status == StatusSubmitted || o.Status == StatusPartial || o.Status == StatusCancelling {
 			out = append(out, o)
 		}
 	}

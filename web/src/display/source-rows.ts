@@ -15,13 +15,13 @@ export const SOURCE_STALE_MS = 30 * 60 * 1000
 
 /**
  * 数据源状态灯（唯一出处，原两面板逐字复制）：enabled + 断路态 + lastAt 新鲜度 → 链路五态。
- * off=关停、down=断路/不可用/报错、stale=半开或无最近成功/新鲜度超线、live=30min 内有成功采集。
+ * off=关停、down=断路/不可用/报错、stale=半开/覆盖率未证实(coverage_unknown)或无最近成功/新鲜度超线、live=30min 内有成功采集。
  */
 export function sourceStatus(s: Pick<DataSource, 'enabled' | 'status' | 'lastAt'>): DotStatus {
   if (!s.enabled) return 'off'
   const state = (s.status || '').toLowerCase()
   if (state === 'open' || state === 'unavailable' || state.includes('down') || state.includes('error')) return 'down'
-  if (state === 'half_open') return 'stale'
+  if (state === 'half_open' || state === 'coverage_unknown') return 'stale'
   if (!s.lastAt) return 'stale'
   const at = new Date(s.lastAt).getTime()
   if (!Number.isFinite(at)) return 'stale'
@@ -72,16 +72,20 @@ export function toHealthRow(s: DataSource): SourceHealthRow {
  */
 export function opsNodeStatus(status: string): { dot: DotStatus; text: string } {
   const text = String(status || '').toLowerCase()
+  const isDegraded = text === 'warn' || text === 'half_open' || text === 'coverage_unknown'
   const dot: DotStatus = ['ok', 'up', 'running', 'healthy', 'online'].includes(text)
     ? 'live'
-    : text === 'warn'
+    : isDegraded
       ? 'stale'
       : text === 'unknown' || !text
         ? 'off'
         : 'down'
-  /* 状态词只从册取（§7.1，一字锁定）：warn=册键 degraded.partial「部分降级」，unknown=册键 ops.unknown「未知」。 */
-  const word =
-    text === 'warn' ? statusOf('degraded.partial').text : text === 'unknown' ? statusOf('ops.unknown').text : linkStatus(dot).text
+  /* 状态词只从册取（§7.1，一字锁定）：warn/half_open/coverage_unknown=册键 degraded.partial「部分降级」，unknown=册键 ops.unknown「未知」。 */
+  const word = isDegraded
+    ? statusOf('degraded.partial').text
+    : text === 'unknown'
+      ? statusOf('ops.unknown').text
+      : linkStatus(dot).text
   return { dot, text: word }
 }
 

@@ -21,12 +21,16 @@ const props = withDefaults(
     /** false = 情绪路径未取到：显 missing（与「非交易时段无点位」的真空态区分，禁把失败说成非交易时段）。 */
     ready?: boolean
     loading?: boolean
+    /** 在阶段切换处画竖线（作战中枢用）。 */
+    phaseMarks?: boolean
+    /** 紧凑边距，给小图用。 */
+    compact?: boolean
   }>(),
-  { partial: false, height: '220px', ready: true, loading: false },
+  { partial: false, height: '220px', ready: true, loading: false, phaseMarks: false, compact: false },
 )
 
 const palette = useChartPalette()
-const option = computed(() => (props.points.length ? buildEmotionPathOption(props.points, palette.value) : null))
+const option = computed(() => (props.points.length ? buildEmotionPathOption(props.points, palette.value, { phaseMarks: props.phaseMarks, compact: props.compact }) : null))
 </script>
 
 <template>
@@ -42,13 +46,20 @@ const option = computed(() => (props.points.length ? buildEmotionPathOption(prop
     title="非交易时段暂无情绪路径"
     hint="交易时段每 5 分钟落一个情绪截面，首个截面产出后在这里展开"
   />
-  <template v-else>
+  <div v-else class="emo-path">
     <NtEChart :option="option" :height="height" />
     <p v-if="partial" class="emo-path__note">当日截面补集中，曲线随快照产出逐步变长</p>
-  </template>
+  </div>
 </template>
 
 <style scoped>
+.emo-path {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: 100%;
+}
+
 .emo-path__note {
   margin: 4px 0 0;
   font-size: var(--nt-fs-micro);

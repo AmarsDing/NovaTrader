@@ -17,14 +17,19 @@ const (
 )
 
 var defaultRoutes = map[string]llm.Tier{
-	"technical": llm.Small,
-	"capital":   llm.Small,
-	"news":      llm.Large,
-	"external":  llm.Large,
-	"synthesis": llm.Large,
-	"briefing":  llm.Large,
-	"explain":   llm.Small,
-	"ask":       llm.Large,
+	"technical":        llm.Small,
+	"capital":          llm.Small,
+	"news":             llm.Large,
+	"external":         llm.Large,
+	"synthesis":        llm.Large,
+	"briefing":         llm.Large,
+	"explain":          llm.Small,
+	"ask":              llm.Large,
+	"fast_analyze":     llm.Small,
+	"debate_bull":      llm.Large,
+	"debate_bear":      llm.Large,
+	"debate_judge":     llm.Large,
+	"validator_repair": llm.Small,
 }
 
 var defaultWeights = map[Dim]float64{Technical: 0.30, News: 0.25, Capital: 0.30, External: 0.15}

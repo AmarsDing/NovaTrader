@@ -344,7 +344,7 @@ export interface RejectRecordQuery {
   end?: string
   /** 回看天数（含结束日）；<=0 后端取默认 1，上限 31 */
   days?: number
-  /** 规则号精确过滤（R00–R16），空为全部 */
+  /** 规则号精确过滤（R00–R19，含 R17 危机阶梯 / R18 HHI 集中度 / R19 组合 CVaR），空为全部 */
   rule?: string
   /** 标的精确过滤，空为全部 */
   symbol?: string
@@ -440,7 +440,7 @@ export function updateParam(body: ParamBody): Promise<unknown> {
   return request('/api/risk/params', { method: 'POST', json: body })
 }
 
-/* ---------- 监控驾驶舱 P1：限额上限 × 当前用量（只读） ---------- */
+/* ---------- 监控驾驶舱 P1：限额上限 × 当前用量（只读，含 R18 HHI / R19 CVaR，SIM/LIVE 严格隔离） ---------- */
 
 export interface RiskLimitItem {
   key: string

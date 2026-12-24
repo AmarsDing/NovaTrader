@@ -17,7 +17,8 @@ export default defineConfig({
   clearScreen: false,
   envPrefix: ['VITE_', 'TAURI_'],
   server: {
-    port: 5173,
+    // 统一号段 9410-9450：容器 Web 9410 / 本地 Dev 9411
+    port: 9411,
     strictPort: true,
   },
   build: {

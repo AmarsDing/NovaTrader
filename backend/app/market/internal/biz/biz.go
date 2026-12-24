@@ -126,11 +126,20 @@ type Repo interface {
 	// ReportEstimateRows 读 symbol 发布日在 [since, asOf] 的研报预测行（目录册增补 B4，
 	// publish_date 倒序、org_sname 次之；披露列缺披露保持 nil，消费侧不得改写为 0）。
 	ReportEstimateRows(ctx context.Context, symbol string, since, asOf time.Time) ([]ReportEstimateItem, error)
+
+	// 双轴市场状态机与龙虎榜四维席位画像（综合升级总方案 §3.1.2 / §3.2.1）。
+	SaveRegimeSnapshot(ctx context.Context, snap RegimeSnapshot) error
+	LatestRegimeSnapshot(ctx context.Context) (*RegimeSnapshot, error)
+	RegimeHistory(ctx context.Context, from, to time.Time, limit int) ([]RegimeSnapshot, error)
+	SaveLhbSeatProfiles(ctx context.Context, rows []LhbSeatProfile) error
+	ListLhbSeatProfiles(ctx context.Context, tag string, limit int) ([]LhbSeatProfile, error)
 }
 
 // SnapshotSource 读 Redis snap:latest。
 type SnapshotSource interface {
 	All(ctx context.Context) ([]market.Snapshot, error)
+	GetOne(ctx context.Context, symbol string) (*market.Snapshot, error)
+	GetMany(ctx context.Context, symbols []string) ([]market.Snapshot, error)
 }
 
 // Publisher 发普通 NATS 事件。

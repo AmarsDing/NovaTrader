@@ -197,3 +197,60 @@ describe('曜石皮肤：色觉可辨度', () => {
     for (const vars of [dark, light]) expect(oklabDistance(v(vars, 'accent'), v(vars, 'down'))).toBeGreaterThanOrEqual(0.2)
   })
 })
+
+describe('曜石皮肤：V2 机构终端精工与零裸色实用类', () => {
+  const utilitySection = skinCss.slice(skinCss.indexOf('机构终端基础排版与精工实用类'))
+
+  it('画布与面板/数据面在暗色与亮色下均有清晰层级分离', () => {
+    expect(v(dark, 'bg-0')).not.toBe(v(dark, 'bg-1'))
+    expect(v(dark, 'bg-1')).not.toBe(v(dark, 'data-bg'))
+    expect(v(light, 'bg-0')).not.toBe(v(light, 'bg-1'))
+    expect(v(light, 'bg-0')).not.toBe(v(light, 'data-bg'))
+    expect(body(skinCss, ':root')).toMatch(/--nt-border:\s*var\(--nt-border-1\)/)
+  })
+
+  it('提供曜石定制滑块 .nt-slider（4px 轨道、--nt-accent 填充、12px 滑块头、焦点环）', () => {
+    expect(body(skinCss, ':root')).toMatch(/--nt-slider-track-h:\s*4px/)
+    expect(body(skinCss, ':root')).toMatch(/--nt-slider-thumb-size:\s*12px/)
+    expect(utilitySection).toContain('.nt-slider')
+    expect(utilitySection).toContain('::-webkit-slider-runnable-track')
+    expect(utilitySection).toContain('::-webkit-slider-thumb')
+    expect(utilitySection).toContain('::-moz-range-track')
+    expect(utilitySection).toContain('::-moz-range-thumb')
+    expect(utilitySection).toContain(':focus-visible')
+    expect(utilitySection).toContain('var(--nt-accent)')
+  })
+
+  it('提供紧凑金融卡片标题栏 .nt-card-head（32–36px）与离线空态 .nt-offline-state', () => {
+    expect(body(skinCss, ':root')).toMatch(/--nt-topbar-h:\s*44px/)
+    expect(body(skinCss, ":root[data-density='compact']")).toMatch(/--nt-topbar-h:\s*40px/)
+    expect(body(skinCss, SEL.dark)).toMatch(/--nt-edge-light:\s*0 0 0 0 transparent/)
+    expect(body(skinCss, SEL.light)).toMatch(/--nt-edge-light:\s*0 0 0 0 transparent/)
+    expect(body(skinCss, ':root')).toMatch(/--nt-card-head-h:\s*34px/)
+    expect(body(skinCss, ":root[data-density='compact']")).toMatch(/--nt-card-head-h:\s*32px/)
+    expect(utilitySection).toContain('.nt-card-head')
+    expect(utilitySection).toContain('tabular-nums')
+    expect(utilitySection).toContain('.nt-offline-state')
+    expect(utilitySection).toMatch(/::-webkit-slider-thumb[\s\S]*?margin-top:\s*-4px/)
+    expect(utilitySection).toMatch(/\.nt-offline-state\s*\{[\s\S]*?border:\s*1px solid var\(--nt-border-1\)/)
+    expect(utilitySection).toMatch(/\.nt-offline-state\s*\{[\s\S]*?border-left:\s*2px solid var\(--nt-warn\)/)
+    expect(utilitySection).not.toMatch(/\.nt-offline-state\s*\{[^}]*dashed/)
+  })
+
+  it('机构终端实用类段严格禁止裸色字面量（全部走 --nt-* 语义令牌）', () => {
+    const rawColors = utilitySection.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g) ?? []
+    expect(rawColors).toEqual([])
+  })
+
+  it('禁止在同一 CSS 规则选择器列表中混写 ::-webkit-* 与 ::-moz-*（防 Chromium/WebView2 整块丢弃）', () => {
+    const stripped = skinCss.replace(/\/\*[\s\S]*?\*\//g, '')
+    const mixed: string[] = []
+    for (const match of stripped.matchAll(/([^{}]+)\{[^{}]*\}/g)) {
+      const selectorList = match[1].trim()
+      if (/::-webkit-/.test(selectorList) && /::-moz-/.test(selectorList)) {
+        mixed.push(selectorList)
+      }
+    }
+    expect(mixed).toEqual([])
+  })
+})

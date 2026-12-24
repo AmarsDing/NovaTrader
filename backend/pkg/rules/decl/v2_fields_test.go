@@ -70,3 +70,66 @@ func TestNullPeriodArgDoesNotPanic(t *testing.T) {
 		t.Fatal("expected parse error for null period arg")
 	}
 }
+
+func TestKronosChanWaveAndShortlineFactorsInDSL(t *testing.T) {
+	raw := `{
+	  "version": 1,
+	  "name": "dsl_kronos_chan_pro",
+	  "title": "Kronos + 缠波 + 竞价预期差策略",
+	  "hold_days": 3,
+	  "filter": {"op":"and","args":[
+	    {"op":"gte","args":[{"op":"field","name":"kronos_up_prob"},{"op":"num","num":0.65}]},
+	    {"op":"lte","args":[{"op":"field","name":"kronos_vol_amp"},{"op":"num","num":1.8}]},
+	    {"op":"eq","args":[{"op":"field","name":"chan_bi_dir"},{"op":"num","num":1}]},
+	    {"op":"gte","args":[{"op":"field","name":"chan_pivot_pos"},{"op":"num","num":0}]},
+	    {"op":"gt","args":[{"op":"field","name":"chan_beichi_score"},{"op":"num","num":0.3}]},
+	    {"op":"eq","args":[{"op":"field","name":"wave_stage"},{"op":"num","num":3}]},
+	    {"op":"gt","args":[{"op":"field","name":"gap_surprise"},{"op":"num","num":0.01}]},
+	    {"op":"lte","args":[{"op":"field","name":"auction_withdraw_ratio"},{"op":"num","num":0.35}]},
+	    {"op":"gte","args":[{"op":"field","name":"reg_next_up_headroom"},{"op":"num","num":0.04}]}
+	  ]},
+	  "score": {"base": 60, "adds": [
+	    {"when": {"op":"eq","args":[{"op":"field","name":"is_sector_leader"},{"op":"num","num":1}]}, "num": {"op":"num","num":20}},
+	    {"when": {"op":"gte","args":[{"op":"field","name":"promo_12"},{"op":"num","num":0.3}]}, "num": {"op":"num","num":10}}
+	  ]}
+	}`
+	def, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("parse kronos/chan-wave dsl: %v", err)
+	}
+	st, err := def.Strategy(rules.DefaultPrice())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := rules.Snapshot{
+		Symbol: "600519.SH",
+		Today:  &rules.Bar{Open: 100, High: 104, Low: 99, Close: 103, Amount: 5e8, Volume: 5_000_000},
+		Factors: map[string]float64{
+			rules.FactorChanBiDir:       1,
+			rules.FactorChanPivotPos:    1,
+			rules.FactorChanBeichiScore: 0.6,
+			rules.FactorWaveStage:       3,
+		},
+		Shortline: &rules.ShortlineFactors{
+			KronosUpProb:         rules.Float64Ptr(0.72),
+			KronosVolAmp:         rules.Float64Ptr(1.25),
+			GapSurprise:          rules.Float64Ptr(0.02),
+			AuctionWithdrawRatio: rules.Float64Ptr(0.15),
+			RegNextUpHeadroom:    rules.Float64Ptr(0.08),
+			IsSectorLeader:       rules.BoolPtr(true),
+			Promo12:              rules.Float64Ptr(0.35),
+		},
+	}
+	if !st.Filter(context.Background(), snap) {
+		t.Fatal("expected kronos + chan-wave + shortline DSL to pass")
+	}
+	if sc := st.Score(context.Background(), snap); sc != 90 {
+		t.Fatalf("score = %v, want 90", sc)
+	}
+
+	// 严格缺失纪律：删去 kronos_up_prob 后不得按 0 冒充，必须 Filter=false
+	snap.Shortline.KronosUpProb = nil
+	if st.Filter(context.Background(), snap) {
+		t.Fatal("missing kronos_up_prob must fail filter")
+	}
+}

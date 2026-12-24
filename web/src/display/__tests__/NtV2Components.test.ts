@@ -17,51 +17,44 @@ describe('V2 情报中文词典归一', () => {
   })
 })
 
-describe('NtRegimeRibbon 情绪气候仪', () => {
-  it('正常态高亮当前阶段并显示建议仓位与涨跌广度', () => {
+describe('NtRegimeRibbon 双脉冲顶栏带', () => {
+  it('正常态展示内盘阶段、温度、外围 GRAI 与宏观仓位上限', () => {
     const w = mount(NtRegimeRibbon, {
       props: {
-        phase: 'WARM',
-        positionScale: 0.65,
-        up: 3400,
-        down: 1400,
-        brokenRate: 0.184,
+        stage: 'WARM',
+        emotionTemp: 68,
+        delta5: 4.2,
+        styleScissors: 0.015,
+        graiZscore: -0.65,
+        macroMaxPos: 0.65,
+        autonomyLevel: 'L2',
         stale: false,
         asOf: '2026-12-05T10:24:00+08:00',
         ready: true,
-        buysToday: 2,
-        buyLimit: '5',
-        rejectedCount: 1,
-        killActive: false,
-        usedPct: 28,
       },
     })
     expect(w.text()).toContain('65%')
-    expect(w.text()).toContain('▲3400')
-    expect(w.text()).toContain('▼1400')
-    expect(w.find('.orbital__step.active').text()).toContain('升温')
+    expect(w.text()).toContain('68°')
+    expect(w.text()).toContain('升温期')
+    expect(w.text()).toContain('GRAI -0.65σ')
   })
 
-  it('无快照时严守没取到≠0，不激活任何情绪阶段', () => {
+  it('无快照离线时严守没取到≠0，显式渲染缺失占位', () => {
     const w = mount(NtRegimeRibbon, {
       props: {
-        phase: '',
-        positionScale: null,
-        up: null,
-        down: null,
-        brokenRate: null,
+        stage: '',
+        emotionTemp: null,
+        delta5: null,
+        styleScissors: null,
+        graiZscore: null,
+        macroMaxPos: null,
         stale: true,
+        offline: true,
         asOf: '',
         ready: false,
-        buysToday: null,
-        buyLimit: null,
-        rejectedCount: null,
-        killActive: false,
-        usedPct: null,
       },
     })
-    expect(w.find('.orbital__step.active').exists()).toBe(false)
-    expect(w.text()).toContain('无当日快照')
+    expect(w.text()).toContain('离线')
     expect(w.text()).toContain('—')
   })
 })

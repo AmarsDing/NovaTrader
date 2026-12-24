@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"server/ent/tradecash"
 	"server/ent/tradefill"
 	"server/ent/tradeorder"
+	"server/ent/tradetag"
 	"server/pkg/accountstate"
 	"server/pkg/events"
 	"server/pkg/market"
@@ -21,6 +23,116 @@ import (
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-redis/redis/v8"
 )
+
+const (
+	metaOrderBook = "meta_order"
+	metaPosBook   = "meta_pos"
+)
+
+// orderMeta 持久保存 TradeOrder 扩展字段（IntentID、ReferencePrice、Algo、PriceType 及 TCA 基准价），
+// 与委托行同事务落库于 trade_tag 内部命名空间（book="meta_order"），避免丢字段且不污染用户人工标签。
+type orderMeta struct {
+	IntentID          string  `json:"i,omitempty"`
+	ReferencePrice    float64 `json:"r,omitempty"`
+	PriceType         string  `json:"pt,omitempty"`
+	Algo              string  `json:"a,omitempty"`
+	ParentOrderID     string  `json:"p,omitempty"`
+	DecisionPrice     float64 `json:"dp,omitempty"`
+	DecisionTime      string  `json:"dt,omitempty"`
+	ArrivalPrice      float64 `json:"ap,omitempty"`
+	ArrivalBid1       float64 `json:"ab,omitempty"`
+	ArrivalAsk1       float64 `json:"aa,omitempty"`
+	IntervalVWAP      float64 `json:"vw,omitempty"`
+	MarketIntervalVol int64   `json:"mv,omitempty"`
+	ClosePrice        float64 `json:"cp,omitempty"`
+}
+
+// posMeta 持久保存 Position 的 T+0 底仓锁定与预留字段（book="meta_pos"）。
+type posMeta struct {
+	BaseLockedQty int `json:"bl,omitempty"`
+	T0ReservedQty int `json:"tr,omitempty"`
+}
+
+func hasOrderMeta(o biz.Order) bool {
+	return o.IntentID != "" || o.ReferencePrice > 0 || o.PriceType != "" || o.Algo != "" ||
+		o.ParentOrderID != "" || o.DecisionPrice > 0 || !o.DecisionTime.IsZero() ||
+		o.ArrivalPrice > 0 || o.ArrivalBid1 > 0 || o.ArrivalAsk1 > 0 ||
+		o.IntervalVWAP > 0 || o.MarketIntervalVol > 0 || o.ClosePrice > 0
+}
+
+func encodeOrderMeta(o biz.Order) (string, error) {
+	m := orderMeta{
+		IntentID:          o.IntentID,
+		ReferencePrice:    o.ReferencePrice,
+		PriceType:         o.PriceType,
+		Algo:              o.Algo,
+		ParentOrderID:     o.ParentOrderID,
+		DecisionPrice:     o.DecisionPrice,
+		ArrivalPrice:      o.ArrivalPrice,
+		ArrivalBid1:       o.ArrivalBid1,
+		ArrivalAsk1:       o.ArrivalAsk1,
+		IntervalVWAP:      o.IntervalVWAP,
+		MarketIntervalVol: o.MarketIntervalVol,
+		ClosePrice:        o.ClosePrice,
+	}
+	if !o.DecisionTime.IsZero() {
+		m.DecisionTime = o.DecisionTime.UTC().Format(time.RFC3339Nano)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func applyOrderMeta(o *biz.Order, raw string) {
+	if raw == "" {
+		return
+	}
+	var m orderMeta
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return
+	}
+	o.IntentID = m.IntentID
+	o.ReferencePrice = m.ReferencePrice
+	o.PriceType = m.PriceType
+	o.Algo = m.Algo
+	o.ParentOrderID = m.ParentOrderID
+	o.DecisionPrice = m.DecisionPrice
+	if m.DecisionTime != "" {
+		if t, err := time.Parse(time.RFC3339Nano, m.DecisionTime); err == nil {
+			o.DecisionTime = t
+		}
+	}
+	o.ArrivalPrice = m.ArrivalPrice
+	o.ArrivalBid1 = m.ArrivalBid1
+	o.ArrivalAsk1 = m.ArrivalAsk1
+	o.IntervalVWAP = m.IntervalVWAP
+	o.MarketIntervalVol = m.MarketIntervalVol
+	o.ClosePrice = m.ClosePrice
+}
+
+func posMetaKey(book, sym string) string { return book + "|" + sym }
+
+func encodePosMeta(p biz.Position) (string, error) {
+	raw, err := json.Marshal(posMeta{BaseLockedQty: p.BaseLockedQty, T0ReservedQty: p.T0ReservedQty})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func applyPosMeta(p *biz.Position, raw string) {
+	if raw == "" {
+		return
+	}
+	var m posMeta
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return
+	}
+	p.BaseLockedQty = m.BaseLockedQty
+	p.T0ReservedQty = m.T0ReservedQty
+}
 
 type Repo struct {
 	quote  func(context.Context, string) (market.Snapshot, error)
@@ -41,7 +153,11 @@ func (r *Repo) LoadOrder(ctx context.Context, clientID string) (biz.Order, bool,
 	if err != nil {
 		return biz.Order{}, false, err
 	}
-	return orderFrom(row), true, nil
+	out := []biz.Order{orderFrom(row)}
+	if err := r.hydrateOrders(ctx, out); err != nil {
+		return biz.Order{}, false, err
+	}
+	return out[0], true, nil
 }
 
 func (r *Repo) LoadCash(ctx context.Context, book string) (biz.Cash, bool, error) {
@@ -67,7 +183,11 @@ func (r *Repo) LoadPosition(ctx context.Context, book, symbol string) (biz.Posit
 	if err != nil {
 		return biz.Position{}, false, err
 	}
-	return posFrom(row), true, nil
+	out := []biz.Position{posFrom(row)}
+	if err := r.hydratePositions(ctx, out); err != nil {
+		return biz.Position{}, false, err
+	}
+	return out[0], true, nil
 }
 
 func (r *Repo) ListPositions(ctx context.Context, book string) ([]biz.Position, error) {
@@ -79,13 +199,16 @@ func (r *Repo) ListPositions(ctx context.Context, book string) ([]biz.Position, 
 	for _, row := range rows {
 		out = append(out, posFrom(row))
 	}
+	if err := r.hydratePositions(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 func (r *Repo) ListOpen(ctx context.Context, book, symbol string) ([]biz.Order, error) {
 	q := r.clientFor(ctx).TradeOrder.Query().Where(
 		tradeorder.BookEQ(book),
-		tradeorder.StatusIn(biz.StatusSubmitted, biz.StatusPartial),
+		tradeorder.StatusIn(biz.StatusSubmitted, biz.StatusPartial, biz.StatusCancelling),
 	)
 	if symbol != "" {
 		q = q.Where(tradeorder.SymbolEQ(symbol))
@@ -97,6 +220,9 @@ func (r *Repo) ListOpen(ctx context.Context, book, symbol string) ([]biz.Order, 
 	out := make([]biz.Order, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, orderFrom(row))
+	}
+	if err := r.hydrateOrders(ctx, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -116,6 +242,9 @@ func (r *Repo) ListOrders(ctx context.Context, book string, limit int) ([]biz.Or
 	out := make([]biz.Order, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, orderFrom(row))
+	}
+	if err := r.hydrateOrders(ctx, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -148,7 +277,66 @@ func (r *Repo) ListByStatus(ctx context.Context, status string) ([]biz.Order, er
 	for _, row := range rows {
 		out = append(out, orderFrom(row))
 	}
+	if err := r.hydrateOrders(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func (r *Repo) hydrateOrders(ctx context.Context, orders []biz.Order) error {
+	if len(orders) == 0 {
+		return nil
+	}
+	ids := make([]string, len(orders))
+	for i := range orders {
+		ids[i] = orders[i].ClientOrderID
+	}
+	rows, err := r.clientFor(ctx).TradeTag.Query().
+		Where(tradetag.BookEQ(metaOrderBook), tradetag.TripKeyIn(ids...)).All(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	byID := make(map[string]string, len(rows))
+	for _, row := range rows {
+		byID[row.TripKey] = row.Note
+	}
+	for i := range orders {
+		if raw, ok := byID[orders[i].ClientOrderID]; ok {
+			applyOrderMeta(&orders[i], raw)
+		}
+	}
+	return nil
+}
+
+func (r *Repo) hydratePositions(ctx context.Context, positions []biz.Position) error {
+	if len(positions) == 0 {
+		return nil
+	}
+	keys := make([]string, len(positions))
+	for i := range positions {
+		keys[i] = posMetaKey(positions[i].Book, positions[i].Symbol)
+	}
+	rows, err := r.clientFor(ctx).TradeTag.Query().
+		Where(tradetag.BookEQ(metaPosBook), tradetag.TripKeyIn(keys...)).All(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	byKey := make(map[string]string, len(rows))
+	for _, row := range rows {
+		byKey[row.TripKey] = row.Note
+	}
+	for i := range positions {
+		if raw, ok := byKey[posMetaKey(positions[i].Book, positions[i].Symbol)]; ok {
+			applyPosMeta(&positions[i], raw)
+		}
+	}
+	return nil
 }
 
 func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
@@ -183,6 +371,23 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			UpdateNewValues().
 			Exec(ctx); err != nil {
 			return err
+		}
+		if hasOrderMeta(o) {
+			metaRaw, merr := encodeOrderMeta(o)
+			if merr != nil {
+				return merr
+			}
+			if err := tx.TradeTag.Create().
+				SetBook(metaOrderBook).
+				SetTripKey(o.ClientOrderID).
+				SetNote(truncate(metaRaw, 512)).
+				SetOperator("trade/meta").
+				SetUpdatedAt(now).
+				OnConflictColumns(tradetag.FieldBook, tradetag.FieldTripKey).
+				UpdateNewValues().
+				Exec(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	for _, f := range batch.Fills {
@@ -256,6 +461,30 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 		}
 		if err := b.OnConflictColumns(position.FieldBook, position.FieldSymbol).UpdateNewValues().Exec(ctx); err != nil {
 			return err
+		}
+		key := posMetaKey(p.Book, p.Symbol)
+		if p.BaseLockedQty > 0 || p.T0ReservedQty > 0 {
+			metaRaw, merr := encodePosMeta(p)
+			if merr != nil {
+				return merr
+			}
+			if err := tx.TradeTag.Create().
+				SetBook(metaPosBook).
+				SetTripKey(key).
+				SetNote(truncate(metaRaw, 512)).
+				SetOperator("trade/meta").
+				SetUpdatedAt(now).
+				OnConflictColumns(tradetag.FieldBook, tradetag.FieldTripKey).
+				UpdateNewValues().
+				Exec(ctx); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.TradeTag.Delete().
+				Where(tradetag.BookEQ(metaPosBook), tradetag.TripKeyEQ(key)).
+				Exec(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	for _, ev := range batch.Events {

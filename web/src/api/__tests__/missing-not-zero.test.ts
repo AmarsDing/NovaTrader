@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getAuction, getIntradayAlerts, getLimitPremium, getQuote } from '@/api/market'
+import { getAuction, getIntradayAlerts, getLimitPremium, getQuote, listSectors } from '@/api/market'
 import { brainLatencyHistogram, getFrozenEmotion } from '@/api/brain'
 import { normalizeSignal } from '@/api/signals'
 import { request } from '@/api/http'
@@ -118,5 +118,24 @@ describe('P3-10c fix 字段：缺键贯通 null，不落 0', () => {
     expect(q.last).toBe(15.2)
     expect(q.prevClose).toBe(0)
     expect(q.pctChg).toBe(0)
+  })
+
+  it('量比缺省为 null，真值原样（E-06）', async () => {
+    requestMock.mockResolvedValue({ symbol: '600000.SH', last: 10, found: true, source: 'snap' })
+    expect((await getQuote('600000.SH')).volumeRatio).toBeNull()
+    requestMock.mockResolvedValue({ symbol: '600000.SH', last: 10, found: true, source: 'snap', volume_ratio: 1.85 })
+    expect((await getQuote('600000.SH')).volumeRatio).toBe(1.85)
+  })
+
+  it('板块持续天数缺省为 null，中军与封顶标记照读（E-02）', async () => {
+    requestMock.mockResolvedValue({
+      sectors: [
+        { sector_code: 'BK1', name: '算力', core_symbol: '600000.SH', top_streak: 4, top_streak_capped: true },
+        { sector_code: 'BK2', name: '银行' },
+      ],
+    })
+    const rows = await listSectors(8)
+    expect(rows[0]).toMatchObject({ core: '600000.SH', topStreak: 4, topStreakCapped: true })
+    expect(rows[1]).toMatchObject({ core: '', topStreak: null, topStreakCapped: false })
   })
 })

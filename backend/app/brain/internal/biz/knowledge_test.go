@@ -28,7 +28,7 @@ func (f *fakeKB) SimilarCases(_ context.Context, q KbQuery) (*KbCases, error) {
 }
 
 func newKBEnv(kb KnowledgeClient) *Usecase {
-	return NewUsecase(NewSettings(nil), nil, &fakeMarket{}, nil, nil, nil, stubLlmCalls{}, nil, kb, log.DefaultLogger)
+	return NewUsecase(NewSettings(nil), nil, &fakeMarket{}, nil, nil, nil, stubLlmCalls{}, nil, nil, kb, log.DefaultLogger)
 }
 
 func kbPack() FactPack {
@@ -100,7 +100,7 @@ func TestAttachKBCasesDisabled(t *testing.T) {
 	kb := &fakeKB{reply: &KbCases{Cases: []KbCase{{SignalID: 1}}}}
 	cfg := NewSettings(nil)
 	cfg.KBEnabled = false
-	uc := NewUsecase(cfg, nil, &fakeMarket{}, nil, nil, nil, stubLlmCalls{}, nil, kb, log.DefaultLogger)
+	uc := NewUsecase(cfg, nil, &fakeMarket{}, nil, nil, nil, stubLlmCalls{}, nil, nil, kb, log.DefaultLogger)
 	pack := uc.attachKBCases(context.Background(), kbPack())
 	if kb.calls != 0 {
 		t.Fatalf("开关关闭不应发起检索, calls = %d", kb.calls)

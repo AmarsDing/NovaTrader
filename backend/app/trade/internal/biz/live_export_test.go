@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"server/pkg/brokerif"
+	"server/pkg/brokerif/qmt"
 	"server/pkg/brokerif/remote"
 	"server/pkg/tradecal"
 )
@@ -314,12 +316,147 @@ func TestLiveChaseCancelsViaBrokerWithoutLocalFlip(t *testing.T) {
 		t.Fatalf("live chase must issue broker cancel: %+v", broker.cancels)
 	}
 	fresh, err := e.Get(context.Background(), "le-chase")
-	if err != nil || fresh.Status != StatusSubmitted {
-		t.Fatalf("live chase must not flip local state: %+v %v", fresh, err)
+	if err != nil || fresh.Status != StatusCancelling {
+		t.Fatalf("live chase must enter StatusCancelling intermediate state: %+v %v", fresh, err)
+	}
+	// 后续 500ms 周期再次 SweepWorking 不得重复发撤单，也不得提前重报
+	if err := e.SweepWorking(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if broker.cancelCount() != 1 {
+		t.Fatalf("cancelling order must not emit duplicate cancel, got %d", broker.cancelCount())
 	}
 	orders, err := e.Orders(context.Background(), "LIVE")
 	if err != nil || len(orders) != 1 {
-		t.Fatalf("live chase must not re-place: %+v %v", orders, err)
+		t.Fatalf("live chase must not re-place before confirmed CANCELLED: %+v %v", orders, err)
+	}
+}
+
+func TestLiveChaseResubmitsOnlyAfterConfirmedCancelAndVerifiedRemain(t *testing.T) {
+	broker := &fakeFileBroker{receipt: remote.Receipt{State: "FILE_PUBLISHED"}}
+	base := time.Date(2026, 10, 9, 10, 0, 0, 0, time.UTC)
+	e, mem := newLiveEngine(t, broker, base)
+	if err := mem.Commit(context.Background(), Batch{Positions: []Position{{Book: BookLive, Symbol: "600519.SH", Quantity: 300, Available: 300, AvgCost: 9.5}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Place(context.Background(), PlaceRequest{
+		ClientOrderID: "le-ch2", Account: "LIVE", Symbol: "600519.SH", Side: "sell",
+		Price: 10.00, Volume: 300, Source: "watch", Operator: "risk",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Confirm(context.Background(), "le-ch2"); err != nil {
+		t.Fatal(err)
+	}
+	// 超时触发撤单 → StatusCancelling
+	e.now = func() time.Time { return base.Add(61 * time.Second) }
+	if err := e.SweepWorking(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 未收到终态 CANCELLED 前直接调 OnChaseCancelConfirmed 必须拒绝
+	if _, _, err := e.OnChaseCancelConfirmed(context.Background(), "le-ch2"); err == nil {
+		t.Fatal("resubmit before terminal CANCELLED must fail")
+	}
+	// 撤单途中回报：先成交 100 股，剩余 200 股确认终态 CANCELLED
+	out, err := e.ApplyBrokerReport(context.Background(), BrokerReport{
+		Account: "ACC01",
+		AsOf:    base.Add(62 * time.Second),
+		Executions: ReportSection[BrokerExecution]{
+			Ready: true,
+			Records: []BrokerExecution{{
+				SID: "le-ch2", ExecID: "EX-PART-1", Symbol: "600519.SH", Side: "sell",
+				Kind: "FILL", Qty: 100, Price: 10.00, Amount: 1000,
+			}},
+		},
+		Orders: ReportSection[BrokerOrderReport]{
+			Ready: true,
+			Records: []BrokerOrderReport{{
+				SID: "le-ch2", Symbol: "600519.SH", Side: "sell",
+				State: "CANCELLED", Price: 10.00, Volume: 300, Filled: 100,
+			}},
+		},
+	})
+	if err != nil || out.FillsApplied != 1 {
+		t.Fatalf("apply report: %+v err=%v", out, err)
+	}
+	parent, err := e.Get(context.Background(), "le-ch2")
+	if err != nil || parent.Status != StatusCancelled || parent.Filled != 100 {
+		t.Fatalf("parent after cancel confirm: %+v err=%v", parent, err)
+	}
+	child, err := e.Get(context.Background(), "le-ch2#1")
+	if err != nil {
+		t.Fatalf("expected chase child le-ch2#1 after confirmed CANCELLED: %v", err)
+	}
+	if child.Volume != 200 || child.Price != 9.99 {
+		t.Fatalf("chase child must use verified unfilled qty 200 @ 9.99, got %+v", child)
+	}
+}
+
+type fakeQMTSubmitter struct {
+	mu      sync.Mutex
+	submits int
+	cancels int
+}
+
+func (f *fakeQMTSubmitter) ChannelName() string { return ChannelQMT }
+func (f *fakeQMTSubmitter) SubmitOrder(_ context.Context, o brokerif.Order) (qmt.OrderReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.submits++
+	return qmt.OrderReceipt{ClientID: o.ClientID, BrokerOrder: "qmt-1", State: "ACKNOWLEDGED", BrokerACK: true}, nil
+}
+func (f *fakeQMTSubmitter) CancelOrder(_ context.Context, cid string) (qmt.CancelReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels++
+	return qmt.CancelReceipt{ClientID: cid, Cancelled: true, State: "CANCELLED"}, nil
+}
+
+func TestQMTLiveBrokerAndFallbackChannel(t *testing.T) {
+	base := time.Date(2026, 10, 9, 10, 0, 0, 0, time.UTC)
+	e, _ := newLiveEngine(t, nil, base)
+	qmtMock := &fakeQMTSubmitter{}
+	emMock := &fakeFileBroker{receipt: remote.Receipt{State: "FILE_PUBLISHED"}}
+	qmtReady := true
+	e.AttachLiveBroker(&FallbackLiveBroker{
+		Primary:      NewQMTLiveBroker(qmtMock),
+		Fallback:     NewEMFileLiveBroker(emMock),
+		PrimaryReady: func() bool { return qmtReady },
+	})
+
+	// QMT 主通道就绪 → order.Channel 应为 "qmt"
+	o1 := placeLiveManual(t, e, "qmt-ord-1", "600519.SH", 10.05, 100)
+	if o1.Channel != ChannelQMT {
+		t.Fatalf("want channel %q, got %q", ChannelQMT, o1.Channel)
+	}
+	if _, err := e.Confirm(context.Background(), "qmt-ord-1"); err != nil {
+		t.Fatal(err)
+	}
+	if qmtMock.submits != 1 || emMock.submitCount() != 0 {
+		t.Fatalf("expected QMT submit=1 emfile=0, got qmt=%d em=%d", qmtMock.submits, emMock.submitCount())
+	}
+
+	// QMT 主通道掉线 → 新单自动降级至 emfile 备通道，但原 QMT 单撤单必须严格锚定 QMT 并 fail-closed，绝不发往 emfile！
+	qmtReady = false
+	if _, err := e.Cancel(context.Background(), "qmt-ord-1"); err != nil {
+		t.Fatal(err)
+	}
+	if emMock.cancelCount() != 0 {
+		t.Fatalf("QMT order cancel must NEVER be routed to emfile fallback, got emfile cancels=%d", emMock.cancelCount())
+	}
+	if qmtMock.cancels != 0 {
+		t.Fatalf("down QMT primary must fail-closed without calling dead channel, got qmt cancels=%d", qmtMock.cancels)
+	}
+
+	o2 := placeLiveManual(t, e, "em-ord-2", "600519.SH", 10.05, 100)
+	if o2.Channel != ChannelEMFile {
+		t.Fatalf("fallback channel want %q, got %q", ChannelEMFile, o2.Channel)
+	}
+	if _, err := e.Confirm(context.Background(), "em-ord-2"); err != nil {
+		t.Fatal(err)
+	}
+	if emMock.submitCount() != 1 {
+		t.Fatalf("expected emfile fallback submit=1, got %d", emMock.submitCount())
 	}
 }
 

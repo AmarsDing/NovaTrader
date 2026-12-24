@@ -12,6 +12,9 @@ type AccountSnapshot func(*sql.Selector)
 // AgentDecision is the predicate function for agentdecision builders.
 type AgentDecision func(*sql.Selector)
 
+// AlertIncident is the predicate function for alertincident builders.
+type AlertIncident func(*sql.Selector)
+
 // AlertRule is the predicate function for alertrule builders.
 type AlertRule func(*sql.Selector)
 
@@ -29,6 +32,15 @@ type BacktestTask func(*sql.Selector)
 
 // BacktestTrade is the predicate function for backtesttrade builders.
 type BacktestTrade func(*sql.Selector)
+
+// BrainRunCheckpoint is the predicate function for brainruncheckpoint builders.
+type BrainRunCheckpoint func(*sql.Selector)
+
+// CausalGraphEdge is the predicate function for causalgraphedge builders.
+type CausalGraphEdge func(*sql.Selector)
+
+// CausalGraphNode is the predicate function for causalgraphnode builders.
+type CausalGraphNode func(*sql.Selector)
 
 // CollectCursor is the predicate function for collectcursor builders.
 type CollectCursor func(*sql.Selector)
@@ -51,6 +63,9 @@ type DatasetManifest func(*sql.Selector)
 // DatasetRecord is the predicate function for datasetrecord builders.
 type DatasetRecord func(*sql.Selector)
 
+// DayPlan is the predicate function for dayplan builders.
+type DayPlan func(*sql.Selector)
+
 // DecisionPlan is the predicate function for decisionplan builders.
 type DecisionPlan func(*sql.Selector)
 
@@ -63,11 +78,23 @@ type EquityUnlock func(*sql.Selector)
 // EtfShare is the predicate function for etfshare builders.
 type EtfShare func(*sql.Selector)
 
+// EventCalendar is the predicate function for eventcalendar builders.
+type EventCalendar func(*sql.Selector)
+
 // EventDisposition is the predicate function for eventdisposition builders.
 type EventDisposition func(*sql.Selector)
 
+// EventImpactProfile is the predicate function for eventimpactprofile builders.
+type EventImpactProfile func(*sql.Selector)
+
+// EventPropagationHit is the predicate function for eventpropagationhit builders.
+type EventPropagationHit func(*sql.Selector)
+
 // ExecutionIntent is the predicate function for executionintent builders.
 type ExecutionIntent func(*sql.Selector)
+
+// ExitRule is the predicate function for exitrule builders.
+type ExitRule func(*sql.Selector)
 
 // FinanceReport is the predicate function for financereport builders.
 type FinanceReport func(*sql.Selector)
@@ -77,6 +104,9 @@ type HotRank func(*sql.Selector)
 
 // HsgtTop10 is the predicate function for hsgttop10 builders.
 type HsgtTop10 func(*sql.Selector)
+
+// HumanOverrideLog is the predicate function for humanoverridelog builders.
+type HumanOverrideLog func(*sql.Selector)
 
 // IntelCluster is the predicate function for intelcluster builders.
 type IntelCluster func(*sql.Selector)
@@ -105,6 +135,9 @@ type KbDocument func(*sql.Selector)
 // LhbSeat is the predicate function for lhbseat builders.
 type LhbSeat func(*sql.Selector)
 
+// LhbSeatProfile is the predicate function for lhbseatprofile builders.
+type LhbSeatProfile func(*sql.Selector)
+
 // LimitBoard is the predicate function for limitboard builders.
 type LimitBoard func(*sql.Selector)
 
@@ -113,6 +146,9 @@ type LimitPool func(*sql.Selector)
 
 // LimitPremium is the predicate function for limitpremium builders.
 type LimitPremium func(*sql.Selector)
+
+// LimitReason is the predicate function for limitreason builders.
+type LimitReason func(*sql.Selector)
 
 // LlmCallLog is the predicate function for llmcalllog builders.
 type LlmCallLog func(*sql.Selector)
@@ -132,6 +168,9 @@ type MarketBreadth func(*sql.Selector)
 // MarketData is the predicate function for marketdata builders.
 type MarketData func(*sql.Selector)
 
+// MarketRegimeSnapshot is the predicate function for marketregimesnapshot builders.
+type MarketRegimeSnapshot func(*sql.Selector)
+
 // MarketSentiment is the predicate function for marketsentiment builders.
 type MarketSentiment func(*sql.Selector)
 
@@ -140,6 +179,9 @@ type MoneyFlow func(*sql.Selector)
 
 // MorningBriefing is the predicate function for morningbriefing builders.
 type MorningBriefing func(*sql.Selector)
+
+// NarrativeThread is the predicate function for narrativethread builders.
+type NarrativeThread func(*sql.Selector)
 
 // NewsSentiment is the predicate function for newssentiment builders.
 type NewsSentiment func(*sql.Selector)
@@ -164,6 +206,9 @@ type PaperRunSample func(*sql.Selector)
 
 // ParamProposal is the predicate function for paramproposal builders.
 type ParamProposal func(*sql.Selector)
+
+// PolicyDiffRecord is the predicate function for policydiffrecord builders.
+type PolicyDiffRecord func(*sql.Selector)
 
 // Position is the predicate function for position builders.
 type Position func(*sql.Selector)
@@ -216,6 +261,9 @@ type SimBarCursor func(*sql.Selector)
 // SourceHealth is the predicate function for sourcehealth builders.
 type SourceHealth func(*sql.Selector)
 
+// SourceStateLog is the predicate function for sourcestatelog builders.
+type SourceStateLog func(*sql.Selector)
+
 // StockAlias is the predicate function for stockalias builders.
 type StockAlias func(*sql.Selector)
 
@@ -224,6 +272,9 @@ type StockBasic func(*sql.Selector)
 
 // StockBlacklist is the predicate function for stockblacklist builders.
 type StockBlacklist func(*sql.Selector)
+
+// StockDriverAttribution is the predicate function for stockdriverattribution builders.
+type StockDriverAttribution func(*sql.Selector)
 
 // StockFactor is the predicate function for stockfactor builders.
 type StockFactor func(*sql.Selector)
@@ -266,3 +317,9 @@ type TradeOrder func(*sql.Selector)
 
 // TradeSignal is the predicate function for tradesignal builders.
 type TradeSignal func(*sql.Selector)
+
+// TradeTag is the predicate function for tradetag builders.
+type TradeTag func(*sql.Selector)
+
+// WorkspaceUserPref is the predicate function for workspaceuserpref builders.
+type WorkspaceUserPref func(*sql.Selector)

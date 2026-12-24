@@ -24,6 +24,7 @@ import TicketDetail from '@/display/TicketDetail.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
+import NtHint from '@/ui/NtHint.vue'
 import ConditionalPlans from './ConditionalPlans.vue'
 import { useAccountStore } from '@/stores/account'
 import { useMarketStore } from '@/stores/market'
@@ -504,20 +505,20 @@ watch(
 </script>
 
 <template>
-  <div class="nt-page">
-    <header class="nt-head">
-      <div>
+  <div class="nt-page ov-page">
+    <header class="nt-head ov-head">
+      <div class="ov-head__left">
         <h1 class="nt-title">决策台</h1>
-        <p class="nt-note">左栏三列收票，右栏读一张票的正文。没读到的项保持为「—」，不把空数据当成平静。</p>
+        <NtHint text="左栏三列收票，右栏读一张票的正文。没读到的项保持为「—」，不把空数据当成平静。" />
       </div>
-      <NtButton :loading="loading" @click="load(true)">刷新</NtButton>
+      <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
     </header>
     <p v-if="pulse" class="nt-note">
       刚到：<button type="button" class="link" @click="openPulse">{{ pulse }}</button>
     </p>
     <NtErrorGuide :error="error" />
 
-    <section class="nt-cards">
+    <section class="nt-cards ov-cards">
       <!-- FE-O1 四卡重排（§2.1 目标形态）：当日盈亏 hero＋可交易状态＋情绪＋今日风控；
            权益卡撤除——权益/可用与顶栏 CommandBar 同口径重复，一屏不留两个大数（B1 双英雄例外判例收口）。 -->
       <NtStatCard
@@ -783,6 +784,38 @@ watch(
 </template>
 
 <style scoped>
+.ov-page {
+  container-type: inline-size;
+}
+
+.ov-head {
+  align-items: center;
+}
+
+.ov-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 四张核心 KPI 卡在窄/中宽 Dockview 面板保持对称 2×2，宽屏展开为 4×1，避免 3+1 孤卡挂底。 */
+.ov-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container (min-width: 820px) {
+  .ov-cards {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 380px) {
+  .ov-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .desk-split {
   align-items: start;
 }
@@ -1167,6 +1200,12 @@ watch(
 @media (max-width: 900px) {
   .desk {
     grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 620px) {
+  .desk {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

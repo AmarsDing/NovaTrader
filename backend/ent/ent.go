@@ -9,12 +9,16 @@ import (
 	"reflect"
 	"server/ent/accountsnapshot"
 	"server/ent/agentdecision"
+	"server/ent/alertincident"
 	"server/ent/alertrule"
 	"server/ent/auditlog"
 	"server/ent/backfilljob"
 	"server/ent/backtestreport"
 	"server/ent/backtesttask"
 	"server/ent/backtesttrade"
+	"server/ent/brainruncheckpoint"
+	"server/ent/causalgraphedge"
+	"server/ent/causalgraphnode"
 	"server/ent/collectcursor"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
@@ -22,15 +26,21 @@ import (
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
 	"server/ent/datasetrecord"
+	"server/ent/dayplan"
 	"server/ent/decisionplan"
 	"server/ent/emotiondayfrozen"
 	"server/ent/equityunlock"
 	"server/ent/etfshare"
+	"server/ent/eventcalendar"
 	"server/ent/eventdisposition"
+	"server/ent/eventimpactprofile"
+	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
+	"server/ent/exitrule"
 	"server/ent/financereport"
 	"server/ent/hotrank"
 	"server/ent/hsgttop10"
+	"server/ent/humanoverridelog"
 	"server/ent/intelcluster"
 	"server/ent/intelfact"
 	"server/ent/intellink"
@@ -40,18 +50,22 @@ import (
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
 	"server/ent/lhbseat"
+	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
 	"server/ent/limitpool"
 	"server/ent/limitpremium"
+	"server/ent/limitreason"
 	"server/ent/llmcalllog"
 	"server/ent/macroseries"
 	"server/ent/margindetail"
 	"server/ent/marginmarket"
 	"server/ent/marketbreadth"
 	"server/ent/marketdata"
+	"server/ent/marketregimesnapshot"
 	"server/ent/marketsentiment"
 	"server/ent/moneyflow"
 	"server/ent/morningbriefing"
+	"server/ent/narrativethread"
 	"server/ent/newssentiment"
 	"server/ent/notifymessage"
 	"server/ent/ordertrail"
@@ -60,6 +74,7 @@ import (
 	"server/ent/overseasquote"
 	"server/ent/paperrunsample"
 	"server/ent/paramproposal"
+	"server/ent/policydiffrecord"
 	"server/ent/position"
 	"server/ent/predictioncheck"
 	"server/ent/rawresponse"
@@ -77,9 +92,11 @@ import (
 	"server/ent/signalevent"
 	"server/ent/simbarcursor"
 	"server/ent/sourcehealth"
+	"server/ent/sourcestatelog"
 	"server/ent/stockalias"
 	"server/ent/stockbasic"
 	"server/ent/stockblacklist"
+	"server/ent/stockdriverattribution"
 	"server/ent/stockfactor"
 	"server/ent/stocknamehistory"
 	"server/ent/strategycandidate"
@@ -94,6 +111,8 @@ import (
 	"server/ent/tradeledgerlock"
 	"server/ent/tradeorder"
 	"server/ent/tradesignal"
+	"server/ent/tradetag"
+	"server/ent/workspaceuserpref"
 	"sync"
 
 	"entgo.io/ent"
@@ -159,93 +178,112 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
-			accountsnapshot.Table:   accountsnapshot.ValidColumn,
-			agentdecision.Table:     agentdecision.ValidColumn,
-			alertrule.Table:         alertrule.ValidColumn,
-			auditlog.Table:          auditlog.ValidColumn,
-			backfilljob.Table:       backfilljob.ValidColumn,
-			backtestreport.Table:    backtestreport.ValidColumn,
-			backtesttask.Table:      backtesttask.ValidColumn,
-			backtesttrade.Table:     backtesttrade.ValidColumn,
-			collectcursor.Table:     collectcursor.ValidColumn,
-			confighead.Table:        confighead.ValidColumn,
-			configreceipt.Table:     configreceipt.ValidColumn,
-			dailyreview.Table:       dailyreview.ValidColumn,
-			dataqualityissue.Table:  dataqualityissue.ValidColumn,
-			datasetmanifest.Table:   datasetmanifest.ValidColumn,
-			datasetrecord.Table:     datasetrecord.ValidColumn,
-			decisionplan.Table:      decisionplan.ValidColumn,
-			emotiondayfrozen.Table:  emotiondayfrozen.ValidColumn,
-			equityunlock.Table:      equityunlock.ValidColumn,
-			etfshare.Table:          etfshare.ValidColumn,
-			eventdisposition.Table:  eventdisposition.ValidColumn,
-			executionintent.Table:   executionintent.ValidColumn,
-			financereport.Table:     financereport.ValidColumn,
-			hotrank.Table:           hotrank.ValidColumn,
-			hsgttop10.Table:         hsgttop10.ValidColumn,
-			intelcluster.Table:      intelcluster.ValidColumn,
-			intelfact.Table:         intelfact.ValidColumn,
-			intellink.Table:         intellink.ValidColumn,
-			intradayalert.Table:     intradayalert.ValidColumn,
-			introspection.Table:     introspection.ValidColumn,
-			kbcase.Table:            kbcase.ValidColumn,
-			kbchunk.Table:           kbchunk.ValidColumn,
-			kbdocument.Table:        kbdocument.ValidColumn,
-			lhbseat.Table:           lhbseat.ValidColumn,
-			limitboard.Table:        limitboard.ValidColumn,
-			limitpool.Table:         limitpool.ValidColumn,
-			limitpremium.Table:      limitpremium.ValidColumn,
-			llmcalllog.Table:        llmcalllog.ValidColumn,
-			macroseries.Table:       macroseries.ValidColumn,
-			margindetail.Table:      margindetail.ValidColumn,
-			marginmarket.Table:      marginmarket.ValidColumn,
-			marketbreadth.Table:     marketbreadth.ValidColumn,
-			marketdata.Table:        marketdata.ValidColumn,
-			marketsentiment.Table:   marketsentiment.ValidColumn,
-			moneyflow.Table:         moneyflow.ValidColumn,
-			morningbriefing.Table:   morningbriefing.ValidColumn,
-			newssentiment.Table:     newssentiment.ValidColumn,
-			notifymessage.Table:     notifymessage.ValidColumn,
-			ordertrail.Table:        ordertrail.ValidColumn,
-			outbox.Table:            outbox.ValidColumn,
-			overseasmapping.Table:   overseasmapping.ValidColumn,
-			overseasquote.Table:     overseasquote.ValidColumn,
-			paperrunsample.Table:    paperrunsample.ValidColumn,
-			paramproposal.Table:     paramproposal.ValidColumn,
-			position.Table:          position.ValidColumn,
-			predictioncheck.Table:   predictioncheck.ValidColumn,
-			rawresponse.Table:       rawresponse.ValidColumn,
-			reportestimate.Table:    reportestimate.ValidColumn,
-			researchjob.Table:       researchjob.ValidColumn,
-			riskcheck.Table:         riskcheck.ValidColumn,
-			riskevent.Table:         riskevent.ValidColumn,
-			seatstats.Table:         seatstats.ValidColumn,
-			seattag.Table:           seattag.ValidColumn,
-			sector.Table:            sector.ValidColumn,
-			sectorheat.Table:        sectorheat.ValidColumn,
-			sectormember.Table:      sectormember.ValidColumn,
-			serviceinstance.Table:   serviceinstance.ValidColumn,
-			shadowsignal.Table:      shadowsignal.ValidColumn,
-			signalevent.Table:       signalevent.ValidColumn,
-			simbarcursor.Table:      simbarcursor.ValidColumn,
-			sourcehealth.Table:      sourcehealth.ValidColumn,
-			stockalias.Table:        stockalias.ValidColumn,
-			stockbasic.Table:        stockbasic.ValidColumn,
-			stockblacklist.Table:    stockblacklist.ValidColumn,
-			stockfactor.Table:       stockfactor.ValidColumn,
-			stocknamehistory.Table:  stocknamehistory.ValidColumn,
-			strategycandidate.Table: strategycandidate.ValidColumn,
-			strategyconfig.Table:    strategyconfig.ValidColumn,
-			strategyfeedback.Table:  strategyfeedback.ValidColumn,
-			strategylibrary.Table:   strategylibrary.ValidColumn,
-			strategyversion.Table:   strategyversion.ValidColumn,
-			taskrun.Table:           taskrun.ValidColumn,
-			tradecalendar.Table:     tradecalendar.ValidColumn,
-			tradecash.Table:         tradecash.ValidColumn,
-			tradefill.Table:         tradefill.ValidColumn,
-			tradeledgerlock.Table:   tradeledgerlock.ValidColumn,
-			tradeorder.Table:        tradeorder.ValidColumn,
-			tradesignal.Table:       tradesignal.ValidColumn,
+			accountsnapshot.Table:        accountsnapshot.ValidColumn,
+			agentdecision.Table:          agentdecision.ValidColumn,
+			alertincident.Table:          alertincident.ValidColumn,
+			alertrule.Table:              alertrule.ValidColumn,
+			auditlog.Table:               auditlog.ValidColumn,
+			backfilljob.Table:            backfilljob.ValidColumn,
+			backtestreport.Table:         backtestreport.ValidColumn,
+			backtesttask.Table:           backtesttask.ValidColumn,
+			backtesttrade.Table:          backtesttrade.ValidColumn,
+			brainruncheckpoint.Table:     brainruncheckpoint.ValidColumn,
+			causalgraphedge.Table:        causalgraphedge.ValidColumn,
+			causalgraphnode.Table:        causalgraphnode.ValidColumn,
+			collectcursor.Table:          collectcursor.ValidColumn,
+			confighead.Table:             confighead.ValidColumn,
+			configreceipt.Table:          configreceipt.ValidColumn,
+			dailyreview.Table:            dailyreview.ValidColumn,
+			dataqualityissue.Table:       dataqualityissue.ValidColumn,
+			datasetmanifest.Table:        datasetmanifest.ValidColumn,
+			datasetrecord.Table:          datasetrecord.ValidColumn,
+			dayplan.Table:                dayplan.ValidColumn,
+			decisionplan.Table:           decisionplan.ValidColumn,
+			emotiondayfrozen.Table:       emotiondayfrozen.ValidColumn,
+			equityunlock.Table:           equityunlock.ValidColumn,
+			etfshare.Table:               etfshare.ValidColumn,
+			eventcalendar.Table:          eventcalendar.ValidColumn,
+			eventdisposition.Table:       eventdisposition.ValidColumn,
+			eventimpactprofile.Table:     eventimpactprofile.ValidColumn,
+			eventpropagationhit.Table:    eventpropagationhit.ValidColumn,
+			executionintent.Table:        executionintent.ValidColumn,
+			exitrule.Table:               exitrule.ValidColumn,
+			financereport.Table:          financereport.ValidColumn,
+			hotrank.Table:                hotrank.ValidColumn,
+			hsgttop10.Table:              hsgttop10.ValidColumn,
+			humanoverridelog.Table:       humanoverridelog.ValidColumn,
+			intelcluster.Table:           intelcluster.ValidColumn,
+			intelfact.Table:              intelfact.ValidColumn,
+			intellink.Table:              intellink.ValidColumn,
+			intradayalert.Table:          intradayalert.ValidColumn,
+			introspection.Table:          introspection.ValidColumn,
+			kbcase.Table:                 kbcase.ValidColumn,
+			kbchunk.Table:                kbchunk.ValidColumn,
+			kbdocument.Table:             kbdocument.ValidColumn,
+			lhbseat.Table:                lhbseat.ValidColumn,
+			lhbseatprofile.Table:         lhbseatprofile.ValidColumn,
+			limitboard.Table:             limitboard.ValidColumn,
+			limitpool.Table:              limitpool.ValidColumn,
+			limitpremium.Table:           limitpremium.ValidColumn,
+			limitreason.Table:            limitreason.ValidColumn,
+			llmcalllog.Table:             llmcalllog.ValidColumn,
+			macroseries.Table:            macroseries.ValidColumn,
+			margindetail.Table:           margindetail.ValidColumn,
+			marginmarket.Table:           marginmarket.ValidColumn,
+			marketbreadth.Table:          marketbreadth.ValidColumn,
+			marketdata.Table:             marketdata.ValidColumn,
+			marketregimesnapshot.Table:   marketregimesnapshot.ValidColumn,
+			marketsentiment.Table:        marketsentiment.ValidColumn,
+			moneyflow.Table:              moneyflow.ValidColumn,
+			morningbriefing.Table:        morningbriefing.ValidColumn,
+			narrativethread.Table:        narrativethread.ValidColumn,
+			newssentiment.Table:          newssentiment.ValidColumn,
+			notifymessage.Table:          notifymessage.ValidColumn,
+			ordertrail.Table:             ordertrail.ValidColumn,
+			outbox.Table:                 outbox.ValidColumn,
+			overseasmapping.Table:        overseasmapping.ValidColumn,
+			overseasquote.Table:          overseasquote.ValidColumn,
+			paperrunsample.Table:         paperrunsample.ValidColumn,
+			paramproposal.Table:          paramproposal.ValidColumn,
+			policydiffrecord.Table:       policydiffrecord.ValidColumn,
+			position.Table:               position.ValidColumn,
+			predictioncheck.Table:        predictioncheck.ValidColumn,
+			rawresponse.Table:            rawresponse.ValidColumn,
+			reportestimate.Table:         reportestimate.ValidColumn,
+			researchjob.Table:            researchjob.ValidColumn,
+			riskcheck.Table:              riskcheck.ValidColumn,
+			riskevent.Table:              riskevent.ValidColumn,
+			seatstats.Table:              seatstats.ValidColumn,
+			seattag.Table:                seattag.ValidColumn,
+			sector.Table:                 sector.ValidColumn,
+			sectorheat.Table:             sectorheat.ValidColumn,
+			sectormember.Table:           sectormember.ValidColumn,
+			serviceinstance.Table:        serviceinstance.ValidColumn,
+			shadowsignal.Table:           shadowsignal.ValidColumn,
+			signalevent.Table:            signalevent.ValidColumn,
+			simbarcursor.Table:           simbarcursor.ValidColumn,
+			sourcehealth.Table:           sourcehealth.ValidColumn,
+			sourcestatelog.Table:         sourcestatelog.ValidColumn,
+			stockalias.Table:             stockalias.ValidColumn,
+			stockbasic.Table:             stockbasic.ValidColumn,
+			stockblacklist.Table:         stockblacklist.ValidColumn,
+			stockdriverattribution.Table: stockdriverattribution.ValidColumn,
+			stockfactor.Table:            stockfactor.ValidColumn,
+			stocknamehistory.Table:       stocknamehistory.ValidColumn,
+			strategycandidate.Table:      strategycandidate.ValidColumn,
+			strategyconfig.Table:         strategyconfig.ValidColumn,
+			strategyfeedback.Table:       strategyfeedback.ValidColumn,
+			strategylibrary.Table:        strategylibrary.ValidColumn,
+			strategyversion.Table:        strategyversion.ValidColumn,
+			taskrun.Table:                taskrun.ValidColumn,
+			tradecalendar.Table:          tradecalendar.ValidColumn,
+			tradecash.Table:              tradecash.ValidColumn,
+			tradefill.Table:              tradefill.ValidColumn,
+			tradeledgerlock.Table:        tradeledgerlock.ValidColumn,
+			tradeorder.Table:             tradeorder.ValidColumn,
+			tradesignal.Table:            tradesignal.ValidColumn,
+			tradetag.Table:               tradetag.ValidColumn,
+			workspaceuserpref.Table:      workspaceuserpref.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

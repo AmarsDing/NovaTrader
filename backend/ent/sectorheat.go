@@ -41,6 +41,8 @@ type SectorHeat struct {
 	LeaderSymbol string `json:"leader_symbol,omitempty"`
 	// LeaderReason holds the value of the "leader_reason" field.
 	LeaderReason string `json:"leader_reason,omitempty"`
+	// CoreSymbol holds the value of the "core_symbol" field.
+	CoreSymbol string `json:"core_symbol,omitempty"`
 	// 外围映射冲击，%
 	OverseasImpulse float64 `json:"overseas_impulse,omitempty"`
 	selectValues    sql.SelectValues
@@ -55,7 +57,7 @@ func (*SectorHeat) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case sectorheat.FieldID, sectorheat.FieldRank, sectorheat.FieldUpLimitCount, sectorheat.FieldMemberCount:
 			values[i] = new(sql.NullInt64)
-		case sectorheat.FieldSectorCode, sectorheat.FieldLeaderSymbol, sectorheat.FieldLeaderReason:
+		case sectorheat.FieldSectorCode, sectorheat.FieldLeaderSymbol, sectorheat.FieldLeaderReason, sectorheat.FieldCoreSymbol:
 			values[i] = new(sql.NullString)
 		case sectorheat.FieldTradeDate, sectorheat.FieldAsOf:
 			values[i] = new(sql.NullTime)
@@ -152,6 +154,12 @@ func (_m *SectorHeat) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.LeaderReason = value.String
 			}
+		case sectorheat.FieldCoreSymbol:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field core_symbol", values[i])
+			} else if value.Valid {
+				_m.CoreSymbol = value.String
+			}
 		case sectorheat.FieldOverseasImpulse:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field overseas_impulse", values[i])
@@ -229,6 +237,9 @@ func (_m *SectorHeat) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("leader_reason=")
 	builder.WriteString(_m.LeaderReason)
+	builder.WriteString(", ")
+	builder.WriteString("core_symbol=")
+	builder.WriteString(_m.CoreSymbol)
 	builder.WriteString(", ")
 	builder.WriteString("overseas_impulse=")
 	builder.WriteString(fmt.Sprintf("%v", _m.OverseasImpulse))

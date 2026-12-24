@@ -58,8 +58,7 @@ button,
   transition:
     background var(--nt-transition),
     border-color var(--nt-transition),
-    transform var(--nt-transition),
-    filter var(--nt-transition);
+    transform var(--nt-transition);
 }
 
 button:hover,
@@ -106,8 +105,7 @@ button.nt-btn-primary {
 .nt-btn-primary:hover,
 button.nt-btn-primary:hover {
   color: var(--nt-on-accent);
-  background: var(--nt-accent);
-  filter: brightness(0.94);
+  background: color-mix(in srgb, var(--nt-accent) 88%, var(--nt-text-0));
 }
 
 .nt-btn-ghost,
@@ -129,8 +127,7 @@ button.nt-btn-danger {
 .nt-btn-danger:hover,
 button.nt-btn-danger:hover {
   color: var(--nt-on-danger);
-  background: var(--nt-danger);
-  filter: brightness(1.12);
+  background: color-mix(in srgb, var(--nt-danger) 88%, var(--nt-text-0));
 }
 
 .nt-btn-success,
@@ -144,8 +141,7 @@ button.nt-btn-success {
 .nt-btn-success:hover,
 button.nt-btn-success:hover {
   color: var(--nt-on-success);
-  background: var(--nt-success);
-  filter: brightness(1.1);
+  background: color-mix(in srgb, var(--nt-success) 88%, var(--nt-text-0));
 }
 
 /* 裸输入框才画这一层。NtInput 根节点也叫 .nt-input，不能写进这里，否则外壳和内框各描一圈。 */

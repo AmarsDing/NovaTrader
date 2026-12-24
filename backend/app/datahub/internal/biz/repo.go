@@ -134,6 +134,10 @@ type SnapshotMeta struct {
 	Seq       int64     `json:"seq"`
 	// Stale 为真表示本轮数据不可用于自动决策（M08 拒单闸，不变）。
 	Stale bool `json:"stale"`
+	// StaleSince 记录 O(1) MarkStale 生效的时刻；读端据此免全量重写判定快照陈旧。
+	StaleSince *time.Time `json:"stale_since,omitempty"`
+	// GenerationEpoch 快照批次代际号，每次 WriteSnapshots / MarkStale 单调递增。
+	GenerationEpoch int64 `json:"generation_epoch,omitempty"`
 	// Coverage 相对当日活跃代码的覆盖率；nil = 分母未知（没取到≠满分）。
 	Coverage *float64 `json:"coverage,omitempty"`
 	// Partial 为真表示覆盖低于 CompletenessPartial 档：可用但不完整，消费方自行降权。

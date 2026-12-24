@@ -32,37 +32,48 @@ const emit = defineEmits<{ (e: 'action'): void }>()
 </template>
 
 <style scoped>
+/* 实线发丝内嵌空态（零虚线套框，显式区分「未返回 missing」与「真空 empty」） */
 .nt-empty-box {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  padding: 12px 4px;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--nt-data-inset);
+  border: 1px solid var(--nt-border-0);
+  border-radius: var(--nt-radius-m);
   font-size: var(--nt-fs-body);
   color: var(--nt-text-3);
+}
+
+.nt-empty-box--missing {
+  border-color: var(--nt-border-1);
+  border-left: 2px solid var(--nt-warn);
 }
 
 .nt-empty-box__title {
   margin: 0;
   font-size: var(--nt-fs-body);
   font-weight: 600;
+  line-height: 1.35;
   color: var(--nt-text-2);
 }
 
 .nt-empty-box__hint {
   margin: 0;
   font-size: var(--nt-fs-caption);
+  line-height: 1.45;
   color: var(--nt-text-3);
 }
 
 /* 未返回 = warn 档引导（数据纪律显式缺失），不冒充真空也不染 danger。 */
 .nt-empty-box--missing .nt-empty-box__title {
-  color: color-mix(in srgb, var(--nt-warn) 80%, var(--nt-text-1));
+  color: color-mix(in srgb, var(--nt-warn) 82%, var(--nt-text-1));
 }
 
 .nt-empty-box__dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--nt-text-3);
 }

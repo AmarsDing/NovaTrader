@@ -4,6 +4,7 @@ package rules
 
 import (
 	"context"
+	"math"
 	"time"
 )
 
@@ -27,19 +28,25 @@ const (
 
 // Snapshot 是一只股票在 AsOf 时刻的可见数据。
 type Snapshot struct {
-	Symbol       string
-	Name         string
-	ST           bool
-	Suspended    bool
-	ListDate     time.Time
-	AsOf         time.Time
-	Bars         []Bar // 已收盘的日线，旧 → 新，不含当日
-	Today        *Bar  // 当日到 AsOf 为止；盘前为 nil
-	Stage        Stage
-	NegativeNews bool
-	// Factors 可选扩展因子字典（换手率/量比/板块涨幅/龙虎榜/筹码/主力净流入/竞价等）。
+	Symbol             string
+	Name               string
+	ST                 bool
+	DelistRisk         bool // 退市/面值退市风险警示
+	UnderInvestigation bool // 立案调查/重大违规风险
+	Suspended          bool
+	ListDate           time.Time
+	AsOf               time.Time
+	Bars               []Bar // 已收盘的日线，旧 → 新，不含当日
+	Today              *Bar  // 当日到 AsOf 为止；盘前为 nil
+	Stage              Stage
+	Overlay            OverlayState // 外盘与系统性冲击 Overlay 状态（空按 Normal）
+	NegativeNews       bool
+	LogicInvalidated   bool // 逻辑证伪红线命中（供 P0 退出使用）
+	// Factors 可选扩展因子字典（换手率/量比/板块涨幅/龙虎榜/筹码/主力净流入/竞价/14 组短线特征/缠波等）。
 	// 严格遵守「没取到≠0」：键缺失表示未取到，严禁用 0 填充。
 	Factors map[string]float64
+	// Shortline 可选强类型短线因子容器（指针字段，nil 表示缺失）。
+	Shortline *ShortlineFactors
 }
 
 // StageNum 把情绪阶段映射为有序数值（ICE=1, FADE=2, RECOVER=3, WARM=4, HOT=5）；未知或缺失返回 false。
@@ -94,11 +101,21 @@ const (
 
 // 卖出原因，写入 trade_signals.exit_kind。
 const (
-	ExitStopLoss   = "stop_loss"
-	ExitBadNews    = "bad_news"
-	ExitTakeProfit = "take_profit"
-	ExitSentiment  = "sentiment"
-	ExitTime       = "time"
+	ExitStopLoss           = "stop_loss"
+	ExitBadNews            = "bad_news"
+	ExitTakeProfit         = "take_profit"
+	ExitSentiment          = "sentiment"
+	ExitTime               = "time"
+	ExitLogicInvalid       = "logic_invalid"
+	ExitBrokenBoardPartial = "broken_board_partial"
+	ExitBrokenBoardFull    = "broken_board_full"
+	ExitAuctionNuclear     = "auction_nuclear"
+	ExitAuctionWeak        = "auction_weak"
+	ExitAuctionHighBreak   = "auction_high_break"
+	ExitTrailingVWAP       = "trailing_vwap"
+	ExitEventHalfLife      = "event_half_life"
+	ExitContagion          = "leader_contagion"
+	ExitIdiosyncraticDump  = "idiosyncratic_dump"
 )
 
 // Plan 是一笔打算提交给风控的委托。价格仍要再经过 pkg/ashare。
@@ -134,6 +151,9 @@ func pick(get Lookup, key string, def float64) float64 {
 }
 
 func clamp(v, lo, hi float64) float64 {
+	if math.IsNaN(v) {
+		return lo
+	}
 	if v < lo {
 		return lo
 	}

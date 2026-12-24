@@ -117,6 +117,12 @@ export interface SectorRow {
   amount: number | null
   memberCount: number | null
   leaderReason: string
+  /** 中军（E-02）：上涨成员里成交额最大、且不是龙头的一只；没有为空串 */
+  core: string
+  /** 连续几个交易日收盘排进热度前 10（含当日）；读历史失败为 null */
+  topStreak: number | null
+  /** 历史读到了头，实际天数可能更长（显示为「N+」） */
+  topStreakCapped: boolean
   asOf: string
 }
 

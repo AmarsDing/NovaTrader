@@ -104,6 +104,17 @@ exports[`助记符表与功能卡快照 > functionIndex 全表快照 1`] = `
     "title": "市场看板",
   },
   {
+    "aliases": [
+      "SX",
+    ],
+    "argHint": "",
+    "argKind": "none",
+    "description": "实时多列量化选股扫描器：策略预设、多因子区间筛选、Veto 闸门与 4 色联动组。",
+    "id": "screener",
+    "prefix": "SC",
+    "title": "量化选股",
+  },
+  {
     "aliases": [],
     "argHint": "",
     "argKind": "none",
@@ -367,6 +378,14 @@ exports[`助记符表与功能卡快照 > prefix → 面板映射快照 1`] = `
     "arg": "ticker(600519)",
     "id": "quote-sidebar",
     "title": "行情侧栏",
+  },
+  "SC": {
+    "aliases": [
+      "SX",
+    ],
+    "arg": "none",
+    "id": "screener",
+    "title": "量化选股",
   },
   "SJ": {
     "aliases": [],

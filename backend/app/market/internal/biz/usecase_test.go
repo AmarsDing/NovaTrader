@@ -61,6 +61,9 @@ type fakeRepo struct {
 	finPeriods int
 	// G2 联想用字典行（SecurityBasics 默认返回它），默认 nil = 空字典。
 	secBasics []SecurityBasicRow
+	// 双轴 Regime & 龙虎榜四维席位画像桩
+	regimes      []RegimeSnapshot
+	seatProfiles []LhbSeatProfile
 }
 
 func (f *fakeRepo) LoadStocks(context.Context) ([]market.StockInfo, error) { return f.stocks, nil }
@@ -237,9 +240,103 @@ func (f *fakeRepo) SaveBreadth(_ context.Context, rec BreadthDay) error {
 	return nil
 }
 
-type fakeSnaps struct{ snaps []market.Snapshot }
+func (f *fakeRepo) SaveRegimeSnapshot(_ context.Context, snap RegimeSnapshot) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.regimes = append(f.regimes, snap)
+	return nil
+}
 
-func (f *fakeSnaps) All(context.Context) ([]market.Snapshot, error) { return f.snaps, nil }
+func (f *fakeRepo) LatestRegimeSnapshot(context.Context) (*RegimeSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.regimes) == 0 {
+		return nil, nil
+	}
+	cp := f.regimes[len(f.regimes)-1]
+	return &cp, nil
+}
+
+func (f *fakeRepo) RegimeHistory(_ context.Context, from, to time.Time, limit int) ([]RegimeSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []RegimeSnapshot
+	for i := len(f.regimes) - 1; i >= 0; i-- {
+		s := f.regimes[i]
+		if !from.IsZero() && s.AsOf.Before(from) {
+			continue
+		}
+		if !to.IsZero() && s.AsOf.After(to) {
+			continue
+		}
+		out = append(out, s)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) SaveLhbSeatProfiles(_ context.Context, rows []LhbSeatProfile) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seatProfiles = append([]LhbSeatProfile(nil), rows...)
+	return nil
+}
+
+func (f *fakeRepo) ListLhbSeatProfiles(_ context.Context, tag string, limit int) ([]LhbSeatProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []LhbSeatProfile
+	for _, p := range f.seatProfiles {
+		if tag != "" && p.SeatTag != tag {
+			continue
+		}
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+type fakeSnaps struct {
+	snaps       []market.Snapshot
+	allCalls    int
+	getOneCalls int
+	getManyCalls int
+}
+
+func (f *fakeSnaps) All(context.Context) ([]market.Snapshot, error) {
+	f.allCalls++
+	return f.snaps, nil
+}
+
+func (f *fakeSnaps) GetOne(_ context.Context, symbol string) (*market.Snapshot, error) {
+	f.getOneCalls++
+	for i := range f.snaps {
+		if f.snaps[i].Symbol == symbol {
+			cp := f.snaps[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakeSnaps) GetMany(_ context.Context, symbols []string) ([]market.Snapshot, error) {
+	f.getManyCalls++
+	want := make(map[string]struct{}, len(symbols))
+	for _, s := range symbols {
+		want[s] = struct{}{}
+	}
+	var out []market.Snapshot
+	for i := range f.snaps {
+		if _, ok := want[f.snaps[i].Symbol]; ok {
+			out = append(out, f.snaps[i])
+		}
+	}
+	return out, nil
+}
 
 type fakePub struct {
 	mu   sync.Mutex
@@ -342,6 +439,15 @@ func TestUsecaseDayLifecycle(t *testing.T) {
 	if up, down, known := liveBars[0].ExecutionPrices(); !known || up != 11 || down != 9 {
 		t.Fatalf("producer omitted known limits: %+v", liveBars[0])
 	}
+	// 活跃观察标的（含 ui_lease）同时收到定向五档盘口帧
+	depthEv, ok := pub.last[SubjectMarketDepth].(map[string]any)
+	if !ok {
+		t.Fatal("watched depth event missing")
+	}
+	depths, ok := depthEv["depths"].([]DepthFrame)
+	if !ok || len(depths) != 1 || depths[0].Symbol != sym || len(depths[0].Bid) == 0 {
+		t.Fatalf("invalid watched depth event: %+v", depthEv)
+	}
 
 	cp := day.Add(10 * time.Hour)
 	if err := uc.Checkpoint(ctx, cp); err != nil {
@@ -375,5 +481,102 @@ func TestUsecaseDayLifecycle(t *testing.T) {
 	}
 	if len(repo.daily) != 2 || repo.daily[1].Close != 11 {
 		t.Fatalf("second close must re-emit the same daily bar (upsert is idempotent): %+v", repo.daily)
+	}
+}
+
+// 验证 Refresh 自动向微结构环形缓存写入 09:15-09:29 竞价帧与盘中观察池帧，
+// 且 Auction 持久化微结构因子使历史 CallAuctionBoard 查询不再永久退化。
+func TestRefreshRecordsLiveMicroSnapshotsAndAuctionPersistsMicroFactors(t *testing.T) {
+	sh := tradecal.Shanghai()
+	day := time.Date(2026, 9, 15, 0, 0, 0, 0, sh)
+	const sym = "000001.SZ"
+	at := func(hh, mm, ss int) time.Time {
+		return day.Add(time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute + time.Duration(ss)*time.Second)
+	}
+
+	repo := &fakeRepo{
+		stocks:  []market.StockInfo{{Symbol: sym, Name: "平安银行", FloatShare: 1e8, ListDate: day.AddDate(-5, 0, 0)}},
+		hist:    map[string][]market.DayBar{sym: {{Symbol: sym, Time: day.AddDate(0, 0, -1), Close: 10.0, Volume: 1e7, Amount: 1e8, Adj: 1}}},
+		sealed:  map[string]int{sym: 1},
+		factors: map[string][]market.FactorRow{},
+		boards:  map[string]market.LimitBoard{},
+	}
+	snaps := &fakeSnaps{}
+	pub := &fakePub{subs: map[string]int{}, last: map[string]any{}}
+	uc := NewUsecase(repo, snaps, pub, NewConfig(nil), log.DefaultLogger)
+	ctx := context.Background()
+
+	if err := uc.Warmup(ctx, at(8, 45, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 09:15-09:25 期间只调用 Refresh（绝不提前轮询 CallAuctionBoard）
+	feed := []struct {
+		ts    time.Time
+		px    float64
+		vol   int64
+		bidV  float64
+		askV  float64
+	}{
+		{at(9, 18, 0), 10.9, 0, 2_000_000, 100_000},
+		{at(9, 20, 5), 10.2, 0, 200_000, 100_000},
+		{at(9, 24, 55), 10.1, 0, 180_000, 100_000},
+	}
+	for _, f := range feed {
+		snaps.snaps = []market.Snapshot{{
+			Symbol: sym, Time: f.ts, AsOf: f.ts, PreClose: 10.0, Open: f.px, High: f.px, Low: f.px, Last: f.px,
+			Volume: f.vol, Amount: float64(f.vol) * f.px,
+			Bid: [][2]float64{{f.px, f.bidV}}, Ask: [][2]float64{{f.px, f.askV}},
+		}}
+		if err := uc.Refresh(ctx, f.ts.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cached := uc.auctionSnapshotsOn(day)
+	if len(cached[sym]) != 3 {
+		t.Fatalf("Refresh must auto-record 09:15-09:29 auction snapshots, got %d", len(cached[sym]))
+	}
+
+	// 2. 09:25:03 竞价撮合落定并执行 Auction 落库，应持久化 withdraw_trap_ratio / ramp_slope / weak_to_strong_score
+	snaps.snaps = []market.Snapshot{{
+		Symbol: sym, Time: at(9, 25, 3), AsOf: at(9, 25, 3), PreClose: 10.0, Open: 10.1, High: 10.1, Low: 10.1, Last: 10.1,
+		Volume: 2_000_000, Amount: 2.02e7,
+		Bid: [][2]float64{{10.09, 100_000}}, Ask: [][2]float64{{10.1, 100_000}},
+	}}
+	if err := uc.Auction(ctx, at(9, 25, 5)); err != nil {
+		t.Fatal(err)
+	}
+	aucRows := repo.factors[KindAuction]
+	if len(aucRows) != 1 {
+		t.Fatalf("expected 1 persisted auction row, got %+v", aucRows)
+	}
+	v := aucRows[0].Values
+	if _, ok := v["withdraw_trap_ratio"]; !ok || v["withdraw_trap_ratio"] < 0.80 {
+		t.Fatalf("persisted withdraw_trap_ratio missing or wrong: %v", v)
+	}
+	if _, ok := v["ramp_slope"]; !ok {
+		t.Fatalf("persisted ramp_slope missing: %v", v)
+	}
+	if _, ok := v["weak_to_strong_score"]; !ok {
+		t.Fatalf("persisted weak_to_strong_score missing: %v", v)
+	}
+
+	// 3. 连续竞价期间：观察池标的自动写入 recentSnapshots，非观察池无异动标的不会膨胀缓存
+	uc.SetWatchlist("ui", []string{sym}, time.Hour)
+	for i := 0; i < 2; i++ {
+		ts := at(9, 31, i*3)
+		snaps.snaps = []market.Snapshot{
+			{Symbol: sym, Time: ts, AsOf: ts, PreClose: 10, Open: 10.1, High: 10.2, Low: 10.1, Last: 10.2, Volume: int64(2_100_000 + i*1000), Amount: 2.1e7, Bid: [][2]float64{{10.19, 500}}, Ask: [][2]float64{{10.20, 500}}},
+			{Symbol: "600000.SH", Time: ts, AsOf: ts, PreClose: 10, Open: 10, High: 10, Low: 10, Last: 10, Volume: int64(1000 + i*100), Amount: 1e4, Bid: [][2]float64{{9.99, 100}}, Ask: [][2]float64{{10.0, 100}}},
+		}
+		if err := uc.Refresh(ctx, ts.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := uc.recentSnapshots(sym, day); len(got) < 5 {
+		t.Fatalf("watched symbol should accumulate live micro snapshots in Refresh, got %d", len(got))
+	}
+	if got := uc.recentSnapshots("600000.SH", day); len(got) != 0 {
+		t.Fatalf("unwatched inactive symbol during continuous trading should not bloat micro cache, got %d", len(got))
 	}
 }

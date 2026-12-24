@@ -141,5 +141,100 @@ describe('getReport 假设/警告清单', () => {
     const rep = await getReport('9')
     expect(rep.assumptions).toEqual([])
     expect(rep.warnings).toEqual([])
+    expect(rep.brinsonAttribution).toBeUndefined()
+    expect(rep.monteCarlo).toBeUndefined()
+    expect(rep.walkForward).toBeUndefined()
+  })
+
+  it('Wave 2A 扩展：归一 brinsonAttribution / monteCarlo / walkForward 并严守缺数不为 0', async () => {
+    const req = await mockedRequest()
+    req.mockResolvedValue({
+      report: {
+        metrics: { total_return: 0.24, sharpe: 1.65 },
+        equity: [],
+        warnings: [],
+        assumptions: [],
+        brinson: {
+          portfolio_return: 0.14,
+          benchmark_return: 0.06,
+          excess_return: 0.08,
+          allocation: 0.025,
+          selection: 0.05,
+          interaction: 0.005,
+          residual: 0,
+          sectors: [
+            {
+              sector: '电子',
+              portfolio_weight: 0.4,
+              benchmark_weight: 0.25,
+              active_weight: 0.15,
+              portfolio_return: 0.2,
+              benchmark_return: 0.1,
+              allocation: 0.006,
+              selection: 0.025,
+              interaction: 0.015,
+              total_effect: 0.046,
+            },
+          ],
+        },
+        monte_carlo: {
+          runs: 2000,
+          block: 5,
+          method: 'stationary_circular_block_bootstrap',
+          return_p2_5: -0.08,
+          return_p50: 0.18,
+          return_p97_5: 0.42,
+          drawdown_p2_5: 0.03,
+          drawdown_p50: 0.09,
+          drawdown_p97_5: 0.19,
+          drawdown_p99: 0.23,
+          drawdown_cvar95: 0.21,
+          loss_prob: 0.12,
+        },
+        walk_forward: {
+          purge_days: 5,
+          embargo_days: 3,
+          mean_is_sharpe: 1.9,
+          sharpe_decay: 0.78,
+          stitched_dsr: 0.96,
+          combined: { sharpe: 1.48, total_return: 0.21 },
+          flags: [],
+          windows: [
+            {
+              train_start: '2024-01-02',
+              train_end: '2024-06-28',
+              test_start: '2024-07-08',
+              test_end: '2024-09-30',
+              purge_days: 5,
+              embargo_days: 3,
+              robustness: 0.82,
+              pbo: null,
+            },
+          ],
+        },
+      },
+    })
+
+    const rep = await getReport('10')
+    expect(rep.brinsonAttribution?.excessReturn).toBe(0.08)
+    expect(rep.brinsonAttribution?.sectors[0].sector).toBe('电子')
+    expect(rep.brinsonAttribution?.sectors[0].totalEffect).toBe(0.046)
+    expect(rep.monteCarlo).toMatchObject({
+      runs: 2000,
+      drawdownP2_5: 0.03,
+      drawdownP97_5: 0.19,
+      drawdownP99: 0.23,
+      drawdownCVaR95: 0.21,
+      drawdownP95: null,
+    })
+    expect(rep.walkForward).toMatchObject({
+      purgeDays: 5,
+      embargoDays: 3,
+      oosSharpeRatio: 1.48,
+      meanIsSharpe: 1.9,
+      sharpeDecay: 0.78,
+      stitchedDsr: 0.96,
+    })
+    expect(rep.walkForward?.windows[0].pbo).toBeNull()
   })
 })

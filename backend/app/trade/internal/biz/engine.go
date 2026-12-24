@@ -66,17 +66,50 @@ func (s Settings) norm() Settings {
 
 // Engine 串行处理一个进程内的委托。每次变化一次 Commit。
 type Engine struct {
-	store      Store
-	risk       Checker
-	set        Settings
-	fileBroker FileBroker // M13-T03 文件单出口；由 core 装配，nil 时 LIVE 出口 fail-closed
-	mu         sync.Mutex
-	now        func() time.Time
-	log        *log.Helper
+	store                 Store
+	risk                  Checker
+	set                   Settings
+	liveBroker            LiveBroker // 统一实盘出口（MiniQMT 主 / 东财文件单 emfile 备）；nil 时 LIVE 出口 fail-closed
+	liveStartupReconciled bool       // 实盘连接后是否已通过启动三方对账
+	liveLastReconciledAt  time.Time
+	hitl                  *HITLManager
+	cashRepo              *CashRepoManager
+	algo                  *AlgoExecutor
+	mu                    sync.Mutex
+	now                   func() time.Time
+	log                   *log.Helper
 }
 
 func NewEngine(store Store, risk Checker, set Settings, logger log.Logger) *Engine {
-	return &Engine{store: store, risk: risk, set: set.norm(), log: log.NewHelper(logger)}
+	e := &Engine{store: store, risk: risk, set: set.norm(), log: log.NewHelper(logger)}
+	var overrideStore OverrideLogStore
+	if os, ok := store.(OverrideLogStore); ok {
+		overrideStore = os
+	}
+	e.hitl = NewHITLManager(overrideStore, func() time.Time { return e.clock() })
+	e.cashRepo = NewCashRepoManager(DefaultCashRepoConfig())
+	e.algo = NewAlgoExecutor(e)
+	e.algo.SetClock(func() time.Time { return e.clock() })
+	return e
+}
+
+// HITL 返回引擎绑定的人机协同 L0-L3 与 L2 5-Gate 管理器。
+func (e *Engine) HITL() *HITLManager { return e.hitl }
+
+// CashRepo 返回引擎绑定的 14:52–15:25 尾盘国债逆回购管理器。
+func (e *Engine) CashRepo() *CashRepoManager { return e.cashRepo }
+
+// Algo 返回引擎绑定的机构算法执行器（TWAP/UVWAP/POV/Iceberg/Limit-Sweep）。
+func (e *Engine) Algo() *AlgoExecutor { return e.algo }
+
+// HasStore 报告引擎是否已装配持久化账本仓储（供 Runner 判断是否启用启动三方对账门禁）。
+func (e *Engine) HasStore() bool { return e != nil && e.store != nil }
+
+// LiveStartupReconciled 返回实盘连接后是否已通过启动三方对账。
+func (e *Engine) LiveStartupReconciled() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.liveStartupReconciled
 }
 
 func (e *Engine) Place(ctx context.Context, req PlaceRequest) (Order, error) {
@@ -126,11 +159,19 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 	if err != nil {
 		return Order{}, err
 	}
+	decisionPx := req.DecisionPrice
+	if decisionPx <= 0 {
+		decisionPx = req.ReferencePrice
+	}
 	order := Order{
 		ClientOrderID: req.ClientOrderID, Book: book, Symbol: req.Symbol, Side: req.Side,
 		Status: StatusSubmitted, Price: req.Price, Volume: req.Volume, Source: req.Source,
 		Operator: req.Operator, SignalID: req.SignalID, StrategyVersion: req.StrategyVersion,
 		IntentID: req.IntentID, ReferencePrice: req.ReferencePrice,
+		PriceType: req.PriceType, Algo: req.Algo, ParentOrderID: req.ParentOrderID,
+		DecisionPrice: decisionPx, DecisionTime: req.DecisionTime,
+		ArrivalPrice: req.ArrivalPrice, ArrivalBid1: req.ArrivalBid1, ArrivalAsk1: req.ArrivalAsk1,
+		IntervalVWAP: req.IntervalVWAP, MarketIntervalVol: req.MarketIntervalVol, ClosePrice: req.ClosePrice,
 		Channel: ChannelSim, CreatedAt: e.clock(),
 	}
 	var trails []Trail
@@ -150,7 +191,11 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 	}
 
 	if book == BookLive {
-		order.Channel = "eastmoney-file"
+		chName := e.liveChannelNameLocked()
+		if chName == "" {
+			chName = "unconfigured"
+		}
+		order.Channel = chName
 		if !e.set.BrokerConnected {
 			return reject("实盘柜台通道尚未接入或未完成对账")
 		}
@@ -161,10 +206,9 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		if err != nil || !evidence.RunEvidenceReady || evidence.RequiredDays < 20 {
 			return reject("连续真实交易日运行证据未通过；旧paper_days不作为准入依据")
 		}
-		if e.fileBroker == nil {
-			// 三道闸过了但出口没装配是装配缺陷（T03 接线不在或半件），
-			// fail-closed：宁可拒单也不让委托进无法落文件的待确认窗。
-			return reject("实盘文件单出口未装配")
+		if e.liveBroker == nil {
+			// 三道闸过了但出口没装配是装配缺陷，fail-closed：宁可拒单也不让委托进无法执行的待确认窗。
+			return reject("实盘券商出口未装配")
 		}
 	}
 	if err := e.prepareDay(ctx, book, true, false); err != nil {
@@ -180,6 +224,50 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 	frozenCash, frozenSells, err := e.reserved(ctx, book, order.ClientOrderID, nil)
 	if err != nil {
 		return Order{}, err
+	}
+	// HITL 顶层管控强执行：L0 观察镜像禁下单；买单受宏观总仓位旋钮与行业软禁买硬约束。
+	if e.hitl != nil {
+		aut := e.hitl.GetAutonomy()
+		if aut.Level == AutonomyL0 {
+			return reject("L0 观察镜像模式：禁止下单，仅记录影子信号")
+		}
+		if req.Side == string(brokerif.Buy) {
+			if req.Sector != "" {
+				for _, banned := range aut.BannedSectors {
+					if banned != "" && strings.EqualFold(strings.TrimSpace(banned), strings.TrimSpace(req.Sector)) {
+						return reject(fmt.Sprintf("行业 %s 已被人工软禁买", req.Sector))
+					}
+				}
+			}
+			if aut.MacroMaxPos < 1.0 {
+				if aut.MacroMaxPos <= 0 {
+					return reject("触及宏观总仓位旋钮上限（上限 0.0%）")
+				}
+				positions, perr := e.store.ListPositions(ctx, book)
+				if perr != nil {
+					return Order{}, perr
+				}
+				holdingsVal := 0.0
+				for _, p := range positions {
+					if p.Quantity <= 0 {
+						continue
+					}
+					px := p.LastPrice
+					if px <= 0 {
+						px = p.AvgCost
+					}
+					holdingsVal += px * float64(p.Quantity)
+				}
+				totalEquity := cash.Cash + holdingsVal
+				if totalEquity > 0 {
+					postExposure := holdingsVal + frozenCash + order.Price*float64(order.Volume)
+					postPosPct := postExposure / totalEquity
+					if postPosPct > aut.MacroMaxPos+1e-9 {
+						return reject(fmt.Sprintf("触及宏观总仓位旋钮上限（下单后 %.1f%% > 上限 %.1f%%）", postPosPct*100, aut.MacroMaxPos*100))
+					}
+				}
+			}
+		}
 	}
 	if req.Side == string(brokerif.Buy) {
 		n, err := ashare.RoundBuy(req.Symbol, req.Volume)
@@ -223,9 +311,15 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 	pos.Book = book
 	pos.Symbol = req.Symbol
 	if req.Side == string(brokerif.Sell) {
-		ok, err := ashare.CanSell(req.Symbol, pos.Available-frozenSells[req.Symbol], order.Volume)
+		freeSellable := pos.Available - frozenSells[req.Symbol]
+		ok, err := ashare.CanSell(req.Symbol, freeSellable, order.Volume)
 		if err != nil || !ok {
 			return reject("可卖数量不足（含 T+1）")
+		}
+		// T+0 底仓锁定保护：非强制/风控/T+0 卖单不得击穿 BaseLockedQty。
+		allowBaseBreach := req.ForceExit || req.Source == "t0" || req.Source == "risk_exit" || req.Source == "force_exit" || req.Operator == "risk"
+		if pos.BaseLockedQty > 0 && !allowBaseBreach && freeSellable-order.Volume < pos.BaseLockedQty {
+			return reject(fmt.Sprintf("卖出 %d 股将击穿 T+0 底仓锁定数量（锁定 %d 股，剩余可卖 %d 股）", order.Volume, pos.BaseLockedQty, freeSellable))
 		}
 	}
 
@@ -322,8 +416,8 @@ func (e *Engine) Preview(ctx context.Context, req PlaceRequest) (OrderPreviewRes
 		if err != nil || !evidence.RunEvidenceReady || evidence.RequiredDays < 20 {
 			reasons = append(reasons, "连续真实交易日运行证据未通过")
 		}
-		if e.fileBroker == nil {
-			reasons = append(reasons, "实盘文件单出口未装配")
+		if e.liveBroker == nil {
+			reasons = append(reasons, "实盘券商出口未装配")
 		}
 	}
 	if req.ReferencePrice > 0 {
@@ -402,6 +496,12 @@ func (e *Engine) fillWithPool(ctx context.Context, batch *Batch, order *Order, p
 		if pos.Available < 0 {
 			pos.Available = 0
 		}
+		if pos.BaseLockedQty > pos.Quantity {
+			pos.BaseLockedQty = pos.Quantity
+		}
+		if pos.T0ReservedQty > pos.Available {
+			pos.T0ReservedQty = pos.Available
+		}
 	}
 	if q.Close > 0 {
 		pos.LastPrice = q.Close
@@ -429,6 +529,9 @@ func (e *Engine) fillWithPool(ctx context.Context, batch *Batch, order *Order, p
 	batch.Fills = append(batch.Fills, fill)
 	batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason})
 	batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeFill, Payload: fill})
+	if tcaEv, ok := buildTCAEvent(*order, []Fill{fill}, pos.LastPrice, e.clock()); ok {
+		batch.Events = append(batch.Events, tcaEv)
+	}
 	return nil
 }
 
@@ -556,13 +659,13 @@ func (e *Engine) cancelOrder(ctx context.Context, clientID string) (Order, error
 		return Order{}, fmt.Errorf("%w: 当前状态 %s 不能撤单", ErrInvalid, order.Status)
 	}
 	if order.Book == BookLive {
-		// M13-T03：实盘撤单只发撤单文件（出口编排见 Cancel/SweepWorking 公开
-		// 入口），本地不预支终态——柜台撤单回报经归并器落定 cancelled。
+		// 实盘撤单发往统一实盘通道（出口编排见 Cancel/SweepWorking 公开入口），
+		// 本地不预支终态——柜台撤单回报经归并器落定 cancelled。
 		if !e.set.BrokerConnected {
 			return Order{}, fmt.Errorf("%w: 柜台通道未连接，实盘撤单失败关闭", ErrInvalid)
 		}
-		if e.fileBroker == nil {
-			return Order{}, fmt.Errorf("%w: 实盘文件单出口未装配", ErrInvalid)
+		if e.liveBroker == nil {
+			return Order{}, fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
 		}
 		return order, nil
 	}
@@ -595,6 +698,41 @@ func (e *Engine) Positions(ctx context.Context, account string) ([]Position, err
 		return nil, fmt.Errorf("%w: 账户只能是 SIM 或 LIVE", ErrInvalid)
 	}
 	return e.store.ListPositions(ctx, book)
+}
+
+// SetPositionBaseLock 在账本事务内设置单只持仓的 T+0 底仓锁定股数与 T+0 预留股数。
+func (e *Engine) SetPositionBaseLock(ctx context.Context, account, rawSymbol string, baseLockedQty, t0ReservedQty int) (Position, error) {
+	book, err := bookOf(account)
+	if err != nil {
+		return Position{}, fmt.Errorf("%w: 账户只能是 SIM 或 LIVE", ErrInvalid)
+	}
+	sym := strings.TrimSpace(rawSymbol)
+	if sym == "" || baseLockedQty < 0 || t0ReservedQty < 0 {
+		return Position{}, fmt.Errorf("%w: 非法的底仓锁定参数", ErrInvalid)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var updated Position
+	err = e.withLedger(ctx, "global", func(c context.Context) error {
+		pos, ok, err := e.store.LoadPosition(c, book, sym)
+		if err != nil {
+			return err
+		}
+		if !ok || pos.Quantity <= 0 {
+			return fmt.Errorf("%w: 账户 %s 无 %s 持仓", ErrNotFound, accountOf(book), sym)
+		}
+		if baseLockedQty > pos.Quantity {
+			return fmt.Errorf("%w: 底仓锁定 %d 超过持仓 %d", ErrInvalid, baseLockedQty, pos.Quantity)
+		}
+		if t0ReservedQty > pos.Available {
+			return fmt.Errorf("%w: T+0 预留 %d 超过可卖 %d", ErrInvalid, t0ReservedQty, pos.Available)
+		}
+		pos.BaseLockedQty = baseLockedQty
+		pos.T0ReservedQty = t0ReservedQty
+		updated = pos
+		return e.store.Commit(c, Batch{Positions: []Position{pos}})
+	})
+	return updated, err
 }
 
 func (e *Engine) Account(ctx context.Context, account string) (AccountView, error) {
@@ -769,8 +907,8 @@ func (e *Engine) confirm(ctx context.Context, clientID string) (Order, error) {
 	if order.Book == BookLive && !e.set.BrokerConnected {
 		return Order{}, fmt.Errorf("%w: 柜台通道未连接", ErrInvalid)
 	}
-	if order.Book == BookLive && e.fileBroker == nil {
-		return Order{}, fmt.Errorf("%w: 实盘文件单出口未装配", ErrInvalid)
+	if order.Book == BookLive && e.liveBroker == nil {
+		return Order{}, fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
 	}
 	check, err := e.risk.Check(ctx, CheckIn{ClientOrderID: order.ClientOrderID, Account: accountOf(order.Book), Symbol: order.Symbol, Side: order.Side, Price: order.Price, Volume: order.Volume, Source: order.Source, Operator: order.Operator})
 	if err != nil || !check.Approved {

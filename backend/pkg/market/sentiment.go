@@ -19,36 +19,46 @@ const (
 
 // StockDay 是情绪截面里一只股票当天的状态。
 type StockDay struct {
-	Symbol      string
-	PctChg      float64
-	Amount      float64
-	Suspended   bool
-	NoLimit     bool   // 新股无涨跌幅限制期，不计入涨跌停
-	UpStatus    string // SEALED / BROKEN / 空
-	DownStatus  string
-	Consecutive int
-	PrevSealed  bool // 昨日收盘涨停
-	OneWord     bool // 今日一字涨停
+	Symbol           string
+	PctChg           float64
+	Amount           float64
+	Suspended        bool
+	NoLimit          bool   // 新股无涨跌幅限制期，不计入涨跌停
+	UpStatus         string // SEALED / BROKEN / 空
+	DownStatus       string
+	Consecutive      int
+	PrevSealed       bool // 昨日收盘涨停
+	OneWord          bool // 今日一字涨停
+	OpenCount        int  // 当日涨停开板次数（盘中跟踪器提供）
+	TouchedOnly      bool // 仅盘中摸板（High >= upPx 但从未真实封板 FirstSealAt.IsZero()），不计入炸板率
+	EverSealedBroken bool // 真实封过涨停后炸板且当前未回封（OpenCount > 0 && !sealed）
+	Resealed         bool // 真实封过涨停、开板后又回封（OpenCount > 0 && sealed）
 }
 
 // Sentiment 是全市场情绪截面。口径见 M02 需求文档第 2 节。
 type Sentiment struct {
-	TradeDate     time.Time `json:"trade_date"`
-	AsOf          time.Time `json:"as_of"`
-	UpCount       int       `json:"up_count"`
-	DownCount     int       `json:"down_count"`
-	BrokenCount   int       `json:"broken_count"`
-	BrokenRate    float64   `json:"broken_rate"`
-	MaxHeight     int       `json:"max_height"`
-	ProfitEffect  float64   `json:"profit_effect"`
-	Advance       int       `json:"advance"`
-	Decline       int       `json:"decline"`
-	Flat          int       `json:"flat"`
-	Amount        float64   `json:"amount"`
-	Phase         Phase     `json:"phase"`
-	ScoreCoef     float64   `json:"score_coef"`
-	PositionScale float64   `json:"position_scale"`
-	Stale         bool      `json:"stale"`
+	TradeDate             time.Time `json:"trade_date"`
+	AsOf                  time.Time `json:"as_of"`
+	UpCount               int       `json:"up_count"`
+	DownCount             int       `json:"down_count"`
+	BrokenCount           int       `json:"broken_count"`
+	BrokenRate            float64   `json:"broken_rate"`
+	TouchedOnlyCount      int       `json:"touched_only_count,omitempty"`
+	EverSealedBrokenCount int       `json:"ever_sealed_broken_count,omitempty"`
+	ResealedCount         int       `json:"resealed_count,omitempty"`
+	// ResealSuccessRate 回封成功率 = ResealedCount / (EverSealedBrokenCount + ResealedCount)；
+	// 无炸板事件（分母为 0）时保持 nil（「没取到 ≠ 0」）。
+	ResealSuccessRate *float64 `json:"reseal_success_rate,omitempty"`
+	MaxHeight         int      `json:"max_height"`
+	ProfitEffect      float64  `json:"profit_effect"`
+	Advance           int      `json:"advance"`
+	Decline           int      `json:"decline"`
+	Flat              int      `json:"flat"`
+	Amount            float64  `json:"amount"`
+	Phase             Phase    `json:"phase"`
+	ScoreCoef         float64  `json:"score_coef"`
+	PositionScale     float64  `json:"position_scale"`
+	Stale             bool     `json:"stale"`
 }
 
 // ComputeSentiment 统计截面指标。阶段由 Rules.Classify 另行给出。
@@ -76,14 +86,23 @@ func ComputeSentiment(stocks []StockDay) Sentiment {
 		if st.NoLimit {
 			continue
 		}
-		switch st.UpStatus {
-		case StatusSealed:
+		switch {
+		case st.UpStatus == StatusSealed:
 			s.UpCount++
 			if st.Consecutive > s.MaxHeight {
 				s.MaxHeight = st.Consecutive
 			}
-		case StatusBroken:
+			if st.Resealed || st.OpenCount > 0 {
+				s.ResealedCount++
+			}
+		case st.TouchedOnly:
+			// 仅摸板从未真实封板：单独计数，不虚增炸板率
+			s.TouchedOnlyCount++
+		case st.UpStatus == StatusBroken:
 			s.BrokenCount++
+			if st.EverSealedBroken || st.OpenCount > 0 {
+				s.EverSealedBrokenCount++
+			}
 		}
 		if st.DownStatus == StatusSealed {
 			s.DownCount++
@@ -91,6 +110,10 @@ func ComputeSentiment(stocks []StockDay) Sentiment {
 	}
 	if n := s.UpCount + s.BrokenCount; n > 0 {
 		s.BrokenRate = float64(s.BrokenCount) / float64(n)
+	}
+	if denom := s.EverSealedBrokenCount + s.ResealedCount; denom > 0 {
+		rate := float64(s.ResealedCount) / float64(denom)
+		s.ResealSuccessRate = &rate
 	}
 	if effN > 0 {
 		s.ProfitEffect = effSum / float64(effN)

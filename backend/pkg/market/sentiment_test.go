@@ -98,6 +98,9 @@ func TestRankSectorsAndLeader(t *testing.T) {
 	// BANK 没有涨停股，成交额不足 1 亿的 h 不能当龙头。
 	if out[1].LeaderSymbol != "c" || out[1].OverseasImpulse != 2 {
 		t.Fatalf("%+v", out[1])
+	}	// 中军（E-02）：上涨且不是龙头的成员里成交额最大，成交额相同按代码取最小；下跌的 e 不算。
+	if out[0].CoreSymbol != "a" || out[1].CoreSymbol != "d" {
+		t.Fatalf("中军不对: AI=%q BANK=%q", out[0].CoreSymbol, out[1].CoreSymbol)
 	}
 }
 
@@ -140,5 +143,108 @@ func TestCapitalAndAuctionFactors(t *testing.T) {
 	if math.Abs(a["auction_pct"]-10) > 1e-9 || a["auction_vol_ratio"] != 2.4 || a["auction_turnover"] != 1 ||
 		a["auction_amount_prev"] != 10 || a["auction_unmatched"] != 4000 || a["auction_limit_up"] != 1 {
 		t.Fatalf("%v", a)
+	}
+}
+
+func TestComputeSentimentTouchedOnlyAndResealSuccessRate(t *testing.T) {
+	stocks := []StockDay{
+		{Symbol: "s1", PctChg: 10, UpStatus: StatusSealed, Consecutive: 2},                                     // 干净封板
+		{Symbol: "s2", PctChg: 10, UpStatus: StatusSealed, Consecutive: 1, OpenCount: 1, Resealed: true},       // 炸后回封
+		{Symbol: "s3", PctChg: 10, UpStatus: StatusSealed, Consecutive: 1, OpenCount: 2, Resealed: true},       // 炸后回封
+		{Symbol: "s4", PctChg: 5, UpStatus: StatusBroken, OpenCount: 1, EverSealedBroken: true},                // 真实炸板
+		{Symbol: "s5", PctChg: 7, UpStatus: StatusBroken, TouchedOnly: true},                                   // 仅摸板未封
+	}
+	s := ComputeSentiment(stocks)
+	if s.UpCount != 3 || s.BrokenCount != 1 || s.TouchedOnlyCount != 1 || s.EverSealedBrokenCount != 1 || s.ResealedCount != 2 {
+		t.Fatalf("unexpected sentiment: %+v", s)
+	}
+	if math.Abs(s.BrokenRate-0.25) > 1e-9 {
+		t.Fatalf("BrokenRate = %v, want 0.25", s.BrokenRate)
+	}
+	// ResealSuccessRate = 2 / (1 + 2) = 2/3
+	if s.ResealSuccessRate == nil || math.Abs(*s.ResealSuccessRate-2.0/3.0) > 1e-9 {
+		t.Fatalf("ResealSuccessRate = %v, want 2/3", s.ResealSuccessRate)
+	}
+	// 无任何开板事件时 ResealSuccessRate 必须为 nil（「没取到 ≠ 0」）
+	clean := ComputeSentiment([]StockDay{{Symbol: "s1", PctChg: 10, UpStatus: StatusSealed, Consecutive: 1}})
+	if clean.ResealSuccessRate != nil {
+		t.Fatalf("expected nil ResealSuccessRate when no breaks, got %v", *clean.ResealSuccessRate)
+	}
+}
+
+func TestCapitalFlowBreakdownAndDivergence(t *testing.T) {
+	// 无分档明细时只产出 main_net 系列，不编造 super_net/main_retail_divergence
+	basic := FlowFactors(1e8, []Flow{{MainNet: 5e6}})
+	if _, ok := basic["super_net"]; ok {
+		t.Fatalf("missing breakdown should not emit super_net: %v", basic)
+	}
+	if _, ok := basic["main_retail_divergence"]; ok {
+		t.Fatalf("missing breakdown should not emit main_retail_divergence: %v", basic)
+	}
+
+	// 有分档明细：super=2e7, big=1e7, mid=-0.5e7, small=-2.5e7, amount=2e8
+	// main_retail_divergence = (2e7 + 1e7 - (-2.5e7)) / 2e8 = 5.5e7 / 2e8 = 0.275
+	detailed := FlowFactors(2e8, []Flow{{
+		MainNet: 3e7, SuperNet: 2e7, BigNet: 1e7, MidNet: -5e6, SmallNet: -2.5e7, HasBreakdown: true,
+	}})
+	if detailed["super_net"] != 2e7 || detailed["big_net"] != 1e7 || detailed["mid_net"] != -5e6 || detailed["small_net"] != -2.5e7 {
+		t.Fatalf("breakdown values wrong: %v", detailed)
+	}
+	if math.Abs(detailed["main_retail_divergence"]-0.275) > 1e-9 {
+		t.Fatalf("main_retail_divergence = %v, want 0.275", detailed["main_retail_divergence"])
+	}
+	if math.Abs(detailed["super_big_ratio"]-0.15) > 1e-9 {
+		t.Fatalf("super_big_ratio = %v, want 0.15", detailed["super_big_ratio"])
+	}
+}
+
+func TestSectorUpLimitRatioAmountShareRotationAccelAndJaccardChurn(t *testing.T) {
+	day := map[string]MemberDay{
+		"a": {Symbol: "a", PctChg: 10, Amount: 4e8, UpStatus: StatusSealed, Consecutive: 2},
+		"b": {Symbol: "b", PctChg: 10, Amount: 2e8, UpStatus: StatusSealed, Consecutive: 1},
+		"c": {Symbol: "c", PctChg: 2, Amount: 1e8},
+		"d": {Symbol: "d", PctChg: 1, Amount: 1e8},
+		"e": {Symbol: "e", PctChg: 1, Amount: 2e8},
+	}
+	members := map[string][]string{"AI": {"a", "b", "c", "d", "e"}}
+	w := DefaultSectorWeights()
+	w.LimitRatio = 0.5
+	rows := RankSectors(members, day, nil, w)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	// 2/5 = 0.40 UpLimitRatio; totalMarketAmount = 1e9 -> AmountShare = 1.0
+	if math.Abs(rows[0].UpLimitRatio-0.40) > 1e-9 || math.Abs(rows[0].AmountShare-1.0) > 1e-9 {
+		t.Fatalf("UpLimitRatio=%v AmountShare=%v", rows[0].UpLimitRatio, rows[0].AmountShare)
+	}
+
+	// 二阶轮动加速度测试：t-2 Heat=10, t-1 Heat=12 (+2), t Heat=17 (+5) -> RotationAccel = +3, RankDelta = 4 - 1 = +3
+	t2 := []SectorHeat{{SectorCode: "AI", Rank: 6, Heat: 10, AmountShare: 0.05, UpLimitRatio: 0.05}}
+	t1 := []SectorHeat{{SectorCode: "AI", Rank: 4, Heat: 12, AmountShare: 0.08, UpLimitRatio: 0.10}}
+	t0 := []SectorHeat{{SectorCode: "AI", Rank: 1, Heat: 17, AmountShare: 0.15, UpLimitRatio: 0.25}}
+	got := ApplySectorRotationDelta(t0, t1, t2)
+	if got[0].HeatDelta == nil || *got[0].HeatDelta != 5 || got[0].RankDelta == nil || *got[0].RankDelta != 3 {
+		t.Fatalf("first-order delta wrong: %+v", got[0])
+	}
+	if got[0].RotationAccel == nil || *got[0].RotationAccel != 3 {
+		t.Fatalf("RotationAccel = %v, want 3", got[0].RotationAccel)
+	}
+	if got[0].AmountShareDelta == nil || math.Abs(*got[0].AmountShareDelta-0.07) > 1e-6 {
+		t.Fatalf("AmountShareDelta = %v, want 0.07", got[0].AmountShareDelta)
+	}
+
+	// JaccardChurn 测试
+	if c := ComputeJaccardChurn([]string{"A", "B", "C"}, []string{"A", "B", "C"}); c == nil || *c != 0 {
+		t.Fatalf("identical sets churn must be 0, got %v", c)
+	}
+	if c := ComputeJaccardChurn([]string{"A", "B"}, []string{"C", "D"}); c == nil || *c != 1 {
+		t.Fatalf("disjoint sets churn must be 1, got %v", c)
+	}
+	// {A,B,C} vs {A,B,D}: inter=2, union=4 -> churn=0.5
+	if c := ComputeJaccardChurn([]string{"A", "B", "C"}, []string{"A", "B", "D"}); c == nil || math.Abs(*c-0.5) > 1e-4 {
+		t.Fatalf("expected churn 0.5, got %v", c)
+	}
+	if c := ComputeJaccardChurn(nil, []string{"A"}); c != nil {
+		t.Fatalf("empty input churn must be nil, got %v", *c)
 	}
 }
