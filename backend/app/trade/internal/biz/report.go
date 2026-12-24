@@ -20,6 +20,7 @@ package biz
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -83,6 +84,7 @@ type ReportOutcome struct {
 	FillsReplayed    int // exec_id 重放跳过笔数
 	OrdersAdvanced   int // 状态机迁移的委托数
 	OrdersKept       int
+	FillsLagging     int // 柜台已报终态、但成交明细尚未到齐的委托：保持在途等明细
 	OrdersUnknown    int // 柜台 UNKNOWN 委托：不裁决（等人工/健康链告警）
 	CancelRejections int
 	Malformed        int
@@ -95,8 +97,43 @@ type ReportOutcome struct {
 }
 
 // FillExecStore 是成交幂等查询端口（PG 唯一约束之外的正常判重路径）。
+// 判重身份是「委托 + 成交编号」：柜台成交编号只在交易所当日内唯一，沪深两市或隔日
+// 会出现同号，只按编号判重会把第二笔真实成交当重放丢掉。
 type FillExecStore interface {
-	HasFillExec(ctx context.Context, book, execID string) (bool, error)
+	HasFillExec(ctx context.Context, book, clientOrderID, execID string) (bool, error)
+}
+
+// OrderFillStore 按委托读取全部成交；未实现时退回全量扫描。
+type OrderFillStore interface {
+	ListOrderFills(ctx context.Context, clientOrderID string) ([]Fill, error)
+}
+
+func (e *Engine) orderFills(ctx context.Context, order Order) ([]Fill, error) {
+	if store, ok := e.store.(OrderFillStore); ok {
+		return store.ListOrderFills(ctx, order.ClientOrderID)
+	}
+	rows, err := e.store.ListFills(ctx, order.Book, -1)
+	if err != nil {
+		return nil, err
+	}
+	var out []Fill
+	for _, f := range rows {
+		if f.ClientOrderID == order.ClientOrderID {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// incrementalFee 按整笔委托累计计费后减去已收部分：A 股佣金最低 5 元是每笔委托一次，
+// 不是每笔成交一次（10 笔各 1000 元的成交应收 5.1 元，按笔收会变成 50.1 元）。
+func (e *Engine) incrementalFee(prior []Fill, amount float64, sell bool) float64 {
+	cumAmount, charged := amount, 0.0
+	for _, f := range prior {
+		cumAmount += f.Amount
+		charged += f.Fee
+	}
+	return math.Max(0, round2(e.set.Fee.Cost(cumAmount, sell)-charged))
 }
 
 // Disposition 是一条人工处置留痕（event_disposition；语义见 schema 头注）。
@@ -141,7 +178,12 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	var children []Order // 沿用确认、需在账本提交后发往柜台的追价子单
 	err = e.withLedger(ctx, "global", func(c context.Context) error {
+		// 隔夜后先结转 T+1 与日初权益，再入当日成交；结转失败不阻塞真实成交入账。
+		if err := e.prepareDay(c, BookLive, false, false); err != nil {
+			e.log.Warnf("live day roll before report: %v", err)
+		}
 		batch := Batch{}
 		orders := map[string]Order{}
 		positions := map[string]Position{}
@@ -177,12 +219,18 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 			orders[sid] = o
 			return o, true, nil
 		}
-		// 1) 成交回报：exec_id 幂等入账。
+		// 1) 成交回报：按（委托, exec_id）幂等入账。
+		rejections := map[string]int{}
+		frameSeen := map[string]bool{}
+		priorFills := map[string][]Fill{}
 		if rep.Executions.Ready {
 			for _, ex := range rep.Executions.Records {
 				if ex.Kind != "FILL" {
-					// CANCEL_REJECTED 不是资产事实；本地撤单链已处理语义，只计数。
+					// CANCEL_REJECTED 不是资产事实，但它推翻「撤单中」：委托仍在柜台有效。
 					out.CancelRejections++
+					if ex.SID != "" {
+						rejections[ex.SID]++
+					}
 					continue
 				}
 				if ex.ExecID == "" || ex.SID == "" || ex.Qty <= 0 || ex.Price <= 0 {
@@ -190,14 +238,16 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 					out.Orphans = append(out.Orphans, OrphanReport{Kind: "orphan_fill", SID: ex.SID, ExecID: ex.ExecID, Note: "成交回报字段不完整"})
 					continue
 				}
-				seen, err := execStore.HasFillExec(c, BookLive, ex.ExecID)
+				identity := ex.SID + "|" + ex.ExecID
+				seen, err := execStore.HasFillExec(c, BookLive, ex.SID, ex.ExecID)
 				if err != nil {
 					return err
 				}
-				if seen {
+				if seen || frameSeen[identity] {
 					out.FillsReplayed++
 					continue
 				}
+				frameSeen[identity] = true
 				order, ok, err := load(ex.SID)
 				if err != nil {
 					return err
@@ -228,7 +278,15 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 					pos = Position{}
 				}
 				pos.Book, pos.Symbol = BookLive, order.Symbol
-				fee := e.creditBrokerFill(&cash, &pos, order.Side, ex.Qty, ex.Price)
+				prior, loaded := priorFills[order.ClientOrderID]
+				if !loaded {
+					if prior, err = e.orderFills(c, order); err != nil {
+						return err
+					}
+				}
+				fee := e.incrementalFee(prior, ex.Price*float64(ex.Qty), order.Side == "sell")
+				bookFill(&cash, &pos, order.Side, ex.Qty, ex.Price, fee)
+				pos.LastPrice = ex.Price
 				order.Filled += ex.Qty
 				orders[order.ClientOrderID] = order
 				changed[order.ClientOrderID] = true
@@ -240,12 +298,42 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 					ExecID: ex.ExecID, CreatedAt: e.clock(),
 				}
 				batch.Fills = append(batch.Fills, fill)
+				priorFills[order.ClientOrderID] = append(prior, fill)
 				batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: fmt.Sprintf("柜台成交回报 exec=%s %d股@%.2f 入账", ex.ExecID, ex.Qty, ex.Price)})
 				batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeFill, Payload: fill})
 				out.FillsApplied++
 			}
 		} else {
 			out.SectionsSkipped = append(out.SectionsSkipped, "executions:"+rep.Executions.Reason)
+		}
+		// 1.5) 撤单被柜台拒绝：回到在途态并退避，由后续扫描换新 request_id 重撤。
+		resume := func(order Order, note string) {
+			order.Status, order.Reason = workingStatus(order), note
+			orders[order.ClientOrderID] = order
+			changed[order.ClientOrderID] = true
+			batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: note})
+			batch.Events = append(batch.Events, notifyCritical("trade:live-cancel-ineffective:"+order.ClientOrderID, notifyCancelFailed,
+				fmt.Sprintf("委托 %s %s 的撤单没有生效（%s），委托仍在柜台有效；系统会退避重试，请留意。", order.ClientOrderID, order.Symbol, note)))
+			out.OrdersAdvanced++
+		}
+		for sid, n := range rejections {
+			track := e.guard.cancel(sid)
+			if n <= track.rejections {
+				continue
+			}
+			track.rejections = n
+			order, ok, err := load(sid)
+			if err != nil {
+				return err
+			}
+			if !ok || order.Book != BookLive || isTerminal(order.Status) {
+				continue
+			}
+			track.manual = false
+			track.fail(e.clock(), true)
+			if order.Status == StatusCancelling {
+				resume(order, "柜台拒绝撤单")
+			}
 		}
 		// 2) 委托状态映射（remote 状态机可读才执行）。
 		if rep.Orders.Ready {
@@ -263,6 +351,21 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				if order.Book != BookLive {
 					out.Orphans = append(out.Orphans, OrphanReport{Kind: "book_mismatch", SID: row.SID, Note: "本地同号委托不在实盘账本"})
 					continue
+				}
+				switch row.State {
+				case "CANCELLED", "EXPIRED", "REJECTED":
+					// 柜台终态先到、成交明细后到：此时收口会按「一股未成」追单，造成超卖。
+					// 保持在途直到明细到齐；长期不齐由三方对账升级。
+					if row.Filled > order.Filled && !isTerminal(order.Status) {
+						out.FillsLagging++
+						out.OrdersKept++
+						continue
+					}
+				}
+				if e.cancelStalled(order, row, rep.AsOf) {
+					e.guard.cancel(order.ClientOrderID).fail(e.clock(), true)
+					resume(order, "撤单发出后柜台仍报委托有效")
+					order = orders[order.ClientOrderID]
 				}
 				target, note, conflict := mapBrokerOrderState(order, row)
 				if conflict != "" {
@@ -284,7 +387,7 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				changed[order.ClientOrderID] = true
 				batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason})
 				out.OrdersAdvanced++
-				if wasCancelling && target == StatusCancelled && order.Source == "watch" {
+				if wasCancelling && target == StatusCancelled && order.Source == "watch" && !e.guard.cancel(order.ClientOrderID).manual {
 					chaseConfirmed = append(chaseConfirmed, order.ClientOrderID)
 				}
 			}
@@ -320,13 +423,15 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 			}
 			batch.Orders = append(batch.Orders, order)
 			batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)})
-			var orderFills []Fill
-			for _, f := range batch.Fills {
-				if f.ClientOrderID == id {
-					orderFills = append(orderFills, f)
+			// TCA 只在终态按整笔委托归因一次。分批成交逐笔归因会用整单目标量去除
+			// 单笔成交量，把其余部分误算成未成交机会成本，并把整单成本重复累计。
+			if isTerminal(order.Status) {
+				orderFills, ok := priorFills[id]
+				if !ok {
+					if orderFills, err = e.orderFills(c, order); err != nil {
+						return err
+					}
 				}
-			}
-			if len(orderFills) > 0 || isTerminal(order.Status) {
 				closePx := 0.0
 				if p, ok := positions[order.Symbol]; ok && p.LastPrice > 0 {
 					closePx = p.LastPrice
@@ -348,8 +453,11 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 		// 3.5) 追价安全重报：仅对本帧已确认终态 CANCELLED 且原处于 StatusCancelling 的
 		// 盯盘单，按本帧成交入账后的真实未成交量重报下一代。
 		for _, cid := range chaseConfirmed {
-			if _, _, chaseErr := e.chaseResubmitConfirmedLocked(c, cid); chaseErr != nil {
+			child, created, chaseErr := e.chaseResubmitConfirmedLocked(c, cid)
+			if chaseErr != nil {
 				e.log.Warnf("chase resubmit after confirmed cancel %s: %v", cid, chaseErr)
+			} else if created {
+				children = append(children, child)
 			}
 		}
 		// 4) 持仓对账：沿用现有 reconcile（不平→OpenHalted+对账事件，现状不变）。
@@ -385,42 +493,57 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				return err
 			}
 		}
+		for id, order := range orders {
+			if isTerminal(order.Status) {
+				e.guard.forget(id)
+			}
+		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	for _, child := range children {
+		if _, sendErr := e.sendInherited(ctx, child); sendErr != nil {
+			// 回报已入账，不能因子单出口失败让整帧重放报错；子单留在账本，由对账发现。
+			e.log.Errorf("send chase child %s: %v", child.ClientOrderID, sendErr)
+		}
+	}
+	return out, nil
 }
 
-// creditBrokerFill 按柜台成交记账（与模拟撮合 fill() 同一份资金/T+1 公式）：
-// 买入现金减（金额+费用）、均价加权、当日买入不可卖；卖出现金加（金额-费用）、
-// 计已实现盈亏、可用扣减不小于 0。返回本笔费用。
-func (e *Engine) creditBrokerFill(cash *Cash, pos *Position, side string, qty int, price float64) float64 {
+// bookFill 是模拟撮合与柜台回报共用的记账公式：买入现金减（金额+费用）、均价加权、
+// 当日买入不可卖；卖出现金加（金额-费用）、可用扣减不小于 0。
+//
+// AvgCost 是不含费的成交均价（盘中盈亏、T+0 配对都按此倒推），因此买入费用在发生时
+// 就计入已实现盈亏，保证「初始资金 + 已实现 + 浮动 = 权益」恒成立。只在卖出时扣
+// 卖出费会漏掉买入费：1000 股 10.00 买、10.01 卖，权益 -5.21 却显示 -0.11。
+func bookFill(cash *Cash, pos *Position, side string, qty int, price, fee float64) {
 	amount := price * float64(qty)
-	fee := e.set.Fee.Cost(amount, side == "sell")
 	if side == "buy" {
 		cash.Cash -= amount + fee
+		cash.RealizedPnL -= fee
 		prev := pos.Quantity
 		pos.Quantity += qty
 		if pos.Quantity > 0 {
 			pos.AvgCost = (pos.AvgCost*float64(prev) + amount) / float64(pos.Quantity)
 		}
 		pos.Available = ashare.Sellable(pos.Quantity, pos.Quantity-pos.Available)
-	} else {
-		cash.Cash += amount - fee
-		cash.RealizedPnL += (price-pos.AvgCost)*float64(qty) - fee
-		pos.Quantity -= qty
-		pos.Available -= qty
-		if pos.Available < 0 {
-			pos.Available = 0
-		}
-		if pos.BaseLockedQty > pos.Quantity {
-			pos.BaseLockedQty = pos.Quantity
-		}
-		if pos.T0ReservedQty > pos.Available {
-			pos.T0ReservedQty = pos.Available
-		}
+		return
 	}
-	pos.LastPrice = price
-	return fee
+	cash.Cash += amount - fee
+	cash.RealizedPnL += (price-pos.AvgCost)*float64(qty) - fee
+	pos.Quantity -= qty
+	pos.Available -= qty
+	if pos.Available < 0 {
+		pos.Available = 0
+	}
+	if pos.BaseLockedQty > pos.Quantity {
+		pos.BaseLockedQty = pos.Quantity
+	}
+	if pos.T0ReservedQty > pos.Available {
+		pos.T0ReservedQty = pos.Available
+	}
 }
 
 // verifyFillIdentity 校验成交回报与本地委托的同一性（证券/方向）；不一致
@@ -497,9 +620,10 @@ func mapBrokerOrderState(order Order, row BrokerOrderReport) (target, note, conf
 }
 
 func orphanDispositionID(o OrphanReport) string {
-	key := o.ExecID
-	if key == "" {
-		key = o.SID
+	key := o.SID
+	if o.ExecID != "" {
+		// 成交编号跨委托会重复，留痕身份必须带上委托号，否则第二条冲突会被当重复吞掉。
+		key = strings.Trim(o.SID+":"+o.ExecID, ":")
 	}
 	if key == "" {
 		key = "ledger"
@@ -509,7 +633,7 @@ func orphanDispositionID(o OrphanReport) string {
 
 func firstKey(o OrphanReport) string {
 	if o.ExecID != "" {
-		return o.ExecID
+		return strings.Trim(o.SID+":"+o.ExecID, ":")
 	}
 	if o.SID != "" {
 		return o.SID

@@ -107,7 +107,8 @@ func TestApplyBrokerReportBuyFillReplayAndFilled(t *testing.T) {
 		t.Fatalf("replay re-emitted events")
 	}
 
-	// 第二笔成交凑满：状态映射 FILLED 收口，费用/现金 parity 到分。
+	// 第二笔成交凑满：状态映射 FILLED 收口。最低佣金 5 元按整笔委托收一次，
+	// 两笔成交合计 5.00 + 过户费 0.10，而不是每笔各收 5 元。
 	frame.Orders.Records[0] = BrokerOrderReport{SID: "SID1", Symbol: "SHSE.600000", Side: "buy", State: "FILLED", Price: 10, Volume: 1000, Filled: 1000}
 	frame.Executions.Records[0] = BrokerExecution{SID: "SID1", ExecID: "EX2", Symbol: "SHSE.600000", Side: "buy", Kind: "FILL", Qty: 600, Price: 10, Amount: 6000}
 	out, err = e.ApplyBrokerReport(ctx, frame)
@@ -119,8 +120,8 @@ func TestApplyBrokerReportBuyFillReplayAndFilled(t *testing.T) {
 		t.Fatalf("order after complete fill: %+v", order)
 	}
 	cash, _, _ = mem.LoadCash(ctx, BookLive)
-	if !approx(cash.Cash, 100000-10000-10.10) {
-		t.Fatalf("cash after completion = %v, want %v", cash.Cash, 100000-10000-10.10)
+	if !approx(cash.Cash, 100000-10000-5.10) {
+		t.Fatalf("cash after completion = %v, want %v", cash.Cash, 100000-10000-5.10)
 	}
 	pos, _, _ = mem.LoadPosition(ctx, BookLive, "600000.SH")
 	if pos.Quantity != 1000 || pos.Available != 0 {

@@ -47,6 +47,14 @@ func (s *TradeService) SetHITLAutonomy(ctx context.Context, cfg biz.AutonomyConf
 	return s.e.HITL().SetAutonomy(ctx, cfg, actor, reasonCode)
 }
 
+// ResolveReconcileHalt 由操作员核对后解除对账停机（必须填写操作人与处置说明，引擎侧留痕）。
+func (s *TradeService) ResolveReconcileHalt(ctx context.Context, account, operator, note string) (biz.AccountView, error) {
+	if s.e == nil {
+		return biz.AccountView{}, biz.ErrInvalid
+	}
+	return s.e.ResolveReconcileHalt(ctx, account, operator, note)
+}
+
 // CashRepoPlan 预览 14:52–15:25 尾盘国债逆回购出借计划（只读干跑，不触碰实盘柜台）。
 func (s *TradeService) CashRepoPlan(ctx context.Context, account string, quotes biz.RepoQuotes) (biz.RepoPlanResult, error) {
 	if s.e == nil || s.e.CashRepo() == nil {

@@ -53,6 +53,28 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 		return ctx.Result(http.StatusOK, orderViewOf(o))
 	})
 
+	// 对账停机的唯一人工解除口：此前引擎有解除方法但没有任何入口，停机后只能改库。
+	r.POST("/v1/trade/live/reconcile/resolve", func(ctx khttp.Context) error {
+		var body struct {
+			Account  string `json:"account"`
+			Operator string `json:"operator"`
+			Note     string `json:"note"`
+		}
+		if err := json.NewDecoder(ctx.Request().Body).Decode(&body); err != nil {
+			return kerrors.BadRequest("TRADE_INVALID", "invalid json body")
+		}
+		if body.Account == "" {
+			body.Account = "LIVE"
+		}
+		view, err := svc.ResolveReconcileHalt(ctx, body.Account, body.Operator, body.Note)
+		if err != nil {
+			return tradeErr(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"account": body.Account, "open_halted": view.OpenHalted, "halt_reason": view.HaltReason,
+		})
+	})
+
 	// 统一 L0–L3 自主等级与 L2 5-Gate 异常队列 REST 端点。
 	r.GET("/api/trade/hitl/pending", func(ctx khttp.Context) error {
 		rows, err := svc.HITLPending(ctx)

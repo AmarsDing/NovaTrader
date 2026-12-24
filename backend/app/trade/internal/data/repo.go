@@ -407,7 +407,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			// (book, exec_id) 唯一索引兜并发与修复脚本漏判——重复即跳过，
 			// 绝不二次入账（M13-T04 与 M09 回报纪律）。DoNothing 碰上纯跳过时
 			// driver 可能报 sql.ErrNoRows（与 durable.go 账本锁同例）。
-			if err := b.SetExecID(f.ExecID).OnConflictColumns(tradefill.FieldBook, tradefill.FieldExecID).DoNothing().Exec(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err := b.SetExecID(fillExecKey(f.ClientOrderID, f.ExecID)).OnConflictColumns(tradefill.FieldBook, tradefill.FieldExecID).DoNothing().Exec(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			continue
@@ -578,7 +578,7 @@ func fillFrom(row *ent.TradeFill) biz.Fill {
 		SignalID: row.SignalID, StrategyVersion: row.StrategyVersion, CreatedAt: row.CreatedAt,
 	}
 	if row.ExecID != nil {
-		f.ExecID = *row.ExecID
+		f.ExecID = fillExecFrom(row.ClientOrderID, *row.ExecID)
 	}
 	return f
 }

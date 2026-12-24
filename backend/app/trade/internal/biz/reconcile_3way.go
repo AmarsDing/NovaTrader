@@ -9,6 +9,7 @@ import (
 
 	"server/pkg/events"
 	"server/pkg/symbol"
+	"server/pkg/tradecal"
 )
 
 // CashDeltaToleranceCNY 是三方对账允许的最小资金误差上限（0.01 元）；超过即阻断新开仓。
@@ -45,6 +46,11 @@ type ThreeWayReconcileResult struct {
 	MissingBrokerOrder []string  `json:"missing_broker_orders,omitempty"`
 	UnreconciledTrades []string  `json:"unreconciled_trades,omitempty"`
 	AllDiffs           []string  `json:"all_diffs,omitempty"`
+	// Settling=true 表示差异都能由在途委托/成交的时差解释：本拍不判平、也不停机，
+	// 超过 reconcileSettle 仍存在才升级为停止开仓。
+	Settling bool `json:"settling,omitempty"`
+	// FeeAdjustment 是本拍按柜台实收把费率差异记入账本的金额（柜台 - 本地，元）。
+	FeeAdjustment float64 `json:"fee_adjustment,omitempty"`
 }
 
 func isBrokerActiveOrderState(state string) bool {
@@ -65,7 +71,8 @@ func isLocalActiveOrderState(status string) bool {
 //  2. 本地资金 vs 柜台资金（available + frozen，误差 > 0.01 CNY 即阻断开仓）；
 //  3. 本地活动委托/已入账成交 vs 柜台活动委托/成交（发现幽灵单或漏单即阻断开仓）。
 //
-// 发现任意不平立即置 OpenHalted=true，直到人工核对并显式调用 ResolveReconcileHalt。
+// 不能由在途时差解释的不平立即置 OpenHalted=true；可解释的（见 Settling）持续超过
+// reconcileSettle 才升级。停止后须人工核对并显式调用 ResolveReconcileHalt。
 func (e *Engine) ReconcileThreeWay(ctx context.Context, in ThreeWayReconcileInput) (out ThreeWayReconcileResult, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -91,15 +98,40 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 		AsOf:    asOf,
 	}
 
+	// 隔夜先结转：柜台开盘即把昨日买入转为可卖，本地不结转会整仓误报不平。
+	if err := e.prepareDay(ctx, book, false, false); err != nil {
+		e.log.Warnf("day roll before reconcile: %v", err)
+	}
 	cash, _, err := e.store.LoadCash(ctx, book)
 	if err != nil {
 		return ThreeWayReconcileResult{}, err
 	}
 	cash.Book = book
 
+	activeOrders, err := e.store.ListOpen(ctx, book, "")
+	if err != nil {
+		return ThreeWayReconcileResult{}, err
+	}
+	frozenSell, movingSymbol := map[string]int{}, map[string]bool{}
+	for _, o := range activeOrders {
+		movingSymbol[o.Symbol] = true
+		if o.Side == "sell" && o.Volume > o.Filled {
+			frozenSell[o.Symbol] += o.Volume - o.Filled
+		}
+	}
+	hard, settling := false, map[string]bool{}
+	note := func(key string, explained bool) {
+		if explained {
+			settling[key] = true
+		} else {
+			hard = true
+		}
+	}
+
 	// 0) 严守「没取到 ≠ 0」：四节全部未就绪时绝不可判 Matched=true，必须 fail-closed 阻断。
 	if !in.PositionsReady && !in.CashReady && !in.OrdersReady && !in.TradesReady {
 		res.AllDiffs = append(res.AllDiffs, "reconcile_unverified: 全部柜台快照分节未就绪")
+		hard = true
 	}
 
 	// 1) 持仓对账
@@ -124,9 +156,10 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			}
 			seen[p.Symbol] = true
 			r, ok := want[p.Symbol]
-			if !ok || r.Quantity != p.Quantity || r.Available != p.Available {
+			if !ok || r.Quantity != p.Quantity || !availableMatches(p, frozenSell[p.Symbol], r.Available) {
 				diff := fmt.Sprintf("position:%s 本地(%d/%d) 柜台(%d/%d)", p.Symbol, p.Quantity, p.Available, r.Quantity, r.Available)
 				res.PositionDiffs = append(res.PositionDiffs, diff)
+				note("position:"+p.Symbol, movingSymbol[p.Symbol])
 			}
 		}
 		for _, r := range want {
@@ -135,24 +168,45 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			}
 			diff := fmt.Sprintf("position:%s 本地(0/0) 柜台(%d/%d)", r.Symbol, r.Quantity, r.Available)
 			res.PositionDiffs = append(res.PositionDiffs, diff)
+			note("position:"+r.Symbol, movingSymbol[r.Symbol])
 		}
 	}
 
-	// 2) 资金对账（容差 0.01 元；NaN/Inf 必须 fail-closed）
-	if in.CashReady {
+	// 2) 资金对账（容差 0.01 元；NaN/Inf 必须 fail-closed）。放到最后判定：费率差异
+	// 只有在持仓、委托、成交都对得上时才能认定。
+	cashCheck := func() error {
+		if !in.CashReady {
+			return nil
+		}
 		if math.IsNaN(in.Cash.Available) || math.IsInf(in.Cash.Available, 0) ||
 			math.IsNaN(in.Cash.Frozen) || math.IsInf(in.Cash.Frozen, 0) ||
 			math.IsNaN(cash.Cash) || math.IsInf(cash.Cash, 0) {
 			res.AllDiffs = append(res.AllDiffs, "cash_invalid: 柜台或本地资金数值异常(NaN/Inf)")
+			hard = true
 		} else {
 			brokerCashTotal := in.Cash.Available + in.Cash.Frozen
 			delta := math.Abs(cash.Cash - brokerCashTotal)
 			res.CashDelta = &delta
 			if delta > CashDeltaToleranceCNY {
+				clean := in.PositionsReady && in.OrdersReady && in.TradesReady && len(activeOrders) == 0 &&
+					len(res.PositionDiffs)+len(res.GhostOrders)+len(res.MissingBrokerOrder)+len(res.UnreconciledTrades) == 0
+				if clean {
+					local := cash.Cash
+					ok, err := e.trueUpFees(ctx, &cash, brokerCashTotal)
+					if err != nil {
+						return err
+					}
+					if ok {
+						res.FeeAdjustment = round2(brokerCashTotal - local)
+						return nil
+					}
+				}
+				note("cash", len(activeOrders) > 0 || len(res.UnreconciledTrades) > 0 && !hard)
 				res.AllDiffs = append(res.AllDiffs, fmt.Sprintf("cash_delta: 本地 %.2f 柜台 %.2f(可用%.2f+冻结%.2f) 差额 %.4f > %.2f",
 					cash.Cash, brokerCashTotal, in.Cash.Available, in.Cash.Frozen, delta, CashDeltaToleranceCNY))
 			}
 		}
+		return nil
 	}
 
 	// 3) 活动委托对账（幽灵单 / 终态与活动态分歧 / 本地悬挂孤儿单）
@@ -176,16 +230,19 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			}
 			lo, ok := localByID[sid]
 			if !ok {
+				hard = true
 				g := fmt.Sprintf("ghost_order: sid=%s symbol=%s side=%s vol=%d state=%s", sid, bo.Symbol, bo.Side, bo.Volume, bo.State)
 				res.GhostOrders = append(res.GhostOrders, g)
 				continue
 			}
 			if isTerminal(lo.Status) {
+				hard = true
 				g := fmt.Sprintf("ghost_order_terminal_divergence: sid=%s local_status=%s broker_state=%s", sid, lo.Status, bo.State)
 				res.GhostOrders = append(res.GhostOrders, g)
 				continue
 			}
 			if bo.Volume > 0 && lo.Volume != bo.Volume {
+				hard = true
 				g := fmt.Sprintf("ghost_order_mismatch: sid=%s local_vol=%d broker_vol=%d", sid, lo.Volume, bo.Volume)
 				res.GhostOrders = append(res.GhostOrders, g)
 			}
@@ -198,11 +255,16 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			if !ok {
 				m := fmt.Sprintf("missing_broker_order: sid=%s symbol=%s status=%s", lo.ClientOrderID, lo.Symbol, lo.Status)
 				res.MissingBrokerOrder = append(res.MissingBrokerOrder, m)
+				// 快照可能早于发单，或柜台还没把新单写进回报。
+				sent, known := e.guard.submittedAt[lo.ClientOrderID]
+				note("order:"+lo.ClientOrderID, known && asOf.Before(sent.Add(reconcileSettle)))
 				continue
 			}
 			if !isBrokerActiveOrderState(bo.State) {
 				m := fmt.Sprintf("order_state_divergence: sid=%s local_status=%s broker_state=%s", lo.ClientOrderID, lo.Status, bo.State)
 				res.MissingBrokerOrder = append(res.MissingBrokerOrder, m)
+				// 只有能看到成交明细的柜台终态才算在途：否则等不来补齐。
+				note("order:"+lo.ClientOrderID, in.TradesReady && bo.State != "REJECTED")
 			}
 		}
 	}
@@ -220,7 +282,7 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			seen := false
 			if hasExecStore {
 				var err error
-				seen, err = execStore.HasFillExec(ctx, book, tr.ExecID)
+				seen, err = execStore.HasFillExec(ctx, book, tr.SID, tr.ExecID)
 				if err != nil {
 					return ThreeWayReconcileResult{}, err
 				}
@@ -228,8 +290,17 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			if !seen {
 				res.UnreconciledTrades = append(res.UnreconciledTrades,
 					fmt.Sprintf("unreconciled_trade: exec=%s sid=%s %s %d@%.2f", tr.ExecID, tr.SID, tr.Symbol, tr.Qty, tr.Price))
+				known := false
+				for _, o := range activeOrders {
+					known = known || o.ClientOrderID == tr.SID
+				}
+				note("trade:"+tr.SID+"|"+tr.ExecID, known)
 			}
 		}
+	}
+
+	if err := cashCheck(); err != nil {
+		return ThreeWayReconcileResult{}, err
 	}
 
 	res.AllDiffs = append(res.AllDiffs, res.PositionDiffs...)
@@ -237,6 +308,7 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 	res.AllDiffs = append(res.AllDiffs, res.MissingBrokerOrder...)
 	res.AllDiffs = append(res.AllDiffs, res.UnreconciledTrades...)
 	res.Matched = len(res.AllDiffs) == 0
+	res.Settling = !e.settleDiffs(settling, asOf) && !hard && !res.Matched
 
 	var reasons []string
 	if len(res.GhostOrders) > 0 {
@@ -259,7 +331,10 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 	if len(res.AllDiffs) > 0 && len(reasons) == 0 {
 		reasons = append(reasons, "快照未就绪或数据异常")
 	}
-	if !res.Matched {
+	if res.Settling {
+		res.OpenHalted = cash.OpenHalted
+		res.HaltReason = cash.HaltReason
+	} else if !res.Matched {
 		cash.OpenHalted = true
 		cash.HaltReason = "三方对账不平：" + strings.Join(reasons, "，")
 		res.OpenHalted = true
@@ -291,19 +366,87 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			"halted":       res.OpenHalted,
 			"halt_reason":  res.HaltReason,
 			"cash_delta":   res.CashDelta,
+			"settling":     res.Settling,
+			"fee_adjust":   res.FeeAdjustment,
 			"diffs":        res.AllDiffs,
 			"as_of":        asOf,
 		},
 	})
 
 	batch := Batch{Events: evs}
-	if !res.Matched {
+	if !res.Matched && !res.Settling || res.FeeAdjustment != 0 {
 		batch.Cash = &cash
 	}
 	if err := e.store.Commit(ctx, batch); err != nil {
 		return ThreeWayReconcileResult{}, err
 	}
 	return res, nil
+}
+
+// availableMatches 比较可卖数量。挂着的卖单在柜台侧已冻结可用、在本地账本仍计入
+// Available（另行计算冻结），因此柜台可卖落在 [本地可卖-在途卖单, 本地可卖] 内即为一致。
+func availableMatches(p Position, frozenSell, brokerAvailable int) bool {
+	return brokerAvailable <= p.Available && brokerAvailable >= p.Available-frozenSell
+}
+
+// settleDiffs 记录可解释差异的首次出现时刻，返回是否已有差异持续超过观察窗（应升级）。
+func (e *Engine) settleDiffs(keys map[string]bool, at time.Time) bool {
+	if e.guard.diffSince == nil {
+		e.guard.diffSince = map[string]time.Time{}
+	}
+	for k := range e.guard.diffSince {
+		if !keys[k] {
+			delete(e.guard.diffSince, k)
+		}
+	}
+	expired := false
+	for k := range keys {
+		first, ok := e.guard.diffSince[k]
+		if !ok {
+			e.guard.diffSince[k] = at
+			continue
+		}
+		expired = expired || !at.Before(first.Add(reconcileSettle))
+	}
+	return expired
+}
+
+// trueUpFees 处理「本地按默认费率计费、柜台按客户实际费率收费」造成的资金差。
+// 仅当持仓、委托、成交全部一致时由调用方进入；差额不得超过近两个交易日本地已计费用
+// 的合计，且当日累计校正也受同一上限约束，超出仍按资金不平停机。校正计入已实现盈亏。
+func (e *Engine) trueUpFees(ctx context.Context, cash *Cash, brokerTotal float64) (bool, error) {
+	delta := brokerTotal - cash.Cash
+	fills, err := e.store.ListFills(ctx, cash.Book, -1)
+	if err != nil {
+		return false, err
+	}
+	now := e.clock().In(tradecal.Shanghai())
+	day := now.Format("2006-01-02")
+	since := now.AddDate(0, 0, -1)
+	for i := 0; i < 15; i++ {
+		if open, err := tradecal.Default.Open(since); err != nil {
+			return false, nil
+		} else if open {
+			break
+		}
+		since = since.AddDate(0, 0, -1)
+	}
+	from, band := since.Format("2006-01-02"), 0.0
+	for _, f := range fills {
+		if f.CreatedAt.In(tradecal.Shanghai()).Format("2006-01-02") >= from {
+			band += f.Fee
+		}
+	}
+	if e.guard.trueUpDay != day {
+		e.guard.trueUpDay, e.guard.trueUpSum = day, 0
+	}
+	if used := e.guard.trueUpSum + math.Abs(delta); band <= 0 || used > band+CashDeltaToleranceCNY {
+		return false, nil
+	}
+	e.guard.trueUpSum += math.Abs(delta)
+	cash.Cash = brokerTotal
+	cash.RealizedPnL += delta
+	return true, nil
 }
 
 // ResolveReconcileHalt 由操作员在核对并修复对账差异后显式解除 OpenHalted 阻断，

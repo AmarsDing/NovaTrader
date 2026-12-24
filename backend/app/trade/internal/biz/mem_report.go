@@ -2,12 +2,25 @@ package biz
 
 import "context"
 
-// HasFillExec 按 (book, exec_id) 查重（内存账本扫描，与 PG 唯一约束同语义）。
-func (m *MemStore) HasFillExec(_ context.Context, book, execID string) (bool, error) {
+// ListOrderFills 返回单笔委托的全部成交。
+func (m *MemStore) ListOrderFills(_ context.Context, clientOrderID string) ([]Fill, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Fill
+	for _, f := range m.fills {
+		if f.ClientOrderID == clientOrderID {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// HasFillExec 按 (book, 委托, exec_id) 查重（内存账本扫描，与持久层同语义）。
+func (m *MemStore) HasFillExec(_ context.Context, book, clientOrderID, execID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, f := range m.fills {
-		if f.Book == book && f.ExecID == execID {
+		if f.Book == book && f.ClientOrderID == clientOrderID && f.ExecID == execID {
 			return true, nil
 		}
 	}

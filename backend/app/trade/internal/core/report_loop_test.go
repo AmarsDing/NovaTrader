@@ -214,7 +214,7 @@ func TestReportLoopEndToEndReplayAndOrphan(t *testing.T) {
 		t.Fatalf("order after frame2: %+v", order)
 	}
 	cash, _, _ = mem.LoadCash(ctx, biz.BookLive)
-	if got, want := cash.Cash, 100000-10000-10.10; !near(got, want) {
+	if got, want := cash.Cash, 100000-10000-5.10; !near(got, want) {
 		t.Fatalf("cash after frame2 = %v, want %v", got, want)
 	}
 

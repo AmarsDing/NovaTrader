@@ -122,6 +122,8 @@ type PlaceRequest struct {
 	MarketIntervalVol int64
 	ClosePrice        float64
 	ForceExit         bool // true 允许风控/强平单突破 BaseLockedQty 底仓锁
+	// inheritedConfirm 仅由引擎内部的追价重报置位（不导出，接口层无法伪造）。
+	inheritedConfirm bool
 	Volume            int
 	Source            string
 	Operator          string

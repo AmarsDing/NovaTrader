@@ -346,8 +346,8 @@ func TestLiveTCA_Perold4WayAndVWAPSlippageAndMissingBenchmarks(t *testing.T) {
 	if !ok {
 		t.Fatal("buy TCA failed")
 	}
-	near(t, buyRec.DelayCost, 60.0, "buy DelayCost")
-	near(t, buyRec.ArrivalSlippageCost, 90.0, "buy ArrivalSlippageCost")
+	near(t, *buyRec.DelayCost, 60.0, "buy DelayCost")
+	near(t, *buyRec.ArrivalSlippageCost, 90.0, "buy ArrivalSlippageCost")
 	near(t, *buyRec.OpportunityCost, 200.0, "buy OpportunityCost")
 	near(t, *buyRec.TotalISCost, 365.0, "buy TotalISCost")
 	near(t, *buyRec.TotalISBps, 365.0, "buy TotalISBps")
@@ -358,8 +358,8 @@ func TestLiveTCA_Perold4WayAndVWAPSlippageAndMissingBenchmarks(t *testing.T) {
 	if !ok {
 		t.Fatal("sell TCA failed")
 	}
-	near(t, sellRec.DelayCost, 50.0, "sell DelayCost")
-	near(t, sellRec.ArrivalSlippageCost, -100.0, "sell ArrivalSlippageCost")
+	near(t, *sellRec.DelayCost, 50.0, "sell DelayCost")
+	near(t, *sellRec.ArrivalSlippageCost, -100.0, "sell ArrivalSlippageCost")
 	near(t, *sellRec.TotalISCost, -40.0, "sell TotalISCost")
 	near(t, *sellRec.VWAPSlippageBps, -50.0, "sell VWAPSlippageBps")
 

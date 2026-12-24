@@ -71,17 +71,22 @@ func (e *Engine) Cancel(ctx context.Context, id string) (out Order, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	err = e.withLedger(ctx, "global", func(c context.Context) error { out, err = e.cancelOrder(c, id); return err })
-	if err != nil || out.Book != BookLive || (out.Status != StatusSubmitted && out.Status != StatusPartial) {
+	if err != nil || out.Book != BookLive || (out.Status != StatusSubmitted && out.Status != StatusPartial && out.Status != StatusCancelling) {
 		return out, err
 	}
 	// M13-T03 撤单第二段：账本事务之外发撤单文件，回执另起一笔事务入账；
 	// 本地不预支终态，柜台撤单回报经归并器落定。
+	e.guard.cancel(out.ClientOrderID).manual = true
 	return e.settleLiveCancel(ctx, out, "人工撤单")
 }
 func (e *Engine) Confirm(ctx context.Context, id string) (out Order, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	err = e.withLedger(ctx, "global", func(c context.Context) error { out, err = e.confirm(c, id); return err })
+	var refuse error
+	err = e.withLedger(ctx, "global", func(c context.Context) error { out, refuse, err = e.confirm(c, id); return err })
+	if err == nil && refuse != nil {
+		return Order{}, refuse
+	}
 	if err != nil || out.Book != BookLive || out.Status != StatusSubmitted {
 		return out, err
 	}

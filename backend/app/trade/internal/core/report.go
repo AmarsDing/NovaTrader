@@ -290,10 +290,12 @@ func qmtSnapshotToBrokerReport(snap qmt.AccountSnapshot, evs []qmt.BrokerEvent) 
 	execSeen := make(map[string]bool, len(snap.Trades))
 	addTrade := func(tr qmt.TradeReceipt) {
 		eid := strings.TrimSpace(tr.ExecID)
-		if eid == "" || execSeen[eid] {
+		// 成交编号跨委托、跨市场会重复，去重身份必须带委托号。
+		key := strings.TrimSpace(tr.ClientID) + "|" + eid
+		if eid == "" || execSeen[key] {
 			return
 		}
-		execSeen[eid] = true
+		execSeen[key] = true
 		sym := tr.Symbol
 		if parsed, err := symbol.Parse(sym); err == nil {
 			sym = parsed.Tongdaxin()
