@@ -242,3 +242,25 @@ func TestImpulseCompoundsLongHoliday(t *testing.T) {
 		t.Fatalf("缺一天仍给出 %v", v)
 	}
 }
+
+// 15:05 定稿时快照停在 15:00，这是终态，不是过期：下游只读 stale=false 的行，标错等于收盘截面永远没人用。
+func TestCloseCrossSectionIsNotStale(t *testing.T) {
+	e := NewEngine(engineDay(), EngineConfig{StaleAfter: 10 * time.Second})
+	mk := func(src, wrote string, last float64, vol int64) []Snapshot {
+		var ss []Snapshot
+		for i := 0; i < 20; i++ {
+			ss = append(ss, Snapshot{Symbol: fmt.Sprintf("60%04d.SH", i), Time: at(src), AsOf: at(wrote), PreClose: 10, Open: 10, High: 10.5, Low: 10, Last: last, Volume: vol, Bid: lvl(9.99, 1, 0, 0), Ask: lvl(10.6, 1, 0, 0)})
+		}
+		return ss
+	}
+	e.Process(mk("14:56:57", "14:56:58", 10, 100), at("14:56:58"))
+	e.Process(mk("15:00:00", "15:00:14", 10.5, 200), at("15:00:15")) // 收盘价晚到 15 秒
+	e.Process(mk("15:00:00", "15:05:00", 10.5, 200), at("15:05:00"))
+	bars, rows := e.CloseDay()
+	if len(bars) != 20 || bars[0].Close != 10.5 || rows[0].Stale {
+		t.Fatalf("close=%v stale=%v", bars[0].Close, rows[0].Stale)
+	}
+	if e.Sentiment(at("15:00:00")).Stale {
+		t.Fatal("收盘情绪不应 stale")
+	}
+}
