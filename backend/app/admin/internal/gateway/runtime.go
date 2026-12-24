@@ -5,8 +5,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"server/pkg/appcfg"
+	"server/pkg/secret"
 )
 
 // 运行期读取的访问与安全配置（P2）。
@@ -43,30 +45,76 @@ func MetricsToken() string {
 	return strings.TrimSpace(os.Getenv(EnvMetricsToken))
 }
 
-// EpochValid 判断令牌签发时的口令版本号是否仍是当前值；改密后旧令牌立即失效。
-func EpochValid(ctx context.Context, p Principal) bool {
-	raw := strings.TrimSpace(appcfg.Get(ctx, PwdEpochKey(p.Name)))
-	if raw == "" {
-		return p.Epoch == 0
-	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n < 0 {
-		return p.Epoch == 0
-	}
-	return p.Epoch == n
+// errRevoked 表示令牌本身签名有效，但账号已删除、或口令版本号已变。
+var errRevoked = errString("token revoked")
+
+type credentialLookup func(ctx context.Context, key string) (string, error)
+
+// appCredential 读 appcfg 里的安全键；本进程没有参数库时按「未设置」处理。
+func appCredential(ctx context.Context, key string) (string, error) {
+	v, _, err := appcfg.Lookup(ctx, key)
+	return strings.TrimSpace(v), err
 }
 
-// epochValid 与 EpochValid 同语义，但走 Gate 的存储回退（单测/降级也能生效）。
-func (g *Gate) epochValid(ctx context.Context, p Principal) bool {
-	raw := g.storedValue(ctx, PwdEpochKey(p.Name))
-	if raw == "" {
-		return p.Epoch == 0
+// credential 读账号口令哈希与版本号。读不到就报错，绝不当成「没改过口令」：
+// 那会退回配置文件里的旧口令，并让改密前签发的令牌重新有效。
+func (g *Gate) credential(ctx context.Context, key string) (string, error) {
+	if v, bound, err := appcfg.Lookup(ctx, key); bound {
+		return strings.TrimSpace(v), err
+	}
+	if g.Params == nil {
+		return "", nil
+	}
+	if !g.Params.Enabled() {
+		return "", appcfg.ErrUnavailable
+	}
+	rows, err := g.Params.LoadParams(ctx)
+	if err != nil {
+		return "", appcfg.ErrUnavailable
+	}
+	plain, err := secret.DecryptValue(rows[key])
+	if err != nil {
+		return "", appcfg.ErrUnavailable
+	}
+	return strings.TrimSpace(plain), nil
+}
+
+func currentEpoch(ctx context.Context, lookup credentialLookup, user string) (int64, error) {
+	raw, err := lookup(ctx, PwdEpochKey(user))
+	if err != nil || raw == "" {
+		return 0, err
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < 0 {
-		return p.Epoch == 0
+		return 0, appcfg.ErrUnavailable
 	}
-	return p.Epoch == n
+	return n, nil
+}
+
+// resolvePrincipal 把验过签名的令牌对到当前账号：角色与显示名以账号表为准，
+// 令牌里的角色只是签发时的快照——账号被删或降权后不能继续按旧角色放行。
+func resolvePrincipal(ctx context.Context, users []User, lookup credentialLookup, p Principal) (Principal, error) {
+	user := findUser(users, p.Name)
+	if user == nil {
+		return Principal{}, errRevoked
+	}
+	epoch, err := currentEpoch(ctx, lookup, p.Name)
+	if err != nil {
+		return Principal{}, err
+	}
+	if p.Epoch != epoch {
+		return Principal{}, errRevoked
+	}
+	return Principal{Name: user.Name, Display: displayOf(*user), Role: user.Role, Epoch: epoch}, nil
+}
+
+// VerifyToken 是网关之外的入口（WebSocket、/metrics）用的完整校验：签名、有效期、账号、版本号。
+func VerifyToken(ctx context.Context, s Settings, token string, now time.Time) (Principal, error) {
+	p, err := Parse(s.Secret, token, now)
+	if err != nil {
+		return Principal{}, err
+	}
+	return resolvePrincipal(ctx, s.Users, appCredential, p)
 }
 
 // storedValue 优先读 appcfg（生产：ent 绑定后的 5s 缓存）；未绑定（单测/降级）时
@@ -83,15 +131,19 @@ func (g *Gate) storedValue(ctx context.Context, key string) string {
 	return ""
 }
 
-// effectiveUsers 在配置文件账号上叠加界面保存的口令哈希。
-func (g *Gate) effectiveUsers(ctx context.Context) []User {
+// effectiveUsers 在配置文件账号上叠加界面保存的口令哈希。任一哈希无法确认即报错。
+func (g *Gate) effectiveUsers(ctx context.Context) ([]User, error) {
 	out := append([]User(nil), g.Settings.Users...)
 	for i := range out {
-		if hash := g.storedValue(ctx, PasswordHashKey(out[i].Name)); hash != "" {
+		hash, err := g.credential(ctx, PasswordHashKey(out[i].Name))
+		if err != nil {
+			return nil, err
+		}
+		if hash != "" {
 			out[i].PasswordHash = hash
 		}
 	}
-	return out
+	return out, nil
 }
 
 // passwordSource 说明该账号口令当前由哪一层提供：ui / env / file。
@@ -112,17 +164,9 @@ func (g *Gate) passwordSource(ctx context.Context, user string) string {
 	return "file"
 }
 
-// pwdEpoch 读取账号当前口令版本号；缺失或非法按 0 处理。
-func (g *Gate) pwdEpoch(ctx context.Context, user string) int64 {
-	raw := g.storedValue(ctx, PwdEpochKey(user))
-	if raw == "" {
-		return 0
-	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
+// pwdEpoch 读取账号当前口令版本号；缺失为 0，读不到报错。
+func (g *Gate) pwdEpoch(ctx context.Context, user string) (int64, error) {
+	return currentEpoch(ctx, g.credential, user)
 }
 
 // defaultPassword 判断该账号是否仍在用内置默认口令。

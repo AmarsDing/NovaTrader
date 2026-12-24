@@ -16,7 +16,7 @@ func (*traceAudit) ReadTrace(context.Context, string, int) (*v1.GetTraceReply, e
 	return &v1.GetTraceReply{SchemaVersion: 1, Available: true, Scope: "durable_outbox_history", Events: []*v1.TraceEvent{{EventId: "e1", TraceId: "t1", CausationId: "SECRET\nUNSAFE", EntityId: "SECRET\nUNSAFE", Source: "unsafe-provider", Subject: "trade.order", State: "published"}}}, nil
 }
 func TestTraceReadAuthBoundedFilterAndProjection(t *testing.T) {
-	g := &Gate{Settings: Settings{Secret: "test-trace-secret"}, Audit: &traceAudit{}}
+	g := &Gate{Settings: Settings{Secret: "test-trace-secret", Users: testAccounts}, Audit: &traceAudit{}}
 	token, err := Issue(g.Settings.Secret, User{Name: "viewer", Role: "viewer"}, time.Now())
 	if err != nil {
 		t.Fatal(err)

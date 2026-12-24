@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"server/pkg/appcfg"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2/log"
 )
@@ -142,9 +147,14 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/login":
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/login" {
 		g.login(w, r)
+		return
+	}
+	if !g.admit(w, r) {
+		return
+	}
+	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/ops/status":
 		g.ops(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/ops/readiness":
@@ -190,10 +200,46 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// admit 处理两种不能简单回 401 的情况：
+//   - 令牌签名有效但参数库读不到，无法确认它是否已被吊销：回 503，既不放行也不让前端误判掉线；
+//   - 账号仍在用随仓库公开的默认口令：等于谁都能登录，改掉之前只能看不能动。
+//     紧急停止除外——它只会让系统停下来，不该被口令问题挡住。
+//
+// 没带令牌或令牌无效的请求照常往下走，由各接口自己回 401。
+func (g *Gate) admit(w http.ResponseWriter, r *http.Request) bool {
+	parsed, ok := g.bearer(r)
+	if !ok {
+		return true
+	}
+	principal, err := resolvePrincipal(r.Context(), g.Settings.Users, g.credential, parsed)
+	if errors.Is(err, appcfg.ErrUnavailable) {
+		writeErr(w, http.StatusServiceUnavailable, "参数库暂不可用，无法核验登录状态，请稍后重试")
+		return false
+	}
+	if err != nil || r.Method == http.MethodGet || r.Method == http.MethodHead || g.Settings.AllowDefaultPassword {
+		return true
+	}
+	switch r.URL.Path {
+	case "/api/config/password", "/api/risk/killswitch":
+		return true
+	}
+	users, err := g.effectiveUsers(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "参数库暂不可用，无法核验登录状态，请稍后重试")
+		return false
+	}
+	if defaultPassword(users, principal.Name) {
+		writeErr(w, http.StatusForbidden, "当前账号仍是公开的默认口令，请先在「访问与安全」修改口令再操作")
+		return false
+	}
+	return true
+}
+
 func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UserName string `json:"user_name"`
 		Password string `json:"password"`
+		Device   string `json:"device"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -214,26 +260,44 @@ func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limiter := g.loginLimiter()
-	limitKey := clientIP(r) + "|" + strings.ToLower(req.UserName)
-	if retryAfter, allowed := limiter.Allow(limitKey); !allowed {
-		seconds := int(retryAfter/time.Second) + 1
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		loginRateLimitedTotal.Inc()
-		g.audit(r.Context(), Entry{Actor: clip(req.UserName, 64), Action: "login", Phase: PhaseResult, Outcome: OutcomeFailure, Detail: "rate_limited"})
-		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("登录尝试过于频繁，请 %d 秒后再试", seconds))
+	// 登录过的设备单独计数，不受同一来源地址上其他人的失败影响。
+	ipKey := "ip|" + clientIP(r, g.Settings.TrustedProxies)
+	limitKey := ipKey + "|" + strings.ToLower(req.UserName)
+	keys := []limitRule{{ipKey, LoginMaxPerIP}, {limitKey, LoginMaxFailures}}
+	if id := deviceID(g.Settings.Secret, req.Device, req.UserName, g.now()); id != "" {
+		keys = []limitRule{{"device|" + id, LoginMaxFailures}}
+	}
+	if !g.takeLogin(w, r, req.UserName, keys) {
 		return
 	}
-	user, ok := CheckPassword(g.effectiveUsers(r.Context()), req.UserName, req.Password)
+	refund := func() {
+		for _, k := range keys {
+			limiter.Refund(k.key)
+		}
+	}
+	users, err := g.effectiveUsers(r.Context())
+	if err != nil {
+		refund()
+		writeErr(w, http.StatusServiceUnavailable, "参数库暂不可用，无法核验口令，请稍后重试")
+		return
+	}
+	user, ok := CheckPassword(users, req.UserName, req.Password)
 	if !ok {
-		limiter.Fail(limitKey)
 		loginFailuresTotal.Inc()
 		g.audit(r.Context(), Entry{Actor: clip(req.UserName, 64), Action: "login", Phase: PhaseResult, Outcome: OutcomeFailure, Detail: "rejected"})
 		writeErr(w, http.StatusUnauthorized, "账号或密码错误")
 		return
 	}
-	limiter.Reset(limitKey)
+	epoch, err := g.pwdEpoch(r.Context(), user.Name)
+	if err != nil {
+		refund()
+		writeErr(w, http.StatusServiceUnavailable, "参数库暂不可用，无法核验口令，请稍后重试")
+		return
+	}
+	limiter.Refund(ipKey)
+	limiter.Reset(keys[len(keys)-1].key)
 	loginSuccessTotal.Inc()
-	token, err := IssueWithEpoch(g.Settings.Secret, user, g.pwdEpoch(r.Context(), user.Name), g.now())
+	token, err := IssueWithEpoch(g.Settings.Secret, user, epoch, g.now())
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "令牌签发失败")
 		return
@@ -246,6 +310,7 @@ func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":                token,
+		"device":               issueDevice(g.Settings.Secret, user.Name, g.now()),
 		"must_change_password": IsDefaultPasswordHash(user.PasswordHash),
 		"user": map[string]string{
 			"id":           user.Name,
@@ -254,6 +319,34 @@ func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
 			"role":         user.Role,
 		},
 	})
+}
+
+type limitRule struct {
+	key string
+	max int
+}
+
+// takeLogin 依次占用各维度额度；任一维度已锁定就退回前面占用的，并回 429。
+func (g *Gate) takeLogin(w http.ResponseWriter, r *http.Request, actor string, keys []limitRule) bool {
+	limiter := g.loginLimiter()
+	for i, k := range keys {
+		retryAfter, allowed, first := limiter.Take(k.key, k.max)
+		if allowed {
+			continue
+		}
+		for _, prev := range keys[:i] {
+			limiter.Refund(prev.key)
+		}
+		seconds := int(retryAfter/time.Second) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		loginRateLimitedTotal.Inc()
+		if first {
+			g.audit(r.Context(), Entry{Actor: clip(actor, 64), Action: "login", Phase: PhaseResult, Outcome: OutcomeFailure, Detail: "rate_limited"})
+		}
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("登录尝试过于频繁，请 %d 秒后再试", seconds))
+		return false
+	}
+	return true
 }
 
 // listAudit 读取审计日志：GET /api/v1/audit?action=&limit=，需登录。
@@ -402,6 +495,9 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 	// 下游敏感写操作据此做 Owner 判定（T7-02：backtest 审批三件套）。
 	r.Header.Set("X-User", principal.Name)
 	r.Header.Set("X-User-Role", principal.Role)
+	// 登录令牌只给网关自己用；上游不校验它，带过去只会多一个泄漏点。
+	r.Header.Del("Authorization")
+	internalhttp.StripBrowserHeaders(r.Header)
 	// D-10：HEAD 统一降级为 GET 转发。上游 kratos 只注册了 GET，HEAD 会落到 404；
 	// 降级后由 net/http 负责丢弃响应体，客户端仍只拿到头与内容长度。
 	if r.Method == http.MethodHead {
@@ -458,21 +554,25 @@ func (g *Gate) recordResult(ctx context.Context, p Principal, action, target, me
 	}
 }
 
-func (g *Gate) principal(r *http.Request) (Principal, bool) {
+// bearer 只验签名与有效期，不查账号状态。
+func (g *Gate) bearer(r *http.Request) (Principal, bool) {
 	header := r.Header.Get("Authorization")
 	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 	if token == "" || token == header {
 		return Principal{}, false
 	}
 	p, err := Parse(g.Settings.Secret, token, g.now())
-	if err != nil {
+	return p, err == nil
+}
+
+// principal 返回当前操作者。改密、删号后旧令牌立即失效，角色以账号表为准。
+func (g *Gate) principal(r *http.Request) (Principal, bool) {
+	p, ok := g.bearer(r)
+	if !ok {
 		return Principal{}, false
 	}
-	// 改密后版本号自增，旧令牌立即失效（账号级吊销；全站版本号留二期）。
-	if !g.epochValid(r.Context(), p) {
-		return Principal{}, false
-	}
-	return p, true
+	p, err := resolvePrincipal(r.Context(), g.Settings.Users, g.credential, p)
+	return p, err == nil
 }
 
 func (g *Gate) audit(ctx context.Context, e Entry) error {
@@ -505,7 +605,7 @@ func sensitive(action string) bool {
 	switch action {
 	case "login", "risk.mode", "risk.killswitch", "risk.killswitch.reset", "risk.params", "config.save",
 		"config.password.change", "config.secret.clear",
-		"trade.order", "trade.algo_order", "trade.cancel", "trade.algo_cancel", "trade.confirm", "trade.grant_live", "trade.revoke_live", "trade.cash_baseline", "trade.hitl", "trade.matrix_rebalance",
+		"trade.order", "trade.algo_order", "trade.cancel", "trade.algo_cancel", "trade.confirm", "trade.grant_live", "trade.revoke_live", "trade.cash_baseline", "trade.hitl", "trade.matrix_rebalance", "trade.reconcile_resolve",
 		"strategy.approve", "strategy.reject", "strategy.rollback",
 		"ops.backup", "ops.disposition", "ops.dead_letter_replay":
 		return true
@@ -540,6 +640,19 @@ func auditAction(method, path string) string {
 		return "trade.algo_order"
 	case method == http.MethodPost && strings.HasPrefix(clean, "/api/trade/algo/orders/") && strings.HasSuffix(clean, "/cancel") && len(clean) > len("/api/trade/algo/orders/cancel"):
 		return "trade.algo_cancel"
+	// 下面几类此前没有留痕，或被后面的后缀规则误记成撤单（止盈止损规则、回测任务的 /cancel）。
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/trade/exit-rules"):
+		return "trade.exit_rule"
+	case method == http.MethodPost && clean == "/api/trade/reconcile":
+		return "trade.reconcile"
+	case method == http.MethodPost && clean == "/api/trade/roll":
+		return "trade.roll"
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/risk/alert/rules"):
+		return "risk.alert_rule"
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/backtest/tasks"):
+		return "backtest.task"
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/datahub/sources"):
+		return "datahub.source"
 	case method == http.MethodPost && strings.HasSuffix(clean, "/cancel"):
 		return "trade.cancel"
 	case method == http.MethodPost && strings.HasSuffix(clean, "/confirm"):
@@ -730,8 +843,8 @@ func matchRouteURL(u *url.URL) (route, bool) {
 //   - intel    : 升级路由原样透传 (/narratives, /events/*, /causal-graph*, /policy-diff, /holding-shock)；其余 /api/intel/* -> /v1/intel/*
 //   - risk     : /api/risk/*     -> /risk/v1/*
 //   - trade    : /api/trade/hitl/* 原样透传；其余 /api/trade/* -> /v1/trade/*
-//                (含 V2: /matrix, /matrix/rebalance-weights, /etf-rotation, /t0/status, /playbooks, /cash-repo/plan,
-//                 /tca/live, /algo/plan, /algo/orders, /algo/orders/:parent_id/cancel)
+//     (含 V2: /matrix, /matrix/rebalance-weights, /etf-rotation, /t0/status, /playbooks, /cash-repo/plan,
+//     /tca/live, /algo/plan, /algo/orders, /algo/orders/:parent_id/cancel)
 //   - strategy : /api/strategy/* -> /v1/strategy/* (含 V2: /diagnose-drop, /attributions/:symbol)
 //   - backtest : /api/backtest/* -> /v1/backtest/* (3m 超时；含 V2: /lifecycle, /tca, /metrics28, /arena/*, /what-if)
 //   - brain    : /api/brain/*    -> /v1/brain/*    (SSE 180s 无缓冲透传；含 /analyze/stream, /ask/stream, /checkpoints/*)
@@ -805,9 +918,14 @@ func (g *Gate) sseProxy(name string) *httputil.ReverseProxy {
 	return g.sseProxies[name]
 }
 
+// clip 按字节截到 n，但只在字符边界落刀：PostgreSQL 拒收非法 UTF-8，
+// 半个汉字会让整条审计（连同它守着的敏感动作）写入失败。
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n]
 }

@@ -8,6 +8,7 @@ import (
 	v1 "server/api/notify/v1"
 	"server/app/notify/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp"
 	"server/pkg/metrics"
 	"server/pkg/observe"
 
@@ -24,7 +25,8 @@ var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 func NewHTTPServer(c *conf.Notify, svc *service.NotifyService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Address(":2101"),
+		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Address("127.0.0.1:2101"),
 	}
 	if h := c.GetHttp(); h != nil {
 		if h.Network != "" {
@@ -61,7 +63,7 @@ func NewHTTPServer(c *conf.Notify, svc *service.NotifyService, logger log.Logger
 func NewGRPCServer(c *conf.Notify, svc *service.NotifyService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
-		grpc.Address(":2102"),
+		grpc.Address("127.0.0.1:2102"),
 	}
 	if g := c.GetGrpc(); g != nil {
 		if g.Network != "" {

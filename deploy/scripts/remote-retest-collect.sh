@@ -3,7 +3,7 @@
 set -euo pipefail
 ADMIN="${ADMIN:-http://127.0.0.1:22001}"
 USER="${NT_USER:-admin}"
-PASS="${NT_PASS:-123456}"
+PASS="${NT_PASS:?请先 export NT_PASS}"
 TOKEN=$(curl -sf -X POST "$ADMIN/api/v1/login" -H 'Content-Type: application/json' \
   -d "{\"user_name\":\"$USER\",\"password\":\"$PASS\"}" | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
 AUTH="Authorization: Bearer $TOKEN"

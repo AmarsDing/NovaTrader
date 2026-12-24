@@ -8,6 +8,7 @@ import (
 	v1 "server/api/backtest/v1"
 	"server/app/backtest/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp"
 	"server/pkg/metrics"
 	"server/pkg/observe"
 
@@ -24,7 +25,8 @@ var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 func NewHTTPServer(c *conf.Backtest, svc *service.BacktestService, research *service.ResearchService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Address(":2071"),
+		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Address("127.0.0.1:2071"),
 	}
 	if h := c.GetHttp(); h != nil {
 		if h.Network != "" {
@@ -62,7 +64,7 @@ func NewHTTPServer(c *conf.Backtest, svc *service.BacktestService, research *ser
 func NewGRPCServer(c *conf.Backtest, svc *service.BacktestService, research *service.ResearchService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
-		grpc.Address(":2072"),
+		grpc.Address("127.0.0.1:2072"),
 	}
 	if g := c.GetGrpc(); g != nil {
 		if g.Network != "" {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,5 +155,15 @@ func TestDesktopPushResumeTrueParentFromRow(t *testing.T) {
 	}
 	if env.CausationID != note.EventID {
 		t.Fatalf("causation must resume the persisted inbound parent: %q want %q", env.CausationID, note.EventID)
+	}
+}
+
+// webhook 地址就是凭据，网络错误里不能带出来（会落库并显示在通知中心）。
+func TestFeishuErrorHidesWebhook(t *testing.T) {
+	f := NewFeishu(&conf.Notify{FeishuWebhook: "http://127.0.0.1:1/hook/TOPSECRET"})
+	f.conf = func(context.Context, string) string { return "" }
+	err := f.Send(context.Background(), "x")
+	if err == nil || strings.Contains(err.Error(), "TOPSECRET") || strings.Contains(err.Error(), "/hook/") {
+		t.Fatalf("错误不应包含 webhook 地址：%v", err)
 	}
 }

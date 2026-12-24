@@ -37,7 +37,8 @@ func observationRequest(t *testing.T, g *Gate, path, role string) *httptest.Resp
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, path, nil)
 	if role != "" {
-		token, err := Issue(g.Settings.Secret, User{Name: "reader", Role: role}, g.now())
+		name := map[string]string{"owner": "ada", "viewer": "bob"}[role] // 与 testGate 的账号表一致
+		token, err := Issue(g.Settings.Secret, User{Name: name, Role: role}, g.now())
 		if err != nil {
 			t.Fatal(err)
 		}

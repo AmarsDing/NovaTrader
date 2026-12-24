@@ -15,5 +15,5 @@ for path in ("/ak/global", "/ak/macro"):
     except Exception as e:
         print(path, "ERR", type(e).__name__, e)
 PY
-echo dingsheng | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_ak.py
-echo dingsheng | sudo -S docker exec nt-pyworker python /tmp/nt_probe_ak.py
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_ak.py
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker exec nt-pyworker python /tmp/nt_probe_ak.py

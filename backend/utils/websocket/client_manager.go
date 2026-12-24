@@ -179,6 +179,11 @@ func (manager *ClientManager) clearTimeoutConnections() {
 		if client.IsHeartbeatTimeout(currentTime) {
 			clientManager.log.Info("心跳时间超时 关闭连接", client.Addr, client.UserId, client.LoginTime, client.HeartbeatTime)
 			_ = client.Socket.Close()
+			continue
+		}
+		if client.alive != nil && !client.alive() {
+			clientManager.log.Info("登录已失效 关闭连接", client.Addr)
+			_ = client.Socket.Close()
 		}
 	}
 }

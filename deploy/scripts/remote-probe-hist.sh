@@ -20,5 +20,5 @@ try:
 except Exception as e:
     print("spot ERR", e)
 PY
-echo dingsheng | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_hist.py
-echo dingsheng | sudo -S docker exec nt-pyworker python /tmp/nt_probe_hist.py 2>&1 | tail -n 100
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker cp "$PROBE" nt-pyworker:/tmp/nt_probe_hist.py
+echo "${SUDO_PASS:?请先 export SUDO_PASS}" | sudo -S docker exec nt-pyworker python /tmp/nt_probe_hist.py 2>&1 | tail -n 100

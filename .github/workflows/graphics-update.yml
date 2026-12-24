@@ -8,6 +8,10 @@ name: graphics-update
 on:
   workflow_dispatch:
 
+# 只产出构件，不需要写仓库
+permissions:
+  contents: read
+
 jobs:
   regen:
     name: 重刷 golden（用例×主题×密度全量）

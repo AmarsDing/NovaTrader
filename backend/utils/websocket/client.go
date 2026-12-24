@@ -46,6 +46,7 @@ type Client struct {
 	topicMu       sync.Mutex
 	closed        atomic.Bool
 	sendMu        sync.Mutex
+	alive         func() bool // 会话是否仍有效；nil 表示不检查
 }
 
 // NewClient 初始化

@@ -1,11 +1,12 @@
+# 界面上的「备份」调用 pg_dump，版本须不低于数据库（库镜像为 pg18）。
 # NovaTrader 多二进制运行镜像（由 build_image.sh 在 build-ctx 生成等价文件）
 ARG ALPINE_MIRROR=mirrors.tuna.tsinghua.edu.cn
 FROM alpine:latest
 ARG ALPINE_MIRROR
 RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_MIRROR}|g" /etc/apk/repositories && \
-    apk add --no-cache ca-certificates tzdata wget && \
+    apk add --no-cache ca-certificates tzdata wget postgresql-client && \
     adduser -D -u 10001 nt && \
-    mkdir -p /app/bin /app/configs /app/logs /app/secrets && \
+    mkdir -p /app/bin /app/configs /app/logs /app/secrets /app/backups && \
     chown -R nt:nt /app
 WORKDIR /app
 COPY bin/ /app/bin/

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestClassify(t *testing.T) {
 	}
 	risk := mustEnv(t, "risk", events.SubjectRiskAlert, map[string]any{"kind": "killswitch", "message": "停机", "account_type": "LIVE"})
 	msg, ok = Classify(risk)
-	if !ok || msg.Priority != PriCritical || msg.DedupKey != "risk:killswitch:LIVE" {
+	if !ok || msg.Priority != PriCritical || !strings.HasPrefix(msg.DedupKey, "risk:killswitch:LIVE:") {
 		t.Fatalf("risk %+v", msg)
 	}
 	warn := mustEnv(t, "datahub", events.SubjectNotifyRequest, map[string]any{
@@ -488,6 +489,17 @@ func (s *fakeStore) ListStatus(_ context.Context, status string) ([]Message, err
 	var out []Message
 	for _, r := range s.rows {
 		if r.Status == status {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeStore) ListUndelivered(_ context.Context, since time.Time, limit int) ([]Message, error) {
+	var out []Message
+	for i := len(s.rows) - 1; i >= 0 && len(out) < limit; i-- {
+		r := s.rows[i]
+		if (r.Status == StatusFailed || r.Status == StatusPartial) && !r.CreatedAt.Before(since) {
 			out = append(out, r)
 		}
 	}

@@ -66,6 +66,9 @@ def set_nested(keys, value):
 missing = []
 for keys, value in (
     (["ntmcp", "enabled"], ntmcp_enabled),
+    # 只有网关端口要从容器外访问；其余内部服务保持回环（它们没有鉴权）。
+    (["admin", "http", "addr"], "0.0.0.0:2001"),
+    (["admin", "websocket", "addr"], "0.0.0.0:2003"),
     (["tdx_local", "enabled"], "false"),
     (["tdx_file", "enabled"], "false"),
     (["tdx_tcp", "enabled"], "false"),

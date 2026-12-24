@@ -15,7 +15,7 @@ m = re.search(r"(?m)^\s*eastmoney:\n(?:^[ \t]+.+\n){0,8}", new)
 print(m.group(0) if m else "NO_MATCH")
 print("changed", text != new)
 PY
-export SUDO_PASS=dingsheng
+: "${SUDO_PASS:?请先 export SUDO_PASS（部署机 sudo 口令，不写进仓库）}"; export SUDO_PASS
 source /home/dingsheng/novatrader/src/deploy/scripts/_lib.sh
 docker restart nt-app
 for i in $(seq 1 40); do

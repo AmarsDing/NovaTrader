@@ -20,7 +20,7 @@ func (s *AuditStore) ListDispositions(ctx context.Context, eventID, traceID stri
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	q := s.client.EventDisposition.Query()
+	q := s.ent().EventDisposition.Query()
 	if eventID != "" {
 		q = q.Where(eventdisposition.EventID(eventID))
 	}
@@ -42,7 +42,7 @@ func (s *AuditStore) WriteDisposition(ctx context.Context, d gateway.Disposition
 	if !s.Enabled() {
 		return fmt.Errorf("database unavailable")
 	}
-	_, err := s.client.EventDisposition.Create().
+	_, err := s.ent().EventDisposition.Create().
 		SetEventID(d.EventID).SetTraceID(d.TraceID).SetAction(d.Action).
 		SetNote(d.Note).SetActor(d.Actor).
 		Save(ctx)

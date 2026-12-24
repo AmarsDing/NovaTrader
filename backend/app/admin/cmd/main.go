@@ -98,6 +98,11 @@ func main() {
 		helper.Errorf("修复方式：设置 >=%d 字节随机密钥（openssl rand -hex 32），写入 configs 的 auth.key 或用环境变量 %s 注入", gateway.MinTokenSecretLen, gateway.EnvAuthKey)
 		os.Exit(1)
 	}
+	if path, err := gateway.EnsureInitialPassword(&settings, cfgsecret.SiblingFile("initial-admin-password")); err != nil {
+		helper.Errorf("生成初始口令失败（可改用环境变量 %s 指定）：%v", gateway.EnvAdminPassword, err)
+	} else if path != "" {
+		helper.Warnf("未配置管理员口令：初始口令已写入 %s（仅本用户可读）；若从未在界面改过口令，请用它登录后立即修改", path)
+	}
 	for _, warning := range gateway.DefaultPasswordWarnings(settings.Users) {
 		helper.Warnf("安全告警：%s", warning)
 	}

@@ -14,7 +14,7 @@ const HOST = process.env.NT_HOST || '192.168.4.44'
 const HTTP_PORT = process.env.NT_HTTP_PORT || '22001'
 const WS_PORT = process.env.NT_WS_PORT || '22003'
 const USER = process.env.NT_USER || 'admin'
-const PASS = process.env.NT_PASS || '123456'
+const PASS = process.env.NT_PASS || ''
 
 const results = []
 let pass = 0, fail = 0, warn = 0

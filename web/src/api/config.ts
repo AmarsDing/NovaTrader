@@ -146,8 +146,10 @@ export interface ConfigSecurity {
   ntmcp: { enabled: boolean; tokenConfigured: boolean; requiresRebuild: boolean }
   effectiveOrder: string[]
 }
-export async function testConfigValue(key: string, value?: string): Promise<ConfigTestResult> {
-  const r = record(await request('/api/config/test', { method: 'POST', json: value ? { key, value } : { key } }))
+/** credential 是同一表单里刚填的密钥：换了地址时后端不会拿已存的密钥去测新地址。 */
+export async function testConfigValue(key: string, value?: string, credential?: string): Promise<ConfigTestResult> {
+  const json = { key, ...(value ? { value } : {}), ...(credential ? { credential } : {}) }
+  const r = record(await request('/api/config/test', { method: 'POST', json }))
   return { ok: r.ok === true, code: text(r.code), message: text(r.message), latencyMs: typeof r.latency_ms === 'number' ? r.latency_ms : 0, checkedAt: text(r.checked_at) }
 }
 export async function getConfigSecurity(): Promise<ConfigSecurity> {

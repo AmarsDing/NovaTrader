@@ -28,7 +28,7 @@ func readinessUpstream(t *testing.T, body string) *httptest.Server {
 
 func readinessGateForTest(t *testing.T, secret string, upstreams map[string]string) (int, readinessReply) {
 	t.Helper()
-	g := &Gate{Settings: Settings{Secret: secret, Upstreams: upstreams}}
+	g := &Gate{Settings: Settings{Secret: secret, Users: testAccounts, Upstreams: upstreams}}
 	req := httptest.NewRequest(http.MethodGet, "/api/ops/readiness", nil)
 	if secret != "" {
 		token, err := Issue(secret, User{Name: "viewer", Role: "viewer"}, time.Now())

@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"time"
 
@@ -99,7 +100,8 @@ func (p *Pipeline) handle(ctx context.Context, msg Message) error {
 	if err != nil {
 		return err
 	}
-	if anchor != nil {
+	// 更紧急的一条不并进较轻的那条里，否则升级为严重的告警永远不会弹出来。
+	if anchor != nil && priorityRank(row.Priority) <= priorityRank(anchor.Priority) {
 		return p.store.MarkMerged(ctx, row.ID, anchor.ID, msg)
 	}
 	quiet, err := p.quiet(msg.CreatedAt)
@@ -117,6 +119,9 @@ func (p *Pipeline) Flush(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	quiet, err := p.quiet(p.now())
+	if rerr := p.redeliver(ctx, err != nil || quiet); rerr != nil {
+		return rerr
+	}
 	if err != nil || quiet {
 		return nil
 	}
@@ -149,6 +154,53 @@ func (p *Pipeline) Flush(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+const (
+	// redeliverWithin 之外的通知不再补投：半小时前的盘中告警已经没有操作意义。
+	redeliverWithin = 30 * time.Minute
+	redeliverBatch  = 3
+	redeliverGap    = 30 * time.Second
+)
+
+// redeliver 补投送达失败的通知。首次投递只在几秒内重试，飞书限流或断网一分钟就会永久丢掉
+// 一条停机告警；这里每轮挑最近几条、只补没送达的渠道。免打扰时段只补严重级。
+func (p *Pipeline) redeliver(ctx context.Context, quiet bool) error {
+	rows, err := p.store.ListUndelivered(ctx, p.now().Add(-redeliverWithin), 50)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return priorityRank(rows[i].Priority) > priorityRank(rows[j].Priority) })
+	n := 0
+	for _, row := range rows {
+		if quiet && row.Priority != PriCritical {
+			continue
+		}
+		// 越拖越久就隔得越开（距建立时间的一半），webhook 配错时半小时内也只多试十来次。
+		gap := max(redeliverGap, p.now().Sub(row.CreatedAt)/2)
+		if p.now().Sub(row.SentAt) < gap {
+			continue
+		}
+		if n++; n > redeliverBatch {
+			return nil
+		}
+		// 每个渠道只试一次：这里持有流水线的锁，不能让补投挡住新来的告警。
+		if err := p.deliverTries(ctx, row, 1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func priorityRank(p string) int {
+	switch p {
+	case PriCritical:
+		return 3
+	case PriHigh:
+		return 2
+	default:
+		return 1
+	}
 }
 
 // Recover 重投进程退出前没写完的 pending。
@@ -202,6 +254,10 @@ func (p *Pipeline) quiet(at time.Time) (bool, error) {
 }
 
 func (p *Pipeline) deliver(ctx context.Context, row Message) error {
+	return p.deliverTries(ctx, row, p.cfg.retries())
+}
+
+func (p *Pipeline) deliverTries(ctx context.Context, row Message, tries int) error {
 	fresh := row
 	if got, err := p.store.Get(ctx, row.ID); err == nil {
 		fresh = got
@@ -213,16 +269,23 @@ func (p *Pipeline) deliver(ctx context.Context, row Message) error {
 		Title: fresh.Title, Body: text, At: p.now(), DedupKey: fresh.DedupKey, TraceID: fresh.TraceID,
 	}
 	var deskErr, feiErr error
-	var deskN, feiN int
+	deskN, feiN := fresh.DesktopAttempts, fresh.FeishuAttempts
 	var wg sync.WaitGroup
 	wg.Add(2)
+	// 补投时已送达的渠道不再发第二遍。
 	go func() {
 		defer wg.Done()
-		deskN, deskErr = p.retry(ctx, func() error { return p.desktop.Push(ctx, note) })
+		if fresh.DesktopStatus == ChannelSent {
+			return
+		}
+		deskN, deskErr = p.retry(ctx, tries, func() error { return p.desktop.Push(ctx, note) })
 	}()
 	go func() {
 		defer wg.Done()
-		feiN, feiErr = p.retry(ctx, func() error { return p.feishu.Send(ctx, text) })
+		if fresh.FeishuStatus == ChannelSent {
+			return
+		}
+		feiN, feiErr = p.retry(ctx, tries, func() error { return p.feishu.Send(ctx, text) })
 	}()
 	wg.Wait()
 	fresh.Rendered = text
@@ -237,8 +300,7 @@ func (p *Pipeline) deliver(ctx context.Context, row Message) error {
 	return p.store.SaveDelivery(ctx, fresh)
 }
 
-func (p *Pipeline) retry(ctx context.Context, fn func() error) (int, error) {
-	n := p.cfg.retries()
+func (p *Pipeline) retry(ctx context.Context, n int, fn func() error) (int, error) {
 	var err error
 	for i := 1; i <= n; i++ {
 		if ctx.Err() != nil {

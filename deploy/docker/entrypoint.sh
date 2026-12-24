@@ -11,6 +11,16 @@
 set -eu
 CONF="${NT_CONF:-/app/configs}"
 GROUP="${NT_SERVICE_GROUP:-all}"
+
+# 分容器部署时服务之间要跨容器访问，内部端口必须对容器网络开放；同容器（all）保持回环。
+# 内部服务没有鉴权：nt-net 与 teamwork 上的容器都能访问这些端口，不要把不可信的容器接进来。
+if [ "$GROUP" != "all" ]; then
+  RUN_CONF="$(mktemp -d)"
+  cp -R "$CONF/." "$RUN_CONF/"
+  sed -i -E 's/^([[:space:]]+addr:[[:space:]]*)127\.0\.0\.1:(2[0-9]{3})([^0-9]|$)/\10.0.0.0:\2\3/' "$RUN_CONF/config.yaml"
+  CONF="$RUN_CONF"
+fi
+
 [ -d /app/secrets ] || mkdir -p /app/secrets
 
 PIDS=""

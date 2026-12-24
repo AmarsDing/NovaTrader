@@ -31,6 +31,8 @@ services:
       NT_ALLOWED_ORIGINS: ${NT_ALLOWED_ORIGINS:-}
       NT_METRICS_TOKEN: ${NT_METRICS_TOKEN:-}
       NT_TOKEN_TTL_HOURS: ${NT_TOKEN_TTL_HOURS:-24}
+      NT_TRUSTED_PROXIES: ${NT_TRUSTED_PROXIES:-}
+      NT_ALLOW_DEFAULT_PASSWORD: ${NT_ALLOW_DEFAULT_PASSWORD:-}
       # 配置中心 P1：主密钥手工注入优先；留空则用挂载的 secrets/appcfg.key。
       NT_CONFIG_KEY: ${NT_CONFIG_KEY:-}
       NT_CONFIG_KEY_FILE: ${NT_CONFIG_KEY_FILE:-}
@@ -38,6 +40,8 @@ services:
       - ../runtime/configs:/app/configs:ro
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/app-logs:/app/logs
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets
+      # 界面触发的备份要落在容器外，否则重建容器就没了
+      - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/backups:/app/backups
     # 中间件已上收为共享栈（不在本 compose 内），启动前由 scripts/deploy.sh 校验其健康
     depends_on:
       pyworker: { condition: service_started }

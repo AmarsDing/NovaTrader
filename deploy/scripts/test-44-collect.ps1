@@ -1,7 +1,7 @@
 # Post-breaker-reset collect sweep
 $ErrorActionPreference = 'Continue'
 $Base = 'http://192.168.4.44:22001'
-$login = Invoke-RestMethod -Uri "$Base/api/v1/login" -Method POST -ContentType 'application/json' -Body '{"user_name":"admin","password":"123456"}'
+$login = Invoke-RestMethod -Uri "$Base/api/v1/login" -Method POST -ContentType 'application/json' -Body (@{ user_name = 'admin'; password = $env:NT_PASS } | ConvertTo-Json -Compress)
 $h = @{ Authorization = "Bearer $($login.token)" }
 
 Write-Host '=== health ==='

@@ -40,16 +40,22 @@ curl -sf -m 8 "http://127.0.0.1:${HTTP_PORT}/healthz" >/dev/null \
 curl -sf -m 5 "http://127.0.0.1:${WEB_PORT}/" >/dev/null \
   && ok "web :${WEB_PORT}" || bad "web"
 
-LOGIN_FILE=$(mktemp)
-curl -sf -m 10 -X POST "http://127.0.0.1:${HTTP_PORT}/api/v1/login" \
-  -H 'Content-Type: application/json' \
-  -d '{"user_name":"admin","password":"123456"}' >"$LOGIN_FILE" 2>/dev/null || true
-if grep -Eqi 'access_?[Tt]oken|"token"' "$LOGIN_FILE"; then
-  ok "登录 admin 返回 token"
+# 登录口令来自 .env 或首启生成的初始口令；在界面改过口令后两者都会失效，此时只提示、不判失败。
+INIT_PW="${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets/initial-admin-password"
+export SMOKE_PW="${NT_ADMIN_PASSWORD:-}"
+[[ -z "$SMOKE_PW" && -r "$INIT_PW" ]] && SMOKE_PW="$(cat "$INIT_PW")"
+if [[ -z "$SMOKE_PW" ]]; then
+  echo "[smoke] ⚠ 跳过登录检查：未设 NT_ADMIN_PASSWORD，也读不到 $INIT_PW（需要用 sudo 查看）"
 else
-  echo "[smoke] ⚠ 登录未返回 token（HTTP/WS=${HTTP_PORT}/${WS_HINT} body=$(head -c 120 "$LOGIN_FILE")）"
+  code=$(python3 -c 'import json,os;print(json.dumps({"user_name":"admin","password":os.environ["SMOKE_PW"]}))' \
+    | curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${HTTP_PORT}/api/v1/login" \
+        -H 'Content-Type: application/json' --data-binary @- || true)
+  case "$code" in
+    200) ok "登录 admin" ;;
+    401) echo "[smoke] ⚠ 登录 401：若已在界面改过口令属正常" ;;
+    *) bad "登录接口异常（HTTP ${code:-000}，WS=${WS_HINT}）" ;;
+  esac
 fi
-rm -f "$LOGIN_FILE"
 
 echo "[smoke] 宿主入口: HTTP :${HTTP_PORT}  WS :${WS_HINT}  Web :${WEB_PORT}"
 [[ "$fail" == 0 ]] || exit 1

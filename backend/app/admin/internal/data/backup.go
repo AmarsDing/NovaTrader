@@ -53,12 +53,18 @@ func (s *AuditStore) Backup(ctx context.Context) (gateway.BackupResult, error) {
 		return gateway.BackupResult{}, fmt.Errorf("找不到 pg_dump（%s）", bin)
 	}
 	dir := envOr(envBackupDir, "backups")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return gateway.BackupResult{}, fmt.Errorf("备份目录不可写：%w", err)
 	}
 
 	started := time.Now()
 	file := filepath.Join(dir, fmt.Sprintf("novatrader-%s-%s.sql", db, started.Format("20060102-150405")))
+	// 先以 0600 建好文件：等 pg_dump 自己建再改权限，导出的几分钟里账本对同机其他用户可读。
+	created, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, backupFileMode)
+	if err != nil {
+		return gateway.BackupResult{}, fmt.Errorf("备份文件建不了：%w", err)
+	}
+	_ = created.Close()
 	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
 	defer cancel()
 

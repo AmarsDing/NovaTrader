@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/go-kratos/kratos/v2/log"
 	trpcmcp "trpc.group/trpc-go/trpc-mcp-go"
 )
+
+const minTokenLen = 16
 
 // Server nt-mcp 机器面：trpc-mcp-go MCP server + 独立 HTTP 监听 + Bearer 闸。
 // token 启动时经 resolveToken（llm.ResolveAPIKey）解析一次、解析失败即拒启动
@@ -34,6 +37,10 @@ func NewServer(conf *Conf, resolveToken func(string) (string, error), deps ToolD
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("ntmcp.token_ref 解析为空（未配置），拒启动")
+	}
+	// 这个口能读实盘持仓与资金，且令牌是唯一一道门。
+	if len(token) < minTokenLen {
+		return nil, fmt.Errorf("ntmcp 令牌只有 %d 字节，至少 %d（可用 openssl rand -hex 32 生成），拒启动", len(token), minTokenLen)
 	}
 	s := &Server{conf: conf, token: token,
 		log: log.NewHelper(log.With(logger, "module", "ntmcp/server"))}

@@ -96,6 +96,6 @@ func metricsAuthorized(settings gateway.Settings, r *http.Request) bool {
 	if settings.Secret == "" {
 		return false
 	}
-	p, err := gateway.Parse(settings.Secret, token, time.Now())
-	return err == nil && gateway.EpochValid(r.Context(), p)
+	_, err := gateway.VerifyToken(r.Context(), settings, token, time.Now())
+	return err == nil
 }

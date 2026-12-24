@@ -1140,7 +1140,8 @@ func TestGateV2AdversarialPathTraversalAndEncodedBoundary(t *testing.T) {
 		gateCfg := testGate(string(hash), &memAudit{})
 		gateCfg.Params = &memParams{on: true, rows: map[string]string{}}
 		for _, badRole := range []string{"Viewer", "guest", ""} {
-			tok, err := Issue(gateCfg.Settings.Secret, User{Name: "u", Role: badRole}, gateCfg.now())
+			gateCfg.Settings.Users = []User{{Name: "u", Role: badRole}}
+			tok, err := Issue(gateCfg.Settings.Secret, gateCfg.Settings.Users[0], gateCfg.now())
 			if err != nil {
 				t.Fatal(err)
 			}

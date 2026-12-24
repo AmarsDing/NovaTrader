@@ -25,7 +25,7 @@
 set -euo pipefail
 
 PGHOST="${PGHOST:-127.0.0.1}"; PGPORT="${PGPORT:-5436}"
-PGUSER="${PGUSER:-postgres}"; export PGPASSWORD="${PGPASSWORD:-postgres}"
+PGUSER="${PGUSER:-postgres}"; export PGPASSWORD="${PGPASSWORD:?请先 export PGPASSWORD}"
 PGDATABASE="${PGDATABASE:-novatrader}"
 RISK_HTTP="${RISK_HTTP:-127.0.0.1:2081}"
 RISK_BIN="${RISK_BIN:-}"

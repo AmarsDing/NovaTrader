@@ -58,7 +58,12 @@ func EnsureDatabase(ctx context.Context, cfg Config) error {
 	if exists {
 		return nil
 	}
-	if _, err := db.ExecContext(pingCtx, `CREATE DATABASE `+dbName); err != nil {
+	// 名字已按白名单校验；加引号是为了保留大小写，否则 NovaTrader 会被建成 novatrader，之后又连不上。
+	if _, err := db.ExecContext(pingCtx, `CREATE DATABASE "`+dbName+`"`); err != nil {
+		// 多个服务同时首启时只有一个能建成，其余看到库已在就算成功。
+		if db.QueryRowContext(pingCtx, `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists) == nil && exists {
+			return nil
+		}
 		return fmt.Errorf("dbinit: create database: %w", err)
 	}
 	return nil

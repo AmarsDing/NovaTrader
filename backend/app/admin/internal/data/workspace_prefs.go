@@ -17,7 +17,7 @@ func (s *AuditStore) GetWorkspacePrefs(ctx context.Context, userID string) (gate
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	row, err := s.client.WorkspaceUserPref.Query().
+	row, err := s.ent().WorkspaceUserPref.Query().
 		Where(workspaceuserpref.UserIDEQ(userID)).
 		Only(ctx)
 	if ent.IsNotFound(err) {
@@ -37,7 +37,7 @@ func (s *AuditStore) SaveWorkspacePrefs(ctx context.Context, prefs gateway.Works
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	now := time.Now().UTC()
-	err := s.client.WorkspaceUserPref.Create().
+	err := s.ent().WorkspaceUserPref.Create().
 		SetUserID(clip(prefs.UserID, 64)).
 		SetDockLayouts(prefs.DockLayouts).
 		SetKlineDrawings(prefs.KlineDrawings).
@@ -50,7 +50,7 @@ func (s *AuditStore) SaveWorkspacePrefs(ctx context.Context, prefs gateway.Works
 	if err != nil {
 		return gateway.WorkspacePrefs{}, err
 	}
-	row, err := s.client.WorkspaceUserPref.Query().
+	row, err := s.ent().WorkspaceUserPref.Query().
 		Where(workspaceuserpref.UserIDEQ(clip(prefs.UserID, 64))).
 		Only(ctx)
 	if err != nil {

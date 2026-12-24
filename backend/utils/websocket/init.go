@@ -17,6 +17,9 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// maxInbound 是客户端单条消息上限；桌面端只发订阅与心跳，全市场自选也远不到 1MB。
+const maxInbound = 1 << 20
+
 var (
 	clientManager = NewClientManager() // 管理者
 )
@@ -52,6 +55,10 @@ func WsPage(r *ghttp.Request) {
 	clientManager.Register <- client
 }
 
+// SessionCheck 在升级成功后调用一次，返回的函数由管理器每 30 秒问一次；
+// 返回 false 即断开。只在升级时验令牌的话，改密或删号后旧连接还能一直收成交与持仓推送。
+var SessionCheck func(r *http.Request) func() bool
+
 // UpgradeCheck 在升级前校验查询串里的令牌。未设置时放行。
 var UpgradeCheck func(r *http.Request) bool
 
@@ -76,6 +83,10 @@ func WsPageByHttp(w http.ResponseWriter, r *http.Request) {
 	}
 	currentTime := uint64(time.Now().Unix())
 	client := NewClient(conn.RemoteAddr().String(), conn, currentTime, clientManager.log)
+	conn.SetReadLimit(maxInbound)
+	if SessionCheck != nil {
+		client.alive = SessionCheck(r)
+	}
 	go client.read()
 	go client.write()
 	// 用户连接事件

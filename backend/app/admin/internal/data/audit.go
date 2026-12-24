@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +13,7 @@ import (
 	"server/conf"
 	"server/ent"
 	"server/ent/auditlog"
+	"server/pkg/appcfg"
 	"server/pkg/dbinit"
 	"server/pkg/entclient"
 	"server/pkg/params"
@@ -25,17 +27,75 @@ type AuditStore struct {
 	client *ent.Client
 	db     *sql.DB
 	pg     *conf.Postgres
+	// live 是启动时没连上、后台重连成功后换上的连接；读取一律走 ent()/pool()。
+	live atomic.Pointer[auditConn]
+}
+
+type auditConn struct {
+	client *ent.Client
+	db     *sql.DB
+}
+
+func (s *AuditStore) ent() *ent.Client {
+	if c := s.live.Load(); c != nil {
+		return c.client
+	}
+	return s.client
+}
+
+func (s *AuditStore) pool() *sql.DB {
+	if c := s.live.Load(); c != nil {
+		return c.db
+	}
+	return s.db
 }
 
 func NewAuditStore(pg *conf.Postgres, logger log.Logger) (*AuditStore, func(), error) {
 	helper := log.NewHelper(log.With(logger, "module", "admin/audit"))
-	noop := func() {}
 	store, cleanup, err := connectAudit(context.Background(), pg)
 	if err != nil {
-		helper.Warnf("审计关闭：%v", err)
-		return &AuditStore{}, noop, nil
+		// 参数库里可能存着已改的口令：确认不了就不能按配置文件里的旧口令放行，
+		// 所以这段时间登录与令牌校验都会拒绝。后台持续重连，恢复后无需重启。
+		appcfg.MarkMissing()
+		helper.Warnf("审计关闭，登录暂停，后台重连中：%v", err)
+		store = &AuditStore{pg: pg}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			store.reconnect(ctx, helper)
+		}()
+		return store, func() {
+			cancel()
+			<-done
+			if c := store.live.Load(); c != nil {
+				_ = c.client.Close()
+			}
+		}, nil
 	}
 	return store, cleanup, nil
+}
+
+// reconnect 每隔一段时间重试建连，直到成功或进程退出。没配置 postgres 时不重试。
+func (s *AuditStore) reconnect(ctx context.Context, helper *log.Helper) {
+	if s.pg == nil || (s.pg.GetDsn() == "" && s.pg.GetHost() == "") {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+		next, _, err := connectAudit(ctx, s.pg)
+		if err != nil {
+			helper.Warnf("参数库重连失败：%v", err)
+			continue
+		}
+		s.live.Store(&auditConn{client: next.client, db: next.db})
+		helper.Info("参数库已连上，审计与登录恢复")
+		return
+	}
 }
 
 func connectAudit(ctx context.Context, pg *conf.Postgres) (*AuditStore, func(), error) {
@@ -65,28 +125,28 @@ func connectAudit(ctx context.Context, pg *conf.Postgres) (*AuditStore, func(), 
 }
 
 func (s *AuditStore) Enabled() bool {
-	return s != nil && s.client != nil
+	return s != nil && s.ent() != nil
 }
 
 func (s *AuditStore) Ping(ctx context.Context) error {
-	if s == nil || s.db == nil {
+	if s == nil || s.pool() == nil {
 		return errors.New("postgres off")
 	}
-	return s.db.PingContext(ctx)
+	return s.pool().PingContext(ctx)
 }
 
 // PoolStats 返回连接池口径（database/sql.Stats 直通，供 /api/ops/db）。
 func (s *AuditStore) PoolStats() (sql.DBStats, bool) {
-	if s == nil || s.db == nil {
+	if s == nil || s.pool() == nil {
 		return sql.DBStats{}, false
 	}
-	return s.db.Stats(), true
+	return s.pool().Stats(), true
 }
 
 // DBStats 返回库体积、活动连接、慢查询（pg_stat_statements 未装就如实标 available=false）。
 // 全部是 pg_catalog 只读查询，不碰业务表。
 func (s *AuditStore) DBStats(ctx context.Context) (map[string]any, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.pool() == nil {
 		return nil, errors.New("postgres off")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -94,13 +154,13 @@ func (s *AuditStore) DBStats(ctx context.Context) (map[string]any, error) {
 	out := map[string]any{}
 
 	var sizeBytes int64
-	if err := s.db.QueryRowContext(ctx, `SELECT pg_database_size(current_database())`).Scan(&sizeBytes); err == nil {
+	if err := s.pool().QueryRowContext(ctx, `SELECT pg_database_size(current_database())`).Scan(&sizeBytes); err == nil {
 		out["size_bytes"] = sizeBytes
 		out["size_pretty"] = prettyBytes(sizeBytes)
 	}
 
 	var total, active, idle, idleInTx int
-	row := s.db.QueryRowContext(ctx, `
+	row := s.pool().QueryRowContext(ctx, `
 		SELECT count(*),
 		       count(*) FILTER (WHERE state = 'active'),
 		       count(*) FILTER (WHERE state = 'idle'),
@@ -111,13 +171,13 @@ func (s *AuditStore) DBStats(ctx context.Context) (map[string]any, error) {
 	}
 
 	var maxConns int
-	if err := s.db.QueryRowContext(ctx, `SHOW max_connections`).Scan(&maxConns); err == nil {
+	if err := s.pool().QueryRowContext(ctx, `SHOW max_connections`).Scan(&maxConns); err == nil {
 		out["max_connections"] = maxConns
 	}
 
 	// 慢查询：依赖 pg_stat_statements 扩展。没有就写缺口，不编。
 	var hasExt int
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.pool().QueryRowContext(ctx,
 		`SELECT count(*) FROM pg_extension WHERE extname = 'pg_stat_statements'`).Scan(&hasExt); err != nil || hasExt == 0 {
 		out["slow_queries"] = map[string]any{
 			"available": false,
@@ -137,12 +197,12 @@ func (s *AuditStore) slowQueries(ctx context.Context) map[string]any {
 		MeanMs  float64 `json:"mean_ms"`
 		TotalMs float64 `json:"total_ms"`
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.pool().QueryContext(ctx, `
 		SELECT query, calls, mean_exec_time, total_exec_time
 		FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 		ORDER BY mean_exec_time DESC LIMIT 5`)
 	if err != nil {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.pool().QueryContext(ctx, `
 			SELECT query, calls, mean_time, total_time
 			FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 			ORDER BY mean_time DESC LIMIT 5`)
@@ -181,7 +241,7 @@ func (s *AuditStore) Write(ctx context.Context, e gateway.Entry) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_, err := s.client.AuditLog.Create().
+	_, err := s.ent().AuditLog.Create().
 		SetActor(clip(e.Actor, 64)).
 		SetRole(clip(e.Role, 16)).
 		SetAction(clip(e.Action, 64)).
@@ -207,7 +267,7 @@ func (s *AuditStore) List(ctx context.Context, action, phase string, limit int) 
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	q := s.client.AuditLog.Query()
+	q := s.ent().AuditLog.Query()
 	if action != "" {
 		q = q.Where(auditlog.ActionEQ(action))
 	}
@@ -257,7 +317,7 @@ func (s *AuditStore) LoadParams(ctx context.Context) (map[string]string, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	rows, err := s.client.StrategyConfig.Query().All(ctx)
+	rows, err := s.ent().StrategyConfig.Query().All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("config load: %w", err)
 	}
@@ -275,7 +335,7 @@ func (s *AuditStore) SaveParams(ctx context.Context, values map[string]string) e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, _, err := params.PutMany(ctx, s.client, values, "string", "配置页")
+	_, _, err := params.PutMany(ctx, s.ent(), values, "string", "配置页")
 	return err
 }
 

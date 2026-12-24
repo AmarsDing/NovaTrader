@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 仅重编 admin 并打进 novatrader-app:runtime（其它二进制复用）
 set -euo pipefail
-export SUDO_PASS=dingsheng
+: "${SUDO_PASS:?请先 export SUDO_PASS（部署机 sudo 口令，不写进仓库）}"; export SUDO_PASS
 cd /home/dingsheng/novatrader/src/deploy
 source scripts/_lib.sh
 set -a; source env/.env; set +a

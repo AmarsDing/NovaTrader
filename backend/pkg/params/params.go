@@ -144,6 +144,16 @@ func save(ctx context.Context, c *ent.Client, base int, values map[string]string
 	if err != nil {
 		return Snapshot{}, err
 	}
+	if replace {
+		// 在同一事务里按当前行重算，保护键不受调用方快照新旧影响。
+		held := make(map[string]string, len(rows))
+		for _, r := range rows {
+			held[r.ConfigKey] = r.ConfigValue
+		}
+		if values, err = sealSecrets(RollbackValues(held, values)); err != nil {
+			return Snapshot{}, err
+		}
+	}
 	snapshot := map[string]any{}
 	if !replace {
 		for _, r := range rows {
@@ -192,6 +202,39 @@ func save(ctx context.Context, c *ent.Client, base int, values map[string]string
 		return Snapshot{}, err
 	}
 	return fromVersion(ver), nil
+}
+
+// liveGrantKey 是 trade 准入流写下的实盘放行留痕（biz.LiveGrantParamKey）。
+const liveGrantKey = "app.trade.live.enabled"
+
+// rollbackProtected 列出不随版本回滚的键：口令与令牌版本号（退回旧值会让已吊销的
+// 令牌、已作废的口令重新有效）、实盘放行留痕（只能经准入流程开关）、演练回执（证据）。
+func rollbackProtected(key string) bool {
+	if _, kind, _, ok := AuthKey(key); ok {
+		return kind == "password_hash" || kind == "pwd_epoch"
+	}
+	if _, ok := DrillReceiptKey(key); ok {
+		return true
+	}
+	return key == liveGrantKey
+}
+
+// RollbackValues 算出回滚到 target 后应有的全部取值：保护键一律保持现值，
+// 实盘准入只会随回滚收紧，不会被旧版本重新打开。
+func RollbackValues(current, target map[string]string) map[string]string {
+	out := make(map[string]string, len(target))
+	for k, v := range target {
+		if rollbackProtected(k) || (k == "risk.live_admitted" && v == "true" && current[k] != "true") {
+			continue
+		}
+		out[k] = v
+	}
+	for k, v := range current {
+		if rollbackProtected(k) {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // RollbackCAS restores a historical snapshot as a NEW immutable revision.

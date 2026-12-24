@@ -31,6 +31,8 @@ x-core-auth-env: &core-auth-env
   NT_ALLOWED_ORIGINS: ${NT_ALLOWED_ORIGINS:-}
   NT_METRICS_TOKEN: ${NT_METRICS_TOKEN:-}
   NT_TOKEN_TTL_HOURS: ${NT_TOKEN_TTL_HOURS:-24}
+  NT_TRUSTED_PROXIES: ${NT_TRUSTED_PROXIES:-}
+  NT_ALLOW_DEFAULT_PASSWORD: ${NT_ALLOW_DEFAULT_PASSWORD:-}
 
 x-common-logging: &common-logging
   driver: json-file
@@ -94,8 +96,9 @@ services:
     mem_limit: 2g
     cpus: "2.0"
     ports:
-      - "${ADMIN_HTTP_PORT:-22001}:2001"
-      - "${ADMIN_WS_PORT:-22003}:2003"
+      # 默认只对本机开放；要给局域网用，前面放一层带 TLS 的反向代理，而不是直接改成 0.0.0.0。
+      - "${APP_BIND:-127.0.0.1}:${ADMIN_HTTP_PORT:-22001}:2001"
+      - "${APP_BIND:-127.0.0.1}:${ADMIN_WS_PORT:-22003}:2003"
     environment:
       <<: [*common-env, *core-auth-env]
       NT_SERVICE_GROUP: core
@@ -109,6 +112,8 @@ services:
     volumes:
       - ../runtime/configs:/app/configs:ro
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/secrets:/app/secrets
+      # 界面触发的备份要落在容器外，否则重建容器就没了
+      - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/backups:/app/backups
     depends_on:
       nt-market: { condition: service_healthy }
     healthcheck:
@@ -140,7 +145,7 @@ services:
     mem_limit: 256m
     cpus: "0.5"
     ports:
-      - "${WEB_PORT:-9302}:80"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-9302}:80"
     environment:
       TZ: Asia/Shanghai
       NT_DEFAULT_HOST: ${NT_DEFAULT_HOST:-127.0.0.1}

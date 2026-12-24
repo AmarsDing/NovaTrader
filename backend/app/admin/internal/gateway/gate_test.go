@@ -35,11 +35,16 @@ func TestTokenRoundTrip(t *testing.T) {
 	if _, err := Parse("other", token, now); err == nil {
 		t.Fatal("wrong secret accepted")
 	}
-	if AllowSocket("secret", token+"x", now) {
+	settings := Settings{Secret: "secret", Users: []User{{Name: "owner", Role: "owner"}}}
+	if AllowSocket(settings, token+"x", now) {
 		t.Fatal("tampered token allowed")
 	}
-	if !AllowSocket("secret", token, now) {
+	if !AllowSocket(settings, token, now) {
 		t.Fatal("valid token rejected")
+	}
+	settings.Users = nil
+	if AllowSocket(settings, token, now) {
+		t.Fatal("deleted account allowed")
 	}
 }
 
@@ -196,6 +201,9 @@ func hasName(rows []map[string]string, name string) bool {
 	}
 	return false
 }
+
+// testAccounts 给只验令牌、不走登录的用例用：令牌对应的账号必须真实存在。
+var testAccounts = []User{{Name: "owner", Role: "owner"}, {Name: "viewer", Role: "viewer"}}
 
 func testGate(hash string, audit Auditor) *Gate {
 	return &Gate{

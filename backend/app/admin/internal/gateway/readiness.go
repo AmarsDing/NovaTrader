@@ -112,7 +112,11 @@ func (g *Gate) readinessConfig(ctx context.Context) []readinessGate {
 	if strings.TrimSpace(appcfg.Get(ctx, "app.ds.tushare.token")) == "" && strings.TrimSpace(os.Getenv("TUSHARE_TOKEN")) == "" {
 		missing = append(missing, "Tushare 令牌未配置（官方日线/资金/龙虎榜/两融按缺数处理）")
 	}
-	for _, u := range g.effectiveUsers(ctx) {
+	users, err := g.effectiveUsers(ctx)
+	if err != nil {
+		missing = append(missing, "参数库读不到，无法确认账号口令状态")
+	}
+	for _, u := range users {
 		if IsDefaultPasswordHash(u.PasswordHash) {
 			missing = append(missing, fmt.Sprintf("账号 %s 仍在使用内置默认口令", u.Name))
 		}

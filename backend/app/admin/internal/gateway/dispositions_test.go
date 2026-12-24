@@ -25,7 +25,7 @@ func (d *dispositionAudit) WriteDisposition(_ context.Context, row Disposition) 
 }
 
 func TestDispositionReadBoundedAndAnnotatedOnly(t *testing.T) {
-	g := &Gate{Settings: Settings{Secret: "test-disposition-secret"}, Audit: &dispositionAudit{
+	g := &Gate{Settings: Settings{Secret: "test-disposition-secret", Users: testAccounts}, Audit: &dispositionAudit{
 		listed: []Disposition{{ID: 1, EventID: "e1", TraceID: "t1", Action: "acknowledged", Note: "已核实", Actor: "owner", CreatedAt: "2026-10-18T01:00:00Z"}},
 	}}
 	token, err := Issue(g.Settings.Secret, User{Name: "viewer", Role: "viewer"}, time.Now())
@@ -60,7 +60,7 @@ func TestDispositionReadBoundedAndAnnotatedOnly(t *testing.T) {
 
 func TestDispositionWriteOwnerOnlyClosedActionAndAudited(t *testing.T) {
 	store := &dispositionAudit{}
-	g := &Gate{Settings: Settings{Secret: "test-disposition-secret"}, Audit: store}
+	g := &Gate{Settings: Settings{Secret: "test-disposition-secret", Users: testAccounts}, Audit: store}
 	viewerToken, err := Issue(g.Settings.Secret, User{Name: "viewer", Role: "viewer"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func (d *dispositionAuditOff) Enabled() bool { return false }
 // 审计未启用时前置拒绝：连留痕行也不写（审计写不进去就不放行）。
 func TestDispositionWriteRefusedBeforeWriteWhenAuditOff(t *testing.T) {
 	off := &dispositionAuditOff{}
-	g := &Gate{Settings: Settings{Secret: "test-disposition-secret"}, Audit: off}
+	g := &Gate{Settings: Settings{Secret: "test-disposition-secret", Users: testAccounts}, Audit: off}
 	ownerToken, err := Issue(g.Settings.Secret, User{Name: "owner", Role: "owner"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
