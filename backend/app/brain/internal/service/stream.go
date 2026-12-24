@@ -109,6 +109,18 @@ func (s *BrainService) AnalyzeStreamHTTP() http.HandlerFunc {
 	}
 }
 
+// CalibrationHTTP 处理 GET /api/brain/calibration：AI 分的校准报告与可靠性曲线。
+func (s *BrainService) CalibrationHTTP() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "only GET is supported")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(s.uc.Calibration())
+	}
+}
+
 // AskStreamHTTP 处理 POST /api/brain/ask/stream（及 /v1/brain/ask/stream）。
 func (s *BrainService) AskStreamHTTP() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

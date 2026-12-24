@@ -7,6 +7,8 @@
 //   - 「没取到≠0」：键缺失即显式缺失，消费方显「—」，禁止回填 0 冒充。
 package biz
 
+import "strings"
+
 // 报告回执 schema_version 现行值；0 = 契约落地前的旧数据（前端走旧路径并给提示位）。
 const (
 	SchemaVersionAnalysis        = 1
@@ -50,4 +52,16 @@ var AIReviewStatsKeysV1 = []string{
 var AIWeekStatsKeysV1 = []string{
 	"window_start", "window_end", "day_count", "expected_days",
 	"usable_days", "days", "sealed_at", "missing",
+}
+
+// AIDisclosure 是模型产出对外展示时必须带的标识。面向公众时两件事缺一不可：
+// 说明内容由人工智能生成；说明不构成投资建议。文案只在这里改。
+const AIDisclosure = "本内容由人工智能生成，仅供研究参考，不构成投资建议"
+
+// withDisclosure 给会被推送、复制出去的正文补上标识（界面外看不到页面上的提示）。
+func withDisclosure(text string) string {
+	if text == "" || strings.Contains(text, AIDisclosure) {
+		return text
+	}
+	return text + "\n\n（" + AIDisclosure + "）"
 }

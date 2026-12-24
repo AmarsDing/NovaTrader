@@ -805,7 +805,7 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 	model := strings.Join(models, ",")
 	// M13-T07②：AI 日复盘落盘与 strategy.review 事件同一事务（trace 沿用本次研判链路）。
 	title := "AI 日复盘 " + day.Format("01.02")
-	if err := uc.reviews.SaveReviewWithEvent(pctx, day, reviewAIKind, summary, stats, lessons, model, trace, title); err != nil {
+	if err := uc.reviews.SaveReviewWithEvent(pctx, day, reviewAIKind, withDisclosure(summary), stats, lessons, model, trace, title); err != nil {
 		return fmt.Errorf("brain: save ai review: %w", err)
 	}
 	if err := uc.decisions.Finish(pctx, decisionID, DecisionRecord{

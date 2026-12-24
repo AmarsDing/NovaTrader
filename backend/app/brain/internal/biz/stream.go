@@ -756,6 +756,8 @@ func (uc *Usecase) runAnalyzeStream(parentCtx context.Context, in AnalyzeStreamI
 		"inline_cards":  cards,
 		"missing_tasks": cp.UnrecoveredMissing(),
 		"token_usage":   cp.TokenUsage,
+		"ai_generated":  true,
+		"disclosure":    AIDisclosure,
 	})
 	return outcome, nil
 }
@@ -1148,6 +1150,7 @@ func (uc *Usecase) runAskStream(parentCtx context.Context, in AskStreamInput, ex
 		"degraded": reply.Degraded, "discarded": reply.Discarded,
 		"answer": reply, "validation": valReport, "inline_cards": cards,
 		"missing_tasks": cp.UnrecoveredMissing(), "token_usage": cp.TokenUsage,
+		"ai_generated": true, "disclosure": AIDisclosure,
 	})
 	return outcome, nil
 }
