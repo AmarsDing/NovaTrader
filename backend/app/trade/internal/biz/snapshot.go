@@ -197,6 +197,58 @@ func (e *Engine) snapshot(ctx context.Context, book string) (AccountView, error)
 	return view, nil
 }
 
+// dayOrderDeadline 返回委托当日有效的截止时刻。A 股没有跨日委托：收盘后或非交易日
+// 提交的单归属下一个交易日。留 5 分钟等最后一根分钟线与收盘成交回报到达。
+func dayOrderDeadline(created time.Time) (time.Time, bool) {
+	at := created.In(tradecal.Shanghai())
+	closeOf := func(d time.Time) time.Time {
+		return time.Date(d.Year(), d.Month(), d.Day(), 15, 0, 0, 0, tradecal.Shanghai())
+	}
+	day := at
+	if !at.Before(closeOf(at)) {
+		day = day.AddDate(0, 0, 1)
+	}
+	for i := 0; i < 20; i++ {
+		open, err := tradecal.Default.Open(closeOf(day))
+		if err != nil {
+			return time.Time{}, false
+		}
+		if open {
+			return closeOf(day).Add(5 * time.Minute), true
+		}
+		day = day.AddDate(0, 0, 1)
+	}
+	return time.Time{}, false
+}
+
+func dayOrderExpired(o Order, now time.Time) bool {
+	if o.CreatedAt.IsZero() {
+		return false
+	}
+	deadline, ok := dayOrderDeadline(o.CreatedAt)
+	return ok && !now.Before(deadline)
+}
+
+// expireDayOrders 作废已过当日有效期的在途委托，防止昨天的限价单在今天跳空后被撮合。
+// 实盘委托在交易所侧同样已失效；若有未收到的成交明细，由持仓/资金对账发现。
+func (e *Engine) expireDayOrders(ctx context.Context, book string) error {
+	orders, err := e.store.ListOpen(ctx, book, "")
+	if err != nil {
+		return err
+	}
+	now := e.clock()
+	for _, o := range orders {
+		if !dayOrderExpired(o, now) {
+			continue
+		}
+		if _, err := e.closeOrder(ctx, o, "当日有效，收盘未成交自动失效"); err != nil {
+			return err
+		}
+		e.guard.forget(o.ClientOrderID)
+	}
+	return nil
+}
+
 // prepareDay runs under Engine.mu before any matching or marking can change
 // yesterday's ledger. A new trading day's baseline and T+1 settlement are one
 // ledger transaction. Legacy rows with no baseline remain explicitly unknown.
@@ -249,5 +301,8 @@ func (e *Engine) prepareDay(ctx context.Context, book string, strict, countManua
 	if book == BookPaper && countManualDay {
 		cash.PaperDays++
 	}
-	return e.store.Commit(ctx, Batch{Cash: &cash, Positions: positions})
+	if err := e.store.Commit(ctx, Batch{Cash: &cash, Positions: positions}); err != nil {
+		return err
+	}
+	return e.expireDayOrders(ctx, book)
 }

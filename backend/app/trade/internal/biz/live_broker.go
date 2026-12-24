@@ -190,9 +190,10 @@ func (b *emFileLiveBroker) IsTransportUnknown(err error) bool {
 // FallbackLiveBroker 支持主备多通道路由：优先 MiniQMT（主），当主通道不可用/未配置时
 // 自动降级到东财文件单 emfile（备）。
 // 纪律：
-//   - 新单（SubmitLive）按当前主备健康状态路由；
-//   - 撤单（CancelLive）严格锚定 order.Channel 原提交通道，原通道不可用时 fail-closed 拒绝，
-//     绝不把 QMT 委托的撤单发往东财文件单通道（反之亦然）；
+//   - 下单时按当前主备健康状态选定通道并写入 order.Channel；发单（SubmitLive）与撤单
+//     （CancelLive）都只认 order.Channel。主备是两家券商的两个账户，确认窗内通道切换
+//     不得把单子改道——否则持仓、资金与撤单全部对不上；
+//   - 原通道不可用时 fail-closed 拒绝，绝不跨通道；
 //   - 任一已发出请求的 transport_unknown 绝不跨通道重试！
 type FallbackLiveBroker struct {
 	Primary       LiveBroker
@@ -228,17 +229,17 @@ func (f *FallbackLiveBroker) brokerForChannel(channel string) (LiveBroker, error
 	}
 	if f.Primary != nil && f.Primary.ChannelName() == channel {
 		if f.PrimaryReady != nil && !f.PrimaryReady() {
-			return nil, fmt.Errorf("%w: 原提交通道 %s 当前不可用，fail-closed 拒绝跨通道撤单", ErrInvalid, channel)
+			return nil, fmt.Errorf("%w: 原提交通道 %s 当前不可用，fail-closed 拒绝跨通道操作", ErrInvalid, channel)
 		}
 		return f.Primary, nil
 	}
 	if f.Fallback != nil && f.Fallback.ChannelName() == channel {
 		if f.FallbackReady != nil && !f.FallbackReady() {
-			return nil, fmt.Errorf("%w: 原提交通道 %s 当前不可用，fail-closed 拒绝跨通道撤单", ErrInvalid, channel)
+			return nil, fmt.Errorf("%w: 原提交通道 %s 当前不可用，fail-closed 拒绝跨通道操作", ErrInvalid, channel)
 		}
 		return f.Fallback, nil
 	}
-	return nil, fmt.Errorf("%w: 未装配原提交通道 %s，拒绝跨通道撤单", ErrInvalid, channel)
+	return nil, fmt.Errorf("%w: 未装配原提交通道 %s，拒绝跨通道操作", ErrInvalid, channel)
 }
 
 func (f *FallbackLiveBroker) ChannelName() string {
@@ -249,9 +250,9 @@ func (f *FallbackLiveBroker) ChannelName() string {
 }
 
 func (f *FallbackLiveBroker) SubmitLive(ctx context.Context, order Order) (LiveSubmitReceipt, error) {
-	b := f.active()
-	if b == nil {
-		return LiveSubmitReceipt{}, fmt.Errorf("%w: 实盘券商通道未装配", ErrInvalid)
+	b, err := f.brokerForChannel(order.Channel)
+	if err != nil {
+		return LiveSubmitReceipt{}, err
 	}
 	return b.SubmitLive(ctx, order)
 }

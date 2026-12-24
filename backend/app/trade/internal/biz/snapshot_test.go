@@ -271,11 +271,16 @@ func TestFirstNewDayBarSettlesOnlyOldSharesBeforeMatching(t *testing.T) {
 	if _, err := e.Place(ctx, PlaceRequest{ClientOrderID: "day-one-fill", Account: "SIM", Symbol: "000001.SZ", Side: "buy", Price: 10.05, Volume: 100, Quote: &q}); err != nil {
 		t.Fatal(err)
 	}
+	// 盘中挂单当日收盘即失效；收盘后提交的单归属下一交易日，才会在次日撮合。
+	if _, err := e.Place(ctx, PlaceRequest{ClientOrderID: "day-order", Account: "SIM", Symbol: "000001.SZ", Side: "buy", Price: 10.05, Volume: 100}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5*time.Hour + 30*time.Minute)
 	if _, err := e.Place(ctx, PlaceRequest{ClientOrderID: "overnight-working", Account: "SIM", Symbol: "000001.SZ", Side: "buy", Price: 10.05, Volume: 100}); err != nil {
 		t.Fatal(err)
 	}
 	prior := latestStateAfterSnapshot(t, e, mem)
-	now = now.AddDate(0, 0, 1)
+	now = accountTime.AddDate(0, 0, 1)
 	q.Close = 10.5
 	if _, err := e.ApplyBar(ctx, "SIM", "000001.SZ", q); err != nil {
 		t.Fatal(err)
@@ -283,6 +288,9 @@ func TestFirstNewDayBarSettlesOnlyOldSharesBeforeMatching(t *testing.T) {
 	state := latestStateAfterSnapshot(t, e, mem)
 	if state.Holdings[0].Quantity != 200 || state.Holdings[0].Available != 100 || state.DayStartEquity != prior.Equity {
 		t.Fatal("rollover unlocked today's fill or reset baseline after marking", state, prior)
+	}
+	if o, _, _ := mem.LoadOrder(ctx, "day-order"); o.Status != StatusCancelled || o.Filled != 0 {
+		t.Fatal("yesterday's intraday limit order survived overnight", o)
 	}
 	cash, _, _ := mem.LoadCash(ctx, BookPaper)
 	if cash.PaperDays != 0 {

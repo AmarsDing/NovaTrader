@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -439,6 +440,8 @@ type HITLManager struct {
 	tickets map[string]*HITLTicket
 	store   OverrideLogStore
 	now     func() time.Time
+	// restored=false 表示还没有读到（或确认不存在）持久化等级，期间按 L0 执行。
+	restored bool
 }
 
 func NewHITLManager(store OverrideLogStore, clock func() time.Time) *HITLManager {
@@ -454,6 +457,67 @@ func NewHITLManager(store OverrideLogStore, clock func() time.Time) *HITLManager
 		store:   store,
 		now:     clock,
 	}
+}
+
+const autonomyTargetID = "autonomy"
+
+// autonomyJSON 把整份配置写进审计行：审计行同时是重启恢复的唯一依据。
+func autonomyJSON(c AutonomyConfig) map[string]any {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return nil
+	}
+	out := map[string]any{}
+	if json.Unmarshal(raw, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+// RestoreAutonomy 从最近一条 knob/autonomy 审计行恢复等级与旋钮。查无记录用默认 L1；
+// 读不到或内容损坏时按 L0 停单并返回错误，由调用方重试（没取到 ≠ 用户同意下单）。
+func (m *HITLManager) RestoreAutonomy(ctx context.Context) error {
+	m.mu.Lock()
+	if m.restored {
+		m.mu.Unlock()
+		return nil
+	}
+	m.mu.Unlock()
+	cfg, err := m.loadAutonomy(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.restored {
+		return nil
+	}
+	if err != nil {
+		m.cfg.Level = AutonomyL0
+		return err
+	}
+	m.cfg, m.restored = cfg, true
+	return nil
+}
+
+func (m *HITLManager) loadAutonomy(ctx context.Context) (AutonomyConfig, error) {
+	rows, err := m.store.ListOverrides(ctx, OverrideAlphaFilter{TargetType: "knob", Limit: 50})
+	if err != nil {
+		return AutonomyConfig{}, err
+	}
+	for _, row := range rows {
+		if row.TargetID != autonomyTargetID {
+			continue
+		}
+		cfg := DefaultAutonomyConfig()
+		raw, err := json.Marshal(row.AfterJSON)
+		if err != nil {
+			return AutonomyConfig{}, err
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return AutonomyConfig{}, err
+		}
+		cfg.UpdatedBy, cfg.UpdatedAt = row.Actor, row.CreatedAt
+		return cfg.normalize()
+	}
+	return DefaultAutonomyConfig(), nil
 }
 
 func (m *HITLManager) GetAutonomy() AutonomyConfig {
@@ -489,25 +553,19 @@ func (m *HITLManager) SetAutonomy(ctx context.Context, next AutonomyConfig, acto
 	}
 	if _, err := m.store.RecordOverride(ctx, OverrideLogEntry{
 		TargetType: "knob",
-		TargetID:   "autonomy",
+		TargetID:   autonomyTargetID,
 		Actor:      actor,
 		Action:     "calibrate",
 		ReasonCode: reasonCode,
-		BeforeJSON: map[string]any{
-			"level":         string(prev.Level),
-			"macro_max_pos": prev.MacroMaxPos,
-		},
-		AfterJSON: map[string]any{
-			"level":         string(norm.Level),
-			"macro_max_pos": norm.MacroMaxPos,
-		},
+		BeforeJSON: autonomyJSON(prev),
+		AfterJSON:  autonomyJSON(norm),
 		CreatedAt: now,
 	}); err != nil {
 		return AutonomyConfig{}, fmt.Errorf("记录自主等级变更审计失败（已回滚）: %w", err)
 	}
 
 	m.mu.Lock()
-	m.cfg = norm
+	m.cfg, m.restored = norm, true
 	m.mu.Unlock()
 	return norm, nil
 }

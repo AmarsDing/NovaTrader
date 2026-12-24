@@ -32,6 +32,12 @@ func (e *Engine) sweepWorking(ctx context.Context) (liveDue []Order, err error) 
 			return nil, err
 		}
 		for _, order := range rows {
+			if order.Book == BookPaper && dayOrderExpired(order, now) {
+				if _, err := e.closeOrder(ctx, order, "当日有效，收盘未成交自动失效"); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if chaseable(order, now, e.set.WorkTimeout) {
 				due = append(due, order)
 			}
@@ -62,7 +68,13 @@ func (e *Engine) markLiveCancelling(ctx context.Context, order Order) (Order, bo
 	if err != nil || !ok {
 		return Order{}, false, err
 	}
-	if !chaseable(fresh, e.clock(), e.set.WorkTimeout) {
+	now := e.clock()
+	if !chaseable(fresh, now, e.set.WorkTimeout) {
+		return Order{}, false, nil
+	}
+	// 撤单被拒后退避重试（5s 起翻倍、60s 封顶）：扫描每 500ms 一拍，不退避会每秒
+	// 向柜台重复发两次撤单。人工已撤的单由人工链路跟进。
+	if t := e.guard.cancel(fresh.ClientOrderID); t.manual || now.Before(t.nextAt) {
 		return Order{}, false, nil
 	}
 	fresh.Status = StatusCancelling
@@ -137,13 +149,7 @@ func (e *Engine) chase(ctx context.Context, order Order) error {
 			reason = "超时撤单，已到追价上限"
 		}
 	}
-	fresh.Status = StatusCancelled
-	fresh.Reason = reason
-	if err := e.store.Commit(ctx, Batch{
-		Orders: []Order{fresh},
-		Trails: []Trail{{ClientOrderID: fresh.ClientOrderID, Status: fresh.Status, Note: fresh.Reason}},
-		Events: []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(fresh)}},
-	}); err != nil {
+	if fresh, err = e.closeOrder(ctx, fresh, reason); err != nil {
 		return err
 	}
 	if reason != "超时撤单" || remain <= 0 {
@@ -161,6 +167,7 @@ func (e *Engine) chase(ctx context.Context, order Order) error {
 		Operator:        fresh.Operator,
 		SignalID:        fresh.SignalID,
 		StrategyVersion: fresh.StrategyVersion,
+		ForceExit:       protectiveOrder(fresh),
 	})
 	return err
 }
@@ -178,7 +185,18 @@ func (e *Engine) OnChaseCancelConfirmed(ctx context.Context, clientOrderID strin
 		child, created, err = e.chaseResubmitConfirmedLocked(c, clientOrderID)
 		return err
 	})
+	if err == nil && created {
+		child, err = e.sendInherited(ctx, child)
+	}
 	return child, created, err
+}
+
+// sendInherited 把沿用确认的追价子单发往柜台（账本事务之外）；待确认的子单原样返回。
+func (e *Engine) sendInherited(ctx context.Context, child Order) (Order, error) {
+	if child.Book != BookLive || child.Status != StatusSubmitted {
+		return child, nil
+	}
+	return e.settleLiveSubmit(ctx, child)
 }
 
 // chaseResubmitConfirmedLocked 在已持锁与账本事务内执行确认撤单后的追价重报。
@@ -229,6 +247,9 @@ func (e *Engine) chaseResubmitConfirmedLocked(ctx context.Context, clientOrderID
 		Operator:        fresh.Operator,
 		SignalID:        fresh.SignalID,
 		StrategyVersion: fresh.StrategyVersion,
+		ForceExit:       protectiveOrder(fresh),
+		// 止损追单再等 30 秒人工确认，超时就整笔作废，保护性退出等于没有。
+		inheritedConfirm: e.inheritsConfirm(fresh),
 	})
 	if err != nil {
 		return Order{}, false, err

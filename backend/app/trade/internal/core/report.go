@@ -12,6 +12,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -290,10 +291,12 @@ func qmtSnapshotToBrokerReport(snap qmt.AccountSnapshot, evs []qmt.BrokerEvent) 
 	execSeen := make(map[string]bool, len(snap.Trades))
 	addTrade := func(tr qmt.TradeReceipt) {
 		eid := strings.TrimSpace(tr.ExecID)
-		if eid == "" || execSeen[eid] {
+		// 成交编号跨委托、跨市场会重复，去重身份必须带委托号。
+		key := strings.TrimSpace(tr.ClientID) + "|" + eid
+		if eid == "" || execSeen[key] {
 			return
 		}
-		execSeen[eid] = true
+		execSeen[key] = true
 		sym := tr.Symbol
 		if parsed, err := symbol.Parse(sym); err == nil {
 			sym = parsed.Tongdaxin()
@@ -329,6 +332,16 @@ func qmtSnapshotToBrokerReport(snap qmt.AccountSnapshot, evs []qmt.BrokerEvent) 
 			var tr qmt.TradeReceipt
 			if err := json.Unmarshal(ev.Payload, &tr); err == nil {
 				addTrade(tr)
+			}
+		case "cancel_error":
+			// 柜台拒绝撤单：委托仍有效，必须让本地从 cancelling 回到在途态。
+			var ce struct {
+				ClientID string `json:"client_id"`
+			}
+			if err := json.Unmarshal(ev.Payload, &ce); err == nil && strings.TrimSpace(ce.ClientID) != "" {
+				rep.Executions.Records = append(rep.Executions.Records, biz.BrokerExecution{
+					SID: strings.TrimSpace(ce.ClientID), ExecID: fmt.Sprintf("cancel-error-%d", ev.Seq), Kind: "CANCEL_REJECTED",
+				})
 			}
 		}
 	}

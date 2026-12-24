@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from novatrader_broker.qmt_gateway import DryRunQMTBackend, PROTOCOL, QMTError, QMTGateway, XtQuantBackend, validate_order
 
@@ -169,6 +171,40 @@ class QMTGatewayTests(unittest.TestCase):
             "price": "9.81", "volume": 200, "price_type": "limit",
         })
         self.assertEqual(ok_sell["state"], "ACKNOWLEDGED")
+
+
+class ClientIdentityTest(unittest.TestCase):
+    """The terminal's order_remark must not be trusted as our order identity."""
+
+    ORDER = {"client_id": "3f6c1a52-8d0b-4f4e-9a57-0b7f6f2f9e11", "symbol": "600519.SH", "side": "sell", "price": 10.0, "volume": 100}
+
+    def test_truncated_remark_is_mapped_back(self):
+        backend = DryRunQMTBackend("A1")
+        gw = QMTGateway("A1", backend)
+        cid = self.ORDER["client_id"]
+        gw.submit(self.ORDER)
+        backend.simulate_fill(cid, 100, 10.0)
+        backend.orders[cid]["client_id"] = cid[:24]
+        backend.trades[-1]["client_id"] = cid[:24]
+        snap = gw.snapshot()
+        self.assertEqual([cid], [o["client_id"] for o in snap["orders"]])
+        self.assertEqual([cid], [t["client_id"] for t in snap["trades"]])
+
+    def test_crash_after_send_leaves_query_only_receipt(self):
+        class Crashing(DryRunQMTBackend):
+            def submit_order(self, order):
+                super().submit_order(order)
+                raise RuntimeError("process died after order_stock")
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "state.json"
+            with self.assertRaises(QMTError):
+                QMTGateway("A1", Crashing("A1"), state_path=path).submit(self.ORDER)
+            backend = DryRunQMTBackend("A1")
+            again = QMTGateway("A1", backend, state_path=path).submit(self.ORDER)
+        self.assertTrue(again["duplicate"])
+        self.assertEqual("UNKNOWN", again["state"])
+        self.assertEqual({}, backend.orders)
 
 
 if __name__ == "__main__":

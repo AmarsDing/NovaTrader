@@ -171,8 +171,18 @@ func (r *Runner) resolveAlgoQuote(ctx context.Context, sym string) (ems.Quote, e
 	if !ok {
 		return ems.Quote{}, ems.ErrMissingBenchmark
 	}
+	// 行情中断时停止拆单：用几十分钟前的价格继续追单等于盲打。
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	if !q.At.IsZero() && now.Sub(q.At) > algoQuoteMaxAge {
+		return ems.Quote{}, fmt.Errorf("%w: %s 行情停在 %s", ems.ErrMissingBenchmark, sym, q.At.Format("15:04:05"))
+	}
 	return q, nil
 }
+
+const algoQuoteMaxAge = 3 * time.Minute
 
 // TickAlgo 执行一拍活跃算法母单调度（拆单、±2% 价格笼子钳位、冰山补单、扫单重报价）。
 func (r *Runner) TickAlgo(ctx context.Context) ([]biz.Order, error) {
@@ -278,6 +288,11 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 	if err := observedTradeCall("intent_recovery", func() error { return r.e.RecoverIntents(startupCtx) }); err != nil && startupCtx.Err() == nil {
 		r.log.Warnf("recover intents: %v", err)
+	}
+	if r.e.Algo() != nil {
+		if err := r.e.Algo().Restore(startupCtx); err != nil && startupCtx.Err() == nil {
+			r.log.Errorf("restore algo parents: %v", err)
+		}
 	}
 	if err := startupCtx.Err(); err != nil {
 		r.beginStop()

@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 type stubArenaRepo struct {
-	Repo // embed nil to satisfy unused methods cleanly in unit test
+	Repo       // embed nil to satisfy unused methods cleanly in unit test
 	tasks      map[string]*Task
 	shadows    []Shadow
 	paperEq    []backtest.EquityPoint
@@ -267,5 +268,27 @@ func TestArenaLeaderboardPerStrategyIsolation(t *testing.T) {
 	}
 	if len(detailA.Curve) != 5 {
 		t.Fatalf("expected 5-point isolated curve for strategy A, got %d", len(detailA.Curve))
+	}
+}
+
+func TestSignalEquityTreatsPnlAsPercent(t *testing.T) {
+	day := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	a, b := 3.2, -1.2
+	eq := buildStrategySignalEquity([]ArenaSignalRecord{{Time: day, PnlPct: &a}, {Time: day.AddDate(0, 0, 1), PnlPct: &b}})
+	if len(eq) != 2 || math.Abs(eq[0].Equity-103_200) > 0.01 || math.Abs(eq[1].Equity-101_961.6) > 0.01 {
+		t.Fatalf("equity = %+v, want 103200 then 101961.60", eq)
+	}
+}
+
+func TestModelArenaTotalMatchesItsCurve(t *testing.T) {
+	day := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	r := 0.02
+	var rows []Shadow
+	for i := 0; i < 10; i++ { // 同一天 10 个信号，各 +2%
+		rows = append(rows, Shadow{DecisionID: i + 1, DecidedAt: day, RetT1: &r})
+	}
+	e, curve := buildModelArenaEntry("m", rows, 20), buildModelCurve(rows)
+	if math.Abs(*e.TotalReturn-0.02) > 1e-9 || math.Abs(curve[len(curve)-1].CumReturn-*e.TotalReturn) > 1e-6 {
+		t.Fatalf("same-day signals must not compound: total=%v curve=%v", *e.TotalReturn, curve)
 	}
 }

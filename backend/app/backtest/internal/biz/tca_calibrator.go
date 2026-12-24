@@ -314,7 +314,12 @@ func CalibrateTCA(req TCACalibrationRequest, now time.Time) (*TCACalibrationRepo
 			bOrders = append(bOrders, toBacktestTCAOrder(f))
 		}
 		bTCA := backtest.ComputeImplementationShortfall(bOrders)
-		rec := recommendSimMatchRule(bk, bFills, bTCA, cfg)
+		evidence, evidenceTCA := independentFills(bFills, bTCA)
+		rec := recommendSimMatchRule(bk, evidence, evidenceTCA, cfg)
+		if len(evidence) < len(bFills) && !rec.Calibrated {
+			rec.Confidence = "sim_only_not_evidence"
+			rec.Rationale = "模拟/回测成交的滑点就是撮合参数本身，不能反过来校准该参数；需要实盘成交样本。" + rec.Rationale
+		}
 
 		var bExc *ExitEfficiencySummary
 		if len(excByBucket[bk]) > 0 {
@@ -780,6 +785,24 @@ func evaluateExitEfficiency(inputs []TCAExcursionInput, cfg TCACalibratorConfig)
 		sum.DiagnosticTags = appendUniqueTag(sum.DiagnosticTags, "止损偏宽/盘中承压过重")
 	}
 	return sum
+}
+
+// independentFills 只保留非模拟来源的成交。模拟成交滑点 = 当前 SlippageTicks 的输出，
+// 再加安全缓冲回写会形成自激棘轮：1→2→3→…→15 tick，回测越校准越悲观。
+func independentFills(fills []TCAFillRecord, all backtest.TCASummary) ([]TCAFillRecord, backtest.TCASummary) {
+	out := make([]TCAFillRecord, 0, len(fills))
+	orders := make([]backtest.TCAOrder, 0, len(fills))
+	for _, f := range fills {
+		if strings.EqualFold(strings.TrimSpace(f.Source), "sim") {
+			continue
+		}
+		out = append(out, f)
+		orders = append(orders, toBacktestTCAOrder(f))
+	}
+	if len(out) == len(fills) {
+		return fills, all
+	}
+	return out, backtest.ComputeImplementationShortfall(orders)
 }
 
 // recommendSimMatchRule 基于真实分桶滑点（tick）、成交率与机会成本，

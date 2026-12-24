@@ -316,3 +316,31 @@ func TestIntradayT0_RealAShareFeeCostMinCommissionAndStampTax(t *testing.T) {
 		t.Fatalf("RealizedSpreadCNY = %.4f, want %.4f (real fee=%.2f)", st.RealizedSpreadCNY, wantNet, wantFee)
 	}
 }
+
+func TestT0CarriesUnflattenedLegToNextDay(t *testing.T) {
+	e := NewIntradayT0Engine(DefaultIntradayT0Config())
+	day1 := time.Date(2026, 12, 23, 14, 0, 0, 0, tradecal.Shanghai())
+	if _, err := e.RecordExecution("600000.SH", T0ActionReverseTSell, 1000, 10, 9.9, day1); err != nil {
+		t.Fatal(err)
+	}
+	day2 := time.Date(2026, 12, 24, 14, 41, 0, 0, tradecal.Shanghai())
+	if got := e.ForceFlatSignals(day2); len(got) != 1 || got[0].Shares != 1000 || got[0].Action != T0ActionForceFlatBuy {
+		t.Fatalf("yesterday's open short leg was forgotten: %+v", got)
+	}
+	if st := e.SnapshotStates(day2); len(st) != 1 || st[0].NetIntradayDelta != -1000 {
+		t.Fatalf("snapshot hides the exposure: %+v", st)
+	}
+	if sig := e.Evaluate(T0MarketTick{Symbol: "600000.SH", Now: day2}); sig.Action != T0ActionForceFlatBuy {
+		t.Fatalf("evaluate reset the leg on a new date: %+v", sig)
+	}
+}
+
+func TestT0SilentOutsideContinuousSession(t *testing.T) {
+	e := NewIntradayT0Engine(DefaultIntradayT0Config())
+	for _, hm := range [][2]int{{3, 0}, {9, 20}, {12, 10}} {
+		at := time.Date(2026, 12, 24, hm[0], hm[1], 0, 0, tradecal.Shanghai())
+		if sig := e.Evaluate(T0MarketTick{Symbol: "600000.SH", Now: at}); sig.Action != T0ActionNone || sig.Reason != "outside_continuous_session" {
+			t.Fatalf("%02d:%02d => %+v", hm[0], hm[1], sig)
+		}
+	}
+}

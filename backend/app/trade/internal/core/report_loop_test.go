@@ -9,6 +9,7 @@ import (
 
 	"server/app/trade/internal/biz"
 	"server/pkg/brokerif"
+	"server/pkg/brokerif/qmt"
 	"server/pkg/events"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -214,7 +215,7 @@ func TestReportLoopEndToEndReplayAndOrphan(t *testing.T) {
 		t.Fatalf("order after frame2: %+v", order)
 	}
 	cash, _, _ = mem.LoadCash(ctx, biz.BookLive)
-	if got, want := cash.Cash, 100000-10000-10.10; !near(got, want) {
+	if got, want := cash.Cash, 100000-10000-5.10; !near(got, want) {
 		t.Fatalf("cash after frame2 = %v, want %v", got, want)
 	}
 
@@ -229,6 +230,14 @@ func TestReportLoopEndToEndReplayAndOrphan(t *testing.T) {
 	tick = r.reportOnce(ctx)
 	if tick.err != nil || len(tick.out.Orphans) != 1 || tick.out.Reconciled == nil || *tick.out.Reconciled {
 		t.Fatalf("frame3 orphan+reconcile: %+v err %v", tick, tick.err)
+	}
+	// position.csv 与成交回报不是原子快照，刚成交的标的先观察；过了时差仍对不上才停机。
+	if cash, _, _ = mem.LoadCash(ctx, biz.BookLive); cash.OpenHalted {
+		t.Fatalf("a lagging position file right after a fill must not halt: %+v", cash)
+	}
+	r.e.SetClock(func() time.Time { return time.Now().Add(20 * time.Second) })
+	if tick = r.reportOnce(ctx); tick.err != nil {
+		t.Fatal(tick.err)
 	}
 	cash, _, _ = mem.LoadCash(ctx, biz.BookLive)
 	if !cash.OpenHalted {
@@ -260,5 +269,20 @@ func TestReportOnceWithoutSourceIsDormant(t *testing.T) {
 	tick := r.reportOnce(context.Background())
 	if !tick.dormant || tick.err != nil {
 		t.Fatalf("unwired channel must be dormant: %+v", tick)
+	}
+}
+
+func TestQMTCancelErrorAndSharedExecIDReachReport(t *testing.T) {
+	snap := qmt.AccountSnapshot{AccountID: "Q1", Trades: []qmt.TradeReceipt{
+		{ClientID: "a", ExecID: "100", Symbol: "600519.SH", Side: "buy", Volume: 100, Price: 10},
+		{ClientID: "b", ExecID: "100", Symbol: "000001.SZ", Side: "buy", Volume: 100, Price: 10},
+	}}
+	rep := qmtSnapshotToBrokerReport(snap, []qmt.BrokerEvent{{Seq: 7, Type: "cancel_error", Payload: json.RawMessage(`{"client_id":"a","error_msg":"x"}`)}})
+	kinds := map[string]int{}
+	for _, ex := range rep.Executions.Records {
+		kinds[ex.Kind]++
+	}
+	if kinds["FILL"] != 2 || kinds["CANCEL_REJECTED"] != 1 {
+		t.Fatalf("records = %+v", rep.Executions.Records)
 	}
 }

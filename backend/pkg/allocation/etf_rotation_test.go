@@ -254,3 +254,38 @@ func TestEvaluateETFRotation_MinHoldingsPreventsSingleETFConcentration(t *testin
 		t.Fatalf("weights must sum to 1.0, got %.6f (%v)", totalW, res.TargetWeights)
 	}
 }
+
+func trendCloses(n int, start, daily float64) []float64 {
+	out := make([]float64, n)
+	for i := range out {
+		out[i] = start * math.Pow(1+daily, float64(i))
+	}
+	return out
+}
+
+func TestETFDefenseCapsSingleAsset(t *testing.T) {
+	res := EvaluateETFRotation(ETFRotationInput{Market: map[string]ETFMarketInput{
+		"510300.SH": {Closes: trendCloses(30, 4, -0.01)},
+		"518880.SH": {Closes: trendCloses(30, 5, 0.003)},
+		"511090.SH": {Closes: trendCloses(30, 120, -0.002)},
+	}})
+	if !res.DefenseMode || res.TargetWeights["518880.SH"] > 0.6+1e-9 || math.Abs(res.TargetWeights["518880.SH"]+res.MoneyETFWeight-1) > 1e-6 {
+		t.Fatalf("mode=%s weights=%v", res.Mode, res.TargetWeights)
+	}
+}
+
+func TestETFUnadjustedSplitIsNotATrend(t *testing.T) {
+	closes := trendCloses(30, 4, 0.004)
+	for i := 20; i < len(closes); i++ {
+		closes[i] /= 2 // 1 拆 2，行情源未复权
+	}
+	res := EvaluateETFRotation(ETFRotationInput{Market: map[string]ETFMarketInput{"510300.SH": {Closes: closes}}})
+	for _, r := range res.Rows {
+		if r.Symbol == "510300.SH" && (r.DataReady || r.TrendScore != nil || len(r.FilterReasons) == 0) {
+			t.Fatalf("split scored as a crash: %+v", r)
+		}
+	}
+	if res.EquityReadyCount != 0 {
+		t.Fatal("corrupted series must not vote in the equity regime")
+	}
+}

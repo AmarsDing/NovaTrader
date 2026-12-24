@@ -38,8 +38,11 @@ func (r *Repo) ValidateSignalOrder(ctx context.Context, req biz.PlaceRequest, bo
 		return fmt.Errorf("%w: bound signal strategy version changed", biz.ErrInvalid)
 	}
 	chase := strings.HasPrefix(req.BusinessKey, "chase:") && req.Source == "watch"
+	// 算法母单的后续切片：首片成交后信号会进入 executing，不能因此拒掉同一决策的其余切片；
+	// 有效期仍照常约束。
+	slice := strings.HasPrefix(req.BusinessKey, "algo:") && req.ParentOrderID != "" && s.Status == "executing"
 	if !chase {
-		if s.Status != "pending" && s.Status != "approved" {
+		if !slice && s.Status != "pending" && s.Status != "approved" {
 			return fmt.Errorf("%w: signal no longer executable", biz.ErrInvalid)
 		}
 		if s.ValidUntil == nil || !now.Before(*s.ValidUntil) {

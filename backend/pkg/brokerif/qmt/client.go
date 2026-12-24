@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"server/pkg/brokerif"
+	"server/pkg/ems"
 	"server/pkg/symbol"
 )
 
@@ -266,8 +267,13 @@ func (c *Client) SubmitOrder(ctx context.Context, order brokerif.Order) (OrderRe
 		if order.Price <= 0 {
 			return OrderReceipt{}, errors.New("broker qmt: limit order requires positive price")
 		}
-		if math.Abs(order.Price*100-math.Round(order.Price*100)) > 1e-6 {
-			return OrderReceipt{}, errors.New("broker qmt: limit price must align to 0.01 tick")
+		// 最小价位按品种取：股票 0.01，ETF/可转债 0.001。固定 0.01 会拒掉全部 ETF 报价。
+		tick, err := ems.TickSizeForSymbol(order.Symbol)
+		if err != nil {
+			return OrderReceipt{}, fmt.Errorf("broker qmt: tick size: %w", err)
+		}
+		if !ems.OnTick(order.Price, tick) {
+			return OrderReceipt{}, fmt.Errorf("broker qmt: limit price must align to %.3f tick", tick)
 		}
 	}
 	payload := map[string]any{

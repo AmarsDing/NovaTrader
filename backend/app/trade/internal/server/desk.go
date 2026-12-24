@@ -53,6 +53,28 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 		return ctx.Result(http.StatusOK, orderViewOf(o))
 	})
 
+	// 对账停机的唯一人工解除口：此前引擎有解除方法但没有任何入口，停机后只能改库。
+	r.POST("/v1/trade/live/reconcile/resolve", func(ctx khttp.Context) error {
+		var body struct {
+			Account  string `json:"account"`
+			Operator string `json:"operator"`
+			Note     string `json:"note"`
+		}
+		if err := json.NewDecoder(ctx.Request().Body).Decode(&body); err != nil {
+			return kerrors.BadRequest("TRADE_INVALID", "invalid json body")
+		}
+		if body.Account == "" {
+			body.Account = "LIVE"
+		}
+		view, err := svc.ResolveReconcileHalt(ctx, body.Account, body.Operator, body.Note)
+		if err != nil {
+			return tradeErr(err)
+		}
+		return ctx.Result(http.StatusOK, map[string]any{
+			"account": body.Account, "open_halted": view.OpenHalted, "halt_reason": view.HaltReason,
+		})
+	})
+
 	// 统一 L0–L3 自主等级与 L2 5-Gate 异常队列 REST 端点。
 	r.GET("/api/trade/hitl/pending", func(ctx khttp.Context) error {
 		rows, err := svc.HITLPending(ctx)
@@ -248,7 +270,9 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 	r.GET("/v1/trade/tca/live", tcaLiveHandler)
 
 	// 机构执行算法（TWAP / UVWAP / POV / ICEBERG / LIMIT_SWEEP）计划预览与母单管理端点。
-	deskAlgo := biz.NewAlgoExecutor(tradeServiceAlgoAdapter{svc: svc})
+	// 必须用引擎自己的执行器：Runner 只驱动它。此前这里另建了一个没人 Tick 的执行器，
+	// 界面提交的母单永远显示「运行中」却一张子单都不会派。
+	deskAlgo := svc.Algo()
 
 	algoPlanHandler := func(ctx khttp.Context) error {
 		var body biz.AlgoPlanRequest
@@ -294,81 +318,6 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 	}
 	r.POST("/api/trade/algo/orders/{parent_id}/cancel", algoCancelHandler)
 	r.POST("/v1/trade/algo/orders/{parent_id}/cancel", algoCancelHandler)
-}
-
-type tradeServiceAlgoAdapter struct {
-	svc *service.TradeService
-}
-
-func (a tradeServiceAlgoAdapter) Place(ctx context.Context, req biz.PlaceRequest) (biz.Order, error) {
-	if a.svc == nil {
-		return biz.Order{}, biz.ErrInvalid
-	}
-	res, err := a.svc.PlaceOrder(ctx, &v1.PlaceOrderRequest{
-		ClientOrderId:   req.ClientOrderID,
-		Account:         req.Account,
-		Symbol:          req.Symbol,
-		Side:            req.Side,
-		Price:           req.Price,
-		Volume:          int32(req.Volume),
-		Source:          req.Source,
-		Operator:        req.Operator,
-		SignalId:        req.SignalID,
-		StrategyVersion: req.StrategyVersion,
-		IntentId:        req.IntentID,
-		ReferencePrice:  req.ReferencePrice,
-	})
-	if err != nil {
-		return biz.Order{}, err
-	}
-	return bizOrderFromProto(res), nil
-}
-
-func (a tradeServiceAlgoAdapter) Cancel(ctx context.Context, clientID string) (biz.Order, error) {
-	if a.svc == nil {
-		return biz.Order{}, biz.ErrInvalid
-	}
-	res, err := a.svc.CancelOrder(ctx, &v1.CancelOrderRequest{ClientOrderId: clientID})
-	if err != nil {
-		return biz.Order{}, err
-	}
-	return bizOrderFromProto(res), nil
-}
-
-func (a tradeServiceAlgoAdapter) Get(ctx context.Context, clientID string) (biz.Order, error) {
-	if a.svc == nil {
-		return biz.Order{}, biz.ErrInvalid
-	}
-	res, err := a.svc.GetOrder(ctx, &v1.GetOrderRequest{ClientOrderId: clientID})
-	if err != nil {
-		return biz.Order{}, err
-	}
-	return bizOrderFromProto(res), nil
-}
-
-func bizOrderFromProto(o *v1.Order) biz.Order {
-	if o == nil {
-		return biz.Order{}
-	}
-	book := biz.BookPaper
-	if strings.EqualFold(o.GetAccount(), "LIVE") {
-		book = biz.BookLive
-	}
-	return biz.Order{
-		ClientOrderID:   o.GetClientOrderId(),
-		Book:            book,
-		Symbol:          o.GetSymbol(),
-		Side:            o.GetSide(),
-		Status:          o.GetStatus(),
-		Price:           o.GetPrice(),
-		Volume:          int(o.GetVolume()),
-		Filled:          int(o.GetFilled()),
-		Reason:          o.GetReason(),
-		SignalID:        o.GetSignalId(),
-		StrategyVersion: o.GetStrategyVersion(),
-		IntentID:        o.GetIntentId(),
-		ReferencePrice:  o.GetReferencePrice(),
-	}
 }
 
 func parseOptionalInt(raw string) (int, error) {

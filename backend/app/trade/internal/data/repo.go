@@ -347,7 +347,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 	defer rollback()
 	now := time.Now()
 	for _, o := range batch.Orders {
-		if _, err := tx.ExecutionIntent.Update().Where(executionintent.ClientOrderID(o.ClientOrderID)).SetState(o.Status).SetReason(o.Reason).Save(ctx); err != nil {
+		if _, err := tx.ExecutionIntent.Update().Where(executionintent.ClientOrderID(o.ClientOrderID)).SetState(o.Status).SetReason(clipBytes(o.Reason, 256)).Save(ctx); err != nil {
 			return err
 		}
 		if err := tx.TradeOrder.Create().
@@ -363,7 +363,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			SetOperator(o.Operator).
 			SetSignalID(o.SignalID).
 			SetStrategyVersion(o.StrategyVersion).
-			SetReason(o.Reason).
+			SetReason(clipBytes(o.Reason, 200)).
 			SetChannel(o.Channel).
 			SetCreatedAt(o.CreatedAt).
 			SetUpdatedAt(now).
@@ -407,7 +407,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			// (book, exec_id) 唯一索引兜并发与修复脚本漏判——重复即跳过，
 			// 绝不二次入账（M13-T04 与 M09 回报纪律）。DoNothing 碰上纯跳过时
 			// driver 可能报 sql.ErrNoRows（与 durable.go 账本锁同例）。
-			if err := b.SetExecID(f.ExecID).OnConflictColumns(tradefill.FieldBook, tradefill.FieldExecID).DoNothing().Exec(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err := b.SetExecID(fillExecKey(f.ClientOrderID, f.ExecID)).OnConflictColumns(tradefill.FieldBook, tradefill.FieldExecID).DoNothing().Exec(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			continue
@@ -420,7 +420,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 		if err := tx.OrderTrail.Create().
 			SetClientOrderID(t.ClientOrderID).
 			SetStatus(t.Status).
-			SetNote(t.Note).
+			SetNote(clipBytes(t.Note, 200)).
 			Exec(ctx); err != nil {
 			return err
 		}
@@ -434,7 +434,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			SetDayStartEquity(c.DayStartEquity).
 			SetPaperDays(c.PaperDays).
 			SetOpenHalted(c.OpenHalted).
-			SetHaltReason(c.HaltReason).
+			SetHaltReason(clipBytes(c.HaltReason, 200)).
 			SetUpdatedAt(now).
 			OnConflictColumns(tradecash.FieldBook).
 			UpdateNewValues().
@@ -547,7 +547,7 @@ func (r *Repo) CommitSnapshot(ctx context.Context, book string, view biz.Account
 	// never expose an outbox frame whose full state was not stored.
 	if err := tx.TradeCash.Create().SetBook(cash.Book).SetCash(cash.Cash).
 		SetRealizedPnl(cash.RealizedPnL).SetPaperDays(cash.PaperDays).
-		SetOpenHalted(cash.OpenHalted).SetHaltReason(cash.HaltReason).
+		SetOpenHalted(cash.OpenHalted).SetHaltReason(clipBytes(cash.HaltReason, 200)).
 		SetDayStartDate(cash.DayStartDate).SetDayStartEquity(cash.DayStartEquity).
 		OnConflictColumns(tradecash.FieldBook).UpdateNewValues().Exec(ctx); err != nil {
 		return accountstate.Snapshot{}, err
@@ -578,7 +578,7 @@ func fillFrom(row *ent.TradeFill) biz.Fill {
 		SignalID: row.SignalID, StrategyVersion: row.StrategyVersion, CreatedAt: row.CreatedAt,
 	}
 	if row.ExecID != nil {
-		f.ExecID = *row.ExecID
+		f.ExecID = fillExecFrom(row.ClientOrderID, *row.ExecID)
 	}
 	return f
 }

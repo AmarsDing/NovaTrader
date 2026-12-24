@@ -116,6 +116,7 @@ func isAcceptedCancelState(rcpt LiveCancelReceipt) bool {
 // settleLiveSubmit 在账本事务之外向实盘通道发单，再把传输回执入第二笔事务。
 func (e *Engine) settleLiveSubmit(ctx context.Context, order Order) (Order, error) {
 	broker := e.liveBroker
+	e.guard.markSubmitted(order.ClientOrderID, e.clock())
 	var receipt LiveSubmitReceipt
 	var serr error
 	if broker == nil {
@@ -179,12 +180,13 @@ func (e *Engine) recordSubmitReceipt(c context.Context, broker LiveBroker, order
 // 归并器落定 cancelled。cause 只进人核文案，不改语义。
 func (e *Engine) settleLiveCancel(ctx context.Context, order Order, cause string) (Order, error) {
 	broker := e.liveBroker
+	track := e.guard.cancel(order.ClientOrderID)
 	var receipt LiveCancelReceipt
 	var serr error
 	if broker == nil {
 		serr = fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
 	} else {
-		receipt, serr = broker.CancelLive(ctx, cancelRequestID(order.ClientOrderID), order)
+		receipt, serr = broker.CancelLive(ctx, track.requestID(order.ClientOrderID), order)
 	}
 	err := e.withLedger(ctx, "global", func(c context.Context) error {
 		fresh, ok, err := e.store.LoadOrder(c, order.ClientOrderID)
@@ -204,7 +206,9 @@ func (e *Engine) settleLiveCancel(ctx context.Context, order Order, cause string
 // 不预支终态 cancelled：真值由柜台撤单回报落定。若处于 StatusCancelling 且收到
 // 明确拒绝（非 transport_unknown），则回退到原活动态以便继续监控。
 func (e *Engine) recordCancelReceipt(c context.Context, broker LiveBroker, order Order, receipt LiveCancelReceipt, serr error, cause string) (Order, error) {
+	track := e.guard.cancel(order.ClientOrderID)
 	if serr == nil && isAcceptedCancelState(receipt) {
+		track.sentAt = e.clock()
 		batch := Batch{Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: cancelPublishedTrail(order.Channel)}}}
 		if err := e.store.Commit(c, batch); err != nil {
 			return Order{}, err
@@ -213,6 +217,8 @@ func (e *Engine) recordCancelReceipt(c context.Context, broker LiveBroker, order
 	}
 	isUnknown := serr == nil || (broker != nil && broker.IsTransportUnknown(serr)) || remote.IsTransportUnknown(serr)
 	if isUnknown {
+		// 结局未知不自动重发；cancelStalled 用柜台回报判断是否仍有效后才允许下一次。
+		track.sentAt = e.clock()
 		detail := receipt.Reason
 		if serr != nil {
 			detail = serr.Error()
@@ -228,6 +234,7 @@ func (e *Engine) recordCancelReceipt(c context.Context, broker LiveBroker, order
 		}
 		return order, nil
 	}
+	track.fail(e.clock(), false)
 	note := clipRunes("撤单出口失败："+serr.Error(), 180)
 	batch := Batch{
 		Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: note}},
@@ -236,11 +243,7 @@ func (e *Engine) recordCancelReceipt(c context.Context, broker LiveBroker, order
 				order.ClientOrderID, cause, note))},
 	}
 	if order.Status == StatusCancelling {
-		if order.Filled > 0 {
-			order.Status = StatusPartial
-		} else {
-			order.Status = StatusSubmitted
-		}
+		order.Status = workingStatus(order)
 		order.Reason = note
 		batch.Orders = []Order{order}
 		batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)})

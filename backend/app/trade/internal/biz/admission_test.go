@@ -122,7 +122,7 @@ type fakeLiveGrantStore struct {
 	hasRaw  bool
 	saves   int
 	clears  int
-	saveErr error
+	saveErr, clearErr error
 	audits  map[string]bool
 }
 
@@ -148,6 +148,9 @@ func (f *fakeLiveGrantStore) SaveLiveGrant(_ context.Context, g LiveGrant) error
 	return nil
 }
 func (f *fakeLiveGrantStore) ClearLiveGrant(context.Context) error {
+	if f.clearErr != nil {
+		return f.clearErr
+	}
 	f.raw, f.hasRaw, f.clears = "", false, f.clears+1
 	return nil
 }
@@ -227,5 +230,18 @@ func TestGrantLiveFailsClosedOnPersistError(t *testing.T) {
 	store.saveErr = errSave
 	if _, err := e.GrantLive(ctx, "owner"); err == nil || e.LiveEnabled() {
 		t.Fatalf("persist failure must not flip the gate: err=%v", err)
+	}
+}
+
+func TestRevokeStopsImmediatelyEvenWhenPersistenceFails(t *testing.T) {
+	e, store := newLiveGateEngine(t)
+	store.audits[LiveGateAuditRevoke+"|owner"] = true
+	e.SetLiveEnabled(true)
+	store.clearErr = errors.New("cas conflict")
+	if err := e.RevokeLive(context.Background(), "owner"); err == nil {
+		t.Fatal("persistence failure must be reported")
+	}
+	if e.LiveEnabled() {
+		t.Fatal("revoke is a brake: this process must stop sending orders at once")
 	}
 }

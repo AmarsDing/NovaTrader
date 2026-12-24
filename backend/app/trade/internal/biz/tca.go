@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"server/pkg/tradecal"
 )
 
 // SubjectTradeExecutionTCA 是每笔成交/终态委托发出的实时 TCA 归因事件主题。
@@ -31,9 +33,9 @@ type LiveTCAOrder struct {
 	IntervalVWAP        *float64  `json:"interval_vwap,omitempty"`
 	ClosePrice          *float64  `json:"close_price,omitempty"`
 	PaperNotional       float64   `json:"paper_notional"`
-	DelayCost           float64   `json:"delay_cost"`
+	DelayCost           *float64  `json:"delay_cost,omitempty"`
 	DelayBps            *float64  `json:"delay_bps,omitempty"`
-	ArrivalSlippageCost float64   `json:"arrival_slippage_cost"`
+	ArrivalSlippageCost *float64  `json:"arrival_slippage_cost,omitempty"`
 	ArrivalSlippageBps  *float64  `json:"arrival_slippage_bps,omitempty"`
 	OpportunityCost     *float64  `json:"opportunity_cost,omitempty"`
 	OpportunityBps      *float64  `json:"opportunity_bps,omitempty"`
@@ -113,14 +115,13 @@ func ComputeOrderTCA(order Order, orderFills []Fill, closePrice float64, at time
 		return LiveTCAOrder{}, false
 	}
 
-	// 2. 解析到达基准价 P_a（ArrivalPrice -> 盘口中间价 -> P_d）
+	// 2. 解析到达基准价 P_a（ArrivalPrice -> 盘口中间价）。两者都没有时延迟与冲击
+	// 无法拆分：不能拿 P_d 顶替，那会把未知的延迟成本报成 0。
 	pa := order.ArrivalPrice
 	if !tcaFinitePos(pa) && tcaFinitePos(order.ArrivalBid1) && tcaFinitePos(order.ArrivalAsk1) {
 		pa = (order.ArrivalBid1 + order.ArrivalAsk1) / 2.0
 	}
-	if !tcaFinitePos(pa) {
-		pa = pd
-	}
+	arrivalKnown := tcaFinitePos(pa)
 
 	// 3. 从真实成交流水汇总成交量、加权均价 P_e 与显性费用
 	var filledQty int
@@ -156,24 +157,30 @@ func ComputeOrderTCA(order Order, orderFills []Fill, closePrice float64, at time
 		FilledQty:     filledQty,
 		FillRate:      tcaPtr(tcaRound4(fillRate)),
 		DecisionPrice: tcaPtr(tcaRound4(pd)),
-		ArrivalPrice:  tcaPtr(tcaRound4(pa)),
 		PaperNotional: tcaRound2(paperNotional),
 		ExplicitFees:  tcaRound2(totalFees),
 		ExplicitFeeBps: tcaPtr(tcaRound2(totalFees / paperNotional * 10000.0)),
 		EvaluatedAt:   at,
 	}
 
-	var delayCost, slipCost float64
+	if arrivalKnown {
+		rec.ArrivalPrice = tcaPtr(tcaRound4(pa))
+	}
+
+	var execCost float64 // Delay + Slippage = s · Q_fill · (P_e - P_d)，不依赖 P_a
 	if filledQty > 0 {
 		pe := filledAmt / float64(filledQty)
 		rec.AvgExecPrice = tcaPtr(tcaRound4(pe))
 		fq := float64(filledQty)
-		delayCost = sign * fq * (pa - pd)
-		slipCost = sign * fq * (pe - pa)
-		rec.DelayCost = tcaRound2(delayCost)
-		rec.ArrivalSlippageCost = tcaRound2(slipCost)
-		rec.DelayBps = tcaPtr(tcaRound2(delayCost / paperNotional * 10000.0))
-		rec.ArrivalSlippageBps = tcaPtr(tcaRound2(slipCost / paperNotional * 10000.0))
+		execCost = sign * fq * (pe - pd)
+		if arrivalKnown {
+			delayCost := sign * fq * (pa - pd)
+			slipCost := sign * fq * (pe - pa)
+			rec.DelayCost = tcaPtr(tcaRound2(delayCost))
+			rec.ArrivalSlippageCost = tcaPtr(tcaRound2(slipCost))
+			rec.DelayBps = tcaPtr(tcaRound2(delayCost / paperNotional * 10000.0))
+			rec.ArrivalSlippageBps = tcaPtr(tcaRound2(slipCost / paperNotional * 10000.0))
+		}
 
 		if tcaFinitePos(order.IntervalVWAP) {
 			rec.IntervalVWAP = tcaPtr(tcaRound4(order.IntervalVWAP))
@@ -185,8 +192,8 @@ func ComputeOrderTCA(order Order, orderFills []Fill, closePrice float64, at time
 			rec.ParticipationRate = tcaPtr(tcaRound4(part))
 		}
 	} else {
-		rec.DelayBps = tcaPtr(0)
-		rec.ArrivalSlippageBps = tcaPtr(0)
+		rec.DelayCost, rec.ArrivalSlippageCost = tcaPtr(0), tcaPtr(0)
+		rec.DelayBps, rec.ArrivalSlippageBps = tcaPtr(0), tcaPtr(0)
 	}
 
 	// 4. 机会成本（未成交部分 * (P_c - P_d)）：有未成交量且缺少 P_c 时保持 nil（没取到 != 0）
@@ -200,17 +207,16 @@ func ComputeOrderTCA(order Order, orderFills []Fill, closePrice float64, at time
 	}
 
 	if unfilled == 0 {
-		opp := 0.0
-		rec.OpportunityCost = tcaPtr(opp)
+		rec.OpportunityCost = tcaPtr(0)
 		rec.OpportunityBps = tcaPtr(0)
-		tot := delayCost + slipCost + opp + totalFees
+		tot := execCost + totalFees
 		rec.TotalISCost = tcaPtr(tcaRound2(tot))
 		rec.TotalISBps = tcaPtr(tcaRound2(tot / paperNotional * 10000.0))
 	} else if tcaFinitePos(pc) {
 		opp := sign * float64(unfilled) * (pc - pd)
 		rec.OpportunityCost = tcaPtr(tcaRound2(opp))
 		rec.OpportunityBps = tcaPtr(tcaRound2(opp / paperNotional * 10000.0))
-		tot := delayCost + slipCost + opp + totalFees
+		tot := execCost + opp + totalFees
 		rec.TotalISCost = tcaPtr(tcaRound2(tot))
 		rec.TotalISBps = tcaPtr(tcaRound2(tot / paperNotional * 10000.0))
 	}
@@ -238,7 +244,8 @@ func ComputeLiveTCA(account string, orders []Order, fills []Fill, closePrices ma
 
 	var totalTarget, totalFilled int
 	var sumNotional, sumDelay, sumSlip, sumFees float64
-	var sumOpp float64
+	var arrivalNotional float64 // 仅统计到达价已知的委托，延迟/冲击 bps 以它为分母
+	var sumOpp, sumTotal float64
 	oppAllKnown := true
 	var sumVWAPBps float64
 	vwapCount := 0
@@ -246,8 +253,22 @@ func ComputeLiveTCA(account string, orders []Order, fills []Fill, closePrices ma
 	partCount := 0
 
 	for _, o := range orders {
-		pc := closePrices[o.Symbol]
-		rec, ok := ComputeOrderTCA(o, fillsByOrder[o.ClientOrderID], pc, asOf)
+		orderFills := fillsByOrder[o.ClientOrderID]
+		have := 0
+		for _, f := range orderFills {
+			have += f.Qty
+		}
+		if have < o.Filled {
+			// 成交流水被读取上限截断：拿残缺成交算会把已成交部分误报成机会成本。
+			out.SkippedOrders++
+			continue
+		}
+		// 现价只能给当日委托估机会成本；拿今天的价格评价几天前撤掉的单没有意义。
+		pc := 0.0
+		if o.CreatedAt.IsZero() || sameShanghaiDay(o.CreatedAt, asOf) {
+			pc = closePrices[o.Symbol]
+		}
+		rec, ok := ComputeOrderTCA(o, orderFills, pc, asOf)
 		if !ok {
 			out.SkippedOrders++
 			continue
@@ -257,8 +278,14 @@ func ComputeLiveTCA(account string, orders []Order, fills []Fill, closePrices ma
 		totalTarget += rec.TargetQty
 		totalFilled += rec.FilledQty
 		sumNotional += rec.PaperNotional
-		sumDelay += rec.DelayCost
-		sumSlip += rec.ArrivalSlippageCost
+		if rec.DelayCost != nil && rec.ArrivalSlippageCost != nil {
+			sumDelay += *rec.DelayCost
+			sumSlip += *rec.ArrivalSlippageCost
+			arrivalNotional += rec.PaperNotional
+		}
+		if rec.TotalISCost != nil {
+			sumTotal += *rec.TotalISCost
+		}
 		sumFees += rec.ExplicitFees
 		if rec.OpportunityCost != nil {
 			sumOpp += *rec.OpportunityCost
@@ -287,15 +314,16 @@ func ComputeLiveTCA(account string, orders []Order, fills []Fill, closePrices ma
 		if totalTarget > 0 {
 			out.FillRate = tcaPtr(tcaRound4(float64(totalFilled) / float64(totalTarget)))
 		}
-		out.DelayBps = tcaPtr(tcaRound2(sumDelay / sumNotional * 10000.0))
-		out.ArrivalSlippageBps = tcaPtr(tcaRound2(sumSlip / sumNotional * 10000.0))
+		if arrivalNotional > 0 {
+			out.DelayBps = tcaPtr(tcaRound2(sumDelay / arrivalNotional * 10000.0))
+			out.ArrivalSlippageBps = tcaPtr(tcaRound2(sumSlip / arrivalNotional * 10000.0))
+		}
 		out.ExplicitFeeBps = tcaPtr(tcaRound2(sumFees / sumNotional * 10000.0))
 		if oppAllKnown {
 			out.OpportunityCost = tcaPtr(tcaRound2(sumOpp))
 			out.OpportunityBps = tcaPtr(tcaRound2(sumOpp / sumNotional * 10000.0))
-			tot := sumDelay + sumSlip + sumOpp + sumFees
-			out.TotalISCost = tcaPtr(tcaRound2(tot))
-			out.TotalISBps = tcaPtr(tcaRound2(tot / sumNotional * 10000.0))
+			out.TotalISCost = tcaPtr(tcaRound2(sumTotal))
+			out.TotalISBps = tcaPtr(tcaRound2(sumTotal / sumNotional * 10000.0))
 		}
 	}
 	if vwapCount > 0 {
@@ -305,6 +333,10 @@ func ComputeLiveTCA(account string, orders []Order, fills []Fill, closePrices ma
 		out.AvgParticipationRate = tcaPtr(tcaRound4(sumPart / float64(partCount)))
 	}
 	return out
+}
+
+func sameShanghaiDay(a, b time.Time) bool {
+	return a.In(tradecal.Shanghai()).Format("2006-01-02") == b.In(tradecal.Shanghai()).Format("2006-01-02")
 }
 
 // LiveTCA 读取引擎账本中的委托、成交与持仓现价，输出实时 TCA 遥测汇总。

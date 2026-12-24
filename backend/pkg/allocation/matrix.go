@@ -380,6 +380,7 @@ type StrategyWeightResult struct {
 	CrowdingDiscount *float64 `json:"crowding_discount,omitempty"`
 	RawScore         *float64 `json:"raw_score,omitempty"`
 	UncappedWeight   *float64 `json:"uncapped_weight,omitempty"`
+	LossScale        *float64 `json:"loss_scale,omitempty"` // 亏损策略的仓位折减 [0,1]，折出部分留现金
 	FinalWeight      float64  `json:"final_weight"`
 	Capped           bool     `json:"capped"`
 }
@@ -395,6 +396,7 @@ type RebalanceResult struct {
 	UnallocatedCashWeight float64                `json:"unallocated_cash_weight"`
 	Weights               []StrategyWeightResult `json:"weights"`
 	LayerTotals           map[LayerID]float64    `json:"layer_totals"`
+	LayerBandBreaches     []string               `json:"layer_band_breaches,omitempty"`
 }
 
 // DeriveCrowdingDiscount 将拥挤度分位 [0, 100] 映射为单调非增折价系数 (0, 1]：
@@ -419,7 +421,10 @@ func DeriveCrowdingDiscount(pct float64) float64 {
 //  1. 单策略硬上限 <= 35%（即使外部传入更大值也会被强制钳位到 0.35）；
 //  2. 采用迭代注水投影（water-filling simplex projection）将超上限部分的权重按比例重分配给未触顶策略；
 //  3. 若合格策略数不足以在 <=35% 上限下填满 100%（例如仅 1–2 条策略），绝不突破 35% 上限，余量显式留存至 UnallocatedCashWeight；
-//  4. 缺失 sigma_k / calmar_60d / 非法数值的策略按 Fail-Closed 排除并注明原因，绝不用 0 参与除零计算。
+//  4. 相对权重只决定「谁多谁少」。处于亏损期（Calmar < 0）的策略按 LossExposureScale 折减绝对仓位，
+//     折出部分留现金、不转给其他策略——否则全部策略都在亏损时仍会 100% 满仓；
+//  5. 公式不约束层级合计；某层合计超出其配置带上限时在 LayerBandBreaches 如实列出，由使用者决定；
+//  6. 缺失 sigma_k / calmar_60d / 非法数值的策略按 Fail-Closed 排除并注明原因，绝不用 0 参与除零计算。
 func RebalanceWeeklyWeights(in RebalanceInput) (RebalanceResult, error) {
 	if len(in.Strategies) == 0 {
 		return RebalanceResult{}, fmt.Errorf("strategies must not be empty")
@@ -605,6 +610,11 @@ func RebalanceWeeklyWeights(in RebalanceInput) (RebalanceResult, error) {
 
 	// 迭代注水投影：保证 0 <= w_k <= maxCap 且在可行时 sum(w_k) == 1.0
 	weights, capped := projectCappedWeights(rawVec, maxCap)
+	for k, c := range eligible {
+		scale := LossExposureScale(c.calmar)
+		res.Weights[c.idx].LossScale = fptr(round6(scale))
+		weights[k] *= scale
+	}
 	totalAlloc := 0.0
 	for k, c := range eligible {
 		w := weights[k]
@@ -644,11 +654,27 @@ func RebalanceWeeklyWeights(in RebalanceInput) (RebalanceResult, error) {
 	res.TotalAllocatedWeight = round6(totalAlloc)
 	res.UnallocatedCashWeight = round6(math.Max(0, 1.0-totalAlloc))
 
+	for _, sp := range DefaultFourLayerSpecs() {
+		if got := res.LayerTotals[sp.ID]; got > sp.MaxWeight+1e-6 {
+			res.LayerBandBreaches = append(res.LayerBandBreaches, fmt.Sprintf("%s: %.1f%% > 上限 %.0f%%", sp.ID, got*100, sp.MaxWeight*100))
+		}
+	}
+
 	// 确保输出层汇总键稳定（仅排序辅助验证，map 在 JSON 序列化时标准库按键排序）
 	sort.SliceStable(res.Weights, func(i, j int) bool {
 		return false // 保留输入顺序
 	})
 	return res, nil
+}
+
+// LossExposureScale 是亏损策略的仓位折减系数。60 日卡玛 = 年化收益/最大回撤，
+// 60 个交易日约为 1/4 年，故 calmar/4 = 区间收益/最大回撤：-4 表示区间亏损等于最大回撤
+// （正停在谷底），折减到 0；0 表示不亏，不折减；其间线性。
+func LossExposureScale(calmar float64) float64 {
+	if !finite(calmar) {
+		return 0
+	}
+	return math.Max(0, math.Min(1, 1+calmar/4))
 }
 
 // computeCalmarMultiplier 计算 clip(Calmar_60d / mean_Calmar, 0.5, 1.5)。

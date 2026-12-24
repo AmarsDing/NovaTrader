@@ -386,6 +386,7 @@ func EvaluateLifecycle(ev LifecycleEvidence, policy LifecyclePolicy) (LifecycleD
 			checkMinIntGate("shadow_signals", "影子信号样本量", ev.ShadowSignals, policy.MinShadowSignals, fmt.Sprintf(">= %d", policy.MinShadowSignals)),
 			checkBoolGate("shadow_calibrated", "影子与回测口径一致校准", ev.ShadowCalibrated, true, "true"),
 		}
+		checks = append(checks, carriedOfflineChecks(ev, policy, false)...)
 		applyPromotionResult(&dec, StageS3SimRace, checks, []string{"promote_to_s3_sim_race", "enroll_live_arena_sim"})
 
 	case StageS3SimRace:
@@ -396,6 +397,7 @@ func EvaluateLifecycle(ev LifecycleEvidence, policy LifecyclePolicy) (LifecycleD
 			checkZeroIntGate("reconcile_errors", "三方对账差错数", ev.ReconcileErrors, "== 0"),
 			checkZeroIntGate("compliance_violations", "2025 合规违规次数", ev.ComplianceViolations, "== 0"),
 		}
+		checks = append(checks, carriedOfflineChecks(ev, policy, true)...)
 		applyPromotionResult(&dec, StageS4LivePilot, checks, []string{"promote_to_s4_live_pilot", "allocate_pilot_capital_cap"})
 
 	case StageS4LivePilot:
@@ -416,12 +418,11 @@ func EvaluateLifecycle(ev LifecycleEvidence, policy LifecyclePolicy) (LifecycleD
 			checkMaxFloatGate("live_sim_decay_ratio", "实盘/模拟盘收益衰减比", decayRatio, policy.MaxLiveSimDecayRatio, false, fmt.Sprintf("< %.2f", policy.MaxLiveSimDecayRatio)),
 			checkMaxFloatGate("tca_bps", "实盘实现缺口 (TCA IS bps)", ev.TCABps, tcaThreshold, true, fmt.Sprintf("<= %.1f bps", tcaThreshold)),
 		}
-		if ev.ReconcileErrors != nil {
-			checks = append(checks, checkZeroIntGate("reconcile_errors", "实盘试点对账差错数", ev.ReconcileErrors, "== 0"))
-		}
-		if ev.ComplianceViolations != nil {
-			checks = append(checks, checkZeroIntGate("compliance_violations", "实盘试点合规违规次数", ev.ComplianceViolations, "== 0"))
-		}
+		// 放开全额资金前，对账与合规必须有读数：缺失不等于零差错。
+		checks = append(checks,
+			checkZeroIntGate("reconcile_errors", "实盘试点对账差错数", ev.ReconcileErrors, "== 0"),
+			checkZeroIntGate("compliance_violations", "实盘试点合规违规次数", ev.ComplianceViolations, "== 0"))
+		checks = append(checks, carriedOfflineChecks(ev, policy, true)...)
 		applyPromotionResult(&dec, StageS5FullProd, checks, []string{"promote_to_s5_full_prod", "unlock_full_risk_parity_budget"})
 
 	case StageS5FullProd:
@@ -433,6 +434,22 @@ func EvaluateLifecycle(ev LifecycleEvidence, policy LifecyclePolicy) (LifecycleD
 			dec.Checks = degradeChecks
 			dec.Transition = "hold"
 			dec.Actions = []string{"maintain_full_prod_monitoring"}
+			missing := 0
+			for _, c := range degradeChecks {
+				if c.Status == "missing" {
+					missing++
+					dec.Blockers = append(dec.Blockers, c.Detail)
+				}
+			}
+			if missing > 0 {
+				dec.Actions = append(dec.Actions, "restore_missing_monitoring")
+			}
+			if missing == len(degradeChecks) {
+				// 三项衰退监控全盲时无法证明策略仍有效，不按全额生产给仓位；
+				// 但也没有衰退证据，故只压上限、不降级。
+				dec.TargetWeightCap = StageMetadata(StageS4LivePilot).MaxWeightCap
+				dec.Actions = append(dec.Actions, "cap_weight_until_monitoring_restored")
+			}
 		}
 
 	case StageS6Degraded:
@@ -561,6 +578,23 @@ func EvaluateLifecycle(ev LifecycleEvidence, policy LifecyclePolicy) (LifecycleD
 	return dec, nil
 }
 
+// carriedOfflineChecks 在离线闸之后的每次晋升重查过拟合证据：阶段由模拟/实盘天数推定，
+// 不重查时 PBO=0.9 的策略只要跑满天数就能进实盘。已知不达标一律拦；realMoney=true
+// （进入实盘试点或放开全额）时 PBO/DSR 没有读数也拦——没取到 ≠ 通过。
+func carriedOfflineChecks(ev LifecycleEvidence, policy LifecyclePolicy, realMoney bool) []GateCheck {
+	var out []GateCheck
+	if ev.LookaheadPass != nil {
+		out = append(out, checkBoolGate("lookahead", "未来函数截断自检", ev.LookaheadPass, true, "PASS"))
+	}
+	if ev.PBO != nil || realMoney {
+		out = append(out, checkMaxFloatGate("pbo", "CSCV 过拟合概率 (PBO)", ev.PBO, policy.MaxPBO, false, fmt.Sprintf("< %.2f", policy.MaxPBO)))
+	}
+	if ev.DSR != nil || realMoney {
+		out = append(out, checkMinFloatGate("dsr", "缩减夏普比率 (DSR)", ev.DSR, policy.MinDSR, false, fmt.Sprintf("> %.2f", policy.MinDSR)))
+	}
+	return out
+}
+
 func applyPromotionResult(dec *LifecycleDecision, next LifecycleStage, checks []GateCheck, actions []string) {
 	dec.Checks = checks
 	allPass := true
@@ -596,7 +630,7 @@ func evaluateDegradeTriggers(ev LifecycleEvidence, policy LifecyclePolicy) ([]Ga
 			Label:     "60 日滚动 RankIC",
 			Status:    "missing",
 			Threshold: fmt.Sprintf(">= %.2f", policy.MinRolling60dIC),
-			Passed:    true, // 监控项缺失不误杀，但显式标记 missing
+			Passed:    false, // 缺失既不是正常也不是衰退：不触发降级，但不得显示为通过
 			Detail:    "60 日滚动 RankIC 缺失（未取到，请补充因子追踪）",
 		})
 	} else {
@@ -628,7 +662,7 @@ func evaluateDegradeTriggers(ev LifecycleEvidence, policy LifecyclePolicy) ([]Ga
 			Label:     "当前回撤 / 历史最大回撤",
 			Status:    "missing",
 			Threshold: fmt.Sprintf("<= %.2fx HistMaxDD", policy.DrawdownDegradeMult),
-			Passed:    true,
+			Passed:    false,
 			Detail:    "当前回撤或历史最大回撤缺失（未取到）",
 		})
 	} else {
@@ -664,7 +698,7 @@ func evaluateDegradeTriggers(ev LifecycleEvidence, policy LifecyclePolicy) ([]Ga
 			Label:     "特征分布漂移指数 (PSI)",
 			Status:    "missing",
 			Threshold: fmt.Sprintf("< %.2f", policy.MaxPSI),
-			Passed:    true,
+			Passed:    false,
 			Detail:    "特征 PSI 缺失（未取到）",
 		})
 	} else {
@@ -902,7 +936,9 @@ func buildStrategySignalEquity(sigs []ArenaSignalRecord) []backtest.EquityPoint 
 			continue
 		}
 		k := sg.Time.Format("2006-01-02")
-		byDay[k] = append(byDay[k], *sg.PnlPct)
+		// trade_signal.pnl_pct 是百分数（3.2 = +3.2%），复利前必须换成小数；
+		// 直接用会把 +3.2% 的单日当成 +320%，把 -1.2% 当成归零。
+		byDay[k] = append(byDay[k], *sg.PnlPct/100)
 		if _, ok := dayTime[k]; !ok {
 			dayTime[k] = backtest.Day(sg.Time)
 		}
@@ -1039,19 +1075,9 @@ func (uc *Usecase) buildStrategyEvidence(ctx context.Context, strategy string) (
 					lp := rep.Lookahead.Pass
 					ev.LookaheadPass = &lp
 				}
-				if rep.TCA != nil {
-					if rep.TCA.TotalISBps != nil && isFiniteFloat(*rep.TCA.TotalISBps) {
-						v := *rep.TCA.TotalISBps
-						ev.TCABps = &v
-					} else if rep.TCA.SlippageBps != nil && isFiniteFloat(*rep.TCA.SlippageBps) {
-						v := *rep.TCA.SlippageBps
-						ev.TCABps = &v
-					}
-				}
-				if rep.RankIC != nil && rep.RankIC.MeanRankIC != nil && isFiniteFloat(*rep.RankIC.MeanRankIC) {
-					v := *rep.RankIC.MeanRankIC
-					ev.Rolling60dIC = &v
-				}
+				// rep.TCA 是回测撮合自己产生的缺口，不能充当 S4「实盘实现缺口」的证据；
+				// ev.TCABps 只来自 StrategyTelemetry 的实盘成交。
+				// 同理，回测全程平均 RankIC 不是「60 日滚动」读数：用它会让已经失效的策略一直显示正常。
 			}
 		}
 	}

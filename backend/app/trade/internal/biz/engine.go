@@ -72,6 +72,8 @@ type Engine struct {
 	liveBroker            LiveBroker // 统一实盘出口（MiniQMT 主 / 东财文件单 emfile 备）；nil 时 LIVE 出口 fail-closed
 	liveStartupReconciled bool       // 实盘连接后是否已通过启动三方对账
 	liveLastReconciledAt  time.Time
+	evidenceOKUntil       time.Time // 运行证据「合格」结论的短缓存，见 runEvidenceReady
+	guard                 liveGuard // 实盘在途委托的进程内证据（发单/撤单时刻、退避），见 live_guard.go
 	hitl                  *HITLManager
 	cashRepo              *CashRepoManager
 	algo                  *AlgoExecutor
@@ -87,8 +89,15 @@ func NewEngine(store Store, risk Checker, set Settings, logger log.Logger) *Engi
 		overrideStore = os
 	}
 	e.hitl = NewHITLManager(overrideStore, func() time.Time { return e.clock() })
+	// 自主等级与宏观旋钮必须跨重启保持：L0/0% 重启后静默回到 L1/100% 等于替用户恢复下单。
+	if err := e.hitl.RestoreAutonomy(context.Background()); err != nil {
+		e.log.Errorf("autonomy restore failed; stay L0 until readable: %v", err)
+	}
 	e.cashRepo = NewCashRepoManager(DefaultCashRepoConfig())
 	e.algo = NewAlgoExecutor(e)
+	if as, ok := store.(AlgoStateStore); ok {
+		e.algo.store = as
+	}
 	e.algo.SetClock(func() time.Time { return e.clock() })
 	return e
 }
@@ -180,11 +189,12 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		order.Status = StatusRejected
 		order.Reason = reason
 		trails = append(trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: reason})
-		if err := e.store.Commit(ctx, Batch{
-			Orders: []Order{order},
-			Trails: trails,
-			Events: []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}},
-		}); err != nil {
+		evs := []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}}
+		if req.ForceExit && req.Side == string(brokerif.Sell) {
+			// 保护性退出发不出去不能只留在委托列表里：持仓仍在裸奔，必须叫人。
+			evs = append(evs, e.protectiveBlocked(order, reason))
+		}
+		if err := e.store.Commit(ctx, Batch{Orders: []Order{order}, Trails: trails, Events: evs}); err != nil {
 			return Order{}, err
 		}
 		return order, nil
@@ -202,9 +212,12 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		if !e.set.LiveEnabled {
 			return reject("实盘通道未打开")
 		}
-		evidence, err := e.PaperAdmission(ctx, "SIM", 40)
-		if err != nil || !evidence.RunEvidenceReady || evidence.RequiredDays < 20 {
-			return reject("连续真实交易日运行证据未通过；旧paper_days不作为准入依据")
+		// 运行证据是「能不能开始冒险」的闸门。保护性卖出只减少风险，且放行时
+		// （GrantLive）已核过证据——昨天漏采一个 30 秒样本不能让今天的止损发不出去。
+		if !(req.ForceExit && req.Side == string(brokerif.Sell)) {
+			if !e.runEvidenceReady(ctx) {
+				return reject("连续真实交易日运行证据未通过；旧paper_days不作为准入依据")
+			}
 		}
 		if e.liveBroker == nil {
 			// 三道闸过了但出口没装配是装配缺陷，fail-closed：宁可拒单也不让委托进无法执行的待确认窗。
@@ -323,11 +336,23 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		}
 	}
 
-	// 盯盘卖出是保护性退出，不等 30 秒确认窗。开仓和手动单仍要确认。
 	if req.FinalCheck != nil {
 		if err := req.FinalCheck(ctx); err != nil {
 			return Order{}, err
 		}
+	}
+	if book == BookLive && req.inheritedConfirm {
+		// 追价子单沿用原单的人工确认（范围由 inheritsConfirm 限定），直接进入待发出态；
+		// 真正发往柜台仍在账本事务之外由调用方完成。
+		order.Reason = "沿用原单确认的保护性追价"
+		if err := e.store.Commit(ctx, Batch{
+			Orders: []Order{order},
+			Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason}},
+			Events: []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}},
+		}); err != nil {
+			return Order{}, err
+		}
+		return order, nil
 	}
 	if book == BookLive {
 		order.Status = StatusPending
@@ -479,30 +504,12 @@ func (e *Engine) fillWithPool(ctx context.Context, batch *Batch, order *Order, p
 		}
 	}
 	amount := got.Price * float64(qty)
-	fee := e.set.Fee.Cost(amount, side == brokerif.Sell)
-	if side == brokerif.Buy {
-		cash.Cash -= amount + fee
-		prev := pos.Quantity
-		pos.Quantity += qty
-		if pos.Quantity > 0 {
-			pos.AvgCost = (pos.AvgCost*float64(prev) + got.Price*float64(qty)) / float64(pos.Quantity)
-		}
-		pos.Available = ashare.Sellable(pos.Quantity, pos.Quantity-pos.Available)
-	} else {
-		cash.Cash += amount - fee
-		cash.RealizedPnL += (got.Price-pos.AvgCost)*float64(qty) - fee
-		pos.Quantity -= qty
-		pos.Available -= qty
-		if pos.Available < 0 {
-			pos.Available = 0
-		}
-		if pos.BaseLockedQty > pos.Quantity {
-			pos.BaseLockedQty = pos.Quantity
-		}
-		if pos.T0ReservedQty > pos.Available {
-			pos.T0ReservedQty = pos.Available
-		}
+	prior, err := e.orderFills(ctx, *order)
+	if err != nil {
+		return err
 	}
+	fee := e.incrementalFee(prior, amount, side == brokerif.Sell)
+	bookFill(&cash, &pos, order.Side, qty, got.Price, fee)
 	if q.Close > 0 {
 		pos.LastPrice = q.Close
 	} else {
@@ -529,8 +536,11 @@ func (e *Engine) fillWithPool(ctx context.Context, batch *Batch, order *Order, p
 	batch.Fills = append(batch.Fills, fill)
 	batch.Trails = append(batch.Trails, Trail{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason})
 	batch.Events = append(batch.Events, Event{Subject: events.SubjectTradeFill, Payload: fill})
-	if tcaEv, ok := buildTCAEvent(*order, []Fill{fill}, pos.LastPrice, e.clock()); ok {
-		batch.Events = append(batch.Events, tcaEv)
+	// 整单成交后归因一次；部分成交后撤单的归因见 cancelOrder/chase。
+	if order.Status == StatusFilled {
+		if tcaEv, ok := buildTCAEvent(*order, append(prior, fill), pos.LastPrice, e.clock()); ok {
+			batch.Events = append(batch.Events, tcaEv)
+		}
 	}
 	return nil
 }
@@ -655,7 +665,9 @@ func (e *Engine) cancelOrder(ctx context.Context, clientID string) (Order, error
 	if order.Status == StatusPending {
 		return e.void(ctx, order, "确认已放弃")
 	}
-	if order.Status != StatusSubmitted && order.Status != StatusPartial {
+	// 实盘 cancelling 允许人工再撤：撤单请求可能丢失或被柜台拒绝，不能把人锁在外面。
+	recancel := order.Book == BookLive && order.Status == StatusCancelling
+	if order.Status != StatusSubmitted && order.Status != StatusPartial && !recancel {
 		return Order{}, fmt.Errorf("%w: 当前状态 %s 不能撤单", ErrInvalid, order.Status)
 	}
 	if order.Book == BookLive {
@@ -669,12 +681,29 @@ func (e *Engine) cancelOrder(ctx context.Context, clientID string) (Order, error
 		}
 		return order, nil
 	}
+	return e.closeOrder(ctx, order, "已撤")
+}
+
+// closeOrder 把委托的剩余数量撤掉（模拟撤单，或任一账本的当日有效期届满）并做一次整单 TCA 归因。
+func (e *Engine) closeOrder(ctx context.Context, order Order, reason string) (Order, error) {
 	order.Status = StatusCancelled
-	order.Reason = "已撤"
+	order.Reason = reason
+	evs := []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}}
+	fills, err := e.orderFills(ctx, order)
+	if err != nil {
+		return Order{}, err
+	}
+	pos, _, err := e.store.LoadPosition(ctx, order.Book, order.Symbol)
+	if err != nil {
+		return Order{}, err
+	}
+	if tcaEv, ok := buildTCAEvent(order, fills, pos.LastPrice, e.clock()); ok {
+		evs = append(evs, tcaEv)
+	}
 	if err := e.store.Commit(ctx, Batch{
 		Orders: []Order{order},
 		Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason}},
-		Events: []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}},
+		Events: evs,
 	}); err != nil {
 		return Order{}, err
 	}
@@ -798,15 +827,37 @@ func (e *Engine) reconcile(ctx context.Context, account string, remote []RemoteP
 	if err != nil {
 		return false, nil, fmt.Errorf("%w: 账户只能是 SIM 或 LIVE", ErrInvalid)
 	}
+	if err := e.prepareDay(ctx, book, false, false); err != nil {
+		e.log.Warnf("day roll before reconcile: %v", err)
+	}
 	local, err := e.store.ListPositions(ctx, book)
 	if err != nil {
 		return false, nil, err
+	}
+	open, err := e.store.ListOpen(ctx, book, "")
+	if err != nil {
+		return false, nil, err
+	}
+	frozenSell := map[string]int{}
+	for _, o := range open {
+		if o.Side == string(brokerif.Sell) && o.Volume > o.Filled {
+			frozenSell[o.Symbol] += o.Volume - o.Filled
+		}
 	}
 	want := map[string]RemotePosition{}
 	for _, r := range remote {
 		want[r.Symbol] = r
 	}
 	var diffs []string
+	moving := e.guard.movingSymbols(open, e.clock())
+	hard, settling := false, map[string]bool{}
+	note := func(sym string) {
+		if book == BookLive && moving[sym] {
+			settling[sym] = true
+		} else {
+			hard = true
+		}
+	}
 	seen := map[string]bool{}
 	for _, p := range local {
 		if p.Quantity == 0 {
@@ -814,8 +865,9 @@ func (e *Engine) reconcile(ctx context.Context, account string, remote []RemoteP
 		}
 		seen[p.Symbol] = true
 		r, ok := want[p.Symbol]
-		if !ok || r.Quantity != p.Quantity || r.Available != p.Available {
+		if !ok || r.Quantity != p.Quantity || !availableMatches(p, frozenSell[p.Symbol], r.Available) {
 			diffs = append(diffs, fmt.Sprintf("%s 本地 %d 外部 %d", p.Symbol, p.Quantity, r.Quantity))
+			note(p.Symbol)
 		}
 	}
 	for _, r := range remote {
@@ -823,12 +875,14 @@ func (e *Engine) reconcile(ctx context.Context, account string, remote []RemoteP
 			continue
 		}
 		diffs = append(diffs, fmt.Sprintf("%s 本地 0 外部 %d", r.Symbol, r.Quantity))
+		note(r.Symbol)
 	}
 	cash, err := e.cash(ctx, book)
 	if err != nil {
 		return false, nil, err
 	}
-	if len(diffs) > 0 {
+	// 持仓文件与成交回报不是原子快照：刚成交或仍在途的标的先观察 reconcileSettle。
+	if e.settleDiffs("2way/", settling, e.clock()) || hard {
 		cash.OpenHalted = true
 		cash.HaltReason = "持仓对账不平"
 	}
@@ -854,6 +908,13 @@ func (e *Engine) cash(ctx context.Context, book string) (Cash, error) {
 	}
 	cash.Book = book
 	return cash, nil
+}
+
+// SetClock 覆盖引擎时钟（单测确定性用，与 AlgoExecutor.SetClock 同例）。
+func (e *Engine) SetClock(fn func() time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.now = fn
 }
 
 func (e *Engine) clock() time.Time {
@@ -887,34 +948,56 @@ func confirmPayload(o Order) map[string]any {
 
 // Confirm 把待确认的实盘委托核准为已提交。超时则作废。文件单出口在公开
 // 入口 Confirm 的第二段完成（M13-T03：先落 submitted，后写文件，再入账回执）。
-func (e *Engine) confirm(ctx context.Context, clientID string) (Order, error) {
+//
+// refuse 非空表示委托已在本事务内作废：由调用方在提交后返回给用户。若直接当 err
+// 返回，账本事务会回滚，作废就不会落库。
+func (e *Engine) confirm(ctx context.Context, clientID string) (out Order, refuse, err error) {
 	order, ok, err := e.store.LoadOrder(ctx, strings.TrimSpace(clientID))
 	if err != nil {
-		return Order{}, err
+		return Order{}, nil, err
 	}
 	if !ok {
-		return Order{}, ErrNotFound
+		return Order{}, nil, ErrNotFound
 	}
 	if order.Status != StatusPending {
-		return Order{}, fmt.Errorf("%w: 当前状态 %s 不能确认", ErrInvalid, order.Status)
+		return Order{}, nil, fmt.Errorf("%w: 当前状态 %s 不能确认", ErrInvalid, order.Status)
+	}
+	voidWith := func(reason string) (Order, error, error) {
+		voided, err := e.void(ctx, order, reason)
+		if err != nil {
+			return Order{}, nil, err
+		}
+		return voided, fmt.Errorf("%w: %s", ErrInvalid, reason), nil
 	}
 	if confirmExpired(order, e.clock()) {
-		if _, err := e.void(ctx, order, "确认超时作废"); err != nil {
-			return Order{}, err
+		return voidWith("确认超时作废")
+	}
+	if order.Book == BookLive {
+		// 下单时过了闸不等于现在还放行：30 秒确认窗内用户可能已收权、停开仓或降到 L0。
+		reason, err := e.liveGateRevoked(ctx, order)
+		if err != nil {
+			return Order{}, nil, err
 		}
-		return Order{}, fmt.Errorf("%w: 确认超时作废", ErrInvalid)
-	}
-	if order.Book == BookLive && !e.set.BrokerConnected {
-		return Order{}, fmt.Errorf("%w: 柜台通道未连接", ErrInvalid)
-	}
-	if order.Book == BookLive && e.liveBroker == nil {
-		return Order{}, fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
+		if reason != "" {
+			return voidWith(reason)
+		}
+		if !e.set.BrokerConnected {
+			return Order{}, nil, fmt.Errorf("%w: 柜台通道未连接", ErrInvalid)
+		}
+		if err := e.liveChannelReady(order); err != nil {
+			return Order{}, nil, err
+		}
 	}
 	check, err := e.risk.Check(ctx, CheckIn{ClientOrderID: order.ClientOrderID, Account: accountOf(order.Book), Symbol: order.Symbol, Side: order.Side, Price: order.Price, Volume: order.Volume, Source: order.Source, Operator: order.Operator})
 	if err != nil || !check.Approved {
-		return Order{}, fmt.Errorf("%w: 确认时最新风控未通过", ErrInvalid)
+		return Order{}, nil, fmt.Errorf("%w: 确认时最新风控未通过", ErrInvalid)
 	}
 	if check.Volume > 0 && check.Volume < order.Volume {
+		if order.Side == string(brokerif.Buy) {
+			if n, err := ashare.RoundBuy(order.Symbol, check.Volume); err != nil || n != check.Volume {
+				return voidWith("风控缩量后不是合法手数")
+			}
+		}
 		order.Volume = check.Volume
 	}
 	order.Status = StatusSubmitted
@@ -924,23 +1007,36 @@ func (e *Engine) confirm(ctx context.Context, clientID string) (Order, error) {
 		Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason}},
 		Events: []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}},
 	}); err != nil {
-		return Order{}, err
+		return Order{}, nil, err
 	}
-	return order, nil
+	return order, nil, nil
 }
 
-// ExpireConfirms 作废超过确认窗的实盘委托。
+// ExpireConfirms 作废超过确认窗、或放行条件已被收回的实盘委托。
 func (e *Engine) expireConfirms(ctx context.Context) error {
+	if e.hitl != nil {
+		if err := e.hitl.RestoreAutonomy(ctx); err != nil {
+			e.log.Warnf("autonomy still unreadable, staying at L0: %v", err)
+		}
+	}
 	rows, err := e.store.ListByStatus(ctx, StatusPending)
 	if err != nil {
 		return err
 	}
 	now := e.clock()
 	for _, order := range rows {
-		if !confirmExpired(order, now) {
+		reason := ""
+		if confirmExpired(order, now) {
+			reason = "确认超时作废"
+		} else if order.Book == BookLive {
+			if reason, err = e.liveGateRevoked(ctx, order); err != nil {
+				return err
+			}
+		}
+		if reason == "" {
 			continue
 		}
-		if _, err := e.void(ctx, order, "确认超时作废"); err != nil {
+		if _, err := e.void(ctx, order, reason); err != nil {
 			return err
 		}
 	}
@@ -950,10 +1046,14 @@ func (e *Engine) expireConfirms(ctx context.Context) error {
 func (e *Engine) void(ctx context.Context, order Order, reason string) (Order, error) {
 	order.Status = StatusCancelled
 	order.Reason = reason
+	evs := []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}}
+	if protectiveOrder(order) {
+		evs = append(evs, e.protectiveBlocked(order, reason))
+	}
 	if err := e.store.Commit(ctx, Batch{
 		Orders: []Order{order},
 		Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: reason}},
-		Events: []Event{{Subject: events.SubjectTradeOrder, Payload: orderPayload(order)}},
+		Events: evs,
 	}); err != nil {
 		return Order{}, err
 	}

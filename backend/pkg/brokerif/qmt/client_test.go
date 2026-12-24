@@ -222,3 +222,21 @@ func TestQMTRejectsNonLoopbackHTTPAndMarks5xxUnknown(t *testing.T) {
 		t.Fatalf("IDENTITY_CONFLICT must be ErrTransportUnknown, got %v", err)
 	}
 }
+
+func TestSubmitOrderTickFollowsInstrument(t *testing.T) {
+	c, err := New(Config{URL: "http://127.0.0.1:1", AccountID: "A1", AllowLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sym   string
+		price float64
+		legal bool
+	}{{"510300.SH", 4.123, true}, {"159915.SZ", 2.001, true}, {"113050.SH", 115.125, true}, {"600519.SH", 10.005, false}, {"510300.SH", 4.1234, false}} {
+		_, err := c.SubmitOrder(context.Background(), brokerif.Order{ClientID: "e1", Symbol: tc.sym, Side: brokerif.Buy, Price: tc.price, Volume: 100})
+		// 桩地址不可达：合法报价应走到传输层，非法报价在本地就被拒。
+		if IsTransportUnknown(err) != tc.legal {
+			t.Fatalf("%s @%v: legal=%v err=%v", tc.sym, tc.price, tc.legal, err)
+		}
+	}
+}

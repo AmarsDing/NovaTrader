@@ -47,6 +47,22 @@ func (s *TradeService) SetHITLAutonomy(ctx context.Context, cfg biz.AutonomyConf
 	return s.e.HITL().SetAutonomy(ctx, cfg, actor, reasonCode)
 }
 
+// Algo 返回引擎内由 Runner 驱动的算法执行器；引擎未装配时返回空执行器（只读为空，不会下单）。
+func (s *TradeService) Algo() *biz.AlgoExecutor {
+	if s.e == nil || s.e.Algo() == nil {
+		return biz.NewAlgoExecutor(nil)
+	}
+	return s.e.Algo()
+}
+
+// ResolveReconcileHalt 由操作员核对后解除对账停机（必须填写操作人与处置说明，引擎侧留痕）。
+func (s *TradeService) ResolveReconcileHalt(ctx context.Context, account, operator, note string) (biz.AccountView, error) {
+	if s.e == nil {
+		return biz.AccountView{}, biz.ErrInvalid
+	}
+	return s.e.ResolveReconcileHalt(ctx, account, operator, note)
+}
+
 // CashRepoPlan 预览 14:52–15:25 尾盘国债逆回购出借计划（只读干跑，不触碰实盘柜台）。
 func (s *TradeService) CashRepoPlan(ctx context.Context, account string, quotes biz.RepoQuotes) (biz.RepoPlanResult, error) {
 	if s.e == nil || s.e.CashRepo() == nil {

@@ -301,6 +301,16 @@ func EvaluateETFRotation(in ETFRotationInput) ETFRotationResult {
 			continue
 		}
 
+		// 日收盘价跳变超过涨跌停可能的幅度，只能是份额拆分/折算未复权。用这种序列算出的
+		// 趋势分与均线完全失真（1 拆 2 会被当成单日 -50% 而误触发全仓防御），按数据未就绪处理。
+		jumpFrom := max(0, len(mkt.Closes)-needBars-1)
+		if at := unadjustedJump(mkt.Closes[jumpFrom:]); at >= 0 {
+			row.Filtered = true
+			row.FilterReasons = append(row.FilterReasons, fmt.Sprintf("unadjusted_price_jump: bar=%d", jumpFrom+at))
+			rows[i] = row
+			continue
+		}
+
 		// 检查窗口内价格全部有效
 		slopeSlice := mkt.Closes[len(mkt.Closes)-cfg.SlopeWindow:]
 		maSlice := mkt.Closes[len(mkt.Closes)-cfg.MAWindow:]
@@ -459,7 +469,7 @@ func EvaluateETFRotation(in ETFRotationInput) ETFRotationResult {
 		// 合格标的少于 MinHoldings（默认 3 只）时，单只硬上限 <= 1/MinHoldings 防过度集中，
 		// 剩余预算自动路由至防御债/金/货币 ETF，确保总权重严格守恒为 1.0。
 		maxSingle := 1.0 / float64(cfg.MinHoldings)
-		allocated := assignCappedInverseVolWeights(&res, selectedIdx, cfg.MinVolFloor, maxSingle)
+		allocated := assignCappedInverseVolWeights(&res, selectedIdx, cfg.MinVolFloor, 1.0, maxSingle)
 		remainder := round6(math.Max(0, 1.0-allocated))
 		if remainder > 1e-6 {
 			allocateDefensiveBudget(&res, cfg, remainder)
@@ -493,10 +503,15 @@ func allocateDefensiveBudget(res *ETFRotationResult, cfg ETFRotationConfig, budg
 	}
 
 	if len(strongDef) > 0 {
-		assignScaledInverseVolWeights(res, strongDef, cfg.MinVolFloor, budget)
-		return
+		// 单只防御 ETF 不超过 maxSingleDefensiveETF：黄金与长债自身也会大幅回撤，
+		// 只剩一只合格时把 100% 压上去不是防御。余下的进货币 ETF。
+		allocated := assignCappedInverseVolWeights(res, strongDef, cfg.MinVolFloor, budget, maxSingleDefensiveETF)
+		budget = round6(budget - allocated)
+		if budget <= 1e-6 {
+			return
+		}
 	}
-	// 国债与黄金均转弱、已被选入或数据缺失时，将剩余防御预算泊入场内 T+0 货币 ETF
+	// 国债与黄金均转弱、已被选入、已触及单只上限或数据缺失时，将剩余防御预算泊入场内 T+0 货币 ETF
 	res.MoneyETFWeight = round6(res.MoneyETFWeight + budget)
 	res.TargetWeights[cfg.MoneyETFSymbol] = round6(res.TargetWeights[cfg.MoneyETFSymbol] + budget)
 	found := false
@@ -511,7 +526,25 @@ func allocateDefensiveBudget(res *ETFRotationResult, cfg ETFRotationConfig, budg
 	}
 }
 
-func assignCappedInverseVolWeights(res *ETFRotationResult, indices []int, minVolFloor, maxPerETF float64) float64 {
+// maxSingleDefensiveETF 是防御模式下单只债/金 ETF 的权重上限。
+const maxSingleDefensiveETF = 0.6
+
+// unadjustedJump 返回首个不可能由交易产生的日间跳变位置，没有则为 -1。
+// 场内 ETF 最大涨跌幅 20%（创业板/科创板系），放宽到 21% 容纳四舍五入。
+func unadjustedJump(closes []float64) int {
+	for i := 1; i < len(closes); i++ {
+		if closes[i-1] <= 0 || !finite(closes[i-1]) || !finite(closes[i]) {
+			continue // 非法价格由后续校验按原因拒绝
+		}
+		if r := closes[i] / closes[i-1]; r > 1.21 || r < 0.79 {
+			return i
+		}
+	}
+	return -1
+}
+
+// assignCappedInverseVolWeights 把 budget 按反波动率分配，单只不超过 maxPerETF，返回实际分配量。
+func assignCappedInverseVolWeights(res *ETFRotationResult, indices []int, minVolFloor, budget, maxPerETF float64) float64 {
 	invVols := make([]float64, len(indices))
 	for k, idx := range indices {
 		vol := minVolFloor
@@ -520,10 +553,13 @@ func assignCappedInverseVolWeights(res *ETFRotationResult, indices []int, minVol
 		}
 		invVols[k] = 1.0 / vol
 	}
-	wVec, _ := projectCappedWeights(invVols, maxPerETF)
+	if budget <= 0 {
+		return 0
+	}
+	wVec, _ := projectCappedWeights(invVols, maxPerETF/budget)
 	totalW := 0.0
 	for k, idx := range indices {
-		w := round6(wVec[k])
+		w := round6(wVec[k] * budget)
 		res.Rows[idx].Selected = true
 		res.Rows[idx].TargetWeight = w
 		res.TargetWeights[res.Rows[idx].Symbol] = w
