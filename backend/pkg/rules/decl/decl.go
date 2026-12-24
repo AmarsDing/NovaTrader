@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -151,6 +152,10 @@ func Parse(data []byte) (*Definition, error) {
 	if err := dec.Decode(&d); err != nil {
 		return nil, errSyntax("$", "invalid json: %v", err)
 	}
+	// Decode 只读第一个 JSON 值；后面还有内容说明定义粘坏了或拼了两份，按哪份执行都是猜。
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errSyntax("$", "unexpected content after definition")
+	}
 	if d.Version != FormatVersion {
 		return nil, errSyntax("version", "unsupported version %d (want %d)", d.Version, FormatVersion)
 	}
@@ -213,6 +218,34 @@ func Parse(data []byte) (*Definition, error) {
 		}
 	}
 	return &d, nil
+}
+
+// MinBars 是求值所需的最少日线根数（窗口算子的最大周期；rsi/atr/涨停计数还要多一根做前收）。
+// 快照根数低于它时相应条件永远取不到数，策略会静默地一只票都选不出来，装载方应据此拒绝。
+func (d *Definition) MinBars() int {
+	n := 0
+	var walk func(*Expr)
+	walk = func(e *Expr) {
+		if e == nil {
+			return
+		}
+		switch e.Op {
+		case "ma_close", "ma_amount", "high_n", "low_n", "ema_close":
+			n = max(n, int(*e.Args[0].Num))
+		case "rsi_n", "atr_n", "limit_up_count_n":
+			n = max(n, int(*e.Args[0].Num)+1)
+		}
+		for _, a := range e.Args {
+			walk(a)
+		}
+	}
+	walk(d.Filter)
+	for _, a := range d.Score.Adds {
+		walk(a.When)
+		walk(a.Num)
+	}
+	walk(d.Entry.Price)
+	return n
 }
 
 type budget struct{ nodes int }

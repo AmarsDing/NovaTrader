@@ -185,7 +185,7 @@ func (s *Strategy) EntryPlan(ctx context.Context, snap rules.Snapshot) (rules.Pl
 	}
 	hold := res.HoldDays
 	if hold <= 0 {
-		hold = 3
+		hold = s.holdDays // 与 ExitPlan 的时间止损同一口径
 	}
 	reason := strings.TrimSpace(res.Reason)
 	if reason == "" {

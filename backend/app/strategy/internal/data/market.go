@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 
 const (
 	historyDays  = 120 // 往前取多少个自然日的日线，约 80 个交易日
-	keepBars     = 60
+	keepBars     = biz.SnapshotBars
 	snapMaxAge   = 2 * time.Minute
 	symbolFilter = 1000 // 代码数超过这个就不加 IN 条件，直接按时间取全市场
 )
@@ -50,7 +51,7 @@ func NewMarketSource(d *Data, bars *marketClient, logger log.Logger) biz.MarketS
 // 最多留两个交易日（今天/昨天），扫描热路径每天只查一次库。
 // 读取一律浅拷贝交付 map——pkg/rules 全部消费方只读 Bars 已逐文件核实，
 // 切片本体共享不复制；钉死在 market_cache_test.go。
-// 串行化约定：当前所有触缓存路径都在 biz 的 scanMu 下（scan/exit 扫描）；
+// 并发约定：买入扫描与卖出扫描分属两把锁、可同时触达缓存，靠本结构自己的 mu 保证安全；
 // 未命中路径 put 后不回读缓存（直接克隆手上的 map），key 即便被第三日并发
 // put 挤出 keep-2 窗口也不会把 nil 静默交付成空仓。
 type dayBarsCache struct {
@@ -149,6 +150,9 @@ func (m *marketSource) build(ctx context.Context, basics []*ent.StockBasic, asOf
 			Symbol: b.StockCode, Name: b.StockName, ST: b.StFlag, Suspended: b.SuspendFlag,
 			AsOf: asOf, Bars: bars[b.StockCode], Today: today[b.StockCode],
 		}
+		if q, ok := rawQuotes[b.StockCode]; ok {
+			m.applyPreClose(&s, q.PreClose)
+		}
 		if b.ListDate != nil {
 			s.ListDate = localDate(*b.ListDate)
 		}
@@ -156,6 +160,50 @@ func (m *marketSource) build(ctx context.Context, basics []*ent.StockBasic, asOf
 	}
 	m.enrichFactors(ctx, basics, out, rawQuotes, asOf)
 	return out, nil
+}
+
+// applyPreClose 用行情源昨收修正快照基准。日线只到昨天，复权基准也只到昨天；当天除权时昨收已是除权参考价，
+// 必须把历史日线一并折过来，否则涨跌停、均线、涨幅和止损全部错位（10 送 10 当天看成跌 50%）。
+// 仅当末根日线就是上一交易日时才能断定差额来自除权；更早说明缺日线，只修正昨收、不动历史。
+func (m *marketSource) applyPreClose(s *rules.Snapshot, pre float64) {
+	n := len(s.Bars)
+	if !(pre > 0) || !isFiniteFloat64(pre) || n == 0 {
+		return
+	}
+	s.PreClose = pre
+	last := s.Bars[n-1]
+	if last.Close <= 0 || math.Abs(pre-last.Close) < 0.005 {
+		return
+	}
+	prevDay, err := tradecal.Default.PrevOpen(dayStart(s.AsOf))
+	k := pre / last.Close
+	if err != nil || !dayStart(last.Time).Equal(dayStart(prevDay)) || k >= 1 || k < 0.1 {
+		m.log.Warnf("%s: 行情昨收 %.2f 与末根日线 %s 收盘 %.2f 不一致，日线可能缺失，历史价未折算",
+			s.Symbol, pre, last.Time.Format("2006-01-02"), last.Close)
+		return
+	}
+	// 日线切片与缓存共享，折算必须写到新切片。
+	bars := make([]rules.Bar, n)
+	for i, b := range s.Bars {
+		adj := b.Adj
+		if adj <= 0 {
+			adj = 1
+		}
+		b.Open, b.High, b.Low, b.Close, b.Adj = b.Open*k, b.High*k, b.Low*k, b.Close*k, adj*k
+		bars[i] = b
+	}
+	s.Bars = bars
+}
+
+// SampleMicro 实现 biz.MicroSampler：只读 Redis 最新快照喂给微结构窗口，不查库、不发 HTTP。
+func (m *marketSource) SampleMicro(ctx context.Context, symbols []string, asOf time.Time) {
+	if len(symbols) == 0 {
+		return
+	}
+	_, quotes := m.todayBars(ctx, symbols, asOf)
+	for sym, q := range quotes {
+		defaultMicroTracker.ObserveQuote(sym, q)
+	}
 }
 
 // dailyBars 取 asOf 当天之前的日线。小批量（≤symbolFilter）批量直拉、不走缓存；

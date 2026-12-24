@@ -226,6 +226,10 @@ const MISS_LABEL: Record<string, string> = {
   after_cutoff: '已过 14:50',
   no_quote: '没有行情',
   miss_shape: '形态未命中',
+  negative_news: '当日重大利空',
+  veto_blocked: '硬排雷否决',
+  stage_blocked: '情绪阶段不开新仓',
+  overlay_blocked: '外盘风险关闭，不开新仓',
 }
 
 /** 漏斗漏选原因代码 → 中文。 */

@@ -30,6 +30,8 @@ const (
 	schedEvery    = 30 * time.Second
 	alertDebounce = 2 * time.Second
 	beatEvery     = 15 * time.Second
+	exitEvery     = 15 * time.Second // 止损检查间隔上限，scan_interval 更短时跟随它
+	microEvery    = 3 * time.Second  // 持仓盘口采样间隔
 	jobPremarket  = "m06-premarket-scan"
 	jobOutcomes   = "m06-outcomes"
 )
@@ -63,6 +65,8 @@ type Runner struct {
 	lastScan        time.Time
 	lastFull        time.Time
 	lastExp         time.Time
+	lastExit        time.Time
+	lastMicro       time.Time
 	lastSch         time.Time
 	executionCursor int
 	closureCursor   int
@@ -117,9 +121,10 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 	loopCtx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
-	r.wg.Add(5)
+	r.wg.Add(6)
 	go r.loop(loopCtx, r.housekeep)
 	go r.loop(loopCtx, r.step)
+	go r.loop(loopCtx, r.exitStep)
 	go r.executionLoop(loopCtx)
 	go r.beatLoop(loopCtx)
 	go r.closeLoop(loopCtx)
@@ -223,18 +228,37 @@ func (r *Runner) step(ctx context.Context, now time.Time) {
 		r.takeAlerts(now, true)
 		rep, err := r.scan(ctx, biz.ScanRequest{Pool: biz.PoolIntraday, Full: true, AsOf: now})
 		r.report(rep, err)
-		r.exits(ctx, now)
 	case now.Sub(r.lastScan) >= cfg.ScanInterval:
 		r.lastScan = now
 		syms := r.takeAlerts(now, true)
 		rep, err := r.scan(ctx, biz.ScanRequest{Pool: biz.PoolIntraday, Symbols: syms, AsOf: now})
 		r.report(rep, err)
-		r.exits(ctx, now)
 	default:
 		if syms := r.takeAlerts(now, false); len(syms) > 0 {
 			rep, err := r.scan(ctx, biz.ScanRequest{Pool: biz.PoolIntraday, Symbols: syms, AsOf: now})
 			r.report(rep, err)
 		}
+	}
+}
+
+// exitStep 独立于买入扫描：买入扫描要等模型研判（30 只 × 最长 30 秒 ÷ 并发），止损不能排在它后面。
+func (r *Runner) exitStep(ctx context.Context, now time.Time) {
+	sess, err := r.cal.SessionAt(now)
+	if err != nil || !sess.Trading {
+		return
+	}
+	every := exitEvery
+	if si := r.uc.Settings().ScanInterval; si < every {
+		every = si
+	}
+	if now.Sub(r.lastExit) >= every {
+		r.lastExit, r.lastMicro = now, now
+		r.exits(ctx, now)
+		return
+	}
+	if now.Sub(r.lastMicro) >= microEvery {
+		r.lastMicro = now
+		r.uc.SampleMicro(ctx, now)
 	}
 }
 

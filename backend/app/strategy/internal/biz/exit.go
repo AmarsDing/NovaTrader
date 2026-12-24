@@ -2,7 +2,9 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -51,8 +53,8 @@ type DropDiagnoseResponse struct {
 // → P3 次日 09:20-09:25 集合竞价分层 → P4 30s 急跌三路定性/VWAP 移动止盈/固定止盈/事件半衰期/退潮/时间止损。
 // Kill Switch 不影响卖出。
 func (uc *Usecase) ScanExits(ctx context.Context, asOf time.Time) ([]int, error) {
-	uc.scanMu.Lock()
-	defer uc.scanMu.Unlock()
+	uc.exitMu.Lock()
+	defer uc.exitMu.Unlock()
 	if asOf.IsZero() {
 		asOf = time.Now()
 	}
@@ -70,6 +72,7 @@ func (uc *Usecase) ScanExits(ctx context.Context, asOf time.Time) ([]int, error)
 			symbols = append(symbols, h.Symbol)
 		}
 	}
+	uc.watch = symbols
 	if len(symbols) == 0 {
 		return nil, nil
 	}
@@ -102,8 +105,9 @@ func (uc *Usecase) ScanExits(ctx context.Context, asOf time.Time) ([]int, error)
 		pos := rules.Position{Symbol: h.Symbol, Quantity: h.Quantity, Available: h.Available, AvgCost: h.AvgCost}
 		opened := ""
 		if buy != nil {
-			pos.StopLoss, pos.TakeProfit, opened = buy.StopLoss, buy.TakeProfit, buy.Strategy
+			opened = buy.Strategy
 			pos.HoldDays = uc.holdDays(buy.TradeDate, day)
+			buy = uc.rebaseBuy(s, buy, &pos)
 		}
 		st := rules.ByName(p.Strategies, opened)
 		holdMax := resolveHoldMax(st, buy)
@@ -143,11 +147,11 @@ func (uc *Usecase) ScanExits(ctx context.Context, asOf time.Time) ([]int, error)
 			continue
 		}
 
-		cooled, err := uc.cooled(ctx, s.Symbol, rules.SideSell, asOf, p)
+		blocked, err := uc.sellBlocked(ctx, s, plan.ExitKind, asOf, p)
 		if err != nil {
 			return ids, err
 		}
-		if cooled {
+		if blocked {
 			continue
 		}
 		sig := &Signal{
@@ -155,7 +159,7 @@ func (uc *Usecase) ScanExits(ctx context.Context, asOf time.Time) ([]int, error)
 			Side: rules.SideSell, Strategy: opened, VersionID: p.VersionID,
 			Entry: plan.Price, EntryLow: plan.Price, EntryHigh: plan.Price,
 			StopLoss: pos.StopLoss, TakeProfit: pos.TakeProfit,
-			PositionPct: sellRatio, ValidUntil: validUntil(asOf, p.TTL),
+			PositionPct: sellRatio, ValidUntil: validSellUntil(asOf, p.TTL),
 			ExitKind: plan.ExitKind, ExitTier: exitTier, OrderStyle: orderStyle,
 			Reason: plan.Reason, Status: StatusPending, TraceID: trace,
 		}
@@ -166,6 +170,121 @@ func (uc *Usecase) ScanExits(ctx context.Context, asOf time.Time) ([]int, error)
 		ids = append(ids, id)
 	}
 	return ids, nil
+}
+
+// rebaseBuy 把买入信号里的原始价（止损/止盈/入场/成交价）折算到当前除权口径，写入 pos 并返回折算后的副本。
+// 不折算时 10 送 10 次日现价腰斩、派息 5% 次日现价下移，都会立刻「触及止损」把仓位清掉。
+func (uc *Usecase) rebaseBuy(s rules.Snapshot, buy *Signal, pos *rules.Position) *Signal {
+	pos.StopLoss, pos.TakeProfit = buy.StopLoss, buy.TakeProfit
+	k, ok := s.AdjSince(buy.TradeDate)
+	if !ok {
+		uc.warnf("exit %s: 买入日 %s 不在日线窗口内，止损按原价执行，期间若有除权需人工核对", s.Symbol, buy.TradeDate.Format("2006-01-02"))
+	}
+	if math.Abs(k-1) < 1e-6 {
+		return buy
+	}
+	c := *buy
+	cent := func(v float64) float64 { return math.Round(v*k*100) / 100 }
+	c.Entry, c.StopLoss, c.TakeProfit = cent(buy.Entry), cent(buy.StopLoss), cent(buy.TakeProfit)
+	if buy.ExecutedPrice != nil {
+		v := cent(*buy.ExecutedPrice)
+		c.ExecutedPrice = &v
+	}
+	pos.StopLoss, pos.TakeProfit = c.StopLoss, c.TakeProfit
+	// 柜台除权后通常会同步下调成本价，本地模拟账本不会。离原始成交价更近就说明还没调过。
+	raw := buy.Entry
+	if buy.ExecutedPrice != nil && *buy.ExecutedPrice > 0 {
+		raw = *buy.ExecutedPrice
+	}
+	if pos.AvgCost > 0 && math.Abs(pos.AvgCost-raw) < math.Abs(pos.AvgCost-raw*k) {
+		pos.AvgCost *= k
+	}
+	uc.infof("exit %s: 持仓期间除权，折算系数 %.4f，止损 %.2f→%.2f", s.Symbol, k, buy.StopLoss, c.StopLoss)
+	return &c
+}
+
+// SampleMicro 给当前可卖持仓补一次盘口采样。只有每次扫描才看一眼盘口时，10 秒封单骤降永远测不到。
+func (uc *Usecase) SampleMicro(ctx context.Context, asOf time.Time) {
+	ms, ok := uc.market.(MicroSampler)
+	if !ok {
+		return
+	}
+	uc.exitMu.Lock()
+	symbols := uc.watch
+	uc.exitMu.Unlock()
+	if len(symbols) > 0 {
+		ms.SampleMicro(ctx, symbols, asOf)
+	}
+}
+
+// exitRank 是卖出的紧急程度：减仓 < 清仓 < 不可豁免的 P0。
+func exitRank(kind string) int {
+	switch kind {
+	case rules.ExitStopLoss, rules.ExitBadNews, rules.ExitLogicInvalid:
+		return 3
+	case rules.ExitBrokenBoardPartial, rules.ExitAuctionHighBreak:
+		return 1
+	default:
+		return 2
+	}
+}
+
+// sellBlocked 判断新的卖出决策是否要让位给已有卖出信号。同级及更低级按「有未结信号 / 终结冷却」抑制；
+// 更高级的决策（例如半仓减仓后又跌破硬止损）不能等前一张信号 30 分钟过期，先撤掉旧信号再放行。
+// 仍未成交但限价已高于现价的清仓信号同样撤掉重报，否则止损单会一直挂在上方。
+func (uc *Usecase) sellBlocked(ctx context.Context, s rules.Snapshot, kind string, now time.Time, p Params) (bool, error) {
+	last, err := uc.signals.Latest(ctx, uc.cfg.Book, s.Symbol, rules.SideSell)
+	if err != nil || last == nil {
+		return false, err
+	}
+	rank, lastRank := exitRank(kind), exitRank(last.ExitKind)
+	if last.Status.Terminal() || last.Status == StatusDone {
+		return rank <= lastRank && now.Sub(last.UpdatedAt) < p.SellCooldown, nil
+	}
+	why := ""
+	switch {
+	case rank > lastRank:
+		why = "被更高优先级的卖出替代：" + kind
+	case rank > 1 && rank == lastRank && s.Last() < last.Entry-1e-9 && now.Sub(last.CreatedAt) >= time.Minute:
+		why = fmt.Sprintf("限价 %.2f 已高于现价 %.2f，撤销重报", last.Entry, s.Last())
+	default:
+		return true, nil
+	}
+	switch last.Status {
+	case StatusPending, StatusApproved:
+		_, err = uc.signals.Transition(ctx, last.ID, last.Status, StatusCancelled, why, ActorStrategy, last.TraceID, uc.signalEnv(ctx), nil)
+		switch {
+		case err == nil:
+			return false, nil
+		case errors.Is(err, ErrExecutionProtected):
+			// 已有委托在途：由交易侧处理撤单。减仓单只冻结了一部分股数，余下可卖部分照样要止损。
+			return lastRank > 1, nil
+		case errors.Is(err, ErrConflict):
+			return true, nil // 状态刚被别人改掉，下一轮再看
+		default:
+			return true, err
+		}
+	case StatusExecuting:
+		return lastRank > 1, nil
+	default: // risk_checking 只持续毫秒级，下一轮再处理
+		return true, nil
+	}
+}
+
+// newsDrivenMin 是消息面维度分达到多少才算「由消息驱动」。
+const newsDrivenMin = 60
+
+// eventDriven 判断这笔买入是否以事件冲击为依据（模型引用了事件事实且消息面看多），且该事件在买入时已经发生。
+func eventDriven(s rules.Snapshot, buy *Signal) bool {
+	if buy == nil {
+		return false
+	}
+	cited := false
+	for _, id := range buy.Evidence {
+		cited = cited || id == factEventImpact
+	}
+	elapsed, ok := s.Factor(FactorEventElapsedHours)
+	return cited && buy.Dims["news"] >= newsDrivenMin && ok && !buy.Time.IsZero() && elapsed >= s.AsOf.Sub(buy.Time).Hours()
 }
 
 // DiagnoseIntradayDrop 对持仓或关注标的执行盘中 30 秒急跌三路定性诊断：
@@ -288,10 +407,9 @@ func (uc *Usecase) DiagnoseIntradayDrop(ctx context.Context, req DropDiagnoseReq
 			day := tradeDay(asOf)
 			if uc.signals != nil {
 				if b, err := uc.signals.LastDoneBuy(ctx, book, held.Symbol); err == nil && b != nil {
-					buy = b
 					opened = b.Strategy
-					pos.StopLoss, pos.TakeProfit = b.StopLoss, b.TakeProfit
 					pos.HoldDays = uc.holdDays(b.TradeDate, day)
+					buy = uc.rebaseBuy(*liveSnap, b, &pos)
 				}
 			}
 			p := uc.loadParams(ctx)
@@ -494,14 +612,17 @@ func buildExitContext(s rules.Snapshot, buy *Signal, holdMax int, hasPartialSold
 	} else if peak, ok := deriveHoldingPeakPrice(s, buy); ok {
 		ectx.PeakPrice = rules.Float64Ptr(peak)
 	}
-	if v, ok := s.Factor(FactorEventElapsedHours); ok {
-		ectx.EventElapsedHours = rules.Float64Ptr(v)
-	}
-	if v, ok := s.Factor(FactorEventHalfLifeHours); ok && v > 0 {
-		ectx.EventHalfLifeHours = rules.Float64Ptr(v)
-	}
-	if b, ok := s.FactorBool(FactorEventCAR75P); ok {
-		ectx.EventCARReached75P = rules.BoolPtr(b)
+	// 快照上的事件是「这只票近 7 天冲击最大的事件」，不等于买入理由；只有因它买入的仓位才按它的半衰期退场。
+	if eventDriven(s, buy) {
+		if v, ok := s.Factor(FactorEventElapsedHours); ok {
+			ectx.EventElapsedHours = rules.Float64Ptr(v)
+		}
+		if v, ok := s.Factor(FactorEventHalfLifeHours); ok && v > 0 {
+			ectx.EventHalfLifeHours = rules.Float64Ptr(v)
+		}
+		if b, ok := s.FactorBool(FactorEventCAR75P); ok {
+			ectx.EventCARReached75P = rules.BoolPtr(b)
+		}
 	}
 	if dropPct, ok := s.Factor(FactorDrop30sPct); ok {
 		di := &rules.IntradayDropInput{

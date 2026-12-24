@@ -58,6 +58,11 @@ func fromAnalysis(res *brainv1.Analysis) biz.AnalyzeOutput {
 		Degraded: res.GetAiDegraded(), Discarded: res.GetDiscarded(), Reason: res.GetReason(),
 		Dims: map[string]float64{},
 	}
+	// M05 的综合分 = 加权分 × 情绪系数；FuseV2 还会乘一次策略×阶段系数。取乘系数前的加权分，
+	// 否则冰点期 AI 满分先被打成 80，再乘 0.5，同一个情绪折扣算两遍（44 而不是 50）。
+	if res.GetPhaseCoef() > 0 {
+		out.Score = res.GetWeightedScore()
+	}
 	seen := map[string]bool{}
 	add := func(ids []string) {
 		for _, id := range ids {

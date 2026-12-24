@@ -46,7 +46,8 @@ export interface FunnelCandidateRow {
 }
 
 /** 初筛→AI 之间的过滤原因（还没轮到模型或模型结果作废） */
-const PRE_AI_MISS = new Set(['no_quote', 'held', 'cooldown', 'not_in_ai_top', 'ai_invalid', 'killswitch', 'after_cutoff'])
+const PRE_AI_MISS = new Set(['no_quote', 'held', 'cooldown', 'not_in_ai_top', 'ai_invalid', 'killswitch', 'after_cutoff',
+  'miss_shape', 'negative_news', 'veto_blocked', 'stage_blocked', 'overlay_blocked'])
 /** AI→风控通过之间的过滤原因（过了模型但被信号层规则拦下） */
 const RULE_MISS = new Set(['below_threshold', 'daily_cap', 'price_invalid'])
 

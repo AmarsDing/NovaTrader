@@ -50,7 +50,9 @@ func (d *Definition) Spec() rules.Spec {
 			Name: p.Name, Title: p.Name, Default: p.Default, Min: p.Min, Max: p.Max,
 		})
 	}
-	return rules.Spec{Name: d.Name, Title: d.Title, Params: params}
+	return rules.Spec{Name: d.Name, Title: d.Title, Params: params, New: func(values map[string]float64) (rules.Strategy, error) {
+		return d.Strategy(rules.DefaultPrice(), values)
+	}}
 }
 
 type strategy struct {
@@ -110,6 +112,13 @@ func (st *strategy) EntryPlan(ctx context.Context, s rules.Snapshot) (rules.Plan
 		reason = st.def.Name
 	}
 	return rules.Plan{Side: rules.SideBuy, Price: px, HoldDays: st.def.HoldDays, Reason: reason}, true
+}
+
+// BuyLevels 实现 backtest.Pricer，与内置模板同口径给出入场上限/止损/止盈。
+// 缺了它回测会把声明式策略当成没有止损的策略跑，结果与实盘不是一回事。
+func (st *strategy) BuyLevels(s rules.Snapshot, ref float64) (limit, stop, take float64, err error) {
+	lv, err := st.price.Buy(s, ref)
+	return lv.EntryHigh, lv.StopLoss, lv.TakeProfit, err
 }
 
 // ExitPlan 与内置模板同道：止损→利空→止盈→情绪退潮→时间到，全走 rules.Exit。
@@ -206,8 +215,9 @@ func (d *Definition) evalNum(e *Expr, s rules.Snapshot, values map[string]float6
 	return 0, false
 }
 
-// evalBool 求布尔。三个逻辑连接子短路但保留缺失语义：and 任一缺即缺；
-// or 全真值已知才判。比较运算一方缺即缺。
+// evalBool 按 Kleene 三值逻辑求布尔（第二个返回值为假 = 未知）：
+// and 有一个确定为假就是假，or 有一个确定为真就是真，此时其余操作数缺失不影响结论；
+// 否则只要有缺失就是未知。比较运算一方缺即未知。
 func (d *Definition) evalBool(e *Expr, s rules.Snapshot, values map[string]float64) (bool, bool) {
 	switch e.Op {
 	case "bool":
@@ -236,25 +246,25 @@ func (d *Definition) evalBool(e *Expr, s rules.Snapshot, values map[string]float
 			return a != b, true
 		}
 	case "and":
-		all := true
+		known := true
 		for _, a := range e.Args {
 			v, ok := d.evalBool(a, s, values)
-			if !ok {
-				return false, false
+			if ok && !v {
+				return false, true
 			}
-			all = all && v
+			known = known && ok
 		}
-		return all, true
+		return known, known
 	case "or":
-		any := false
+		known := true
 		for _, a := range e.Args {
 			v, ok := d.evalBool(a, s, values)
-			if !ok {
-				return false, false
+			if ok && v {
+				return true, true
 			}
-			any = any || v
+			known = known && ok
 		}
-		return any, true
+		return false, known
 	case "not":
 		v, ok := d.evalBool(e.Args[0], s, values)
 		if !ok {
