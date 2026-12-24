@@ -256,7 +256,8 @@ datahub:
       sources: [tushare, eastmoney]
     sector:
       enabled: true
-      sources: [tdx_file, eastmoney]
+      # 东财在前：通达信本地文件只有行业和用户自选板块，没有概念；两源板块代码也不同，频繁互换会让一只股票同时挂在两套行业下
+      sources: [eastmoney, tdx_file]
     sector_quote:
       enabled: true
       sources: [eastmoney]

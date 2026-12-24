@@ -555,8 +555,12 @@ func (c *Collector) CollectOverseas(ctx context.Context) (CollectSummary, error)
 			return s.(OverseasSource).Overseas(ctx)
 		},
 		func(v []OverseasQuote) error {
-			if len(v) < 3 {
-				return fmt.Errorf("外围行情只有 %d 项", len(v))
+			codes := map[string]bool{}
+			for _, q := range v {
+				codes[q.Code] = true
+			}
+			if len(codes) < 3 {
+				return fmt.Errorf("外围行情只有 %d 项", len(codes))
 			}
 			return nil
 		})

@@ -183,6 +183,11 @@ class AkshareTest(unittest.TestCase):
         codes = {x["code"] for x in out["items"]}
         self.assertTrue({"DJI", "IXIC", "N225", "SOX"} <= codes)
         self.assertNotIn("HSI", codes)
+        # 日韩当天那行是盘中价，前几天的收盘每次都要重写。
+        n225 = {x["trade_date"]: x.get("pct_chg") for x in out["items"] if x["code"] == "N225"}
+        self.assertEqual(sorted(n225), ["2026-12-22", "2026-12-23"])
+        self.assertAlmostEqual(n225["2026-12-23"], 1.0)
+        self.assertIsNone(n225["2026-12-22"])
 
     def test_limit_pool_columns_differ_by_pool(self):
         up = pd.DataFrame([{"代码": "600001", "名称": "甲", "最新价": 11.0, "涨跌幅": 10.0, "成交额": 1e8, "封板资金": 5e7, "首次封板时间": "092503", "最后封板时间": "143000", "炸板次数": 2, "连板数": 3}])

@@ -737,6 +737,7 @@ GLOBAL_INDEXES = (
     ("美元指数", "UDI"),
     ("路透CRB商品指数", "CRB"),
 )
+GLOBAL_DAYS = 5
 GLOBAL_GAP = 1.5  # 秒，东财 hist 接口连续请求的间隔
 
 
@@ -748,15 +749,13 @@ def ak_global():
     items = []
 
     def add(code: str, name: str, trade_date, close, pct) -> None:
-        if any(x["code"] == code for x in items):
-            return
         try:
             c = float(close or 0)
         except (TypeError, ValueError):
             return
         # 日期取不到就丢：填今天会把旧收盘冒充成最新一日。
         day = ymd_or_none(trade_date)
-        if not c > 0 or day is None:
+        if not c > 0 or day is None or any(x["code"] == code and x["trade_date"] == day for x in items):
             return
         item = {"code": code, "name": name, "trade_date": day, "close": c}
         if pct not in (None, ""):
@@ -781,13 +780,14 @@ def ak_global():
                 df = ak.index_global_hist_em(symbol=sym_name)
                 if df is None or getattr(df, "empty", True):
                     break
-                row = df.iloc[-1]
-                closes = []
-                if "最新价" in df.columns:
-                    closes = [float(x) for x in df["最新价"].dropna().tolist()[-3:]]
-                pct = pct_from_closes(closes) if len(closes) >= 2 else None
-                add(code, str(row.get("名称", sym_name)), row.get("日期"), row.get("最新价"), pct)
-                ok = True
+                # 回写最近几天：早上 8 点多取数时日韩已开盘，当天那行只是盘中价，靠次日重取改成收盘价。
+                df = df.dropna(subset=["日期", "最新价"])
+                closes = [float(x) for x in df["最新价"].tolist()]
+                for i in range(max(0, len(df) - GLOBAL_DAYS), len(df)):
+                    pct = pct_from_closes(closes[max(0, i - 1) : i + 1])
+                    row = df.iloc[i]
+                    add(code, str(row.get("名称", sym_name)), row["日期"], closes[i], pct)
+                ok = any(x["code"] == code for x in items)
                 break
             except Exception as e:
                 logger.warning("ak_global hist %s attempt=%d: %s", sym_name, attempt + 1, e)
@@ -795,7 +795,7 @@ def ak_global():
             logger.warning("ak_global hist %s gave up", sym_name)
 
     # 2) 快照兜底（偶发可用，失败忽略）
-    if len(items) < 3:
+    if len({x["code"] for x in items}) < 3:
         try:
             df = ak.index_global_spot_em()
             if df is not None and not df.empty:
@@ -803,10 +803,8 @@ def ak_global():
                 for _, row in df.iterrows():
                     name = str(row.get("名称", ""))
                     for key, code in want.items():
-                        if key in name:
+                        if key in name and not any(x["code"] == code for x in items):
                             add(code, name, row.get("最新行情时间"), row.get("最新价"), row.get("涨跌幅"))
-                    if len(items) >= 5:
-                        break
         except Exception as e:
             logger.warning("ak_global index_global_spot_em: %s", e)
 
