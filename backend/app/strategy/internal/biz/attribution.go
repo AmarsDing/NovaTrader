@@ -166,10 +166,10 @@ func BuildAttributionFromFuse(cand rules.Candidate, fuseRes rules.FuseResult, ai
 		}
 	}
 	if fuseRes.OverlayBlocked {
-		vetoReasons = append(vetoReasons, "overlay_crisis_shock: 外盘/系统性冲击 CrisisShock 强制禁入")
+		vetoReasons = append(vetoReasons, "overlay_blocked: "+orDefault(fuseRes.GateReason, "外盘/系统性冲击状态禁止开新仓"))
 	}
 	if fuseRes.StageBlocked {
-		vetoReasons = append(vetoReasons, fmt.Sprintf("stage_blocked: 策略 %s 在情绪阶段 %s 适配乘数为 0 禁入", cand.Strategy.Name(), snap.Stage))
+		vetoReasons = append(vetoReasons, "stage_blocked: "+orDefault(fuseRes.GateReason, fmt.Sprintf("策略 %s 在情绪阶段 %s 禁入", cand.Strategy.Name(), snap.Stage)))
 	}
 	vetoPassed := fuseRes.VetoPassed && !fuseRes.OverlayBlocked && !fuseRes.StageBlocked
 
@@ -271,6 +271,13 @@ func BuildAttributionFromFuse(cand rules.Candidate, fuseRes rules.FuseResult, ai
 		RoleTag:          role,
 		InvalidationCond: invalidation,
 	}
+}
+
+func orDefault(s, def string) string {
+	if s != "" {
+		return s
+	}
+	return def
 }
 
 func resolveRoleTag(snap rules.Snapshot) string {

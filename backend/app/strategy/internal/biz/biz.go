@@ -91,6 +91,8 @@ type Params struct {
 	TTL          time.Duration
 	BuyCooldown  time.Duration
 	SellCooldown time.Duration
+	AIRescoreGap time.Duration // 同一票再次研判的最短间隔
+	AIDailyMax   int           // 同一票同一策略每日研判次数上限
 	VersionID    *int
 }
 
@@ -128,6 +130,8 @@ func LoadParams(values map[string]string, version *int) Params {
 		TTL:          minutes("m06.signal_ttl_minutes", 30),
 		BuyCooldown:  minutes("m06.buy_cooldown_minutes", 240),
 		SellCooldown: minutes("m06.sell_cooldown_minutes", 5),
+		AIRescoreGap: minutes("m06.ai_rescore_minutes", 15),
+		AIDailyMax:   int(num("m06.ai_max_daily_per_symbol", 3)),
 		VersionID:    version,
 	}
 }
@@ -152,7 +156,12 @@ type Usecase struct {
 	cal          *tradecal.Calendar
 	log          *log.Helper
 
-	scanMu sync.Mutex
+	scanMu sync.Mutex // 买入扫描互斥
+	watch  []string   // 最近一次卖出扫描的可卖持仓，exitMu 保护
+	exitMu sync.Mutex // 卖出扫描互斥。与 scanMu 分开：止损不能排在模型研判后面等
+	aiMu   sync.Mutex
+	aiDay  time.Time
+	aiMemo map[string]*verdict
 	killed atomic.Bool
 }
 
@@ -226,13 +235,22 @@ func minuteOfDay(t time.Time) int {
 
 // validUntil 是信号有效期：出信号后 ttl，盘前出的从 09:30 起算，最晚当日 14:57。
 func validUntil(asOf time.Time, ttl time.Duration) time.Time {
+	return validTill(asOf, ttl, 14*time.Hour+57*time.Minute)
+}
+
+// validSellUntil 的截止放到 15:00：14:57 之后的止损还能参加收盘集合竞价，不能一生成就过期。
+func validSellUntil(asOf time.Time, ttl time.Duration) time.Time {
+	return validTill(asOf, ttl, 15*time.Hour)
+}
+
+func validTill(asOf time.Time, ttl, last time.Duration) time.Time {
 	day := tradeDay(asOf)
 	start := asOf
 	if open := day.Add(9*time.Hour + 30*time.Minute); start.Before(open) {
 		start = open
 	}
 	end := start.Add(ttl)
-	if last := day.Add(14*time.Hour + 57*time.Minute); end.After(last) {
+	if last := day.Add(last); end.After(last) {
 		end = last
 	}
 	return end

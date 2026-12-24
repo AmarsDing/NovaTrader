@@ -292,7 +292,8 @@ var numericRules = func() map[string]numberRule {
 	add("min_list_days fb.no_limit_days", 0, 10000, true)
 	add("enable_extended_templates", 0, 1, true)
 	add("rule_top_n ai_top_n max_daily_signals", 0, 10000, true)
-	add("signal_ttl_minutes buy_cooldown_minutes sell_cooldown_minutes", 1, 10080, true)
+	add("signal_ttl_minutes buy_cooldown_minutes sell_cooldown_minutes ai_rescore_minutes", 1, 10080, true)
+	add("ai_max_daily_per_symbol", 1, 1000, true)
 	add("atr_period pd.lookback fb.hold_days pd.hold_days lr.min_streak lr.max_streak lr.hold_days as.hold_days vb.lookback vb.hold_days", 1, 1000, true)
 	// B9 形态前置窗口（pkg/rules/shape.go）：近窗/基线根数下限 1。
 	add("shape.recent shape.base", 1, 250, true)

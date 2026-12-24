@@ -34,9 +34,11 @@ import (
 const (
 	sentimentCacheTTL = 60 * time.Second
 	maxBarsPerSymbol  = 1000
-	// batchSymbols 与 market 端 maxBatchSymbols(500) 对齐：客户端先分包，
-	// 不让服务端 500 上限静默截掉尾巴（静默截断会把缺码读成缺数）。
-	batchSymbols = 500
+	// batchSymbols 不得超过 market 端 maxBatchSymbols(500)，否则尾巴被静默截掉。
+	// 取 200：每码约 80 根日线、11KB，一包约 2.3MB，远离 maxReplyBytes。
+	batchSymbols = 200
+	// maxReplyBytes 是单个应答体上限。超限必须报「过大」，截断后再解码只会得到 unexpected EOF。
+	maxReplyBytes = 32 << 20
 )
 
 // errNoMarketAddr 表示 strategy.market_addr 未配置。
@@ -344,7 +346,7 @@ func rebaseDailyBars(symbol string, rows []*marketv1.Bar) ([]rules.Bar, error) {
 		}
 		out = append(out, rules.Bar{
 			Time: t, Open: r.GetOpen() * k, High: r.GetHigh() * k, Low: r.GetLow() * k, Close: r.GetClose() * k,
-			Volume: r.GetVolume(), Amount: r.GetAmount(),
+			Volume: r.GetVolume(), Amount: r.GetAmount(), Adj: k,
 		})
 	}
 	return out, nil
@@ -426,7 +428,7 @@ func (m *marketClient) doGet(ctx context.Context, path string, query url.Values,
 		return 0, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := readReply(resp.Body)
 	if err != nil {
 		return 0, err
 	}
@@ -437,6 +439,18 @@ func (m *marketClient) doGet(ctx context.Context, path string, query url.Values,
 		return resp.StatusCode, fmt.Errorf("market %s decode: %w", path, err)
 	}
 	return resp.StatusCode, nil
+}
+
+// readReply 读完应答体。超过上限显式报错，不把截断的 JSON 交给解码器。
+func readReply(r io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxReplyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxReplyBytes {
+		return nil, fmt.Errorf("market reply exceeds %d MiB", maxReplyBytes>>20)
+	}
+	return raw, nil
 }
 
 // doPost 发 protojson POST，语义同 doGet（200 解码，非 2xx 只回状态码）。
@@ -456,7 +470,7 @@ func (m *marketClient) doPost(ctx context.Context, path string, in, out proto.Me
 		return 0, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := readReply(resp.Body)
 	if err != nil {
 		return 0, err
 	}

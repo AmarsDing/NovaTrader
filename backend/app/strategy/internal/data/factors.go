@@ -303,9 +303,11 @@ func enrichFromLiveQuote(s *rules.Snapshot, b *ent.StockBasic, q market.Snapshot
 	if b != nil && b.FloatShare != nil && *b.FloatShare > 0 && q.Volume > 0 {
 		setSnapFactor(s, rules.FactorTurnoverRate, float64(q.Volume)/float64(*b.FloatShare))
 	}
-	if obi, ofiZ, ok := ComputeL1OrderbookOFI(q.Bid, q.Ask); ok {
+	if obi, ok := ComputeOrderbookImbalance(q.Bid, q.Ask); ok {
 		setSnapFactor(s, biz.FactorOBITop5, obi)
-		setSnapFactor(s, rules.FactorOFIZ, ofiZ)
+	}
+	if z, ok := defaultMicroTracker.ObserveBook(s.Symbol, quoteTime(q, asOf), q.Bid, q.Ask); ok {
+		setSnapFactor(s, rules.FactorOFIZ, z)
 	}
 	// 封死涨停时从买一封单估算 seal_to_float_mv，并同步更新盘中微结构环形缓存
 	var (
@@ -317,11 +319,9 @@ func enrichFromLiveQuote(s *rules.Snapshot, b *ent.StockBasic, q market.Snapshot
 		if ratio, err := ashare.RatioOn(s.Symbol, s.ST, asOf); err == nil && ratio > 0 {
 			up, _ := ashare.Limit(s.PrevClose(), ratio)
 			if up > 0 {
-				touchedUp = q.High >= up-1e-4
-				noAsk := len(q.Ask) == 0 || q.Ask[0][1] <= 0
-				if len(q.Bid) > 0 && q.Bid[0][0] >= up-1e-4 && q.Bid[0][1] > 0 && noAsk {
-					isSealed = true
-					sealAmt = q.Bid[0][0] * q.Bid[0][1]
+				defaultMicroTracker.SetLimitUp(s.Symbol, quoteTime(q, asOf), up)
+				sealAmt, isSealed, touchedUp = sealState(q, up)
+				if isSealed {
 					if b != nil && b.CircMv != nil && *b.CircMv > 0 {
 						setSnapFactor(s, rules.FactorSealToFloatMV, sealAmt/(*b.CircMv))
 					}
@@ -330,11 +330,7 @@ func enrichFromLiveQuote(s *rules.Snapshot, b *ent.StockBasic, q market.Snapshot
 		}
 	}
 	if q.Last > 0 {
-		sampleAt := q.Time
-		if sampleAt.IsZero() {
-			sampleAt = asOf
-		}
-		micro := defaultMicroTracker.Observe(s.Symbol, sampleAt, q.Last, sealAmt, isSealed, touchedUp)
+		micro := defaultMicroTracker.Observe(s.Symbol, quoteTime(q, asOf), q.Last, sealAmt, isSealed, touchedUp)
 		if micro.SealDrop10sPct != nil {
 			setSnapFactorIfMissing(s, biz.FactorSealDrop10sPct, *micro.SealDrop10sPct)
 		}
@@ -345,10 +341,11 @@ func enrichFromLiveQuote(s *rules.Snapshot, b *ent.StockBasic, q market.Snapshot
 			setSnapFactorIfMissing(s, biz.FactorDrop30sPct, *micro.Drop30sPct)
 		}
 	}
-	// 09:20-09:35 集合竞价/刚开盘阶段用当日累计额与昨成交额估算竞价爆量比
+	// 只有 09:25 撮合后、09:30 连续竞价前的累计额才是竞价成交额；开盘后再算会把连续竞价的量混进来，
+	// 到 09:35 几乎人人「竞价爆量」。盘中的竞价比由 stock_factor 的 auction_amount_prev 提供。
 	sh := asOf.In(tradecal.Shanghai())
 	minOfDay := sh.Hour()*60 + sh.Minute()
-	if minOfDay >= 9*60+20 && minOfDay <= 9*60+35 && q.Amount > 0 && len(s.Bars) > 0 {
+	if minOfDay >= 9*60+25 && minOfDay < 9*60+30 && q.Amount > 0 && len(s.Bars) > 0 {
 		prevAmt := s.Bars[len(s.Bars)-1].Amount
 		if prevAmt > 0 {
 			setSnapFactor(s, rules.FactorAuctionToPrevAmt, q.Amount/prevAmt)
@@ -372,6 +369,8 @@ type microSample struct {
 
 type symMicroState struct {
 	day         string
+	limitUp     float64
+	book        bookState
 	samples     []microSample
 	wasSealed   bool
 	brokenSince time.Time
@@ -399,16 +398,10 @@ func (t *IntradayMicroTracker) Observe(symbol string, at time.Time, price, sealA
 	if t == nil || symbol == "" || at.IsZero() || !isFiniteFloat64(price) || price <= 0 {
 		return MicroMetrics{}
 	}
-	day := at.In(tradecal.Shanghai()).Format("2006-01-02")
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	st := t.bySym[symbol]
-	if st == nil || st.day != day {
-		st = &symMicroState{day: day}
-		t.bySym[symbol] = st
-	}
+	st := t.state(symbol, at)
 	// 丢弃乱序旧采样，防止回放/乱序污染窗口
 	if n := len(st.samples); n > 0 && at.Before(st.samples[n-1].at) {
 		return MicroMetrics{}
@@ -514,30 +507,6 @@ func (t *IntradayMicroTracker) Observe(symbol string, at time.Time, price, sealA
 		st.samples = append([]microSample(nil), st.samples[keepFrom:]...)
 	}
 	return out
-}
-
-// ComputeL1OrderbookOFI 基于五档盘口（Bid/Ask）计算加权订单簿失衡 OBI 与近似 OFI-Z。
-// 严格遵守「没取到 ≠ 0」：缺少有效买卖盘深度时返回 ok=false。
-func ComputeL1OrderbookOFI(bid, ask [][2]float64) (obi, ofiZ float64, ok bool) {
-	weights := [5]float64{1.0, 0.8, 0.6, 0.4, 0.2}
-	var wBid, wAsk float64
-	for i := 0; i < len(bid) && i < len(weights); i++ {
-		if bid[i][0] > 0 && bid[i][1] > 0 {
-			wBid += bid[i][1] * weights[i]
-		}
-	}
-	for i := 0; i < len(ask) && i < len(weights); i++ {
-		if ask[i][0] > 0 && ask[i][1] > 0 {
-			wAsk += ask[i][1] * weights[i]
-		}
-	}
-	total := wBid + wAsk
-	if total <= 0 {
-		return 0, 0, false
-	}
-	obi = (wBid - wAsk) / total
-	ofiZ = obi * 2.5
-	return obi, ofiZ, true
 }
 
 func (m *marketSource) enrichFromEmotionFrozen(ctx context.Context, snaps []rules.Snapshot, byIdx map[string]int, day, asOf time.Time) {
@@ -860,10 +829,7 @@ func (m *marketSource) enrichFromLimitPool(
 		var firstSealMin *float64
 		if r.FirstSealAt != nil {
 			sh := r.FirstSealAt.In(tradecal.Shanghai())
-			mins := float64((sh.Hour()*60 + sh.Minute()) - (9*60 + 30))
-			if mins < 0 {
-				mins = 0
-			}
+			mins := tradingMinutes(sh.Hour()*60 + sh.Minute())
 			setSnapFactor(&snaps[idx], rules.FactorFirstSealMinute, mins)
 			firstSealMin = &mins
 		}
@@ -876,6 +842,23 @@ func (m *marketSource) enrichFromLimitPool(
 				setSnapFactor(&snaps[idx], rules.FactorGapSurprise, gs)
 			}
 		}
+	}
+}
+
+// tradingMinutes 把当天第几分钟换算成距 09:30 的交易分钟数（扣除 11:30–13:00 午休，0..240）。
+// 规则阈值按交易分钟定义（14:30 = 210）；用墙钟会把 13:01 首封误判成尾盘偷袭。
+func tradingMinutes(minOfDay int) float64 {
+	switch {
+	case minOfDay <= 9*60+30:
+		return 0
+	case minOfDay <= 11*60+30:
+		return float64(minOfDay - (9*60 + 30))
+	case minOfDay <= 13*60:
+		return 120
+	case minOfDay >= 15*60:
+		return 240
+	default:
+		return float64(120 + minOfDay - 13*60)
 	}
 }
 
@@ -1149,23 +1132,24 @@ func (m *marketSource) enrichFromStockFactor(
 			if !isFiniteFloat64(v) {
 				continue
 			}
-			switch k {
-			case "turnover":
-				// pkg/market/indicator.go 存百分数（如 15 表示 15%），规整为小数比例
-				if _, exists := snaps[idx].Factor(rules.FactorTurnoverRate); !exists {
-					setSnapFactor(&snaps[idx], rules.FactorTurnoverRate, v/100.0)
-				}
-			case "auction_amount_prev":
-				// pkg/market/auction.go 存百分数，规整为小数比例
-				if _, exists := snaps[idx].Factor(rules.FactorAuctionToPrevAmt); !exists {
-					setSnapFactor(&snaps[idx], rules.FactorAuctionToPrevAmt, v/100.0)
-				}
-			case "main_net":
-				setSnapFactorIfMissing(&snaps[idx], biz.FactorMainNetInflow, v)
-			default:
-				setSnapFactor(&snaps[idx], k, v)
-			}
+			applyStockFactor(&snaps[idx], k, v)
 		}
+	}
+}
+
+// applyStockFactor 把 stock_factor 的一项写进快照，单位在这里统一成规则侧口径（比例一律小数）。
+func applyStockFactor(s *rules.Snapshot, k string, v float64) {
+	switch k {
+	case "turnover": // pkg/market/indicator.go 存百分数（15 = 15%）
+		setSnapFactorIfMissing(s, rules.FactorTurnoverRate, v/100.0)
+	case "auction_amount_prev": // pkg/market/auction.go 存百分数
+		setSnapFactorIfMissing(s, rules.FactorAuctionToPrevAmt, v/100.0)
+	case rules.FactorGapSurprise: // pkg/market/microstructure.go 存百分点（+3% 记 3）
+		setSnapFactor(s, k, v/100.0)
+	case "main_net":
+		setSnapFactorIfMissing(s, biz.FactorMainNetInflow, v)
+	default:
+		setSnapFactor(s, k, v)
 	}
 }
 

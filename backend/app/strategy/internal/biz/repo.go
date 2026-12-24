@@ -84,6 +84,11 @@ type EventImpactSnapshot struct {
 	CARReached75P *bool
 }
 
+// MicroSampler 是可选的盘口高频采样口：扫描间隔内持续喂微结构窗口（10 秒封单骤降、30 秒急跌、OFI）。
+type MicroSampler interface {
+	SampleMicro(ctx context.Context, symbols []string, asOf time.Time)
+}
+
 // EventImpactSource 提供批量单票事件衰减冲击（可选，供盘中快轨与 ExitV2 P4d 使用）。
 type EventImpactSource interface {
 	EventImpacts(ctx context.Context, symbols []string, asOf time.Time) (map[string]EventImpactSnapshot, error)

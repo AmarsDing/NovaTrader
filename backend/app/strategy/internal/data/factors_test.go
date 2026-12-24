@@ -77,15 +77,15 @@ func TestMarketClientOverlayAndRegHeadroom(t *testing.T) {
 
 func TestShortlineFactorCalculatorsMissingNotZero(t *testing.T) {
 	// 1. L1 五档盘口 OBI / OFI-Z
-	if _, _, ok := ComputeL1OrderbookOFI(nil, nil); ok {
+	if _, ok := ComputeOrderbookImbalance(nil, nil); ok {
 		t.Fatal("empty orderbook must return ok=false")
 	}
-	obi, ofiZ, ok := ComputeL1OrderbookOFI(
+	obi, ok := ComputeOrderbookImbalance(
 		[][2]float64{{10.0, 5000}, {9.99, 2000}},
 		[][2]float64{{10.01, 1000}, {10.02, 500}},
 	)
-	if !ok || obi <= 0.5 || ofiZ <= 1.2 {
-		t.Fatalf("strong bid book should yield positive OBI/OFI: obi=%v ofiZ=%v ok=%v", obi, ofiZ, ok)
+	if !ok || obi <= 0.5 {
+		t.Fatalf("strong bid book should yield positive OBI: obi=%v ok=%v", obi, ok)
 	}
 
 	// 2. 龙虎榜席位量化/拉萨占比

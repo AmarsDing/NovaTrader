@@ -39,9 +39,9 @@ const (
 	MissShape = "miss_shape"
 	// MissVeto 是 V2 硬排雷一票否决闸门拦截（死亡换手/席位毒性/异动空间不足/昨日一字不及预期/板块拥挤炸板/合规硬雷）。
 	MissVeto = "veto_blocked"
-	// MissStageBlocked 是 V2 策略 × 情绪 5×5 矩阵硬禁入（如退潮期禁入 auction_strong/leader_relay）。
+	// MissStageBlocked 是策略 × 情绪矩阵闸门：系数为 0，或满分乘系数后仍低于入选线（rules.FuseParams.EntryGate）。
 	MissStageBlocked = "stage_blocked"
-	// MissOverlayBlocked 是 V2 双轴状态机外盘/系统性冲击 CrisisShock 强制禁入。
+	// MissOverlayBlocked 是外盘/系统性冲击 Overlay 闸门：CRISIS_SHOCK，或 RISK_OFF 系数使满分也到不了入选线。
 	MissOverlayBlocked = "overlay_blocked"
 )
 
@@ -70,7 +70,8 @@ type ScanReport struct {
 	Dropped     map[string]int
 	Matched     int
 	Ranked      int
-	AICalls     int
+	AICalls     int // 本轮真正发出的模型调用数
+	AIReused    int // 沿用当日已有研判的候选数（见 judge.go）
 	Degraded    int
 	VetoBlocked int
 	Signals     []int
@@ -175,6 +176,7 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 		return nil, err
 	}
 	var eligible []int
+	gates := map[string]bool{}
 	for i, c := range res.Ranked {
 		sym := c.Snapshot.Symbol
 		if c.Snapshot.Today == nil {
@@ -201,6 +203,21 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 			rows[i].MissReason = MissShape
 			continue
 		}
+		// 硬闸门不依赖模型：先判掉，既不占 AITopN 名额，也不为注定落选的候选花模型调用。
+		pre := uc.fuse(p, c, nil)
+		if reason := gateMiss(pre); reason != "" {
+			if gate := pre.GateReason; gate != "" && !gates[gate] {
+				gates[gate] = true
+				uc.infof("entry gate closed: %s", gate)
+			}
+			final := pre.FinalScore
+			rows[i].FinalScore, rows[i].MissReason = &final, reason
+			if reason == MissVeto {
+				rep.VetoBlocked++
+			}
+			uc.saveAttribution(ctx, BuildAttributionFromFuse(c, pre, nil, req.AsOf))
+			continue
+		}
 		eligible = append(eligible, i)
 	}
 	if len(eligible) > p.AITopN {
@@ -210,8 +227,8 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 		eligible = eligible[:p.AITopN]
 	}
 
-	outs := uc.analyzeAll(ctx, res.Ranked, eligible, trace, req.AsOf)
-	rep.AICalls = len(eligible)
+	outs, calls := uc.judgeAll(ctx, res.Ranked, eligible, trace, req.AsOf, p)
+	rep.AICalls, rep.AIReused = calls, len(eligible)-calls
 	var picks []scored
 	for k, i := range eligible {
 		c, row, out := res.Ranked[i], rows[i], outs[k]
@@ -224,16 +241,7 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 			v := out.Score
 			ai = &v
 		}
-		// V2 乘性-加性融合：FinalScore = ∏Veto × M(Strategy, Stage, Overlay) × MetaScore
-		// 传入来自 Screen() 跨截面 WinsorizeMAD + ZScore 的多因子合成结果 c.Composite。
-		fuseRes := p.Fuse.FuseV2(rules.FuseInput{
-			Snapshot:  c.Snapshot,
-			Strategy:  c.Strategy.Name(),
-			RuleScore: c.Score,
-			AIScore:   ai,
-			Composite: c.Composite,
-			Overlay:   c.Snapshot.Overlay,
-		})
+		fuseRes := uc.fuse(p, c, ai)
 		if fuseRes.Degraded {
 			rep.Degraded++
 		}
@@ -243,24 +251,9 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 		// 对每一只已评估候选落盘 stock_driver_attributions（含 Veto 拦截/未达阈值/入选），
 		// 确保前端 NtAttributionWaterfall 可追溯每一次 Veto 红牌与双向 SHAP 贡献。
 		attr := BuildAttributionFromFuse(c, fuseRes, out, req.AsOf)
-		if uc.attributions != nil {
-			if _, aerr := uc.SaveAttribution(ctx, attr); aerr != nil {
-				uc.log.Warnf("strategy: save attribution %s: %v", c.Snapshot.Symbol, aerr)
-			}
-		}
+		uc.saveAttribution(ctx, attr)
 
-		switch {
-		case !fuseRes.VetoPassed:
-			row.MissReason = MissVeto
-			rep.VetoBlocked++
-			continue
-		case fuseRes.OverlayBlocked:
-			row.MissReason = MissOverlayBlocked
-			continue
-		case fuseRes.StageBlocked:
-			row.MissReason = MissStageBlocked
-			continue
-		case !fuseRes.Selected:
+		if !fuseRes.Selected {
 			row.MissReason = MissBelow
 			continue
 		}
@@ -295,6 +288,40 @@ func (uc *Usecase) Scan(ctx context.Context, req ScanRequest) (*ScanReport, erro
 		left--
 	}
 	return rep, save()
+}
+
+// fuse 是乘性-加性融合：FinalScore = ∏Veto × M(Strategy, Stage, Overlay) × MetaScore。
+// 传入来自 Screen() 跨截面 WinsorizeMAD + ZScore 的多因子合成结果 c.Composite。
+func (uc *Usecase) fuse(p Params, c rules.Candidate, ai *float64) rules.FuseResult {
+	return p.Fuse.FuseV2(rules.FuseInput{
+		Snapshot:  c.Snapshot,
+		Strategy:  c.Strategy.Name(),
+		RuleScore: c.Score,
+		AIScore:   ai,
+		Composite: c.Composite,
+		Overlay:   c.Snapshot.Overlay,
+	})
+}
+
+func gateMiss(r rules.FuseResult) string {
+	switch {
+	case !r.VetoPassed:
+		return MissVeto
+	case r.OverlayBlocked:
+		return MissOverlayBlocked
+	case r.StageBlocked:
+		return MissStageBlocked
+	}
+	return ""
+}
+
+func (uc *Usecase) saveAttribution(ctx context.Context, attr DriverAttribution) {
+	if uc.attributions == nil {
+		return
+	}
+	if _, err := uc.SaveAttribution(ctx, attr); err != nil {
+		uc.log.Warnf("strategy: save attribution %s: %v", attr.Symbol, err)
+	}
 }
 
 func (uc *Usecase) loadParams(ctx context.Context) Params {
@@ -434,6 +461,9 @@ func (uc *Usecase) analyzeAll(ctx context.Context, ranked []rules.Candidate, idx
 	return outs
 }
 
+// factEventImpact 是事件冲击事实的编号。模型引用它即视为本次买入由该事件驱动，出口据此启用事件半衰期。
+const factEventImpact = "F:m06_event_impact"
+
 func analyzeInput(c rules.Candidate, trace string, asOf time.Time) AnalyzeInput {
 	s := c.Snapshot
 	facts := []Fact{
@@ -461,7 +491,7 @@ func analyzeInput(c rules.Candidate, trace string, asOf time.Time) AnalyzeInput 
 		{rules.FactorSectorCrowdingPct, "F:m06_sector_crowding", "板块拥挤度分位", "", "sector"},
 		{rules.FactorKronosUpProb, "F:m06_kronos_up", "Kronos上涨概率", "", "technical"},
 		{rules.FactorKronosVolAmp, "F:m06_kronos_vol", "Kronos波动放大倍数", "", "technical"},
-		{FactorEventDecayedImpact, "F:m06_event_impact", "事件衰减冲击I(t)", "", "news"},
+		{FactorEventDecayedImpact, factEventImpact, "事件衰减冲击I(t)", "", "news"},
 	} {
 		if v, ok := s.Factor(spec.key); ok {
 			facts = append(facts, Fact{ID: spec.id, Label: spec.label, Value: v, Unit: spec.unit, Dim: spec.dim})

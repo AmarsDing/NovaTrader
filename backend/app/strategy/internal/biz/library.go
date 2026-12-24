@@ -10,6 +10,7 @@ package biz
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"server/pkg/rules"
@@ -19,6 +20,9 @@ import (
 // MissLibraryInvalid 是 strategy_library 在册声明式策略本轮不可用的缺失标记。
 // 单条追加 ":<行名>"；整表读失败只标记本体。
 const MissLibraryInvalid = "library_invalid"
+
+// SnapshotBars 是实盘快照携带的已收盘日线根数，data 层按它截尾。
+const SnapshotBars = 60
 
 // LibraryRow 是一行在册声明式策略（status=active + code 非空，由 data 层担保）。
 type LibraryRow struct {
@@ -73,6 +77,10 @@ func (uc *Usecase) mergeLibrary(ctx context.Context, base []rules.Strategy, rep 
 		}
 		if byName[def.Name] {
 			bad(errDupName(def.Name))
+			continue
+		}
+		if need := def.MinBars(); need > SnapshotBars {
+			bad(&libraryError{kind: fmt.Sprintf("needs %d daily bars, live snapshots carry %d", need, SnapshotBars)})
 			continue
 		}
 		st, err := def.Strategy(rules.LoadPrice(nil))

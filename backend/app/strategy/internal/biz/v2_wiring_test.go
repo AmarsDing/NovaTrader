@@ -376,6 +376,8 @@ func TestScanExitsV2FiveTierStateMachine(t *testing.T) {
 		e.signals.put(Signal{
 			Book: "paper", Symbol: "600000.SH", Side: rules.SideBuy, Status: StatusDone, Strategy: rules.NameFirstBoard,
 			StopLoss: 10.30, TakeProfit: 13.00, TradeDate: tradeDay(asOf.AddDate(0, 0, -1)),
+			// 半衰期只约束因该事件买入的仓位：模型引用了事件事实且消息面看多，事件早于买入。
+			Time: asOf.Add(-24 * time.Hour), Evidence: []string{factEventImpact}, Dims: map[string]float64{"news": 72},
 		})
 		ids, err := e.uc.ScanExits(ctx, asOf)
 		if err != nil || len(ids) != 1 {
