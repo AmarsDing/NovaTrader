@@ -638,6 +638,19 @@ func auditAction(method, path string) string {
 		return "trade.algo_order"
 	case method == http.MethodPost && strings.HasPrefix(clean, "/api/trade/algo/orders/") && strings.HasSuffix(clean, "/cancel") && len(clean) > len("/api/trade/algo/orders/cancel"):
 		return "trade.algo_cancel"
+	// 下面几类此前没有留痕，或被后面的后缀规则误记成撤单（止盈止损规则、回测任务的 /cancel）。
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/trade/exit-rules"):
+		return "trade.exit_rule"
+	case method == http.MethodPost && clean == "/api/trade/reconcile":
+		return "trade.reconcile"
+	case method == http.MethodPost && clean == "/api/trade/roll":
+		return "trade.roll"
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/risk/alert/rules"):
+		return "risk.alert_rule"
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/backtest/tasks"):
+		return "backtest.task"
+	case method == http.MethodPost && hasPathBoundary(clean, "/api/datahub/sources"):
+		return "datahub.source"
 	case method == http.MethodPost && strings.HasSuffix(clean, "/cancel"):
 		return "trade.cancel"
 	case method == http.MethodPost && strings.HasSuffix(clean, "/confirm"):

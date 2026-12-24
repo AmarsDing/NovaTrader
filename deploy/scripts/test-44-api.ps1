@@ -86,7 +86,7 @@ if ($h.ok -and ($h.body -match 'ok')) { Record 'PASS' 'healthz' (Clip $h.body 80
 else { Record 'FAIL' 'healthz' "code=$($h.code) $(Clip $h.body 120)" }
 
 # 2 login
-$login = TryJson 'POST' "$Base/api/v1/login" @{} @{ user_name = 'admin'; password = '123456' } 15
+$login = TryJson 'POST' "$Base/api/v1/login" @{} @{ user_name = 'admin'; password = $env:NT_PASS } 15
 $token = $null
 if ($login.ok -and $login.json -and $login.json.token) {
   $token = [string]$login.json.token

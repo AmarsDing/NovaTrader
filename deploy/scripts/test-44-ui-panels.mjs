@@ -44,7 +44,7 @@ try {
     if (await ws.count()) await ws.fill(WS_PORT)
   }
   await page.getByLabel(/账号|用户/).first().fill('admin')
-  await page.getByLabel(/密码/).first().fill('123456')
+  await page.getByLabel(/密码/).first().fill(process.env.NT_PASS || '')
   await page.getByRole('button', { name: /进入驾驶舱/ }).click()
   await page.waitForTimeout(2500)
   rec('PASS', 'login', 'cockpit')

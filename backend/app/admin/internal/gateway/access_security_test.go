@@ -406,3 +406,19 @@ func TestLimiterCountsConcurrentAttempts(t *testing.T) {
 		t.Fatal("锁定期满应恢复")
 	}
 }
+
+func TestAuditActionCoversStateChanges(t *testing.T) {
+	for path, want := range map[string]string{
+		"/api/trade/exit-rules":             "trade.exit_rule",
+		"/api/trade/exit-rules/7/cancel":    "trade.exit_rule",
+		"/api/trade/orders/c1/cancel":       "trade.cancel",
+		"/api/backtest/tasks/3/cancel":      "backtest.task",
+		"/api/risk/alert/rules/delete":      "risk.alert_rule",
+		"/api/datahub/sources/sina/enabled": "datahub.source",
+		"/api/trade/live/reconcile/resolve": "trade.reconcile_resolve",
+	} {
+		if got := auditAction(http.MethodPost, path); got != want {
+			t.Errorf("%s -> %q want %q", path, got, want)
+		}
+	}
+}
