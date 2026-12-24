@@ -99,7 +99,7 @@ func isConstraintError(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 func (r *Repo) FinishIntent(ctx context.Context, id, state, reason string) error {
-	n, err := r.clientFor(ctx).ExecutionIntent.Update().Where(executionintent.ClientOrderID(id)).SetState(state).SetReason(reason).SetUpdatedAt(time.Now()).Save(ctx)
+	n, err := r.clientFor(ctx).ExecutionIntent.Update().Where(executionintent.ClientOrderID(id)).SetState(state).SetReason(clipBytes(reason, 256)).SetUpdatedAt(time.Now()).Save(ctx)
 	if err == nil && n != 1 {
 		return biz.ErrNotFound
 	}

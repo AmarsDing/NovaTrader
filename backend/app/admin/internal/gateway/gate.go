@@ -554,6 +554,9 @@ func auditAction(method, path string) string {
 	// owner 闸门由 forward 对所有非 GET 统一收口。
 	case method == http.MethodPost && clean == "/api/trade/live/cash-baseline":
 		return "trade.cash_baseline"
+	// 解除对账停机等于恢复开仓，同样先写审计后转发。
+	case method == http.MethodPost && clean == "/api/trade/live/reconcile/resolve":
+		return "trade.reconcile_resolve"
 	case method == http.MethodPost && hasPathBoundary(clean, "/api/trade/hitl"):
 		return "trade.hitl"
 	case method == http.MethodPost && clean == "/api/trade/matrix/rebalance-weights":

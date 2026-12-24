@@ -60,14 +60,14 @@ func (r *Repo) HasFillExec(ctx context.Context, book, clientOrderID, execID stri
 // 不会产生第二份留痕与第二条告警。留痕只标注、不回改已投事件（N2-02 纪律）。
 func (r *Repo) RecordDisposition(ctx context.Context, d biz.Disposition) (bool, error) {
 	existing, err := r.clientFor(ctx).EventDisposition.Query().
-		Where(eventdisposition.EventIDEQ(d.EventID), eventdisposition.ActionEQ(d.Action)).
+		Where(eventdisposition.EventIDEQ(clipBytes(d.EventID, 128)), eventdisposition.ActionEQ(d.Action)).
 		Limit(1).Count(ctx)
 	if err != nil || existing > 0 {
 		return false, err
 	}
 	_, err = r.clientFor(ctx).EventDisposition.Create().
-		SetEventID(d.EventID).SetTraceID(d.TraceID).SetAction(d.Action).
-		SetNote(d.Note).SetActor(d.Actor).
+		SetEventID(clipBytes(d.EventID, 128)).SetTraceID(d.TraceID).SetAction(d.Action).
+		SetNote(clipBytes(d.Note, 280)).SetActor(d.Actor).
 		Save(ctx)
 	return err == nil, err
 }

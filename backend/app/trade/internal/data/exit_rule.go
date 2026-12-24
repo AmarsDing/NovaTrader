@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"unicode/utf8"
 
 	"server/app/trade/internal/biz"
 	"server/ent"
@@ -94,6 +95,19 @@ func exitRuleFrom(row *ent.ExitRule) biz.ExitRule {
 }
 
 // truncate 按字符截断，避免超过列宽。
+// clipBytes 按字节上限截断并保持 UTF-8 完整。ent 的 MaxLen 校验的是字节数而不是字数：
+// 67 个汉字的拒单原因就超过 200，校验失败会让整笔账本事务回滚——委托已被柜台拒绝却仍记为
+// 在途、对账不平却没能停机、成交因一条留痕过长而无法入账。
+func clipBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func truncate(s string, n int) string {
 	rs := []rune(s)
 	if len(rs) <= n {
