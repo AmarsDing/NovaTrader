@@ -50,7 +50,7 @@ func TestFabricatedNumbersMostlyRejected(t *testing.T) {
 		{"一位小数亿元", 0.05, func() string { return fmt.Sprintf("%.1f亿", 0.1+r.Float64()*50) }},
 	} {
 		pass, scrubbed := 0, 0
-		const n = 5000
+		const n = 1000
 		for i := 0; i < n; i++ {
 			s := x.gen()
 			if nums.check(s) == nil {

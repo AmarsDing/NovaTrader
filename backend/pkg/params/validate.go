@@ -290,7 +290,7 @@ var numericRules = func() map[string]numberRule {
 		}
 	}
 	add("min_list_days fb.no_limit_days", 0, 10000, true)
-	add("enable_extended_templates", 0, 1, true)
+	add("enable_extended_templates ai_down_only", 0, 1, true)
 	add("rule_top_n ai_top_n max_daily_signals", 0, 10000, true)
 	add("signal_ttl_minutes buy_cooldown_minutes sell_cooldown_minutes ai_rescore_minutes", 1, 10080, true)
 	add("ai_max_daily_per_symbol", 1, 1000, true)
@@ -321,6 +321,9 @@ var appAllowed = func() map[string]string {
 	add("bool", "brain.large.disable_json_mode brain.small.disable_json_mode intel.disable_json_mode")
 	// M13-T09：brain 研判是否接 M04 知识库案例检索（关闭则跳过 kb 段，不标 kb_missing）。
 	add("bool", "brain.kb.enabled")
+	// 每档模型的每日令牌上限（0=不限）与模型知识截止日（YYYY-MM-DD，用于标注历史回放的事后知识风险）。
+	add("quota", "brain.large.daily_token_budget brain.small.daily_token_budget")
+	add("text", "brain.model_cutoff")
 	// M13-T02 全自动消费闸门三键（trade 读面：score_min 0..100 / templates 白名单 / 降级治理开关）。
 	add("bool", "trade.auto.allow_degraded")
 	add("score0100", "trade.auto.score_min")
