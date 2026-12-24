@@ -266,8 +266,9 @@ func TestRunTCACalibrationFallsBackToReportTCAAndTrades(t *testing.T) {
 	if rep1.Degraded || rep1.OverallTCA.ValidOrders != 3 || rep1.SlippageBps == nil || *rep1.SlippageBps <= 0 {
 		t.Fatalf("expected non-degraded TCA from parsed.TCA, got %+v", rep1)
 	}
-	if !rep1.MatchRuleByBucket[LiquidityBucketSmall].Calibrated {
-		t.Fatalf("expected small ADV bucket calibrated from parsed.TCA orders, got %+v", rep1.MatchRuleByBucket[LiquidityBucketSmall])
+	// 回测成交可以做成本归因，但不能用来校准产生它的撮合参数（否则每校准一次滑点就涨一档）。
+	if rec := rep1.MatchRuleByBucket[LiquidityBucketSmall]; rec.Calibrated || rec.Confidence != "sim_only_not_evidence" {
+		t.Fatalf("simulated fills must not calibrate their own slippage, got %+v", rec)
 	}
 
 	// Case 2: req.Fills empty & legacy report without parsed.TCA -> falls back to repo.Trades
@@ -296,5 +297,27 @@ func TestRunTCACalibrationFallsBackToReportTCAAndTrades(t *testing.T) {
 	}
 	if rep2.Degraded || rep2.OverallTCA.ValidOrders != 3 || rep2.SlippageBps == nil || *rep2.SlippageBps <= 0 {
 		t.Fatalf("expected non-degraded TCA from Trades fallback, got %+v", rep2)
+	}
+}
+
+func TestCalibrationHasFixedPointOnSimulatedFills(t *testing.T) {
+	ticks := 1
+	adv := 5e8
+	for round := 0; round < 10; round++ {
+		var fills []TCAFillRecord
+		for i := 0; i < 20; i++ {
+			fills = append(fills, TCAFillRecord{Symbol: "002001.SZ", Side: "buy", Source: "sim", TargetQty: 1000, FilledQty: 1000,
+				DecisionPrice: 20, ArrivalPrice: 20, AvgExecPrice: 20 + float64(ticks)*0.01, ClosePrice: 20, ADVYuan: &adv})
+		}
+		cfg := DefaultTCACalibratorConfig()
+		cfg.CurrentRule.SlippageTicks = ticks
+		rep, err := CalibrateTCA(TCACalibrationRequest{Fills: fills, Config: &cfg}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticks = rep.MatchRuleByBucket[LiquidityBucketMedium].RecommendedSlippageTicks
+	}
+	if ticks != 1 {
+		t.Fatalf("self-calibration drifted 1 -> %d ticks", ticks)
 	}
 }

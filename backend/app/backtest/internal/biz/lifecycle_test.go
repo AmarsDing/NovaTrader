@@ -75,6 +75,8 @@ func TestLifecycleFullStateMachineProgression(t *testing.T) {
 		SimSharpe:            fp(1.35),
 		ReconcileErrors:      ip(0),
 		ComplianceViolations: ip(0),
+		PBO:                  fp(0.12), // 动用真钱前必须带着离线过拟合证据
+		DSR:                  fp(0.97),
 	}, policy)
 	if err != nil {
 		t.Fatalf("S3->S4 unexpected err: %v", err)
@@ -94,6 +96,8 @@ func TestLifecycleFullStateMachineProgression(t *testing.T) {
 		TCABpsThreshold:      fp(22.0),
 		ReconcileErrors:      ip(0),
 		ComplianceViolations: ip(0),
+		PBO:                  fp(0.12),
+		DSR:                  fp(0.97),
 	}, policy)
 	if err != nil {
 		t.Fatalf("S4->S5 unexpected err: %v", err)
@@ -202,6 +206,8 @@ func TestLifecycleHardGatesAndFailClosedMissingData(t *testing.T) {
 		CurrentStage:   StageS3SimRace,
 		SimTradingDays: ip(25),
 		SimSharpe:      fp(1.8),
+		PBO:            fp(0.1),
+		DSR:            fp(0.97),
 		// ReconcileErrors & ComplianceViolations intentionally nil!
 	}, policy)
 	if err != nil {
@@ -232,8 +238,9 @@ func TestLifecycleHardGatesAndFailClosedMissingData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d4.Changed || len(d4.Blockers) != 2 {
-		t.Fatalf("expected S4->S5 hold with 2 blockers, got %+v", d4)
+	// 衰减、TCA 超限；对账、合规、PBO、DSR 没有读数——全额放开前缺一不可。
+	if d4.Changed || len(d4.Blockers) != 6 {
+		t.Fatalf("expected S4->S5 hold with 6 blockers, got %+v", d4)
 	}
 
 	// S5->S6 multi-trigger: Drawdown > 1.2*HistMaxDD AND PSI >= 0.25 -> severe 0.25 weight cut
@@ -584,7 +591,8 @@ func TestLifecycleOverviewStrategyIsolationAndTelemetry(t *testing.T) {
 	sA, sB := stratNames[0], stratNames[1]
 	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
 
-	// Strategy A has 22 paper trading days with strong positive Sharpe + zero reconcile/compliance errors -> promotes S3 -> S4!
+	// Strategy A has 22 isolated paper days with strong Sharpe and clean reconcile/compliance, but no PBO/DSR
+	// was ever computed: running long enough on paper is not a substitute for overfitting evidence.
 	paperA := make([]backtest.EquityPoint, 22)
 	eq := 100_000.0
 	for i := 0; i < 22; i++ {
@@ -632,10 +640,33 @@ func TestLifecycleOverviewStrategyIsolationAndTelemetry(t *testing.T) {
 	if !okA || !okB {
 		t.Fatalf("missing strategies in overview: %v", byStrat)
 	}
-	if decA.CurrentStage != StageS3SimRace || decA.NextStage != StageS4LivePilot || decA.Transition != "promote" {
-		t.Fatalf("strategy A should be S3->S4 promote via isolated paper curve + telemetry, got %+v", decA)
+	if decA.CurrentStage != StageS3SimRace || decA.Changed || len(decA.Blockers) != 2 {
+		t.Fatalf("strategy A should wait at S3 for PBO and DSR only, got %+v", decA)
 	}
 	if decB.CurrentStage != StageS1OfflineGate || decB.NextStage != StageS1OfflineGate {
 		t.Fatalf("strategy B must stay isolated at S1_OfflineGate (not inherit global/A paper curve), got %+v", decB)
+	}
+}
+
+func TestOverfitStrategyCannotReachRealMoney(t *testing.T) {
+	ev := LifecycleEvidence{Strategy: "x", CurrentStage: StageS3SimRace, SimTradingDays: ip(30), SimSharpe: fp(2), ReconcileErrors: ip(0), ComplianceViolations: ip(0), PBO: fp(0.9), DSR: fp(0.1)}
+	d, err := EvaluateLifecycle(ev, DefaultLifecyclePolicy())
+	if err != nil || d.Changed || len(d.Blockers) != 2 {
+		t.Fatalf("PBO=0.9 DSR=0.1 must block: %+v %v", d, err)
+	}
+}
+
+func TestBlindFullProdMonitoringIsNotHealthy(t *testing.T) {
+	d, err := EvaluateLifecycle(LifecycleEvidence{Strategy: "x", CurrentStage: StageS5FullProd, CurrentWeight: fp(0.3)}, DefaultLifecyclePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range d.Checks {
+		if c.Passed || c.Status != "missing" {
+			t.Fatalf("missing telemetry reported as passed: %+v", c)
+		}
+	}
+	if d.NextStage != StageS5FullProd || d.TargetWeightCap != 0.10 || *d.RecommendedWeight != 0.10 || len(d.Blockers) != 3 {
+		t.Fatalf("blind monitoring must cap weight without faking a decay signal: %+v", d)
 	}
 }

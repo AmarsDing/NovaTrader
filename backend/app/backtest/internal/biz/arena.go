@@ -453,7 +453,6 @@ func buildModelArenaEntry(model string, rows []Shadow, reqDays int) ArenaEntry {
 	days := map[string]struct{}{}
 	var latestID *int
 	var latestAt time.Time
-	var rets []float64
 	for _, r := range rows {
 		days[r.DecidedAt.Format("2006-01-02")] = struct{}{}
 		if r.DecisionID > 0 && (latestID == nil || r.DecisionID > *latestID) {
@@ -463,12 +462,8 @@ func buildModelArenaEntry(model string, rows []Shadow, reqDays int) ArenaEntry {
 		if r.DecidedAt.After(latestAt) {
 			latestAt = r.DecidedAt
 		}
-		if r.RetT5 != nil {
-			rets = append(rets, *r.RetT5)
-		} else if r.RetT1 != nil {
-			rets = append(rets, *r.RetT1)
-		}
 	}
+	_, rets := modelDailyReturns(rows)
 	entry := ArenaEntry{
 		ID:               "model:" + model,
 		Kind:             "model",
@@ -520,7 +515,7 @@ func buildModelArenaEntry(model string, rows []Shadow, reqDays int) ArenaEntry {
 			mean := sum / float64(len(rets))
 			variance := (sumSq - float64(len(rets))*mean*mean) / float64(len(rets)-1)
 			if variance > 1e-12 {
-				sh := (mean / math.Sqrt(variance)) * math.Sqrt(50.0)
+				sh := (mean / math.Sqrt(variance)) * math.Sqrt(252.0)
 				entry.Sharpe = &sh
 			}
 		}
@@ -591,36 +586,44 @@ func equityToCurve(eq []backtest.EquityPoint) []ArenaCurvePoint {
 	return out
 }
 
-func buildModelCurve(rows []Shadow) []ArenaCurvePoint {
+// modelDailyReturns 把影子信号折成可复利的日收益：同日信号等权，T+N 收益按持有 N 日
+// 摊到 1/N 仓位（每天新开一批、同时持有 N 批）。逐笔连乘会把同一天的 10 个信号当成
+// 先后全仓做了 10 次，榜单总收益会比净值曲线大一个数量级。
+func modelDailyReturns(rows []Shadow) (days []string, rets []float64) {
 	byDay := map[string][]float64{}
 	for _, r := range rows {
-		var v *float64
-		if r.RetT5 != nil {
-			v = r.RetT5
-		} else if r.RetT1 != nil {
-			v = r.RetT1
-		}
-		if v == nil {
+		var v float64
+		switch {
+		case r.RetT5 != nil:
+			v = *r.RetT5 / 5
+		case r.RetT1 != nil:
+			v = *r.RetT1
+		default:
 			continue
 		}
 		d := r.DecidedAt.Format("2006-01-02")
-		byDay[d] = append(byDay[d], *v)
+		byDay[d] = append(byDay[d], v)
 	}
-	days := make([]string, 0, len(byDay))
 	for d := range byDay {
 		days = append(days, d)
 	}
 	sort.Strings(days)
-	eq := 1.0
-	out := make([]ArenaCurvePoint, 0, len(days))
 	for _, d := range days {
-		vals := byDay[d]
 		sum := 0.0
-		for _, v := range vals {
+		for _, v := range byDay[d] {
 			sum += v
 		}
-		avg := sum / float64(len(vals))
-		eq *= (1.0 + avg)
+		rets = append(rets, sum/float64(len(byDay[d])))
+	}
+	return days, rets
+}
+
+func buildModelCurve(rows []Shadow) []ArenaCurvePoint {
+	days, rets := modelDailyReturns(rows)
+	eq := 1.0
+	out := make([]ArenaCurvePoint, 0, len(days))
+	for i, d := range days {
+		eq *= 1.0 + rets[i]
 		out = append(out, ArenaCurvePoint{
 			Date:      d,
 			Equity:    math.Round(eq*1e6) / 1e6,
