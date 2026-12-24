@@ -1,6 +1,8 @@
 package biz
 
 import (
+	"context"
+	"errors"
 	"math"
 	"math/rand"
 	"testing"
@@ -266,5 +268,37 @@ func TestScanSkipsBadNews(t *testing.T) {
 	}
 	if rep := scan(t, e, ScanRequest{Full: true}); len(rep.Signals) != 1 || len(rep.Missing) != 1 || rep.Missing[0] != MissNegativeNews {
 		t.Fatalf("rep=%+v", rep)
+	}
+}
+
+type flakyCloses struct {
+	*fakeMarket
+	bad string
+}
+
+func (m flakyCloses) DailyCloses(ctx context.Context, symbol string, from, to time.Time) (map[string]float64, error) {
+	if symbol == m.bad {
+		return nil, errors.New("upstream 500")
+	}
+	return m.fakeMarket.DailyCloses(ctx, symbol, from, to)
+}
+
+func TestFillOutcomesContinuesPastFailure(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	e.uc.market = flakyCloses{e.market, "600000.SH"}
+	day := tradeDay(asOf).AddDate(0, 0, -18)
+	next, err := e.uc.nextOpenDays(day, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.market.closes["600001.SH"] = map[string]float64{next[0].Format("2006-01-02"): 11}
+	if err := e.cands.Save(ctx, []Candidate{
+		{TradeDate: day, Strategy: "s", Symbol: "600000.SH", RefPrice: 10}, {TradeDate: day, Strategy: "s", Symbol: "600001.SH", RefPrice: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.uc.FillOutcomes(ctx, asOf)
+	if n != 1 || err == nil || e.cands.get("600001.SH").RetT1 == nil {
+		t.Fatalf("n=%d err=%v", n, err)
 	}
 }

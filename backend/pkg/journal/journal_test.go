@@ -146,3 +146,11 @@ func TestBuildTrips_ReverseTIntradayPairingAndUnpairedBaseSellIgnored(t *testing
 		t.Fatalf("cross-day sell must not pair as reverse_t: %+v", nextLong)
 	}
 }
+
+func TestReverseTExcursionsAreInverted(t *testing.T) {
+	trip := Trip{Direction: "reverse_t", Status: "closed", AvgEntry: 10, Qty: 100, OpenAt: at("2026-12-04 10:00"), CloseAt: at("2026-12-04 14:00")}
+	ApplyBars(&trip, []Bar{{At: at("2026-12-04 11:00"), High: 10.2, Low: 9.5}}, nil, at("2026-12-04 15:00"))
+	if trip.MFE == nil || trip.MAE == nil || !near(*trip.MFE, 0.05) || !near(*trip.MAE, -0.02) {
+		t.Fatalf("先卖 10 后最低 9.5、最高 10.2，应为 +5%% / -2%%：%v %v", *trip.MFE, *trip.MAE)
+	}
+}
