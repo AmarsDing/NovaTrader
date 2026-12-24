@@ -608,9 +608,10 @@ func (u *Usecase) SymbolMicrostructure(ctx context.Context, sym string, asOf tim
 	}
 	report.SnapshotCount = len(snaps)
 
-	// 2. 拉取截至 asOf 的 1m 分钟线（近 5 个自然日最多 240 根）；若缺 1m 线则降级至近 60 根 1d 日线并显式标注
-	var bars []market.Bar
-	rows1m, err := u.repo.Bars(ctx, sym, "1m", asOf.AddDate(0, 0, -5), asOf, 240)
+	// 2. 拉取截至 asOf 的 1m 分钟线；若缺 1m 线则降级至近 60 根 1d 日线并显式标注。
+	// VPIN 的分位要和前几天比，取 5 个交易日；其余指标只用最近 240 根。
+	var bars, vpinBars []market.Bar
+	rows1m, err := u.repo.Bars(ctx, sym, "1m", asOf.AddDate(0, 0, -12), asOf, 5*market.BarsPerDay)
 	if err != nil {
 		return nil, err
 	}
@@ -618,9 +619,18 @@ func (u *Usecase) SymbolMicrostructure(ctx context.Context, sym string, asOf tim
 		report.BarFreq = "1m"
 		bars = make([]market.Bar, 0, len(rows1m))
 		for _, r := range rows1m {
-			if !r.Time.After(asOf) {
+			// Time 是这根线的开始时刻。历史查询只能用已经走完的线，否则会看到 asOf 之后一分钟内的成交。
+			end := r.Time
+			if isHistorical {
+				end = end.Add(time.Minute)
+			}
+			if !end.After(asOf) {
 				bars = append(bars, r.Bar)
 			}
+		}
+		vpinBars = bars
+		if len(bars) > market.BarsPerDay {
+			bars = bars[len(bars)-market.BarsPerDay:]
 		}
 		if len(bars) > 0 {
 			report.Found = true
@@ -651,6 +661,9 @@ func (u *Usecase) SymbolMicrostructure(ctx context.Context, sym string, asOf tim
 			}
 		}
 	}
+	if vpinBars == nil {
+		vpinBars = bars
+	}
 	report.BarCount = len(bars)
 	report.Window = market.IntradayWindowTag(report.AsOf)
 
@@ -671,7 +684,7 @@ func (u *Usecase) SymbolMicrostructure(ctx context.Context, sym string, asOf tim
 		if info, ok := eng.StockInfoOf(sym); ok && report.BarFreq == "1m" && info.MA5Volume > 0 {
 			advBucket := info.MA5Volume / 50.0
 			var totalBarVol float64
-			for _, b := range bars {
+			for _, b := range vpinBars {
 				if b.Volume > 0 {
 					totalBarVol += float64(b.Volume)
 				}
@@ -698,7 +711,11 @@ func (u *Usecase) SymbolMicrostructure(ctx context.Context, sym string, asOf tim
 			}
 		}
 	}
-	vpinRes := market.ComputeVPIN(bars, vpinCfg)
+	if vpinCfg.BucketVolume <= 0 && report.BarFreq == "1m" {
+		// 没有 5 日均量时按样本自身的日均量折算，仍是每天 50 桶，不让桶容随取到的天数变。
+		vpinCfg.BucketVolume = averageDayVolume(vpinBars) / 50
+	}
+	vpinRes := market.ComputeVPIN(vpinBars, vpinCfg)
 	report.VPIN = vpinRes
 
 	// 5. 撤单/成交代理比 + 假突破微结构指纹（传入绝对 VPIN 与百分位，双门禁防低毒误报）
@@ -711,6 +728,7 @@ func (u *Usecase) SymbolMicrostructure(ctx context.Context, sym string, asOf tim
 		CancelToTradeRatio: cancelProxy,
 		VPIN:               vpinRes.VPIN,
 		VPINPercentile:     vpinRes.PercentileRank,
+		VPINSigned:         vpinRes.SignedImbalance,
 		Degraded:           ofiRes.Degraded || cancelProxy == nil,
 	})
 
@@ -1080,4 +1098,27 @@ func timedReturnsFromRows(rows []BarRow, intraday bool) []market.TimedReturn {
 		bars[i] = b
 	}
 	return market.TimedLogReturnsFromBars(bars)
+}
+
+// averageDayVolume 是样本里完整交易日的日均成交量；没有完整日时返回 0，由算法自行定桶容。
+func averageDayVolume(bars []market.Bar) float64 {
+	var sum float64
+	days := 0
+	for lo := 0; lo < len(bars); {
+		hi := lo
+		var v float64
+		for hi < len(bars) && sameDate(bars[hi].Time, bars[lo].Time) {
+			v += float64(bars[hi].Volume)
+			hi++
+		}
+		if hi-lo >= market.BarsPerDay*9/10 {
+			sum += v
+			days++
+		}
+		lo = hi
+	}
+	if days == 0 {
+		return 0
+	}
+	return sum / float64(days)
 }

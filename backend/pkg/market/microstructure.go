@@ -107,6 +107,9 @@ type OFIWOBIResult struct {
 	Available     bool     `json:"available"`
 }
 
+// ofiMaxFrameGap：观察池里的股票约 3 秒一帧，未订阅的可能一分钟才一帧；再长就不再视为连续。
+const ofiMaxFrameGap = 90 * time.Second
+
 func hasValidBook(s Snapshot) bool {
 	for i := 0; i < len(s.Bid) && i < 5; i++ {
 		if s.Bid[i][0] > 0 && s.Bid[i][1] > 0 {
@@ -249,8 +252,16 @@ func ComputeMultiLevelOFI(prev, curr Snapshot) (normOFI, rawOFI, l1OFI *float64,
 func ComputeOFIWOBI(snaps []Snapshot, bars []Bar) OFIWOBIResult {
 	var validSnaps []Snapshot
 	for _, s := range snaps {
-		if hasValidBook(s) {
+		// 集合竞价帧的一档是虚拟匹配量，不是挂单，混进来会得到毫无意义的订单流。
+		if _, auction := ParseAuctionBook(s); !auction && hasValidBook(s) {
 			validSnaps = append(validSnaps, s)
+		}
+	}
+	// 只保留末尾连续的一段。OFI 是相邻两帧之间的增量，隔着午休、断线或刚加入观察池的空档相减没有意义。
+	for i := len(validSnaps) - 1; i > 0; i-- {
+		if gap := validSnaps[i].Time.Sub(validSnaps[i-1].Time); gap > ofiMaxFrameGap || gap < 0 {
+			validSnaps = validSnaps[i:]
+			break
 		}
 	}
 
@@ -422,7 +433,14 @@ type VPINResult struct {
 	WindowBuckets  int      `json:"window_buckets"`  // 滚动窗口桶数
 	Series         []float64 `json:"series,omitempty"` // 滚动 VPIN 序列（用于诊断/前端曲线）
 	Available      bool     `json:"available"`
+	// SignedImbalance 是同一窗口内的净方向 [-1, 1]，正为主动买占优。VPIN 只度量失衡强度、不分方向，
+	// 单边推升同样会把它顶到高位，要说「派发」必须看这个符号。
+	SignedImbalance *float64 `json:"signed_imbalance"`
 }
+
+// vpinMinIndependent：滚动 VPIN 相邻值共用绝大部分桶，窗口内的点几乎不独立。
+// 序列至少要覆盖这么多个互不重叠的窗口，分位才有意义。
+const vpinMinIndependent = 3
 
 func normalCDF(z float64) float64 {
 	return 0.5 * (1.0 + math.Erf(z/math.Sqrt2))
@@ -525,7 +543,7 @@ func ComputeVPIN(bars []Bar, cfg VPINConfig) VPINResult {
 	out.BucketVolume = floatPtr(bucketVol, 2)
 
 	// 3. 按成交量时钟精确切片累积 BVC 买/卖量
-	var imbalances []float64
+	var imbalances, signed []float64
 	var curBuy, curSell, curFill float64
 	for i, b := range valid {
 		rem := float64(b.Volume)
@@ -542,6 +560,7 @@ func ComputeVPIN(bars []Bar, cfg VPINConfig) VPINResult {
 			rem -= take
 			if curFill >= bucketVol-1e-9 {
 				imbalances = append(imbalances, math.Abs(curBuy-curSell)/bucketVol)
+				signed = append(signed, (curBuy-curSell)/bucketVol)
 				curBuy, curSell, curFill = 0, 0, 0
 			}
 		}
@@ -576,18 +595,23 @@ func ComputeVPIN(bars []Bar, cfg VPINConfig) VPINResult {
 	}
 	latest := series[len(series)-1]
 	out.VPIN = floatPtr(latest, 4)
+	var net float64
+	for _, v := range signed[len(signed)-effWin:] {
+		net += v
+	}
+	out.SignedImbalance = floatPtr(net/float64(effWin), 4)
 	out.Series = series
 	out.Available = true
 
 	// 5. 计算当前 VPIN 的经验累积分布百分位排名 [0, 100]。
 	// 退化零方差分布（所有窗口值完全相同，如全平盘 VPIN=0.0000）无有效经验分位，保持 nil（「没取到 != 0」），
 	// 避免把 0 毒性误报成 100% 分位触发假突破误警。
+	// 桶数不足以覆盖 3 个互不重叠的窗口时也不给分位：随机游走下 40 桶、窗口 20 的序列有 23% 的时间落在 90 分位以上。
+	if len(imbalances) < vpinMinIndependent*effWin {
+		return out
+	}
 	rankSample := series
 	targetVal := latest
-	if len(series) < 2 {
-		rankSample = imbalances
-		targetVal = imbalances[len(imbalances)-1]
-	}
 	minV, maxV := rankSample[0], rankSample[0]
 	for _, v := range rankSample[1:] {
 		if v < minV {
@@ -624,6 +648,7 @@ type FakeBreakoutInput struct {
 	CancelRatioBaseline *float64 // 撤单/成交比常态基线（默认 1.2）
 	VPIN                *float64 // 可选 VPIN 绝对值 [0, 1]（提供时须 >= 0.30 方视为有效毒性流）
 	VPINPercentile      *float64 // VPIN 滚动百分位 [0, 100]（> 90 视为毒性派发）
+	VPINSigned          *float64 // VPIN 窗口净方向；提供且为正（主动买占优）时不算派发
 	Degraded            bool     // 是否处于无 L2 降级模式
 }
 
@@ -639,7 +664,35 @@ type FakeBreakoutSignal struct {
 	VPINPercentile     *float64 `json:"vpin_percentile"`
 }
 
+// visibleBidDrop 汇总上一帧各价位买单在这一帧减少的量，只看两帧都可见的价格区间。
+func visibleBidDrop(prev, curr [][2]float64) float64 {
+	now := map[int64]float64{}
+	low, levels := math.Inf(1), 0
+	for k := 0; k < 5; k++ {
+		if p, v, ok := bookLevel(curr, k); ok {
+			now[int64(math.Round(p*1000))] = v
+			low = math.Min(low, p)
+			levels++
+		}
+	}
+	if levels < 5 {
+		low = 0 // 买盘不足五档时整个买方都可见
+	}
+	var drop float64
+	for k := 0; k < 5; k++ {
+		p, v, ok := bookLevel(prev, k)
+		if !ok || p < low-priceEps {
+			continue
+		}
+		if d := v - now[int64(math.Round(p*1000))]; d > 0 {
+			drop += d
+		}
+	}
+	return drop
+}
+
 // EstimateCancelToTradeProxy 在缺少逐笔 L2 撤单流时，用连续盘口快照中未伴随等额成交的买盘骤减估算撤单/成交代理比。
+// 按价位逐一比较，而不是比较五档总量：价格上移一档时最低一档只是移出视野，不是撤单。
 // 若快照不足 2 帧或无成交，返回 nil（不编造 0）。
 func EstimateCancelToTradeProxy(snaps []Snapshot) *float64 {
 	if len(snaps) < 2 {
@@ -649,23 +702,18 @@ func EstimateCancelToTradeProxy(snaps []Snapshot) *float64 {
 	pairs := 0
 	for i := 1; i < len(snaps); i++ {
 		prev, curr := snaps[i-1], snaps[i]
-		if !hasValidBook(prev) || !hasValidBook(curr) {
+		_, pa := ParseAuctionBook(prev)
+		_, ca := ParseAuctionBook(curr)
+		if pa || ca || !hasValidBook(prev) || !hasValidBook(curr) || curr.Time.Sub(prev.Time) > ofiMaxFrameGap {
 			continue
 		}
 		pairs++
-		var prevBid, currBid float64
-		for k := 0; k < 5; k++ {
-			_, pv, _ := bookLevel(prev.Bid, k)
-			_, cv, _ := bookLevel(curr.Bid, k)
-			prevBid += pv
-			currBid += cv
-		}
+		bidDrop := visibleBidDrop(prev.Bid, curr.Bid)
 		dVol := float64(curr.Volume - prev.Volume)
 		if dVol < 0 {
 			dVol = 0
 		}
 		traded += dVol
-		bidDrop := prevBid - currBid
 		if bidDrop > dVol {
 			estCancel += bidDrop - dVol
 		}
@@ -714,7 +762,8 @@ func DetectFakeBreakout(in FakeBreakoutInput) FakeBreakoutSignal {
 
 	obiFlipped := in.Top5OBI != nil && *in.Top5OBI < -0.25
 	vpinAbsOK := in.VPIN == nil || *in.VPIN >= 0.30
-	vpinToxic := in.VPINPercentile != nil && *in.VPINPercentile > 90.0 && vpinAbsOK
+	vpinSell := in.VPINSigned == nil || *in.VPINSigned < 0
+	vpinToxic := in.VPINPercentile != nil && *in.VPINPercentile > 90.0 && vpinAbsOK && vpinSell
 
 	baseline := 1.2
 	if in.CancelRatioBaseline != nil && *in.CancelRatioBaseline > 0 {
@@ -795,7 +844,7 @@ func DetectFakeBreakout(in FakeBreakoutInput) FakeBreakoutSignal {
 type EWMACUSUMConfig struct {
 	Lambda    float64 // EWMA 遗忘因子（默认 0.15）
 	SlackK    float64 // CUSUM 允许漂移松弛 k（默认 0.5）
-	Threshold float64 // 告警阈值 h（默认 4.0）
+	Threshold float64 // 告警阈值 h（默认 6.0）
 	MinObs    int     // 最小观测数（默认 6）
 }
 
@@ -822,9 +871,11 @@ func ComputeEWMACUSUM(series []float64, cfg EWMACUSUMConfig) EWMACUSUMResult {
 	if k <= 0 {
 		k = 0.5
 	}
+	// h=4 对应的平均误报间隔约 170 个点，分钟线上等于平均每个交易日误报一次以上；
+	// 加上方差用前 5 个点估计，实测 240 根独立噪声有 92% 会在某一刻报警。h 取 6 降到约 30%，2 倍标准差的漂移仍有 74% 在 30 根内检出、平均迟 6 根。
 	h := cfg.Threshold
 	if h <= 0 {
-		h = 4.0
+		h = 6.0
 	}
 	minObs := cfg.MinObs
 	if minObs < 4 {
@@ -844,7 +895,7 @@ func ComputeEWMACUSUM(series []float64, cfg EWMACUSUMConfig) EWMACUSUMResult {
 	}
 
 	// 用前 warmup 点初始化基线均值与方差（防止首步除零）
-	warmup := 5
+	warmup := 30
 	if warmup > len(clean)/2 {
 		warmup = len(clean) / 2
 	}
@@ -1885,6 +1936,8 @@ type TransferEntropyResult struct {
 	ReverseTE    *float64 `json:"reverse_te"`    // T_{Follower -> Leader} (bits)
 	NetTE        *float64 `json:"net_te"`        // TE - ReverseTE（正值确认龙头领涨传导）
 	NormalizedTE *float64 `json:"normalized_te"` // TE / H(Y_{t+1}|Y_t) ∈ [0, 1]
+	RawTE        *float64 `json:"raw_te"`        // 未扣除有限样本偏差的估计
+	PValue       *float64 `json:"p_value"`       // 相对循环错位替代样本的单侧 p 值，越小越可信
 	Bins         int      `json:"bins"`
 	Samples      int      `json:"samples"`
 	Available    bool     `json:"available"`
@@ -1972,10 +2025,18 @@ func ComputeTransferEntropy(leader, follower []float64, bins int) TransferEntrop
 		return out
 	}
 
-	teXY, condHY := discreteTE(bx, by, bins)
-	teYX, _ := discreteTE(by, bx, bins)
+	// 插件式估计在小样本下恒为正：两条互不相关的 20 点序列平均也有 0.57 bit，会把任何跟风股都说成被龙头带动。
+	// 扣掉替代样本的均值得到有效传递熵（Marschinski & Kantz 2002）。替代样本用领先序列的循环错位，
+	// 保留两条序列各自的自相关，只打断先后关系，且结果确定可复现。
+	rawXY, condHY := discreteTE(bx, by, bins)
+	rawYX, _ := discreteTE(by, bx, bins)
+	meanXY, pXY := surrogateTE(bx, by, bins, rawXY)
+	meanYX, _ := surrogateTE(by, bx, bins, rawYX)
+	teXY, teYX := math.Max(0, rawXY-meanXY), math.Max(0, rawYX-meanYX)
 
 	out.TE = floatPtr(teXY, 4)
+	out.RawTE = floatPtr(rawXY, 4)
+	out.PValue = floatPtr(pXY, 4)
 	out.ReverseTE = floatPtr(teYX, 4)
 	out.NetTE = floatPtr(teXY-teYX, 4)
 	if condHY > 1e-12 {
@@ -1983,6 +2044,32 @@ func ComputeTransferEntropy(leader, follower []float64, bins int) TransferEntrop
 	}
 	out.Available = true
 	return out
+}
+
+// surrogateTE 返回替代样本的平均传递熵，以及原值的单侧 p 值。最多取 64 个错位，均匀分布在整个长度上，
+// 避开 0 附近的小错位，那里仍残留真实的先后关系。
+func surrogateTE(x, y []int, bins int, raw float64) (mean, p float64) {
+	n := len(x)
+	const guard, most = 3, 64
+	span := n - 2*guard
+	if span < 1 {
+		return 0, 1
+	}
+	cnt := minInt(span, most)
+	sh := make([]int, n)
+	var sum float64
+	ge := 0
+	for i := 0; i < cnt; i++ {
+		k := guard + i*span/cnt
+		copy(sh, x[k:])
+		copy(sh[n-k:], x[:k])
+		te, _ := discreteTE(sh, y, bins)
+		sum += te
+		if te >= raw-1e-12 {
+			ge++
+		}
+	}
+	return sum / float64(cnt), float64(ge+1) / float64(cnt+1)
 }
 
 func discretizeSeries(vals []float64, bins int) ([]int, bool) {
