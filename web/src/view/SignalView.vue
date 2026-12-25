@@ -559,7 +559,7 @@ watch(
 .card.stale {
   background: var(--nt-bg-0);
   border: 1px solid var(--nt-border-1);
-  opacity: 0.78;
+  filter: saturate(0.55);
 }
 
 .tm {

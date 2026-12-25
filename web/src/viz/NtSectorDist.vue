@@ -54,7 +54,7 @@ const option = computed<EChartsCoreOption | null>(() => {
     xAxis: {
       type: 'value',
       minInterval: 1,
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       axisLine: { lineStyle: { color: p.border2 } },
       splitLine: { lineStyle: { color: p.border1 } },
     },

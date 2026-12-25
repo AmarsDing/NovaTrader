@@ -104,7 +104,7 @@ function buildTooltipTheme(p: Palette) {
         color: textColor,
         borderColor: p.border1,
         borderWidth: 1,
-        fontSize: 10,
+        fontSize: 11,
         fontFamily: monoFont,
       },
     },

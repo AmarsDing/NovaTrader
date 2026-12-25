@@ -393,7 +393,7 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
           const wText = edge.weight != null ? ` ${edge.weight.toFixed(2)}` : ''
           return `${edge.relationType}${wText}`
         },
-        fontSize: 10,
+        fontSize: 11,
         color: disabled ? p.text3 : p.text2,
       },
     }

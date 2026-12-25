@@ -73,13 +73,13 @@ const option = computed<EChartsCoreOption | null>(() => {
     xAxis: {
       type: 'category',
       data: rows.value.map((d) => d.tradeDate.slice(5)),
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       axisLine: { lineStyle: { color: p.border2 } },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       splitLine: { lineStyle: { color: p.border1 } },
     },
     series: [

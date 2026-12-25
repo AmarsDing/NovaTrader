@@ -738,7 +738,7 @@ onBeforeUnmount(() => {
 }
 
 .lease--dead {
-  opacity: 0.55;
+  color: var(--nt-text-3);
 }
 
 .lease__owner {

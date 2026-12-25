@@ -713,7 +713,7 @@ onMounted(() => void load())
 .nt-missing { font-size: var(--nt-fs-caption); color: var(--nt-warn); }
 .nt-meta { font-size: var(--nt-fs-micro); color: var(--nt-text-3); }
 .nt-article { white-space: pre-wrap; line-height: 1.7; font-size: var(--nt-fs-panel); color: var(--nt-text-1); padding: 12px; border: 1px solid var(--nt-border-1); border-radius: var(--nt-radius-m); background: var(--nt-data-raised); }
-tr.partial td { opacity: 0.6; }
+tr.partial td { color: var(--nt-text-3); font-style: italic; }
 .mono { font-family: var(--nt-font-mono); }
 .muted { color: var(--nt-text-3); font-size: var(--nt-fs-caption); }
 .review-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

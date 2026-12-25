@@ -2737,7 +2737,6 @@ defineExpose({
 
 .otc__l1-btn:disabled {
   cursor: default;
-  opacity: 0.72;
 }
 
 .otc__l1-btn:focus-visible {
@@ -2901,7 +2900,6 @@ defineExpose({
   padding: 2px 4px;
   border-radius: var(--nt-radius-s);
   border: 1px solid currentColor;
-  opacity: 0.78;
 }
 
 /* ── 字段与数值步进外壳（focus-within 独占轮廓） ─────────────────────────── */

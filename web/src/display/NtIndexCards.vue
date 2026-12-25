@@ -141,6 +141,6 @@ function lastText(ix: IndexQuoteView): string {
 
 /* 未取到档：名称行之外全部弱化，不与正常读数抢层级。 */
 .ix-card--off {
-  opacity: 0.75;
+  color: var(--nt-text-3);
 }
 </style>
