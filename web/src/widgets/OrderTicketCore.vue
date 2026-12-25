@@ -1529,8 +1529,9 @@ async function submitOrder() {
       submitError.value = '已有委托结果待核对，未创建新委托'
       return
     }
-    localStorage.setItem(journalKey.value, JSON.stringify({ ...draft, savedAt: serverNow() }))
-    uncertainDraft.value = draft
+    const pendingRecord = { ...draft, savedAt: serverNow() }
+    localStorage.setItem(journalKey.value, JSON.stringify(pendingRecord))
+    uncertainDraft.value = pendingRecord
     postStarted = true
 
     // 分支 A：Wave 2A 5-Algo EMS 机构算法母单（TWAP / UVWAP / POV / ICEBERG / LIMIT_SWEEP）
@@ -1793,8 +1794,9 @@ async function reversePosition() {
         return
       }
     }
-    localStorage.setItem(journalKey.value, JSON.stringify({ ...sellDraft, savedAt: serverNow() }))
-    uncertainDraft.value = sellDraft
+    const pendingRecord = { ...sellDraft, savedAt: serverNow() }
+    localStorage.setItem(journalKey.value, JSON.stringify(pendingRecord))
+    uncertainDraft.value = pendingRecord
     posted = sellDraft.clientOrderId
     const sold = await placeOrder(sellDraft)
     settleJournal(sellDraft.clientOrderId)

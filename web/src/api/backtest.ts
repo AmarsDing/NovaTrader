@@ -302,13 +302,33 @@ export async function getTask(id: string, opts?: BacktestRequestOptions): Promis
   return { ...base, trustBar, config: config && typeof config === 'object' ? (config as RawRecord) : null }
 }
 
+/**
+ * 后端 pnl 是非 optional 的 double，只在清仓那一腿写整回合净盈亏，买入、部分卖出、除权入账都是 0。
+ * 把这些 0 当真会让「一买一卖全赚」的胜率变成 50%，所以还原成「没有」。清仓净盈亏含费用，恰好为 0 可忽略。
+ */
+function closingPnl(raw: RawRecord): number | null {
+  const side = (pick<string>(raw, 'side') || '').toLowerCase()
+  if (side === 'buy' || side === 'dividend') return null
+  return num(pick(raw, 'pnl')) || null
+}
+
+const TRADES_PAGE = 1000
+const TRADES_MAX = 5000
+
+/** 逐页取全（最多 5000 笔）。以前只取最早的 200 笔，按股票汇总和出场分布都是残缺样本算出来的。 */
 export async function listTrades(id: string, opts?: BacktestRequestOptions): Promise<BacktestTrade[]> {
-  const data = await callReq(
-    `/api/backtest/tasks/${encodeURIComponent(id)}/trades`,
-    { query: { limit: 200 } },
-    opts,
-  )
-  return asList(data, 'trades').map((raw) => {
+  const rows: RawRecord[] = []
+  while (rows.length < TRADES_MAX) {
+    const data = await callReq(
+      `/api/backtest/tasks/${encodeURIComponent(id)}/trades`,
+      { query: { limit: TRADES_PAGE, ...(rows.length ? { offset: rows.length } : {}) } },
+      opts,
+    )
+    const page = asList(data, 'trades')
+    rows.push(...page)
+    if (page.length < TRADES_PAGE) break
+  }
+  return rows.map((raw) => {
     const decisionRaw = pick<string | number>(raw, 'decisionId', 'decision_id')
     const signalRaw = pick<string | number>(raw, 'signalId', 'signal_id')
     const decisionId =
@@ -322,7 +342,7 @@ export async function listTrades(id: string, opts?: BacktestRequestOptions): Pro
       price: num(pick(raw, 'price')),
       quantity: num(pick(raw, 'quantity')),
       amount: num(pick(raw, 'amount')),
-      pnl: num(pick(raw, 'pnl')),
+      pnl: closingPnl(raw),
       reason: pick<string>(raw, 'reason') || '',
       ...(decisionId !== undefined ? { decisionId } : {}),
       ...(signalId !== undefined ? { signalId } : {}),

@@ -185,6 +185,8 @@ export function sideLabel(side: unknown): string {
   const key = String(side || '').toLowerCase()
   if (key === 'buy') return '买入'
   if (key === 'sell') return '卖出'
+  if (key === 'dividend') return '除权入账'
+  if (key === 'delist') return '摘牌结清'
   return key || '—'
 }
 

@@ -14,6 +14,7 @@ const mock = vi.hoisted(() => ({
   createAlertRule: vi.fn(),
   planAlgoOrder: vi.fn(),
   submitAlgoOrder: vi.fn(),
+  listAlgoOrders: vi.fn(),
   confirm: vi.fn(),
   toast: { success: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   notify: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock('@/api/alert-rules', () => ({ createAlertRule: mock.createAlertRule }))
 vi.mock('@/api/deep', () => ({
   planAlgoOrder: mock.planAlgoOrder,
   submitAlgoOrder: mock.submitAlgoOrder,
+  listAlgoOrders: mock.listAlgoOrders,
 }))
 vi.mock('@/stores/confirm', () => ({ askConfirm: mock.confirm }))
 vi.mock('@/ui/useToast', () => ({ useToast: () => mock.toast }))
@@ -613,5 +615,100 @@ describe('OrderTicketCore', () => {
 
     await suggestBtn.trigger('click')
     expect((wrapper.find('input[aria-label="委托数量"]').element as HTMLInputElement).value).toBe('200')
+  })
+
+  async function mountFilled(price = '100.00', volume = '100', props: Record<string, unknown> = {}) {
+    wrapper = mount(OrderTicketCore, {
+      props: { mode: 'full', book: 'SIM', symbol: '600519.SH', externalQuote: makeQuote(), ...props },
+    })
+    await flushPromises()
+    await wrapper.find('input[aria-label="委托价格"]').setValue(price)
+    await wrapper.find('input[aria-label="委托数量"]').setValue(volume)
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    return wrapper
+  }
+  const priceOf = (w: VueWrapper) => (w.find('input[aria-label="委托价格"]').element as HTMLInputElement).value
+
+  it('换标的清掉旧价旧量；预填自带的新价不受影响', async () => {
+    const w = await mountFilled('10.00', '500')
+    await w.setProps({ symbol: '000001.SZ' })
+    await flushPromises()
+    expect(priceOf(w)).toBe('')
+    ;(w.vm as unknown as { prefill: (p: unknown) => void }).prefill({ symbol: '300750.SZ', side: 'buy', price: 205.5, volume: 200 })
+    await flushPromises()
+    expect(priceOf(w)).toBe('205.50')
+    expect((w.find('input[aria-label="委托数量"]').element as HTMLInputElement).value).toBe('200')
+  })
+
+  it('后端 200 + rejected 不报「已受理」，也不冒泡 submitted', async () => {
+    mock.place.mockImplementation(async (d: { clientOrderId: string }) => ({
+      id: d.clientOrderId,
+      status: 'rejected',
+      reason: '可用资金不足',
+    }))
+    const w = await mountFilled()
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(mock.place).toHaveBeenCalledTimes(1)
+    expect(mock.toast.success).not.toHaveBeenCalled()
+    expect(mock.toast.error).toHaveBeenCalled()
+    expect(w.text()).toContain('可用资金不足')
+    expect(w.emitted('submitted')).toBeUndefined()
+    expect(w.find('.otc__reconcile').exists()).toBe(false)
+  })
+
+  it('原请求没送达（核对返回 404）：15 秒内继续锁，之后解锁可重新下单', async () => {
+    const w = await mountFilled()
+    mock.place.mockRejectedValueOnce(Object.assign(new Error('无法连接'), { status: 0 }))
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    mock.getOrder.mockRejectedValue(Object.assign(new Error('委托不存在'), { status: 404 }))
+    await w.find('.otc__reconcile button').trigger('click')
+    await flushPromises()
+    expect(w.find('.otc__reconcile').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(16_000)
+    mock.accountStore.checkedAt = mock.riskStore.checkedAt = Date.now()
+    await w.find('.otc__reconcile button').trigger('click')
+    await flushPromises()
+    expect(w.find('.otc__reconcile').exists()).toBe(false)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(mock.place).toHaveBeenCalledTimes(2)
+  })
+
+  it('价格不在最小变动价位上不提交', async () => {
+    const w = await mountFilled('100.0123')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(mock.place).not.toHaveBeenCalled()
+    expect(w.text()).toContain('整数倍')
+  })
+
+  it('过期行情的买一卖一不能用来填价', async () => {
+    const w = await mountFilled('100.00', '100', { mode: 'compact', externalQuote: makeQuote({ stale: true }) })
+    expect(w.find('.otc__l1-btn--ask').attributes('disabled')).toBeDefined()
+    expect(w.find('.otc__l1-btn--ask').text()).toContain('—')
+  })
+
+  it('算法母单超时后锁住重复提交，按母单编号核对', async () => {
+    const w = await mountFilled('100.00', '2000')
+    await w.find('[data-testid="ems-algo-select"]').setValue('TWAP')
+    mock.planAlgoOrder.mockResolvedValue({ approved: true, slices: [], reason: '' })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    mock.submitAlgoOrder.mockRejectedValueOnce(Object.assign(new Error('请求超时'), { status: 0 }))
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(mock.submitAlgoOrder).toHaveBeenCalledTimes(1)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(mock.submitAlgoOrder).toHaveBeenCalledTimes(1)
+    const id = JSON.parse(localStorage.getItem(Object.keys(localStorage)[0]!)!).clientOrderId as string
+    mock.listAlgoOrders.mockResolvedValue([{ parentId: id, account: 'SIM', symbol: '600519.SH', side: 'buy', status: 'running' }])
+    await w.find('.otc__reconcile button').trigger('click')
+    await flushPromises()
+    expect(w.find('.otc__reconcile').exists()).toBe(false)
+    expect(mock.getOrder).not.toHaveBeenCalled()
   })
 })

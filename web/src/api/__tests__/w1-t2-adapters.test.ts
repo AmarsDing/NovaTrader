@@ -146,7 +146,7 @@ describe('backtest / causal / market / trade / intel W1-T2 扩展与 AbortSignal
     })
     const trades = await listTrades('task-1', { signal: ctrl.signal })
     expect(requestMock).toHaveBeenCalledWith('/api/backtest/tasks/task-1/trades', {
-      query: { limit: 200 },
+      query: { limit: 1000 },
       signal: ctrl.signal,
     })
     expect(trades[0]).toMatchObject({ decisionId: 'dec-7', signalId: '42' })
