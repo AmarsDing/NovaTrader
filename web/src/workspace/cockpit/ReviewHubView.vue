@@ -126,6 +126,9 @@ const reviewKind = ref<ReviewKind>('program')
 const replayTargetDate = ref('')
 
 const frozen = ref<FrozenEmotion | null>(null)
+/** 读取失败原因；空串 = 读到了（可能确实没有存档）。 */
+const reviewError = ref('')
+const checksError = ref('')
 const review = ref<ProgramReview | null>(null)
 const ladder = ref<LadderSummary | null>(null)
 const premium = ref<PremiumSummary | null>(null)
@@ -417,6 +420,7 @@ async function loadDateSlices(day: string, kind: ReviewKind = reviewKind.value, 
   ])
   if (disposed || seq !== sliceSeq) return seq
   frozen.value = frozRes.ok ? frozRes.data : null
+  reviewError.value = revRes.ok ? '' : revRes.reason
   review.value = revRes.ok ? revRes.data : null
   if (frozRes.ok || revRes.ok) {
     offline.value = false
@@ -539,6 +543,7 @@ async function loadAll(explicitDate?: string, force = false) {
     if (ladRes.ok) ladder.value = ladRes.data
     if (premRes.ok) premium.value = premRes.data
     if (chkRes.ok) checks.value = chkRes.data
+    checksError.value = chkRes.ok ? '' : chkRes.reason
     if (perfRes.ok) perf.value = perfRes.data
 
     const anyOnline = ladRes.ok || premRes.ok || chkRes.ok || perfRes.ok
@@ -583,6 +588,7 @@ async function switchKind(kind: ReviewKind) {
   })
   if (disposed || seq !== sliceSeq) return
   review.value = settled.ok ? settled.data : null
+  reviewError.value = settled.ok ? '' : settled.reason
   if (settled.offline) {
     offline.value = true
     offlineReason.value = settled.reason
@@ -980,7 +986,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-else class="card-inset-row">
               <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              <span class="t3">{{ effectiveOffline ? '离线待同步，恢复连接后加载候选池次日验证对账' : '暂无候选池次日验证存档' }}</span>
+              <span class="t3">{{ effectiveOffline ? '离线待同步，恢复连接后加载候选池次日验证对账' : checksError ? `次日验证没读到：${checksError}` : '暂无候选池次日验证存档' }}</span>
             </div>
           </div>
         </section>
@@ -1120,7 +1126,9 @@ onBeforeUnmount(() => {
                 {{
                   effectiveOffline
                     ? '离线待同步，复盘报告待后端连接恢复后读取'
-                    : `${reviewDate} 暂无「${reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报'}」存档`
+                    : reviewError
+                      ? `复盘没读到：${reviewError}`
+                      : `${reviewDate} 暂无「${reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报'}」存档`
                 }}
               </span>
             </div>

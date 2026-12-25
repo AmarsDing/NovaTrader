@@ -778,7 +778,9 @@ function handleSectorKeydown(ev: KeyboardEvent) {
               />
             </div>
           </div>
-          <div v-else class="scanner__blank">当前无漏选候选记录</div>
+          <div v-else class="scanner__blank">
+            {{ missed.length ? '当前筛选下没有漏选记录' : candidatesReady && !offline ? '当前无漏选候选记录' : '候选清单没读到，漏选未知' }}
+          </div>
         </template>
 
         <!-- 信号列表（粘性表头 + 紧凑双行 + 选中行展开 1-line thesis & DeckSignalEvidence） -->
@@ -1072,7 +1074,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
         </div>
 
         <div v-else class="scanner__blank">
-          {{ auctionLoading ? '正在加载竞价博弈截面…' : '暂无 09:15–09:25 竞价博弈样本（读数 —）' }}
+          {{ auctionLoading ? '正在加载竞价博弈截面…' : auctionError ? `竞价截面没读到：${auctionError}` : '暂无 09:15–09:25 竞价博弈样本（读数 —）' }}
         </div>
       </div>
     </div>
@@ -1231,7 +1233,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
         </div>
 
         <div v-else class="scanner__blank">
-          {{ sectorRolesLoading ? '正在加载板块主线与位阶…' : '暂无板块主线与四角色位阶数据（读数 —）' }}
+          {{ sectorRolesLoading ? '正在加载板块主线与位阶…' : sectorRolesError ? `板块主线没读到：${sectorRolesError}` : '暂无板块主线与四角色位阶数据（读数 —）' }}
         </div>
       </div>
     </div>
