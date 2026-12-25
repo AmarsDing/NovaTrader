@@ -444,6 +444,35 @@ var (
 			},
 		},
 	}
+	// CompanyExposureColumns holds the columns for the "company_exposure" table.
+	CompanyExposureColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "exposure_type", Type: field.TypeString, Size: 32},
+		{Name: "value", Type: field.TypeFloat64},
+		{Name: "period", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "source", Type: field.TypeString, Size: 64},
+		{Name: "available_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// CompanyExposureTable holds the schema information for the "company_exposure" table.
+	CompanyExposureTable = &schema.Table{
+		Name:       "company_exposure",
+		Columns:    CompanyExposureColumns,
+		PrimaryKey: []*schema.Column{CompanyExposureColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "companyexposure_symbol_exposure_type_period",
+				Unique:  true,
+				Columns: []*schema.Column{CompanyExposureColumns[1], CompanyExposureColumns[2], CompanyExposureColumns[4]},
+			},
+			{
+				Name:    "companyexposure_exposure_type_available_at",
+				Unique:  false,
+				Columns: []*schema.Column{CompanyExposureColumns[2], CompanyExposureColumns[6]},
+			},
+		},
+	}
 	// ConfigHeadsColumns holds the columns for the "config_heads" table.
 	ConfigHeadsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -771,6 +800,47 @@ var (
 			},
 		},
 	}
+	// EventAbnormalReturnColumns holds the columns for the "event_abnormal_return" table.
+	EventAbnormalReturnColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "profile_id", Type: field.TypeInt},
+		{Name: "symbol", Type: field.TypeString, Size: 64},
+		{Name: "horizon", Type: field.TypeInt},
+		{Name: "taxonomy_code", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "event_type", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "direction", Type: field.TypeInt8},
+		{Name: "available_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "day0", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "entry_date", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "car_event", Type: field.TypeFloat64, Nullable: true},
+		{Name: "car_tradable", Type: field.TypeFloat64, Nullable: true},
+		{Name: "event_status", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "tradable_status", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "benchmark", Type: field.TypeString, Size: 24, Default: ""},
+		{Name: "degraded", Type: field.TypeBool, Default: false},
+		{Name: "beta", Type: field.TypeFloat64, Default: 0},
+		{Name: "sigma", Type: field.TypeFloat64, Default: 0},
+		{Name: "est_days", Type: field.TypeInt, Default: 0},
+		{Name: "computed_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventAbnormalReturnTable holds the schema information for the "event_abnormal_return" table.
+	EventAbnormalReturnTable = &schema.Table{
+		Name:       "event_abnormal_return",
+		Columns:    EventAbnormalReturnColumns,
+		PrimaryKey: []*schema.Column{EventAbnormalReturnColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventabnormalreturn_profile_id_symbol_horizon",
+				Unique:  true,
+				Columns: []*schema.Column{EventAbnormalReturnColumns[1], EventAbnormalReturnColumns[2], EventAbnormalReturnColumns[3]},
+			},
+			{
+				Name:    "eventabnormalreturn_taxonomy_code_day0",
+				Unique:  false,
+				Columns: []*schema.Column{EventAbnormalReturnColumns[4], EventAbnormalReturnColumns[8]},
+			},
+		},
+	}
 	// EventCalendarColumns holds the columns for the "event_calendar" table.
 	EventCalendarColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -834,6 +904,97 @@ var (
 			},
 		},
 	}
+	// EventImpactCoefColumns holds the columns for the "event_impact_coef" table.
+	EventImpactCoefColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "version", Type: field.TypeString, Size: 32},
+		{Name: "category", Type: field.TypeString, Size: 16},
+		{Name: "path", Type: field.TypeString, Size: 192},
+		{Name: "horizon", Type: field.TypeInt},
+		{Name: "kind", Type: field.TypeString, Size: 8},
+		{Name: "n_events", Type: field.TypeInt, Default: 0},
+		{Name: "n_dates", Type: field.TypeInt, Default: 0},
+		{Name: "n_eff", Type: field.TypeFloat64, Default: 0},
+		{Name: "theta_raw", Type: field.TypeFloat64, Default: 0},
+		{Name: "raw_se", Type: field.TypeFloat64, Default: 0},
+		{Name: "theta_post", Type: field.TypeFloat64, Default: 0},
+		{Name: "se_post", Type: field.TypeFloat64, Default: 0},
+		{Name: "shrink_w", Type: field.TypeFloat64, Default: 0},
+		{Name: "event_sd", Type: field.TypeFloat64, Default: 0},
+		{Name: "up_ratio", Type: field.TypeFloat64, Default: 0},
+		{Name: "median", Type: field.TypeFloat64, Default: 0},
+		{Name: "p_value", Type: field.TypeFloat64, Default: 1},
+		{Name: "discovered", Type: field.TypeBool, Default: false},
+		{Name: "grade", Type: field.TypeString, Size: 2, Default: "D"},
+		{Name: "half_life", Type: field.TypeFloat64, Nullable: true},
+		{Name: "half_life_lo", Type: field.TypeFloat64, Nullable: true},
+		{Name: "half_life_hi", Type: field.TypeFloat64, Nullable: true},
+		{Name: "train_to", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventImpactCoefTable holds the schema information for the "event_impact_coef" table.
+	EventImpactCoefTable = &schema.Table{
+		Name:       "event_impact_coef",
+		Columns:    EventImpactCoefColumns,
+		PrimaryKey: []*schema.Column{EventImpactCoefColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventimpactcoef_version_category_path_horizon_kind",
+				Unique:  true,
+				Columns: []*schema.Column{EventImpactCoefColumns[1], EventImpactCoefColumns[2], EventImpactCoefColumns[3], EventImpactCoefColumns[4], EventImpactCoefColumns[5]},
+			},
+			{
+				Name:    "eventimpactcoef_category_train_to",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactCoefColumns[2], EventImpactCoefColumns[23]},
+			},
+		},
+	}
+	// EventImpactForecastColumns holds the columns for the "event_impact_forecast" table.
+	EventImpactForecastColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "forecast_id", Type: field.TypeString, Unique: true, Size: 96},
+		{Name: "event_id", Type: field.TypeString, Size: 48},
+		{Name: "symbol", Type: field.TypeString, Size: 64},
+		{Name: "type_path", Type: field.TypeString, Size: 192},
+		{Name: "coef_version", Type: field.TypeString, Size: 32, Default: ""},
+		{Name: "issued_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "horizon", Type: field.TypeInt},
+		{Name: "due_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "side", Type: field.TypeInt8, Default: 1},
+		{Name: "point_bp", Type: field.TypeFloat64},
+		{Name: "lo80_bp", Type: field.TypeFloat64},
+		{Name: "hi80_bp", Type: field.TypeFloat64},
+		{Name: "prob_positive", Type: field.TypeFloat64},
+		{Name: "action", Type: field.TypeString, Size: 16, Default: "notify"},
+		{Name: "grade", Type: field.TypeString, Size: 2, Default: "D"},
+		{Name: "title", Type: field.TypeString, Size: 256, Default: ""},
+		{Name: "digest", Type: field.TypeString, Size: 64},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventImpactForecastTable holds the schema information for the "event_impact_forecast" table.
+	EventImpactForecastTable = &schema.Table{
+		Name:       "event_impact_forecast",
+		Columns:    EventImpactForecastColumns,
+		PrimaryKey: []*schema.Column{EventImpactForecastColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventimpactforecast_due_at",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactForecastColumns[8]},
+			},
+			{
+				Name:    "eventimpactforecast_event_id_symbol",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactForecastColumns[2], EventImpactForecastColumns[3]},
+			},
+			{
+				Name:    "eventimpactforecast_type_path_issued_at",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactForecastColumns[4], EventImpactForecastColumns[6]},
+			},
+		},
+	}
 	// EventImpactProfileColumns holds the columns for the "event_impact_profile" table.
 	EventImpactProfileColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -887,6 +1048,27 @@ var (
 					OpClass: "vector_cosine_ops",
 					Type:    "hnsw",
 				},
+			},
+		},
+	}
+	// EventImpactSettlementColumns holds the columns for the "event_impact_settlement" table.
+	EventImpactSettlementColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "forecast_id", Type: field.TypeString, Unique: true, Size: 96},
+		{Name: "status", Type: field.TypeString, Size: 16},
+		{Name: "realized_bp", Type: field.TypeFloat64, Nullable: true},
+		{Name: "settled_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// EventImpactSettlementTable holds the schema information for the "event_impact_settlement" table.
+	EventImpactSettlementTable = &schema.Table{
+		Name:       "event_impact_settlement",
+		Columns:    EventImpactSettlementColumns,
+		PrimaryKey: []*schema.Column{EventImpactSettlementColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "eventimpactsettlement_settled_at",
+				Unique:  false,
+				Columns: []*schema.Column{EventImpactSettlementColumns[4]},
 			},
 		},
 	}
@@ -3463,6 +3645,7 @@ var (
 		CausalGraphEdgeTable,
 		CausalGraphNodeTable,
 		CollectCursorTable,
+		CompanyExposureTable,
 		ConfigHeadsTable,
 		ConfigReceiptsTable,
 		DailyReviewsTable,
@@ -3474,9 +3657,13 @@ var (
 		EmotionDayFrozenTable,
 		EquityUnlockTable,
 		EtfShareTable,
+		EventAbnormalReturnTable,
 		EventCalendarTable,
 		EventDispositionsTable,
+		EventImpactCoefTable,
+		EventImpactForecastTable,
 		EventImpactProfileTable,
+		EventImpactSettlementTable,
 		EventPropagationHitTable,
 		ExecutionIntentsTable,
 		ExitRuleTable,
@@ -3599,6 +3786,9 @@ func init() {
 	CollectCursorTable.Annotation = &entsql.Annotation{
 		Table: "collect_cursor",
 	}
+	CompanyExposureTable.Annotation = &entsql.Annotation{
+		Table: "company_exposure",
+	}
 	DailyReviewsTable.Annotation = &entsql.Annotation{
 		Table: "daily_reviews",
 	}
@@ -3623,11 +3813,23 @@ func init() {
 	EtfShareTable.Annotation = &entsql.Annotation{
 		Table: "etf_share",
 	}
+	EventAbnormalReturnTable.Annotation = &entsql.Annotation{
+		Table: "event_abnormal_return",
+	}
 	EventCalendarTable.Annotation = &entsql.Annotation{
 		Table: "event_calendar",
 	}
+	EventImpactCoefTable.Annotation = &entsql.Annotation{
+		Table: "event_impact_coef",
+	}
+	EventImpactForecastTable.Annotation = &entsql.Annotation{
+		Table: "event_impact_forecast",
+	}
 	EventImpactProfileTable.Annotation = &entsql.Annotation{
 		Table: "event_impact_profile",
+	}
+	EventImpactSettlementTable.Annotation = &entsql.Annotation{
+		Table: "event_impact_settlement",
 	}
 	EventPropagationHitTable.Annotation = &entsql.Annotation{
 		Table: "event_propagation_hit",

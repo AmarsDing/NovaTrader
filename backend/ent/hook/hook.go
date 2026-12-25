@@ -164,6 +164,18 @@ func (f CollectCursorFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.CollectCursorMutation", m)
 }
 
+// The CompanyExposureFunc type is an adapter to allow the use of ordinary
+// function as CompanyExposure mutator.
+type CompanyExposureFunc func(context.Context, *ent.CompanyExposureMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CompanyExposureFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.CompanyExposureMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.CompanyExposureMutation", m)
+}
+
 // The ConfigHeadFunc type is an adapter to allow the use of ordinary
 // function as ConfigHead mutator.
 type ConfigHeadFunc func(context.Context, *ent.ConfigHeadMutation) (ent.Value, error)
@@ -296,6 +308,18 @@ func (f EtfShareFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, er
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EtfShareMutation", m)
 }
 
+// The EventAbnormalReturnFunc type is an adapter to allow the use of ordinary
+// function as EventAbnormalReturn mutator.
+type EventAbnormalReturnFunc func(context.Context, *ent.EventAbnormalReturnMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventAbnormalReturnFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventAbnormalReturnMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventAbnormalReturnMutation", m)
+}
+
 // The EventCalendarFunc type is an adapter to allow the use of ordinary
 // function as EventCalendar mutator.
 type EventCalendarFunc func(context.Context, *ent.EventCalendarMutation) (ent.Value, error)
@@ -320,6 +344,30 @@ func (f EventDispositionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventDispositionMutation", m)
 }
 
+// The EventImpactCoefFunc type is an adapter to allow the use of ordinary
+// function as EventImpactCoef mutator.
+type EventImpactCoefFunc func(context.Context, *ent.EventImpactCoefMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventImpactCoefFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventImpactCoefMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventImpactCoefMutation", m)
+}
+
+// The EventImpactForecastFunc type is an adapter to allow the use of ordinary
+// function as EventImpactForecast mutator.
+type EventImpactForecastFunc func(context.Context, *ent.EventImpactForecastMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventImpactForecastFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventImpactForecastMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventImpactForecastMutation", m)
+}
+
 // The EventImpactProfileFunc type is an adapter to allow the use of ordinary
 // function as EventImpactProfile mutator.
 type EventImpactProfileFunc func(context.Context, *ent.EventImpactProfileMutation) (ent.Value, error)
@@ -330,6 +378,18 @@ func (f EventImpactProfileFunc) Mutate(ctx context.Context, m ent.Mutation) (ent
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventImpactProfileMutation", m)
+}
+
+// The EventImpactSettlementFunc type is an adapter to allow the use of ordinary
+// function as EventImpactSettlement mutator.
+type EventImpactSettlementFunc func(context.Context, *ent.EventImpactSettlementMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f EventImpactSettlementFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.EventImpactSettlementMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.EventImpactSettlementMutation", m)
 }
 
 // The EventPropagationHitFunc type is an adapter to allow the use of ordinary

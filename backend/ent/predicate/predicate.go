@@ -45,6 +45,9 @@ type CausalGraphNode func(*sql.Selector)
 // CollectCursor is the predicate function for collectcursor builders.
 type CollectCursor func(*sql.Selector)
 
+// CompanyExposure is the predicate function for companyexposure builders.
+type CompanyExposure func(*sql.Selector)
+
 // ConfigHead is the predicate function for confighead builders.
 type ConfigHead func(*sql.Selector)
 
@@ -78,14 +81,26 @@ type EquityUnlock func(*sql.Selector)
 // EtfShare is the predicate function for etfshare builders.
 type EtfShare func(*sql.Selector)
 
+// EventAbnormalReturn is the predicate function for eventabnormalreturn builders.
+type EventAbnormalReturn func(*sql.Selector)
+
 // EventCalendar is the predicate function for eventcalendar builders.
 type EventCalendar func(*sql.Selector)
 
 // EventDisposition is the predicate function for eventdisposition builders.
 type EventDisposition func(*sql.Selector)
 
+// EventImpactCoef is the predicate function for eventimpactcoef builders.
+type EventImpactCoef func(*sql.Selector)
+
+// EventImpactForecast is the predicate function for eventimpactforecast builders.
+type EventImpactForecast func(*sql.Selector)
+
 // EventImpactProfile is the predicate function for eventimpactprofile builders.
 type EventImpactProfile func(*sql.Selector)
+
+// EventImpactSettlement is the predicate function for eventimpactsettlement builders.
+type EventImpactSettlement func(*sql.Selector)
 
 // EventPropagationHit is the predicate function for eventpropagationhit builders.
 type EventPropagationHit func(*sql.Selector)
