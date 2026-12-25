@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"sync"
 	"time"
 
 	"server/pkg/backtest"
@@ -149,11 +150,11 @@ func runValidate(data, out string) error {
 			top, res.Gate = score, name
 		}
 	}
-	for _, r := range ruleBaselines(mainCost) {
-		run, err := l.rule(r)
-		if err != nil {
-			return err
-		}
+	runs, err := l.rules(ruleBaselines(mainCost))
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
 		sharpes = append(sharpes, float64(describe(nil, run.ret, l.bench.Ret, false).Sharpe))
 	}
 	mu, sum := meanOf(sharpes), 0.0
@@ -190,6 +191,31 @@ type ruleRun struct {
 	orders  int
 }
 
+// rules 并发跑一批规则回测。数据源只读，结果与并发数无关。
+func (l *lab) rules(jobs []ruleCfg) ([]*ruleRun, error) {
+	if l.mem == nil {
+		l.mem = l.memory()
+	}
+	out, errs := make([]*ruleRun, len(jobs)), make([]error, len(jobs))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range max(1, factor.Workers) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				out[i], errs[i] = l.rule(jobs[i])
+			}
+		}()
+	}
+	for i := range jobs {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	return out, errors.Join(errs...)
+}
+
 func (l *lab) rule(r ruleCfg) (*ruleRun, error) {
 	cfg := backtest.DefaultConfig()
 	cfg.Strategy, cfg.Freq = r.strategy, backtest.Freq1d
@@ -198,9 +224,6 @@ func (l *lab) rule(r ruleCfg) (*ruleRun, error) {
 	cfg.SlippageTicks = 0
 	cfg.Fee = backtest.FeeConfig{CommissionRate: r.cost / 2}
 	cfg.MaxPositions, cfg.PositionPct = r.slots, 1/float64(r.slots)
-	if l.mem == nil {
-		l.mem = l.memory()
-	}
 	res, err := backtest.Run(context.Background(), cfg, l.mem, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", r.name, err)
@@ -367,22 +390,25 @@ func runTest(data, out string, repeat bool) error {
 	}
 	seg := l.segments()
 	tw := seg["测试段"]
+	var jobs []ruleCfg
 	for _, cost := range costs {
-		for _, r := range ruleBaselines(cost) {
-			run, err := l.rule(r)
-			if err != nil {
-				return err
-			}
-			o := segStats{Name: r.name, Cost: cost, Segments: map[string]stat{}, Special: l.specials(run.ret), Rounds: run.rounds, WinRate: num(run.winRate), Rejects: run.rejects}
-			for name, w := range seg {
-				st := describe(l.p.Days[l.from+1+w[0]:l.from+1+w[1]], run.ret[w[0]:w[1]], l.bench.Ret[w[0]:w[1]], true)
-				st.DSR = dsr(run.ret[w[0]:w[1]])
-				o.Segments[name] = st
-			}
-			res.Rules = append(res.Rules, o)
-			if cost == mainCost {
-				res.VsRules[r.name] = describe(nil, main.Ret[tw[0]:tw[1]], run.ret[tw[0]:tw[1]], true)
-			}
+		jobs = append(jobs, ruleBaselines(cost)...)
+	}
+	runs, err := l.rules(jobs)
+	if err != nil {
+		return err
+	}
+	for i, r := range jobs {
+		run := runs[i]
+		o := segStats{Name: r.name, Cost: r.cost, Segments: map[string]stat{}, Special: l.specials(run.ret), Rounds: run.rounds, WinRate: num(run.winRate), Rejects: run.rejects}
+		for name, w := range seg {
+			st := describe(l.p.Days[l.from+1+w[0]:l.from+1+w[1]], run.ret[w[0]:w[1]], l.bench.Ret[w[0]:w[1]], true)
+			st.DSR = dsr(run.ret[w[0]:w[1]])
+			o.Segments[name] = st
+		}
+		res.Rules = append(res.Rules, o)
+		if r.cost == mainCost {
+			res.VsRules[r.name] = describe(nil, main.Ret[tw[0]:tw[1]], run.ret[tw[0]:tw[1]], true)
 		}
 	}
 	for off := 0; off < c.Every; off++ {
