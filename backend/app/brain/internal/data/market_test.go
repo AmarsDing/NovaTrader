@@ -11,6 +11,7 @@ import (
 
 	"server/ent"
 	"server/ent/migrate"
+	"server/pkg/dbinit"
 	"server/pkg/tradecal"
 
 	"entgo.io/ent/dialect"
@@ -19,13 +20,20 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+// brainTestDB 是本包专用的测试库。用例会按代码、日期删行，不能连业务库 novatrader。
+const brainTestDB = "novatrader_braintest"
+
 // openTestDB 在独立 schema 里只建本包读口用到的表，不碰业务数据，也不依赖 pgvector。
 // 连不上库就跳过；地址可用 NT_TEST_PG_DSN 覆盖（默认与 CI 一致）。
 func openTestDB(t *testing.T) *ent.Client {
 	t.Helper()
 	dsn := os.Getenv("NT_TEST_PG_DSN")
 	if dsn == "" {
-		dsn = "postgres://postgres:postgres@127.0.0.1:5432/novatrader?sslmode=disable"
+		dsn = "postgres://postgres:postgres@127.0.0.1:5432/" + brainTestDB + "?sslmode=disable"
+		// 先建库：否则全新环境里本用例排在建库用例之前时会静默跳过。
+		if err := dbinit.EnsureDatabase(context.Background(), dbinit.Config{DSN: dsn, Timeout: 3 * time.Second}); err != nil {
+			t.Skip(err)
+		}
 	}
 	root, err := sql.Open("pgx", dsn)
 	if err != nil {

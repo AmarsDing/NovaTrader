@@ -162,7 +162,11 @@ jobs:
             [ "$up" = 1 ] || { echo "nats :$port did not come up" >&2; exit 1; }
           done
       - name: test（全服务 build/vet/test，隔离 PG+NATS 集成）
-        run: go test ./app/... ./pkg/...
+        run: |
+          rc=0
+          go test -json ./app/... ./pkg/... > "$RUNNER_TEMP/go-test.json" || rc=$?
+          python3 scripts/ci_test_report.py "$RUNNER_TEMP/go-test.json"   # 名单外的跳过也算失败
+          exit "$rc"
 
   sidecars:
     name: Python 边车门禁

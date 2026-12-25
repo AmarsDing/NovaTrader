@@ -116,7 +116,7 @@ func TestProgressOnCoreNATS(t *testing.T) {
 func TestBrainAgainstPostgres(t *testing.T) {
 	logger := log.DefaultLogger
 	client, cleanup, err := NewEntClient(&conf.Postgres{
-		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres", Database: "novatrader", SslMode: "disable",
+		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres", Database: brainTestDB, SslMode: "disable",
 	}, logger)
 	if err != nil {
 		t.Skip(err)
