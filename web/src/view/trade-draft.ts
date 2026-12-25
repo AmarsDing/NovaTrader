@@ -20,6 +20,11 @@ export function isTerminalOrderStatus(status: unknown): boolean {
   return key !== '' && TERMINAL_ORDER_STATUSES.has(key)
 }
 
+/** 下单回执里等于「没有生效」的状态；filled 是终态，但属于成功。 */
+export function isUnacceptedOrderStatus(status: unknown): boolean {
+  return ['rejected', 'cancelled', 'canceled', 'expired', 'failed'].includes(String(status ?? '').trim().toLowerCase())
+}
+
 export function isNonTerminalOrderStatus(status: unknown): boolean {
   const key = String(status ?? '').trim().toLowerCase()
   if (!key) return false

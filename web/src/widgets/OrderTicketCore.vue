@@ -11,6 +11,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { createAlertRule, type AlertRuleDraft } from '@/api/alert-rules'
 import {
+  listAlgoOrders,
   planAlgoOrder,
   submitAlgoOrder,
   type AlgoOrderRequest,
@@ -55,6 +56,7 @@ import { normalizeCode } from '@/utils/symbol'
 import { sizeByRisk } from '@/view/signal-evidence'
 import {
   isNonTerminalOrderStatus,
+  isUnacceptedOrderStatus,
   normalizeBook,
   pendingTradeKey,
   readPendingTrade,
@@ -364,6 +366,26 @@ watch(
   },
 )
 
+/** 六位证券代码；没输全返回空串。 */
+function fullCodeOf(raw: string): string {
+  return /^\d{6}/.exec(raw.trim())?.[0] ?? ''
+}
+
+/**
+ * 换标的即作废旧价与旧量：10 元的旧价留在 1800 元的新票上，热键一按就是一张废单。
+ * flush 必须是 sync：prefill 先写代码、同一拍再写新价，若推迟到下一拍会把新价清掉。
+ */
+watch(
+  () => form.symbol,
+  (next, prev) => {
+    const prevCode = fullCodeOf(prev ?? '')
+    if (!prevCode || prevCode === fullCodeOf(next)) return
+    form.price = ''
+    form.volume = props.mode === 'dock' ? String(minBuyLot(next || '600519.SH')) : ''
+  },
+  { flush: 'sync' },
+)
+
 watch(
   () => form.symbol,
   (next) => {
@@ -439,6 +461,15 @@ watch(
   { immediate: true },
 )
 
+/** 自取行情每 5 秒续一次；以前只在换票时取一次，对手价会停在十几分钟前。 */
+const QUOTE_REFRESH_MS = 5_000
+let quoteTimer: ReturnType<typeof setInterval> | null = null
+
+function tickQuote() {
+  if (disposed || document.hidden || !isLive()) return
+  void refreshLiveQuote(form.symbol)
+}
+
 watch(
   () => form.symbol,
   (s) => {
@@ -446,6 +477,9 @@ watch(
   },
   { immediate: true },
 )
+
+/** 盘口只在行情新鲜且推送在线时可用；过期的买一卖一不能拿来填价或算笼子。 */
+const bookUsable = computed(() => wsOnline.value && activeQuote.value != null && !activeQuote.value.stale)
 
 const activeQuote = computed<QuoteView | null>(() => {
   const sym = form.symbol.trim().toUpperCase()
@@ -469,8 +503,13 @@ const effOrdersOk = computed<boolean>(() =>
   props.ordersOk !== null && props.ordersOk !== undefined ? props.ordersOk : true,
 )
 const effAccount = computed<AccountSnapshot | null>(() => props.accountSnapshot ?? accountStore.snapshot ?? null)
-const effCash = computed<number | null>(() => effAccount.value?.cash ?? accountStore.cash ?? null)
-const effEquity = computed<number | null>(() => effAccount.value?.equity ?? accountStore.equity ?? null)
+// 未注入快照时先看 store 的现金与权益：它们随推送更新，snapshot 只随 REST 轮询更新。
+const effCash = computed<number | null>(() =>
+  props.accountSnapshot ? props.accountSnapshot.cash : (accountStore.cash ?? effAccount.value?.cash ?? null),
+)
+const effEquity = computed<number | null>(() =>
+  props.accountSnapshot ? props.accountSnapshot.equity : (accountStore.equity ?? effAccount.value?.equity ?? null),
+)
 const effOpenHalted = computed<boolean>(() => effAccount.value?.openHalted ?? accountStore.openHalted)
 const effHaltReason = computed<string>(() => effAccount.value?.haltReason || accountStore.haltReason || '')
 
@@ -513,18 +552,23 @@ const limitAnchor = computed<{ up: number; down: number } | null>(() => {
   return calcLimitPrices(q?.prevClose, form.symbol)
 })
 
+/** 现价锚：新鲜行情优先，持仓现价（随账户快照，慢半拍）其次，最后才用过期行情。 */
 const anchorPrice = computed<number | null>(() => {
+  const last = activeQuote.value?.last
+  const quoted = last != null && last > 0 ? last : null
+  if (quoted != null && bookUsable.value) return quoted
   if (positionOf.value?.lastPrice != null && positionOf.value.lastPrice > 0) return positionOf.value.lastPrice
-  if (activeQuote.value?.last != null && activeQuote.value.last > 0) return activeQuote.value.last
-  return null
+  return quoted
 })
 
 const ask1Price = computed<number | null>(() => {
+  if (!bookUsable.value) return null
   const first = activeQuote.value?.ask?.[0]
   return first && Number.isFinite(first.price) && first.price > 0 ? first.price : null
 })
 
 const bid1Price = computed<number | null>(() => {
+  if (!bookUsable.value) return null
   const first = activeQuote.value?.bid?.[0]
   return first && Number.isFinite(first.price) && first.price > 0 ? first.price : null
 })
@@ -594,6 +638,13 @@ const volumeOk = computed(
 )
 const volumePlaceholder = computed(() => volumeHint(form.symbol, form.side))
 const formOk = computed(() => symbolOk.value && priceOk.value && volumeOk.value)
+/** 价格须落在最小变动价位上（股票 0.01，ETF / 可转债 0.001），否则交易所直接废单。 */
+const tickViolation = computed(() => {
+  if (!symbolOk.value || !priceOk.value) return ''
+  const ticks = priceNum.value * tickScale.value
+  if (Math.abs(ticks - Math.round(ticks)) < 1e-6) return ''
+  return `价格须是 ${tickSize.value.toFixed(digits.value)} 元的整数倍`
+})
 
 /* ---------- A 股板块价格笼子、涨跌停边界预检、¥5 最低佣金摩擦与 T+1 四分账 ---------- */
 
@@ -615,7 +666,8 @@ const cageViolation = computed<{
   reason: string
 } | null>(() => {
   const cage = priceCage.value
-  if (!cage.active || !priceOk.value) return null
+  // 盘口过期时本地算不准笼子，交给后端风控判断，免得误拦卖单。
+  if (!cage.active || !priceOk.value || !bookUsable.value) return null
   const eps = 1e-9
   if (form.side === 'buy' && cage.upper != null && priceNum.value > cage.upper + eps) {
     return {
@@ -1204,6 +1256,7 @@ const submitBlock = computed(() => {
   if (signalOrderBlock.value) return signalOrderBlock.value
   if (exceedsMaxVolume.value) return `单笔申报数量超板块上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股`
   if (!formOk.value) return `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
+  if (tickViolation.value) return tickViolation.value
   if (limitBandViolation.value) return `${limitBandViolation.value.message}，请先点击「贴限价」调整`
   if (cageViolation.value?.outOfCageAction === 'REJECTED') return `${cageViolation.value.reason}，请点击「贴笼价」`
   if (emsSliceError.value) return emsSliceError.value
@@ -1271,6 +1324,10 @@ async function submitOrder() {
   }
   if (!formOk.value) {
     submitError.value = `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
+    return
+  }
+  if (tickViolation.value) {
+    submitError.value = tickViolation.value
     return
   }
   if (limitBandViolation.value) {
@@ -1402,6 +1459,7 @@ async function submitOrder() {
       priceNum.value !== origPrice ||
       volumeNum.value !== origVolume ||
       orderType.value !== origOrderType ||
+      algoMode.value !== origAlgoMode ||
       activeBook.value !== origBook ||
       localSignalCtx.value !== origSignal
     ) {
@@ -1463,9 +1521,24 @@ async function submitOrder() {
       getShellBridge().openPanel?.('trade', { symbol: draft.symbol, tab: 'orders' })
     }
 
+    // 防重账本写前再查一次。算法母单同样登记：超时后再点一次就是第二张母单。
+    const existingPending = readPendingTrade(localStorage, journalKey.value)
+    if (existingPending) {
+      uncertainDraft.value = existingPending
+      submitError.value = '已有委托结果待核对，未创建新委托'
+      return
+    }
+    localStorage.setItem(journalKey.value, JSON.stringify({ ...draft, savedAt: serverNow() }))
+    uncertainDraft.value = draft
+    postStarted = true
+
     // 分支 A：Wave 2A 5-Algo EMS 机构算法母单（TWAP / UVWAP / POV / ICEBERG / LIMIT_SWEEP）
     if (origAlgoMode !== 'direct') {
       const parent: AlgoParentOrder = await submitAlgoOrder(buildAlgoOrderRequest(draft.clientOrderId))
+      settleJournal(draft.clientOrderId)
+      if (parent.status === 'failed' || parent.status === 'cancelled') {
+        throw new Error(parent.reason || '算法母单未能启动')
+      }
       const placedOrder: Order = {
         id: parent.parentId || draft.clientOrderId,
         account: parent.account || origBook,
@@ -1498,18 +1571,7 @@ async function submitOrder() {
       return
     }
 
-    // 分支 B：常规单笔直报委托（防重账本写前再查一次）
-    const existingPending = readPendingTrade(localStorage, journalKey.value)
-    if (existingPending) {
-      uncertainDraft.value = existingPending
-      submitError.value = '已有委托结果待核对，未创建新委托'
-      return
-    }
-
-    localStorage.setItem(journalKey.value, JSON.stringify(draft))
-    uncertainDraft.value = draft
-    postStarted = true
-
+    // 分支 B：常规单笔直报委托
     const placed = await placeOrder(draft)
     if (placed.id !== draft.clientOrderId || !placed.status) {
       throw new Error('委托响应缺少对应编号或状态')
@@ -1517,7 +1579,24 @@ async function submitOrder() {
     rememberSignalOrder(draft, placed)
     settleJournal(draft.clientOrderId)
 
-    const label = `${sideLabel(draft.side)} ${draft.symbol} ${draft.volume} 股`
+    // 后端用 200 + status=rejected 表示拒单：不能报「已受理」，也不能布止盈止损告警。
+    if (isUnacceptedOrderStatus(placed.status)) {
+      const why = placed.reason || '后端未给出原因'
+      submitError.value = `委托${orderStatusLabel(placed.status)}：${why}`
+      void toast.error(`委托${orderStatusLabel(placed.status)}`, `${sideLabel(draft.side)} ${draft.symbol} · ${why}`)
+      void deskNotify(draft.account === 'LIVE' ? '实盘委托未受理' : '模拟委托未受理', `${draft.symbol} · ${why}`, 'warn')
+      preview.value = null
+      previewOrderId.value = ''
+      previewIntentId.value = ''
+      void accountStore.refresh()
+      void tradeStore.refresh(origBook)
+      return
+    }
+
+    // 风控可能缩量，回执数量才是真正报出去的数量。
+    const placedVolume = placed.volume != null && placed.volume > 0 ? placed.volume : draft.volume
+    const cutNote = placedVolume !== draft.volume ? `（风控由 ${draft.volume} 股缩量）` : ''
+    const label = `${sideLabel(draft.side)} ${draft.symbol} ${placedVolume} 股${cutNote}`
     submitHint.value = `已受理 ${label} · ${orderStatusLabel(placed.status)}${placed.reason ? `（${placed.reason}）` : ''} · 编号 ${draft.clientOrderId.slice(0, 16)}…`
     void toast.success('委托已受理', `${label} @ ${formatTickPrice(draft.price)}`, {
       symbol: draft.symbol,
@@ -1569,13 +1648,54 @@ async function submitOrder() {
   }
 }
 
+/** 提交后多久仍查不到，才认定「没有送达」。短于这个时间，原请求可能还在路上。 */
+const UNDELIVERED_AFTER_MS = 15_000
+
+async function lookupPending(draft: OrderDraft): Promise<Order | null> {
+  const algo = (draft as { algoMode?: string }).algoMode
+  if (algo && algo !== 'direct') {
+    const parent = (await listAlgoOrders({ account: draft.account })).find((p) => p.parentId === draft.clientOrderId)
+    if (!parent) return null
+    return {
+      id: parent.parentId,
+      account: parent.account || draft.account,
+      symbol: parent.symbol || draft.symbol,
+      side: parent.side || draft.side,
+      status: parent.status,
+      price: parent.limitPrice,
+      volume: parent.totalVolume,
+      filled: parent.filledVolume,
+      reason: parent.reason,
+    }
+  }
+  try {
+    return await getOrder(draft.clientOrderId)
+  } catch (err) {
+    if ((err as { status?: number } | null)?.status === 404) return null
+    throw err
+  }
+}
+
 async function reconcileSubmission() {
   const draft = uncertainDraft.value
   if (!draft || submitting.value) return
   submitting.value = true
   submitError.value = ''
   try {
-    const order = await getOrder(draft.clientOrderId)
+    const order = await lookupPending(draft)
+    if (!order) {
+      // 后端明确没有这笔：以前会永远停在「待核对」，此后一张单都下不了。
+      const savedAt = Number((draft as { savedAt?: unknown }).savedAt)
+      const age = Number.isFinite(savedAt) && savedAt > 0 ? serverNow() - savedAt : UNDELIVERED_AFTER_MS
+      if (age < UNDELIVERED_AFTER_MS) {
+        const wait = Math.ceil((UNDELIVERED_AFTER_MS - age) / 1000)
+        submitError.value = `后端暂未查到原委托，请 ${wait} 秒后再核对一次`
+        return
+      }
+      settleJournal(draft.clientOrderId)
+      submitHint.value = `后端没有编号 ${draft.clientOrderId} 的委托，原请求未送达；已解除锁定，可以重新下单`
+      return
+    }
     if (order.id !== draft.clientOrderId || !order.status) {
       throw new Error('返回的委托编号或状态无法核实')
     }
@@ -1595,14 +1715,24 @@ async function reconcileSubmission() {
 /* ---------- 反手（compact 持仓票一键卖全可卖 → 预填买回原量） ---------- */
 
 async function reversePosition() {
-  if (auth.isViewer() || reversing.value) return
+  if (auth.isViewer() || reversing.value || submitting.value) return
   const pos = positionOf.value
   if (!pos || pos.available == null || pos.available <= 0) return
   if (activeBook.value === 'LIVE' && !liveAllowed.value) return
   submitError.value = ''
   submitHint.value = ''
+  syncJournal()
+  if (uncertainDraft.value || journalError.value) {
+    submitError.value = journalError.value || `已有待核对委托（${uncertainDraft.value?.clientOrderId}），请先核对原单再反手`
+    return
+  }
   reversing.value = true
+  let posted = ''
   try {
+    if (!isLive()) {
+      submitError.value = '行情推送离线，提交与撤单已锁定'
+      return
+    }
     const sellPrice = anchorPrice.value ?? (priceOk.value ? priceNum.value : null)
     if (sellPrice == null) {
       submitError.value = '反手缺价格证据：该票暂无现价锚，请先填正限价再点反手'
@@ -1662,15 +1792,34 @@ async function reversePosition() {
         return
       }
     }
-    await placeOrder(sellDraft)
-    void toast.success('反手卖单已受理', `卖出 ${pos.symbol} ${pos.available} 股`)
+    localStorage.setItem(journalKey.value, JSON.stringify({ ...sellDraft, savedAt: serverNow() }))
+    uncertainDraft.value = sellDraft
+    posted = sellDraft.clientOrderId
+    const sold = await placeOrder(sellDraft)
+    settleJournal(sellDraft.clientOrderId)
     void tradeStore.refresh(activeBook.value)
+    if (isUnacceptedOrderStatus(sold.status)) {
+      submitError.value = `反手卖单${orderStatusLabel(sold.status)}：${sold.reason || '后端未给出原因'}，未预填买单`
+      return
+    }
+    void toast.success('反手卖单已受理', `卖出 ${pos.symbol} ${sold.volume ?? pos.available} 股`)
+    if (form.symbol.trim().toUpperCase() !== sellDraft.symbol) {
+      submitHint.value = '反手卖单已受理；下单条已换到别的证券，未预填买单'
+      return
+    }
     form.side = 'buy'
     form.price = formatTickPrice(sellPrice)
     form.volume = String(pos.available)
     submitHint.value = '反手卖单已受理；买单已预填（同价同量），请核对后提交'
   } catch (err) {
-    submitError.value = `反手卖单未受理：${messageOf(err)}`
+    const status = (err as { status?: number } | null)?.status
+    if (posted && status != null && [400, 401, 403, 404, 422].includes(status)) {
+      settleJournal(posted)
+      posted = ''
+    }
+    submitError.value = posted
+      ? `反手卖单结果未知：${messageOf(err)}，请先核对原单`
+      : `反手卖单未受理：${messageOf(err)}`
   } finally {
     reversing.value = false
   }
@@ -1682,12 +1831,14 @@ onMounted(() => {
   clockTimer = setInterval(() => {
     clockMs.value = serverNow()
   }, 1000)
+  quoteTimer = setInterval(tickQuote, QUOTE_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
   disposed = true
   if (previewTimer) clearTimeout(previewTimer)
   if (clockTimer) clearInterval(clockTimer)
+  if (quoteTimer) clearInterval(quoteTimer)
 })
 
 /* ---------- 暴露给宿主的预填/核对方法 ---------- */
