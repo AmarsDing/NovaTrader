@@ -1,3 +1,4 @@
+import { serverNow } from './server-clock'
 import { formatDate } from './time'
 
 /**
@@ -28,6 +29,12 @@ export function isTradingDay(value: unknown): boolean {
   const weekday = new Date(`${day}T00:00:00Z`).getUTCDay()
   if (weekday === 0 || weekday === 6) return false
   return !CLOSED_RANGES.some(([from, to]) => day >= from && day <= to)
+}
+
+/** 给定时刻是否落在服务端钟的上海当天。委托和成交接口返回的是最近几百笔、不分日期，凡写「今日」都要先过这道。 */
+export function isToday(value: unknown): boolean {
+  const day = formatDate(value)
+  return day !== '' && day === formatDate(serverNow())
 }
 
 /** 严格晚于给定时刻所在日的下一个交易日（'YYYY-MM-DD'）。 */

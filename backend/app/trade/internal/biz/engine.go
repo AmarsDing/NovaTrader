@@ -1060,12 +1060,15 @@ func (e *Engine) void(ctx context.Context, order Order, reason string) (Order, e
 	return order, nil
 }
 
+// recentListLimit 是界面列表返回的最近笔数。算法拆单一天可过百笔，100 笔会把仍可撤的旧单挤出列表。
+const recentListLimit = 500
+
 func (e *Engine) Orders(ctx context.Context, account string) ([]Order, error) {
 	book, err := bookOf(account)
 	if err != nil {
 		return nil, fmt.Errorf("%w: 账户只能是 SIM 或 LIVE", ErrInvalid)
 	}
-	return e.store.ListOrders(ctx, book, 100)
+	return e.store.ListOrders(ctx, book, recentListLimit)
 }
 
 func (e *Engine) Fills(ctx context.Context, account string) ([]Fill, error) {
@@ -1073,7 +1076,7 @@ func (e *Engine) Fills(ctx context.Context, account string) ([]Fill, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: 账户只能是 SIM 或 LIVE", ErrInvalid)
 	}
-	return e.store.ListFills(ctx, book, 100)
+	return e.store.ListFills(ctx, book, recentListLimit)
 }
 
 func orderPayload(o Order) map[string]any {

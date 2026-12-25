@@ -162,12 +162,10 @@ const mergedTicketQuote = computed<QuoteView | null>(() => {
 })
 
 const currentAnchorPrice = computed<number | null>(() => {
-  if (props.selected) {
-    if (props.selectedPosition?.lastPrice != null) return props.selectedPosition.lastPrice
-    return props.selected.entry ?? props.selected.entryLow ?? null
-  }
+  // 只认真实成交价。以前没持仓时拿信号的计划入场价顶替，会把 10 元的计划价当成现价显示并算价格笼子。
   if (matchedQuote.value && matchedQuote.value.last > 0) return matchedQuote.value.last
-  return null
+  const held = props.selectedPosition?.lastPrice
+  return held != null && held > 0 ? held : null
 })
 
 const preClosePrice = computed<number | null>(() => {
@@ -267,7 +265,7 @@ function onDepthCancelOrder(ord: DepthActiveOrder) {
 function syncSelectedToTicket() {
   const t = props.selected
   if (!t || typeof ticketRef.value?.prefill !== 'function') return
-  const p = currentAnchorPrice.value ?? t.entry ?? t.entryLow
+  const p = props.selectedPosition?.lastPrice ?? t.entry ?? t.entryLow
   ticketRef.value.prefill({
     symbol: t.symbol,
     side: t.side === 'sell' ? 'sell' : 'buy',
@@ -359,7 +357,7 @@ defineExpose({ prefill, triggerManualTrial })
         :entry-low="selected.entryLow"
         :entry-high="selected.entryHigh"
         :entry="selected.entry"
-        :current-price="selectedPosition?.lastPrice ?? null"
+        :current-price="currentAnchorPrice"
         :stop="selected.stop"
         :take="selected.take"
         :atr="selected.atr"

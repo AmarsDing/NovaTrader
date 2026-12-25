@@ -844,9 +844,11 @@ describe('DeckOpsDrawer', () => {
       realized: 1250.5,
       unrealized: -320,
       fills: [
-        { id: 'f1', symbol: '600519.SH', side: 'buy', price: 1500, qty: 100, amount: 150000, time: '2026-12-24T09:35:00+08:00' } as never,
+        { id: 'f1', symbol: '600519.SH', side: 'buy', price: 1500, qty: 100, amount: 150000, time: new Date().toISOString() } as never,
+        // 接口返回最近几百笔，往日的不能算进「今日成交」。
+        { id: 'f0', symbol: '600519.SH', side: 'sell', price: 1490, qty: 100, amount: 149000, time: '2026-01-05T09:35:00+08:00' } as never,
       ],
-      orders: [{ id: 'o1', symbol: '600519.SH', side: 'buy', status: 'filled', price: 1500, volume: 100, filled: 100 } as never],
+      orders: [{ id: 'o1', symbol: '600519.SH', side: 'buy', status: 'filled', price: 1500, volume: 100, filled: 100, createdAt: new Date().toISOString() } as never],
       signalsTotal: 4,
       signalsExecuted: 2,
       missedCount: 0,

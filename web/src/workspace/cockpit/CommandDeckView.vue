@@ -787,7 +787,7 @@ const spineNodes = computed<ChainNode[]>(() => {
         cn: '执行',
         metric: risk.mode || '—',
         unit: MODE_TEXT[risk.mode] ?? '',
-        note: account.accountOk ? `持仓 ${account.positions.length} · 成交 ${trade.fills.length}` : '账户待核对',
+        note: account.accountOk ? `持仓 ${account.positions.length} · 今日成交 ${trade.todayFills.length}` : '账户待核对',
         status: risk.mode === 'L0' ? 'warn' : account.accountOk ? 'ok' : 'idle',
       }
 
@@ -856,7 +856,8 @@ const todayQtyOf = computed(() => {
 })
 
 watch(
-  () => trade.fills.length,
+  // 列表有条数上限，满了以后长度不变；看最新一笔才知道有没有新成交。
+  () => `${trade.fills.length}|${trade.fills[0]?.id ?? ''}|${trade.fills[0]?.time ?? ''}`,
   (n, o) => {
     if (n !== o) void loadDaySplit(false)
   },

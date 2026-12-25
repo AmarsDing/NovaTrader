@@ -390,11 +390,11 @@ describe('DeckOpsDrawer W2-TB', () => {
         holdingRows: holdings,
         todayQtyOf: new Map([['600519.SH', 100]]),
         orders: [
-          { id: 'sim-1', account: 'SIM', symbol: '600519.SH', side: 'sell', status: 'submitted', price: 1510, volume: 100, filled: 0, reason: '' },
+          { id: 'sim-1', account: 'SIM', symbol: '600519.SH', side: 'sell', status: 'submitted', price: 1510, volume: 100, filled: 0, reason: '', createdAt: new Date().toISOString() },
           { id: 'live-9', account: 'LIVE', symbol: '600519.SH', side: 'buy', status: 'submitted', price: 1500, volume: 100, filled: 0, reason: '' },
         ],
         fills: [
-          { id: 'f1', symbol: '600519.SH', side: 'buy', price: 1480, qty: 100, amount: 148000, fee: 37.5, time: '2026-12-24T09:35:00+08:00' },
+          { id: 'f1', symbol: '600519.SH', side: 'buy', price: 1480, qty: 100, amount: 148000, fee: 37.5, time: new Date().toISOString() },
         ],
         signalsTotal: 2,
         signalsExecuted: 1,
