@@ -1,6 +1,6 @@
 # NovaTrader CI（P6 工程化）
 # 五道门：web 前端（typecheck/lint/test/build+产物校验）、viz 图形回归（P2-12 golden 比对，windows）、
-# Tauri 桌面壳冒烟、Go 后端（build/vet/test 全服务，带隔离 PG+NATS 集成）、Python 边车（pyworker/source-worker/broker-gw）。
+# Tauri 桌面壳冒烟、Go 后端（build/vet/test 全服务，带隔离 PG+NATS 集成）、Python 边车（pyworker/source-worker/broker-gw/research-worker）。
 name: ci
 
 on:
@@ -61,6 +61,8 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: golden 体检（多个用例共用同一张图=基线作废，先重刷再比）
+        run: npm run check:golden
       - run: npm ci
       - name: 安装 Playwright Chromium
         run: npx playwright install chromium

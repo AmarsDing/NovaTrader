@@ -39,6 +39,8 @@ jobs:
           }
       - name: 全量重刷 golden
         run: npm run test:graphics:update
+      - name: golden 体检（每个用例必须拍到自己的内容，不合格不下发）
+        run: npm run check:golden
       - name: 下发 golden（下载后与本地 diff 核对再提交）
         uses: actions/upload-artifact@v4
         with:
