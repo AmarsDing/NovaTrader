@@ -54,7 +54,7 @@ export function decayFanOption(curve: ImpactCurve, p: Palette): EChartsCoreOptio
         : undefined,
   })
   return {
-    grid: { left: 8, right: 16, top: 28, bottom: 24, containLabel: true },
+    grid: { left: 8, right: 24, top: 28, bottom: 24, containLabel: true },
     legend: { top: 0, right: 0, itemWidth: 14, itemHeight: 2, textStyle: { color: p.text1, fontSize: 11 }, data: pts.length ? ['历史平均', '实际走势'] : ['实际走势'] },
     tooltip: { trigger: 'axis', valueFormatter: (v: unknown) => (typeof v === 'number' ? (fmtBp(v) ?? '—') : '—') },
     xAxis: {
@@ -62,11 +62,8 @@ export function decayFanOption(curve: ImpactCurve, p: Palette): EChartsCoreOptio
       min: 0,
       max: curve.horizon,
       interval: 5,
-      name: '交易日',
-      nameLocation: 'end',
-      nameTextStyle: { color: p.text2, fontSize: 11, align: 'right', verticalAlign: 'top', padding: [8, 0, 0, 0] },
-      axisLabel: { color: p.text2, fontSize: 11 },
-      axisLine: { lineStyle: { color: p.border1 } },
+      axisLabel: { color: p.text2, fontSize: 11, formatter: (v: number) => (v === 0 ? '公布前' : `第 ${v} 日`) },
+      axisLine: { onZero: false, lineStyle: { color: p.border1 } },
       splitLine: { show: false },
     },
     yAxis: {
