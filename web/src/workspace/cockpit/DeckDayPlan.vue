@@ -17,6 +17,7 @@ import { messageOf, price, ratioPct } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { normalizeCode } from '@/utils/symbol'
 import { formatDate } from '@/utils/time'
+import { nextTradingDay } from '@/utils/trade-calendar'
 import { serverNow } from '@/utils/server-clock'
 
 const props = withDefaults(
@@ -35,14 +36,6 @@ const props = withDefaults(
 const emit = defineEmits<{ (e: 'pick', symbol: string): void }>()
 const account = useAccountStore()
 const auth = useAuthStore()
-
-function nextTradingDay(from: number): string {
-  const d = new Date(from + 86_400_000)
-  // 周六跳到周一、周日跳到周一（上海时间近似，节假日手动改）
-  const dow = new Date(formatDate(d) + 'T12:00:00+08:00').getUTCDay()
-  const add = dow === 6 ? 2 : dow === 0 ? 1 : 0
-  return formatDate(new Date(d.getTime() + add * 86_400_000))
-}
 
 const today = formatDate(serverNow())
 const viewDate = ref(today)

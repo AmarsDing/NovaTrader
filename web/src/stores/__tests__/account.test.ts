@@ -123,3 +123,14 @@ it('突发推送压力：300 帧连续增量，最终值可见且全程零 REST'
   expect(getAccount).not.toHaveBeenCalled()
   expect(listPositions).not.toHaveBeenCalled()
 })
+
+it('当日盈亏跨日清空：第二天日初未知时不沿用昨天的数字', () => {
+  const account = useAccountStore()
+  const day1 = pushBody(1, 110000, { day_start_equity: 105000, as_of: '2026-10-16T07:00:00Z' })
+  expect(account.applyPush(day1, pushMeta(1))).toBe(true)
+  expect(account.dayPnl).toBe(5000)
+  account.applyPush(pushBody(2, 110000, { day_start_known: false, as_of: '2026-10-16T07:30:00Z' }), pushMeta(2))
+  expect(account.dayPnl).toBe(5000)
+  account.applyPush(pushBody(3, 110000, { day_start_known: false, as_of: '2026-10-17T01:00:00Z' }), pushMeta(3))
+  expect(account.dayPnl).toBeNull()
+})

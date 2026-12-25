@@ -7,6 +7,8 @@
  * - 后端字段可能混用 ISO 串、'YYYY-MM-DD HH:mm:ss'、秒/毫秒时间戳，一律用 parseTime。
  */
 
+import { isTradingDay } from './trade-calendar'
+
 export const SHANGHAI_TZ = 'Asia/Shanghai'
 
 const dateFmt = new Intl.DateTimeFormat('en-CA', {
@@ -96,10 +98,10 @@ export function shanghaiParts(value: unknown = new Date()): { hour: number; minu
 
 export type MarketSession = 'pre' | 'auction' | 'morning' | 'noon' | 'afternoon' | 'closed'
 
-/** A 股时段：盘前 / 集合竞价 / 上午 / 午休 / 下午 / 已收盘。 */
+/** A 股时段：盘前 / 集合竞价 / 上午 / 午休 / 下午 / 已收盘。周末与法定休市日全天算已收盘。 */
 export function sessionOf(value: unknown = new Date()): MarketSession {
   const parts = shanghaiParts(value)
-  if (!parts) return 'closed'
+  if (!parts || !isTradingDay(value)) return 'closed'
   const mm = parts.hour * 60 + parts.minute
   if (mm < 9 * 60 + 15) return 'pre'
   if (mm < 9 * 60 + 30) return 'auction'
