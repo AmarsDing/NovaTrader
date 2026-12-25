@@ -14,6 +14,12 @@ if [[ -z "${NT_AUTH_KEY:-}" || ${#NT_AUTH_KEY} -lt 32 ]]; then
   exit 1
 fi
 
+# 服务间令牌：单容器部署可以不设；设了就必须够长，否则所有服务都会拒绝启动。
+if [[ -n "${NT_INTERNAL_TOKEN:-}" && ${#NT_INTERNAL_TOKEN} -lt 32 ]]; then
+  echo "[render] ✗ NT_INTERNAL_TOKEN 短于 32 字符；重新生成（openssl rand -hex 32）或留空" >&2
+  exit 1
+fi
+
 OUT="$DEPLOY_DIR/runtime/configs"
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -66,7 +72,7 @@ def set_nested(keys, value):
 missing = []
 for keys, value in (
     (["ntmcp", "enabled"], ntmcp_enabled),
-    # 只有网关端口要从容器外访问；其余内部服务保持回环（它们没有鉴权）。
+    # 只有网关端口要从容器外访问；其余内部服务保持回环。
     (["admin", "http", "addr"], "0.0.0.0:2001"),
     (["admin", "websocket", "addr"], "0.0.0.0:2003"),
     (["tdx_local", "enabled"], "false"),

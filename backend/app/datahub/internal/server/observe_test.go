@@ -9,6 +9,7 @@ import (
 	"server/app/datahub/internal/biz"
 	"server/app/datahub/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp/internalhttptest"
 	"server/pkg/observe"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -18,7 +19,7 @@ import (
 func TestHTTPObservationMountedWithClosedDatahubContract(t *testing.T) {
 	srv := NewHTTPServer(&conf.Datahub{}, service.NewDatahubService(&biz.Collector{}), log.DefaultLogger)
 	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/observability", nil))
+	srv.ServeHTTP(w, internalhttptest.NewRequest(http.MethodGet, "/internal/observability", nil))
 	if w.Code != 200 {
 		t.Fatalf("HTTP %d %s", w.Code, w.Body)
 	}

@@ -29,8 +29,22 @@ bash scripts/deploy.sh
 `.env` 的 `NT_ADMIN_PASSWORD` 留空时，admin 首启生成随机初始口令，写在 `$NT_DATA_ROOT/secrets/initial-admin-password`（仅属主可读）。
 用它登录后到「配置中心 → 访问与安全」修改，改完该文件自动删除。仓库里不再带默认口令。
 
-内部服务（2011–2102）没有鉴权，只听容器内回环；对外只有 admin 的 HTTP/WS 与 web，默认绑宿主 127.0.0.1。
+内部服务（2011–2102）默认只听容器内回环；对外只有 admin 的 HTTP/WS 与 web，默认绑宿主 127.0.0.1。
 要给局域网用，请在前面加一层带 TLS 的反向代理，并把代理地址写进 `NT_TRUSTED_PROXIES`。
+
+## 服务间令牌（升级须知）
+
+网关与 9 个内部服务用同一个 `NT_INTERNAL_TOKEN` 互认（HTTP 头 `X-Internal-Token`，gRPC 同名元数据）。
+
+| 部署方式 | 要做什么 |
+|---|---|
+| 单机 / 单容器（默认，内部端口只听 127.0.0.1） | 不用改。留空时只接受本机调用；想更严就设上令牌，所有进程用同一个值 |
+| 分容器（`prod-isolated.compose.yml`） | **升级前必须**在 `env/.env` 填 `NT_INTERNAL_TOKEN=$(openssl rand -hex 32 的结果)`，否则 compose 直接报错 |
+| 自己改过配置、让内部端口听 0.0.0.0 或局域网地址 | 同上；没有令牌的服务会拒绝启动 |
+
+- 三个后端容器要一起升级、一起重启：新旧版本混跑时，旧网关不带令牌，会收到 401。
+- 直接访问内部端口的脚本和 Prometheus 抓取要带 `X-Internal-Token` 头；只有 `/healthz` 免令牌。
+- 令牌能防「同网络的其他容器直连下单」，不能防窃听：内部仍是明文 HTTP，不要跨主机暴露这些端口。
 
 ## 注意
 

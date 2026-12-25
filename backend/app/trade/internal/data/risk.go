@@ -12,6 +12,7 @@ import (
 	riskv1 "server/api/risk/v1"
 	"server/app/trade/internal/biz"
 	"server/conf"
+	"server/pkg/internalhttp"
 
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -27,7 +28,7 @@ func NewRiskClient(c *conf.Trade) *RiskClient {
 	if c != nil {
 		addr = strings.TrimRight(c.GetRiskAddr(), "/")
 	}
-	return &RiskClient{addr: addr, http: &http.Client{Timeout: 200 * time.Millisecond}}
+	return &RiskClient{addr: addr, http: internalhttp.Client(200 * time.Millisecond)}
 }
 
 func (c *RiskClient) Check(ctx context.Context, in biz.CheckIn) (biz.CheckOut, error) {

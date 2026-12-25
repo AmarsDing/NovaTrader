@@ -13,6 +13,7 @@ import (
 	"server/app/intel/internal/service"
 	"server/conf"
 	"server/pkg/impact"
+	"server/pkg/internalhttp/internalhttptest"
 
 	"github.com/go-kratos/kratos/v2/log"
 )
@@ -56,7 +57,7 @@ func TestImpactEndpoints(t *testing.T) {
 	srv := NewHTTPServer(&conf.Intel{}, service.NewIntelService(uc), nil, log.DefaultLogger)
 	do := func(method, path, body string, want int) map[string]any {
 		t.Helper()
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req := internalhttptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)

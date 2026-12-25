@@ -12,6 +12,7 @@ import (
 	"server/app/market/internal/biz"
 	"server/app/market/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp/internalhttptest"
 	"server/pkg/market"
 	"server/pkg/tradecal"
 
@@ -254,7 +255,7 @@ func TestHTTPServer_V2MicrostructureRoutes_DualMount(t *testing.T) {
 		"/api/market/auction/board?date=2026-09-15&top=10",
 		"/v1/market/auction/board?date=2026-09-15&top=10",
 	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := internalhttptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -274,7 +275,7 @@ func TestHTTPServer_V2MicrostructureRoutes_DualMount(t *testing.T) {
 		"/api/market/microstructure/600519.SH?as_of=2026-09-15T10:05:00%2B08:00",
 		"/v1/market/microstructure/600519?as_of=2026-09-15T10:05:00%2B08:00",
 	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := internalhttptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -300,7 +301,7 @@ func TestHTTPServer_V2MicrostructureRoutes_DualMount(t *testing.T) {
 		"/api/market/sector-roles?date=2026-09-15&sector=BK01",
 		"/v1/market/sector-roles?date=2026-09-15&top=5",
 	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := internalhttptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -328,7 +329,7 @@ func TestHTTPServer_V2MicrostructureRoutes_DualMount(t *testing.T) {
 		"/api/market/microstructure/INVALID_SYM",
 		"/api/market/sector-roles?date=2026-99-99",
 	} {
-		req := httptest.NewRequest(http.MethodGet, bad, nil)
+		req := internalhttptest.NewRequest(http.MethodGet, bad, nil)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest {

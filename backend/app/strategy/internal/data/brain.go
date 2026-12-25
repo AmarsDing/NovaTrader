@@ -7,6 +7,7 @@ import (
 	brainv1 "server/api/brain/v1"
 	"server/app/strategy/internal/biz"
 	"server/conf"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2/log"
 	khttp "github.com/go-kratos/kratos/v2/transport/http"
@@ -27,7 +28,7 @@ func NewAnalyzer(c *conf.Strategy, logger log.Logger) (biz.Analyzer, func(), err
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	conn, err := khttp.NewClient(context.Background(), khttp.WithEndpoint(addr), khttp.WithTimeout(timeout))
+	conn, err := khttp.NewClient(context.Background(), khttp.WithEndpoint(addr), khttp.WithTimeout(timeout), khttp.WithTransport(internalhttp.Transport(nil)))
 	if err != nil {
 		return nil, nil, err
 	}

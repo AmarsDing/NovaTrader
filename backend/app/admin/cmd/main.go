@@ -9,6 +9,7 @@ import (
 	"server/app/admin/internal/gateway"
 	"server/app/admin/internal/server"
 	"server/conf"
+	"server/pkg/internalhttp"
 	cfgsecret "server/pkg/secret"
 	alog "server/utils/log"
 
@@ -64,6 +65,10 @@ func main() {
 		"trace.id", tracing.TraceID(),
 		"span.id", tracing.SpanID(),
 	)
+	// 令牌太短时网关带不出它，所有上游都会 401；不如启动就说清楚。
+	if _, err := internalhttp.Token(); err != nil {
+		panic(err)
+	}
 	secret := ""
 	if bc.GetAuth() != nil {
 		secret = bc.GetAuth().GetKey()

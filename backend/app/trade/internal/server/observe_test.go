@@ -11,6 +11,7 @@ import (
 	"server/app/trade/internal/biz"
 	"server/app/trade/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp/internalhttptest"
 	"server/pkg/observe"
 )
 
@@ -19,7 +20,7 @@ func TestHTTPObservationMountedWithClosedTradeContract(t *testing.T) {
 	svc := service.NewTradeService(e, nil, nil)
 	srv := NewHTTPServer(&conf.Trade{}, svc, service.NewAdmissionService(svc), service.NewNavService(svc), log.DefaultLogger)
 	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/observability", nil))
+	srv.ServeHTTP(w, internalhttptest.NewRequest(http.MethodGet, "/internal/observability", nil))
 	if w.Code != 200 {
 		t.Fatalf("HTTP %d %s", w.Code, w.Body)
 	}

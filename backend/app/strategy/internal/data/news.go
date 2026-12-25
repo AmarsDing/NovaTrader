@@ -14,6 +14,7 @@ import (
 	intelv1 "server/api/intel/v1"
 	"server/app/strategy/internal/biz"
 	"server/conf"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2/log"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -52,7 +53,7 @@ func NewNewsClient(c *conf.Strategy, logger log.Logger) biz.NewsSource {
 	}
 	return &newsClient{
 		addr: addr,
-		http: &http.Client{Timeout: 10 * time.Second},
+		http: internalhttp.Client(10 * time.Second),
 		log:  log.NewHelper(log.With(logger, "module", "strategy/news-client")),
 	}
 }

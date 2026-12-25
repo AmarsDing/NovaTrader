@@ -882,19 +882,20 @@ func (g *Gate) initProxies() {
 			if err != nil || target.Scheme == "" || target.Host == "" {
 				continue
 			}
-			proxy := httputil.NewSingleHostReverseProxy(target)
+			proxy := upstreamProxy(target)
+			proxy.Transport = internalhttp.Transport(nil)
 			proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 				WriteCORS(w, r, g.Settings)
 				writeErr(w, http.StatusBadGateway, "服务不可用")
 			}
 			g.proxies[name] = proxy
 
-			sseProxy := httputil.NewSingleHostReverseProxy(target)
+			sseProxy := upstreamProxy(target)
 			// FlushInterval=-1 启用逐块无缓冲实时透传（SSE 必需）。
 			sseProxy.FlushInterval = -1
 			sseTransport := http.DefaultTransport.(*http.Transport).Clone()
 			sseTransport.ResponseHeaderTimeout = sseStreamTimeout
-			sseProxy.Transport = sseTransport
+			sseProxy.Transport = internalhttp.Transport(sseTransport)
 			sseProxy.ModifyResponse = func(resp *http.Response) error {
 				resp.Header.Set("X-Accel-Buffering", "no")
 				resp.Header.Set("Cache-Control", "no-cache")
@@ -907,6 +908,18 @@ func (g *Gate) initProxies() {
 			g.sseProxies[name] = sseProxy
 		}
 	})
+}
+
+// upstreamProxy 把 Host 改成上游自己的地址。标准库默认保留浏览器访问网关时的 Host，
+// 从局域网打开界面时它是 192.168.x.x，上游在未配令牌时只认本机 Host，会把正常请求拒掉。
+func upstreamProxy(target *url.URL) *httputil.ReverseProxy {
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	director := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		director(r)
+		r.Host = target.Host
+	}
+	return proxy
 }
 
 func (g *Gate) proxy(name string) *httputil.ReverseProxy {

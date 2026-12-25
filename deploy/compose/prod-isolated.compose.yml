@@ -20,6 +20,8 @@ networks:
 
 x-common-env: &common-env
   TZ: Asia/Shanghai
+  # 三个容器共用同一个服务间令牌；内部端口对容器网络开放，缺了它各服务会拒绝启动。
+  NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
   TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
   NT_CONFIG_KEY: ${NT_CONFIG_KEY:-}
   NT_CONFIG_KEY_FILE: ${NT_CONFIG_KEY_FILE:-}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"server/pkg/appcfg"
+	"server/pkg/internalhttp"
 	"server/pkg/params"
 	"server/pkg/secret"
 
@@ -704,7 +705,7 @@ func (g *Gate) reloadSources(ctx context.Context, saved params.Snapshot, patch m
 		out["message"] = "已保存；数据源地址未知，待服务重读"
 		return out
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := internalhttp.Client(3 * time.Second)
 	for _, src := range names {
 		on := true
 		if v, ok := saved.Values["app.ds."+src+".on"]; ok {
