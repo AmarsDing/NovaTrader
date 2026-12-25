@@ -48,5 +48,7 @@ func (MarketData) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("symbol", "bar_time", "freq").Unique(),
 		index.Fields("bar_time"),
+		// 按频率取一段日期的全市场日线。只有 bar_time 索引时，取一天 5 千多行日线要先翻过当天约 130 万行分钟线。
+		index.Fields("freq", "bar_time"),
 	}
 }

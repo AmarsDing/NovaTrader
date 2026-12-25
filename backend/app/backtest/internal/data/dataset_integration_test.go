@@ -22,6 +22,7 @@ import (
 	"server/pkg/backtest"
 	"server/pkg/dbinit"
 	"server/pkg/entclient"
+	"server/pkg/tradecal"
 )
 
 func datasetClient(t *testing.T) *ent.Client {
@@ -218,5 +219,48 @@ func panelFreezeCase(t *testing.T, client *ent.Client) {
 	bars, e := src.DailyBars(ctx, days[0], days[59])
 	if e != nil || len(bars[symbol]) == 0 || bars[symbol][0].Close != mem.Daily[symbol][0].Close {
 		t.Fatalf("冻结后的行情被改动: %+v err=%v", bars[symbol][:1], e)
+	}
+}
+
+// 全市场分钟线一天约 130 万行。日线严格回放补历史记录时只能动日线，否则窗口里有一天分钟线就超出上限。
+func TestPostgresBackfillOnlyTouchesReplayFrequency(t *testing.T) {
+	client := datasetClient(t)
+	ctx := context.Background()
+	const sym = "688991.SH"
+	day := time.Date(2025, 3, 4, 0, 0, 0, 0, tradecal.Shanghai())
+	purge := func() {
+		client.MarketData.Delete().Where(marketdata.SymbolEQ(sym)).ExecX(ctx)
+		client.DatasetRecord.Delete().Where(datasetrecord.BusinessKeyHasPrefix(sym + "/")).ExecX(ctx)
+	}
+	purge()
+	t.Cleanup(purge)
+	put := func(freq string, at time.Time) {
+		client.MarketData.Create().SetSymbol(sym).SetFreq(freq).SetBarTime(at).
+			SetOpen(10).SetHigh(11).SetLow(9).SetClose(10).SetVolume(100).SetAmount(1000).ExecX(ctx)
+	}
+	put("1d", day)
+	put("1m", day.Add(9*time.Hour+31*time.Minute))
+	put("5m", day.Add(9*time.Hour+35*time.Minute))
+	src := NewSource(client)
+	count := func(freq string) int {
+		return client.DatasetRecord.Query().Where(datasetrecord.BusinessKeyHasPrefix(sym+"/"), datasetrecord.BusinessKeyContains("/"+freq+"/")).CountX(ctx)
+	}
+	// 连跑两次：第二次必须认出已经补过的行，不生成重复记录。
+	for i := 0; i < 2; i++ {
+		if err := src.backfillLegacyBars(ctx, day, day, "1d"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d, m := count("1d"), count("1m"); d != 1 || m != 0 {
+		t.Fatalf("日线回放: 1d=%d 1m=%d", d, m)
+	}
+	if err := src.backfillLegacyBars(ctx, day, day, "1m"); err != nil {
+		t.Fatal(err)
+	}
+	if d, m, five := count("1d"), count("1m"), count("5m"); d != 1 || m != 1 || five != 0 {
+		t.Fatalf("分钟回放: 1d=%d 1m=%d 5m=%d", d, m, five)
+	}
+	if n := client.DatasetRecord.Query().Where(datasetrecord.BusinessKeyHasPrefix(sym+"/"), barKeyOf("1d")).CountX(ctx); n != 1 {
+		t.Fatalf("日线冻结读到 %d 条", n)
 	}
 }

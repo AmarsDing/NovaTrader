@@ -150,6 +150,11 @@ jobs:
         run: go build ./...
       - name: vet
         run: go vet ./...
+      - name: ent 迁移表与 schema 同步（改了 ent/schema 忘记 go generate 时失败）
+        run: |
+          go generate ./ent
+          git diff --exit-code -- ent/migrate/schema.go
+          git checkout -- .
       - name: 启动隔离 NATS（JetStream，禁 4222 生产口）
         run: |
           curl -fsSLO https://github.com/nats-io/nats-server/releases/download/v2.11.4/nats-server-v2.11.4-linux-amd64.tar.gz
