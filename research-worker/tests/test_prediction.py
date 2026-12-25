@@ -1,5 +1,6 @@
 import copy
 from datetime import datetime, timezone
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -71,6 +72,7 @@ class PredictionTests(unittest.TestCase):
         data={"kind":"prediction_outcomes","time_split":{"calibration_end":"2026-08-31T00:00:00Z","test_start":"2026-09-01T00:00:00Z"},"observations":observations}
         return rows,data
 
+    @unittest.skipUnless(importlib.util.find_spec("sklearn"),"isolated optional scikit-learn dependency is unavailable")
     def test_real_isotonic_package_time_split_and_no_production_probability(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);_,data=self.dataset(root);out=root/"eval";out.mkdir()

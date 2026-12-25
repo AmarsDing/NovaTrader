@@ -84,6 +84,14 @@ func (r *Runner) handleExecutionResult(msg executionAck, finish func(observe.Out
 			_ = msg.Ack()
 			return
 		}
+		if errors.Is(err, errInvalidExecutionEvent) {
+			// 信封或字段本身不合法，重投多少次结果都一样；NAK 会每 2 秒重来一次且没有上限，
+			// 攒够 MaxAckPending(128) 条就堵死后面所有委托回写。确认掉，信号状态由周期账本扫描补齐。
+			finish(observe.Rejected)
+			r.log.Errorf("execution event dropped: %v", err)
+			_ = msg.Ack()
+			return
+		}
 		observe.FinishError(finish, err)
 		r.log.Warnf("execution event projection: %v", err)
 		_ = msg.NakWithDelay(2 * time.Second)
@@ -93,7 +101,10 @@ func (r *Runner) handleExecutionResult(msg executionAck, finish func(observe.Out
 	_ = msg.Ack()
 }
 
-var errEmptyExecutionPayload = errors.New("strategy: empty execution payload")
+var (
+	errEmptyExecutionPayload = errors.New("strategy: empty execution payload")
+	errInvalidExecutionEvent = errors.New("strategy: invalid execution event")
+)
 
 func executionOrderID(subject string, body []byte) (events.Envelope, string, error) {
 	if len(body) == 0 {
@@ -145,8 +156,11 @@ func executionOrderID(subject string, body []byte) (events.Envelope, string, err
 // never update a signal; the use case re-resolves the original order in SQL.
 func (r *Runner) onExecution(ctx context.Context, subject string, body []byte) error {
 	env, id, err := executionOrderID(subject, body)
-	if err != nil {
+	if errors.Is(err, errEmptyExecutionPayload) {
 		return err
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errInvalidExecutionEvent, err)
 	}
 	if id == "" {
 		return nil

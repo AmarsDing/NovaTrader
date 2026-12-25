@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -78,14 +79,22 @@ func fakeVLLM(t *testing.T) *httptest.Server {
 }
 
 func TestProgressOnCoreNATS(t *testing.T) {
-	bus, closeBus, err := NewBus(&conf.Nats{})
+	// 只连隔离测试口：缺省地址是 4222 生产口，测试事件会混进真实事件流。
+	natsURL := os.Getenv("NT_TEST_NATS_URL")
+	if natsURL == "" {
+		t.Skip("set NT_TEST_NATS_URL to an isolated loopback NATS test server")
+	}
+	if strings.HasSuffix(strings.TrimRight(natsURL, "/"), ":4222") {
+		t.Fatal("NT_TEST_NATS_URL must not be the production port 4222")
+	}
+	bus, closeBus, err := NewBus(&conf.Nats{Url: natsURL})
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	t.Cleanup(closeBus)
-	nc, err := nats.Connect(nats.DefaultURL)
+	nc, err := nats.Connect(natsURL)
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	t.Cleanup(nc.Close)
 	sub, err := nc.SubscribeSync(events.SubjectBrainProgress)
@@ -185,17 +194,21 @@ func TestBrainAgainstPostgres(t *testing.T) {
 	if len(calls) != 5 {
 		t.Fatalf("llm_call_log rows = %d", len(calls))
 	}
-	var excerpt string
+	excerpts := map[string]string{}
 	for _, c := range calls {
 		if c.Status != "ok" || c.PromptVersion == "" || c.PromptHash == "" || c.InputDigest == "" || c.TraceID != res.TraceID {
 			t.Fatalf("call row = %+v", c)
 		}
-		if c.Task == "technical" {
-			excerpt = c.InputExcerpt
-		}
+		excerpts[c.Task] = c.InputExcerpt
 	}
-	if !strings.Contains(excerpt, "F:ma5 | MA5 | 21.5") || !strings.Contains(excerpt, "关联表带入") || strings.Contains(excerpt, "过滤掉") || strings.Contains(excerpt, "F:ma10") {
-		t.Fatalf("fact pack excerpt:\n%s", excerpt)
+	// 每个维度只看自己的资料：技术面有因子、没有情报和代码；情报（含关联表带入的）只进消息面。
+	tech, news := excerpts["technical"], excerpts["news"]
+	if !strings.Contains(tech, "F:ma5 | MA5 | 21.5") || strings.Contains(tech, "F:ma10") ||
+		strings.Contains(tech, "关联表带入") || strings.Contains(tech, testSymbol) {
+		t.Fatalf("technical fact pack excerpt:\n%s", tech)
+	}
+	if !strings.Contains(news, "关联表带入") || !strings.Contains(news, title) || strings.Contains(news, "过滤掉") || strings.Contains(news, "F:ma5") {
+		t.Fatalf("news fact pack excerpt:\n%s", news)
 	}
 
 	ans, err := uc.Ask(ctx, res.DecisionID, "技术面依据？", "decision-desk")
