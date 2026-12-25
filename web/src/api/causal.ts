@@ -6,6 +6,13 @@
  * 上游路由：backend/app/intel/internal/server/intel_http.go（经 admin gateway 原样透传）。
  */
 import { request, type RequestOptions } from '@/api/http'
+import {
+  bookParam,
+  normalizeAssessment,
+  normalizeHoldingImpact,
+  type HoldingImpact,
+  type ImpactAssessment,
+} from '@/api/impact'
 import { asList, num, pick, type RawRecord } from '@/utils/format'
 
 export interface CausalRequestOptions {
@@ -183,6 +190,8 @@ export interface EventImpactProfile {
   narrative: NarrativeThread | null
   propagations: PropagationHit[]
   eventStudy: EventStudyStats | null
+  /** 收益率口径的影响结论；没有实测样本时其中的幅度为 null、证据等级 D。 */
+  impact?: ImpactAssessment | null
 }
 
 export interface CausalGraphQuery extends CausalRequestOptions {
@@ -293,6 +302,8 @@ export interface HoldingShockDriver {
   decayedShock: number | null
   targetNodeName: string
   leakageWarning: boolean
+  /** 计入合并的比例：1 全额，0 为同一件事的转载。 */
+  countedWeight?: number | null
 }
 
 export interface HoldingShockItem {
@@ -305,6 +316,7 @@ export interface HoldingShockItem {
   shockLabel: 'bullish' | 'bearish' | 'neutral' | 'unexposed' | string
   riskFlags: string[]
   drivers: HoldingShockDriver[]
+  impact?: HoldingImpact | null
 }
 
 export interface HoldingShockReport {
@@ -518,6 +530,7 @@ function normalizeEventImpact(raw: RawRecord): EventImpactProfile {
     narrative: raw.narrative && typeof raw.narrative === 'object' ? normalizeNarrative(raw.narrative as RawRecord) : null,
     propagations: asList<RawRecord>(raw, 'propagations').map(normalizePropagationHit),
     eventStudy: normalizeEventStudy(raw.eventStudy ?? raw.event_study),
+    impact: normalizeAssessment(raw.impact),
   }
 }
 
@@ -702,7 +715,7 @@ export async function getHoldingShock(
       '/api/intel/holding-shock',
       {
         query: {
-          book: opts.book || undefined,
+          book: bookParam(opts.book),
           as_of: opts.asOf || undefined,
           lookback_hours: opts.lookbackHours,
         },
@@ -710,21 +723,23 @@ export async function getHoldingShock(
       opts,
     ),
   )
+  const book = pick<string>(data, 'book') || ''
   return {
     asOf: pick<string>(data, 'asOf', 'as_of') || '',
-    book: pick<string>(data, 'book') || '',
+    book: book === 'paper' ? 'sim' : book === 'all' ? '' : book,
     holdingCount: num(pick(data, 'holdingCount', 'holding_count')),
     exposedHoldingCount: num(pick(data, 'exposedHoldingCount', 'exposed_holding_count')),
     portfolioNetShock: num(pick(data, 'portfolioNetShock', 'portfolio_net_shock')),
     items: asList<RawRecord>(data, 'items').map((item) => ({
       symbol: pick<string>(item, 'symbol') || '',
       name: pick<string>(item, 'name') || '',
-      book: pick<string>(item, 'book') || '',
+      book: (pick<string>(item, 'book') || '').replace(/^paper$/, 'sim'),
       quantity: num(pick(item, 'quantity')),
       marketValue: num(pick(item, 'marketValue', 'market_value')),
       netShockScore: num(pick(item, 'netShockScore', 'net_shock_score')),
       shockLabel: pick<string>(item, 'shockLabel', 'shock_label') || '',
       riskFlags: stringList(item.riskFlags ?? item.risk_flags),
+      impact: normalizeHoldingImpact(item.impact),
       drivers: asList<RawRecord>(item, 'drivers').map((d) => ({
         profileId: num(pick(d, 'profileId', 'profile_id')),
         clusterId: num(pick(d, 'clusterId', 'cluster_id')),
@@ -739,6 +754,7 @@ export async function getHoldingShock(
         decayedShock: num(pick(d, 'decayedShock', 'decayed_shock')),
         targetNodeName: pick<string>(d, 'targetNodeName', 'target_node_name') || '',
         leakageWarning: Boolean(d.leakageWarning ?? d.leakage_warning),
+        countedWeight: num(pick(d, 'countedWeight', 'counted_weight')),
       })),
     })),
   }

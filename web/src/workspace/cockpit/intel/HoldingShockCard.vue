@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 持仓事件冲击透视卡（Holding Event Shock X-Ray + 持仓排雷雷达，曜石 Obsidian）：
- * - 展示当前持仓/关注池暴露在活跃叙事下的方向极性、衰减冲击分与核心驱动事件；
+ * - 主数字为收益率口径：预计剩余影响（bp）与单次实际走势的 80% 区间；没有历史样本的写明「先验、无幅度」；
+ * - 旧的 ±100 综合分只作次要排序信息；同一件事的转载折叠为「转载 n 篇」；
  * - 统一融合监管异动（dev3/dev10 + ST）、问询/减持/解禁公告与未来 7–30 日日历事件，
  *   严格区分「排雷接口异常/离线」与「已核验确实无雷」；
  * - 支持一键联动 Lane 1 作战台、K 线追踪、F10 全景与智脑事件推演（autoExecute: false）。
@@ -20,6 +21,8 @@ import NtMissing from '@/ui/NtMissing.vue'
 import NtSegmented, { type SegmentOption } from '@/ui/NtSegmented.vue'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
 import { compactAmount } from '@/utils/format'
+import EvidenceTag from './EvidenceTag.vue'
+import { actionText, actionTone, bpAsPct, dirClass, fmtBp, fmtRange, NO_EVIDENCE } from './impact-text'
 
 export interface HoldingMinefieldAnnouncement {
   id: string
@@ -80,6 +83,7 @@ const emit = defineEmits<{
   (e: 'open-f10', symbol: string, tab?: 'quote' | 'announce'): void
   (e: 'ask-ai', item: HoldingShockItem): void
   (e: 'select-driver', driver: HoldingShockDriver): void
+  (e: 'explain', driver: HoldingShockDriver): void
 }>()
 
 const showUnexposed = ref(false)
@@ -148,15 +152,6 @@ const unexposedItems = computed(() =>
   ),
 )
 
-const maxAbsShock = computed(() =>
-  Math.max(
-    20,
-    ...exposedItems.value.map((it) =>
-      it.netShockScore !== null && Number.isFinite(it.netShockScore) ? Math.abs(it.netShockScore) : 0,
-    ),
-  ),
-)
-
 /** 组合总市值（仅累加有效正值，用于计算市值加权冲击贡献）。 */
 const totalPortfolioMv = computed(() => {
   let sum = 0
@@ -174,10 +169,50 @@ function mvWeightOf(item: HoldingShockItem): number | null {
   return item.marketValue / totalPortfolioMv.value
 }
 
-function weightedContributionOf(item: HoldingShockItem): number | null {
-  const w = mvWeightOf(item)
-  if (w === null || item.netShockScore === null || !Number.isFinite(item.netShockScore)) return null
-  return w * item.netShockScore
+/* ── 收益率口径 ─────────────────────────────────────────────── */
+
+const maxAbsBp = computed(() =>
+  Math.max(
+    100,
+    ...exposedItems.value.flatMap((it) => {
+      const e = it.impact?.estimate
+      return e ? [Math.abs(e.predLo80 ?? e.meanBp), Math.abs(e.predHi80 ?? e.meanBp)] : []
+    }),
+  ),
+)
+
+/** bp 在居中零轴上的位置，0..100%。 */
+function bpPos(v: number): number {
+  return Math.min(100, Math.max(0, 50 + (v / maxAbsBp.value) * 50))
+}
+
+function rangeStyle(item: HoldingShockItem): { left: string; width: string } | null {
+  const e = item.impact?.estimate
+  if (!e || e.predLo80 === null || e.predHi80 === null) return null
+  const lo = bpPos(e.predLo80)
+  return { left: `${lo}%`, width: `${Math.max(1, bpPos(e.predHi80) - lo)}%` }
+}
+
+/** 组合预计：只把有实测幅度的持仓按市值加权，并写明覆盖了几只。 */
+const portfolioBp = computed<{ bp: number; n: number } | null>(() => {
+  let sum = 0
+  let n = 0
+  for (const it of props.report?.items ?? []) {
+    const w = mvWeightOf(it)
+    const e = it.impact?.estimate
+    if (w === null || !e) continue
+    sum += w * e.meanBp
+    n += 1
+  }
+  return n > 0 ? { bp: sum, n } : null
+})
+
+function countedDrivers(item: HoldingShockItem): HoldingShockDriver[] {
+  return item.drivers.filter((d) => d.countedWeight !== 0)
+}
+
+function reprintCount(item: HoldingShockItem): number {
+  return item.drivers.length - countedDrivers(item).length
 }
 
 function driverTooltip(drv: HoldingShockDriver): string {
@@ -209,15 +244,9 @@ function formatShock(score: number | null | undefined): string | null {
   return `${score > 0 ? '+' : ''}${score.toFixed(1)}`
 }
 
-/** 居中零轴发散冲击条半宽百分比（0..50%）。 */
-function shockHalfWidthPct(score: number | null | undefined): number {
-  if (score === null || score === undefined || !Number.isFinite(score) || score === 0) return 0
-  return Math.min(50, Math.max(4, Math.round((Math.abs(score) / maxAbsShock.value) * 50)))
-}
-
 function bookLabel(book: string): string {
   if (book === 'live') return '实盘'
-  if (book === 'sim') return '模拟'
+  if (book === 'sim' || book === 'paper') return '模拟'
   return book || ''
 }
 
@@ -234,7 +263,7 @@ function formatHop(hop: number | null | undefined): string {
       <div class="shock__title-wrap">
         <h2 class="shock__title">持仓事件冲击透视</h2>
         <NtHint
-          text="扫描活跃叙事与 1–3 跳因果传导路径对当前持仓标的的净冲击分与方向极性（红=利好、绿=利空），同步融合监管偏离（dev3/dev10 + ST）、问询/减持/解禁公告与未来 7–30 日日历地雷。"
+          text="主数字是预计剩余影响（1 bp = 0.01%），横条是单次实际走势的 80% 区间（红=利好、绿=利空）；斜线底纹表示只有经验判断。同步融合监管偏离（dev3/dev10 + ST）、问询/减持/解禁公告与未来 7–30 日日历地雷。"
         />
         <NtBadge v-if="offline && report" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
@@ -277,17 +306,12 @@ function formatHop(hop: number | null | undefined): string {
         </strong>
       </div>
       <div class="shock__stat">
-        <span class="shock__stat-k">组合净冲击</span>
-        <strong
-          class="shock__stat-v"
-          :class="{
-            'is-up': report && report.portfolioNetShock !== null && report.portfolioNetShock > 0,
-            'is-down': report && report.portfolioNetShock !== null && report.portfolioNetShock < 0,
-          }"
-        >
-          <template v-if="report && formatShock(report.portfolioNetShock) !== null">
-            {{ formatShock(report.portfolioNetShock) }}
+        <span class="shock__stat-k">组合预计影响</span>
+        <strong class="shock__stat-v" :class="dirClass(portfolioBp?.bp)">
+          <template v-if="portfolioBp">
+            <span :title="`按市值加权，约 ${bpAsPct(portfolioBp.bp)}；只计入 ${portfolioBp.n} 只有历史样本的持仓`">{{ fmtBp(portfolioBp.bp) }}</span>
           </template>
+          <span v-else-if="report" class="shock__prior-word" :title="NO_EVIDENCE">无幅度</span>
           <NtMissing v-else label="—" />
         </strong>
       </div>
@@ -322,28 +346,8 @@ function formatHop(hop: number | null | undefined): string {
             </div>
 
             <div class="shock__val mono">
-              <span
-                class="shock__score"
-                :class="{
-                  'is-up': item.netShockScore !== null && item.netShockScore > 0,
-                  'is-down': item.netShockScore !== null && item.netShockScore < 0,
-                }"
-              >
-                <template v-if="formatShock(item.netShockScore) !== null">
-                  {{ formatShock(item.netShockScore) }}
-                </template>
-                <NtMissing v-else label="—" />
-              </span>
-              <span
-                v-if="weightedContributionOf(item) !== null"
-                class="shock__contrib"
-                :class="{
-                  'is-up': weightedContributionOf(item)! > 0,
-                  'is-down': weightedContributionOf(item)! < 0,
-                }"
-                :title="`市值权重 ${((mvWeightOf(item) ?? 0) * 100).toFixed(1)}% · 加权冲击贡献 ${formatShock(weightedContributionOf(item))}`"
-              >
-                贡献 {{ formatShock(weightedContributionOf(item)) }}
+              <span class="shock__score">
+                <EvidenceTag :bp="item.impact?.estimate?.meanBp ?? null" :range="fmtRange(item.impact?.estimate?.predLo80, item.impact?.estimate?.predHi80)" />
               </span>
               <span v-if="item.marketValue !== null" class="shock__mv">
                 {{ compactAmount(item.marketValue) }}
@@ -351,23 +355,38 @@ function formatHop(hop: number | null | undefined): string {
             </div>
           </div>
 
-          <div class="shock__meter" aria-label="零轴发散事件冲击条">
-            <span class="shock__meter-zero" aria-hidden="true" />
-            <i
-              v-if="item.netShockScore !== null && item.netShockScore < 0"
-              class="shock__meter-bar shock__meter-bar--left"
-              :style="{ width: `${shockHalfWidthPct(item.netShockScore)}%` }"
-            />
-            <i
-              v-else-if="item.netShockScore !== null && item.netShockScore > 0"
-              class="shock__meter-bar shock__meter-bar--right"
-              :style="{ width: `${shockHalfWidthPct(item.netShockScore)}%` }"
-            />
+          <div class="shock__impact">
+            <div
+              class="shock__meter"
+              :class="{ 'is-prior': !item.impact?.estimate }"
+              role="img"
+              :aria-label="item.impact?.estimate ? `预计 ${fmtBp(item.impact.estimate.meanBp)}，80% 区间 ${fmtRange(item.impact.estimate.predLo80, item.impact.estimate.predHi80) ?? '未知'}` : NO_EVIDENCE"
+            >
+              <template v-if="item.impact?.estimate">
+                <i v-if="rangeStyle(item)" class="shock__meter-range" :class="dirClass(item.impact.estimate.meanBp)" :style="rangeStyle(item)!" />
+                <i class="shock__meter-point" :class="dirClass(item.impact.estimate.meanBp)" :style="{ left: `${bpPos(item.impact.estimate.meanBp)}%` }" />
+              </template>
+              <span class="shock__meter-zero" aria-hidden="true" />
+            </div>
+            <p class="shock__impact-line">
+              <template v-if="item.impact?.estimate">80% 区间 <span class="mono">{{ fmtRange(item.impact.estimate.predLo80, item.impact.estimate.predHi80) ?? '—' }}</span></template>
+              <template v-else>{{ NO_EVIDENCE }}</template>
+              <span
+                v-if="formatShock(item.netShockScore) !== null"
+                class="shock__contrib mono"
+                :title="`旧口径 ±100 综合分，只用于排序，不代表涨跌幅${mvWeightOf(item) !== null ? `；占组合市值 ${(mvWeightOf(item)! * 100).toFixed(1)}%` : ''}`"
+              >综合分 {{ formatShock(item.netShockScore) }}</span>
+            </p>
           </div>
+
+          <p v-if="item.impact?.decision && item.impact.decision.action !== 'notify'" class="shock__decision">
+            <NtBadge :tone="actionTone(item.impact.decision)">{{ actionText(item.impact.decision) }}</NtBadge>
+            <span>{{ item.impact.decision.reasons.join('；') }}{{ item.impact.decision.needConfirm ? '（需你确认，不会自动下单）' : '' }}</span>
+          </p>
 
           <div v-if="item.drivers.length || item.riskFlags.length" class="shock__drivers">
             <button
-              v-for="(drv, idx) in item.drivers.slice(0, 2)"
+              v-for="(drv, idx) in countedDrivers(item).slice(0, 2)"
               :key="`${item.symbol}-drv-${idx}`"
               type="button"
               class="shock__driver"
@@ -380,6 +399,7 @@ function formatHop(hop: number | null | undefined): string {
               <NtBadge v-if="!drv.autoBuyAllowed" tone="warn">禁自动买</NtBadge>
             </button>
 
+            <span v-if="reprintCount(item) > 0" class="shock__reprint" title="同一件事的多家报道只计一次">转载 {{ reprintCount(item) }} 篇</span>
             <NtBadge v-for="flag in item.riskFlags.slice(0, 2)" :key="flag" tone="danger">
               {{ flag }}
             </NtBadge>
@@ -423,6 +443,7 @@ function formatHop(hop: number | null | undefined): string {
           </div>
 
           <div class="shock__acts">
+            <button v-if="countedDrivers(item)[0]?.profileId" type="button" class="shock__act" @click="emit('explain', countedDrivers(item)[0]!)">影响说明</button>
             <button type="button" class="shock__act" @click="emit('drill-command', item.symbol)">作战</button>
             <button type="button" class="shock__act" @click="emit('inspect-symbol', item.symbol)">K线</button>
             <button type="button" class="shock__act" @click="emit('open-f10', item.symbol)">全景</button>
@@ -695,6 +716,10 @@ button.shock__mine-chip {
   flex-shrink: 0;
 }
 
+.shock__score :deep(.ev__v) {
+  font-size: var(--nt-fs-panel);
+}
+
 .shock__score {
   font-size: var(--nt-fs-panel);
   font-weight: 600;
@@ -724,12 +749,41 @@ button.shock__mine-chip {
   color: var(--nt-down);
 }
 
+.shock__impact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shock__impact-line,
+.shock__decision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: var(--nt-fs-micro);
+  line-height: 1.5;
+  color: var(--nt-text-2);
+}
+
+.shock__reprint,
+.shock__prior-word {
+  font-size: var(--nt-fs-micro);
+  font-weight: 400;
+  color: var(--nt-text-3);
+}
+
 .shock__meter {
   position: relative;
-  height: 5px;
-  border-radius: var(--nt-radius-pill);
+  height: 8px;
+  border-radius: var(--nt-radius-s);
   background: var(--nt-bg-2);
   overflow: hidden;
+}
+
+.shock__meter.is-prior {
+  background: repeating-linear-gradient(135deg, var(--nt-bg-2) 0 4px, var(--nt-border-1) 4px 5px);
 }
 
 .shock__meter-zero {
@@ -738,24 +792,39 @@ button.shock__mine-chip {
   top: 0;
   bottom: 0;
   width: 1px;
-  background: var(--nt-border-2);
+  background: var(--nt-text-3);
 }
 
-.shock__meter-bar {
+.shock__meter-range {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: var(--nt-bg-3);
+}
+
+.shock__meter-range.is-up {
+  background: color-mix(in srgb, var(--nt-up) 35%, transparent);
+}
+
+.shock__meter-range.is-down {
+  background: color-mix(in srgb, var(--nt-down) 35%, transparent);
+}
+
+.shock__meter-point {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: var(--nt-radius-pill);
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--nt-text-1);
 }
 
-.shock__meter-bar--left {
-  right: 50%;
-  background: var(--nt-down);
-}
-
-.shock__meter-bar--right {
-  left: 50%;
+.shock__meter-point.is-up {
   background: var(--nt-up);
+}
+
+.shock__meter-point.is-down {
+  background: var(--nt-down);
 }
 
 .shock__drivers {
