@@ -67,14 +67,14 @@ const option = computed<EChartsCoreOption | null>(() => {
     xAxis: {
       type: 'category',
       data: xs,
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       axisLine: { show: false },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'category',
       data: ys,
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       axisLine: { show: false },
       axisTick: { show: false },
     },
@@ -89,7 +89,7 @@ const option = computed<EChartsCoreOption | null>(() => {
       max: vmax,
       precision: 1,
       text: [`+${vmax}`, `-${vmax}`],
-      textStyle: { color: p.text3, fontSize: 10 },
+      textStyle: { color: p.text3, fontSize: 11 },
       inRange: { color: [p.down, p.bg1, p.up] },
     },
     series: [

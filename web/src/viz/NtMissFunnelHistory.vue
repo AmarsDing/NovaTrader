@@ -5,6 +5,7 @@ import NtSkeleton from '@/ui/NtSkeleton.vue'
 import NtEChart from './NtEChart.vue'
 import { useChartPalette } from '@/theme/tokens'
 import type { MissFunnelDayItem } from '@/api/strategy'
+import { missLabel } from '@/utils/format'
 import type { EChartsCoreOption } from 'echarts/core'
 
 /** BE-12 候选未入选漏斗历史看板：近 N 日「候选 vs 未入选」柱图 + 最近一日未入选原因 Top。
@@ -73,13 +74,13 @@ const option = computed<EChartsCoreOption | null>(() => {
     xAxis: {
       type: 'category',
       data: rows.value.map((d) => d.tradeDate.slice(5)),
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       axisLine: { lineStyle: { color: p.border2 } },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       splitLine: { lineStyle: { color: p.border1 } },
     },
     series: [
@@ -129,7 +130,7 @@ const latestDate = computed(() => rows.value[rows.value.length - 1]?.tradeDate ?
       <div v-if="latestReasons.length" class="reasons">
         <span class="reasons-label">{{ latestDate }} 未入选原因：</span>
         <span v-for="r in latestReasons" :key="r.reason" class="reason-tag mono">
-          {{ r.reason }} ×{{ r.count }}
+          {{ missLabel(r.reason) }} ×{{ r.count }}
         </span>
       </div>
     </template>

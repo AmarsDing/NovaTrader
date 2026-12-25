@@ -104,7 +104,7 @@ describe('tape · 六域归类', () => {
       audit: { ok: false, items: [] },
     })
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ domain: 'alert', text: '数据源超时', ident: 'warn', time: '14:32:07' })
+    expect(rows[0]).toMatchObject({ domain: 'alert', text: '数据源超时', ident: '警告', time: '14:32:07' })
     expect(tapeRowsFrom({ notices: { ok: false, items: [{ id: 'x', title: 'x', level: '', time: '' }] } })).toHaveLength(0)
   })
 

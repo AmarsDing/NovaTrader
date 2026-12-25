@@ -23,7 +23,7 @@ const palette = useChartPalette()
 const option = computed<EChartsCoreOption | null>(() => {
   if (!props.points.length) return null
   const axis = (extra: Record<string, unknown> = {}) => ({
-    axisLabel: { color: palette.value.text3, fontSize: 10 },
+    axisLabel: { color: palette.value.text3, fontSize: 11 },
     axisLine: { lineStyle: { color: palette.value.border2 } },
     splitLine: { lineStyle: { color: palette.value.border1 } },
     ...extra,

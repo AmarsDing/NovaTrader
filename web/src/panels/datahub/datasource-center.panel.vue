@@ -494,7 +494,7 @@ onMounted(load)
           <div v-if="!auth.isViewer()" class="wall__write">
             <div class="wall__row">
               <span class="wall__label">启用</span>
-              <NtSwitch :model-value="cardOn(card)" :disabled="capSwitch.state !== 'ok'" @update:model-value="setCardOn(card, $event)" />
+              <NtSwitch :model-value="cardOn(card)" :aria-label="`启用 ${card.manifest.id}`" :disabled="capSwitch.state !== 'ok'" @update:model-value="setCardOn(card, $event)" />
               <span v-if="card.overrideOn != null" class="wall__hint">已覆盖：{{ card.overrideOn === 'true' ? '开' : '关' }}</span>
             </div>
             <!-- 凭证区例外（W4b 验收）：password 输入 + 已设置徽章固定在主体卡写面受控位，不进抽屉裸显。 -->

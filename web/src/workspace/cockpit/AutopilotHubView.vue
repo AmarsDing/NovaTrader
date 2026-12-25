@@ -728,7 +728,7 @@ async function decideTicket(ticket: HitlTicket, action: HitlDecisionAction) {
       hitlNote.value = ''
       await regime.refreshAutonomy()
     } else {
-      toast.error('HITL 裁决未提交', res.reason)
+      toast.error('裁决没有提交成功', res.reason)
     }
   } finally {
     hitlBusyId.value = ''

@@ -339,12 +339,12 @@ export function createKronosFanPrimitive(style: () => KronosFanStyle): KronosFan
             { text: 'P50', x: last50.x + 4, y: last50.y, alpha: 0.96 },
             { text: 'P10', x: last10.x + 4, y: last10.y, alpha: 0.78 },
           ]
-          ctx.font = '600 9px "IBM Plex Mono", Consolas, monospace'
+          ctx.font = '600 11px "IBM Plex Mono", Consolas, monospace'
           ctx.textBaseline = 'middle'
           let prevY = -Infinity
           for (const lbl of edgeLabels) {
             if (lbl.x > mediaSize.width - 26) continue
-            const drawY = Math.max(8, Math.min(mediaSize.height - 8, Math.max(lbl.y, prevY + 11)))
+            const drawY = Math.max(8, Math.min(mediaSize.height - 8, Math.max(lbl.y, prevY + 12)))
             prevY = drawY
             ctx.fillStyle = colorWithAlpha(ai, lbl.alpha)
             ctx.fillText(lbl.text, lbl.x, drawY)

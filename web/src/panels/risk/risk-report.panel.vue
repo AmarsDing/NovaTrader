@@ -141,12 +141,12 @@ const trendOption = computed<EChartsCoreOption | null>(() => {
     xAxis: {
       type: 'category',
       data: trend.map((d) => d.date.slice(5)),
-      axisLabel: { color: palette.value.text3, fontSize: 10 },
+      axisLabel: { color: palette.value.text3, fontSize: 11 },
       axisLine: { lineStyle: { color: palette.value.border2 } },
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: palette.value.text3, fontSize: 10, formatter: '{value}%' },
+      axisLabel: { color: palette.value.text3, fontSize: 11, formatter: '{value}%' },
       splitLine: { lineStyle: { color: palette.value.border1 } },
     },
     series: [

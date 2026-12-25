@@ -562,7 +562,7 @@ async function refreshConfigReceipts() {
 async function saveDraft() {
   if (saving.value || !configSnapshot.value) return
   if (configSchemaError.value) {
-    configMsg.value = '配置 schema 不可达，不能保存（R-UI-38）'
+    configMsg.value = '配置项目录没取到，这次不能保存。请检查后台连接后重试'
     return
   }
   const values: Record<string, string> = {}

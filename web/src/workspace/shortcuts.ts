@@ -7,6 +7,7 @@
  * - F10：打开当前标的 F10 基本面与公告抽屉（严格遵守 A 股行业肌肉记忆）；
  * - Shift+T / Shift+K / Shift+M / Shift+R：模式感知打开交易 / Kill Switch / 涨停梯队 / 风控链；
  * - Shift+1..4 / Shift+5..9：仅多屏（dock）模式切换时段桌或布局预设（驾驶舱模式守卫放行）；
+ * - Shift+V：简洁视图 / 专业视图切换（裸 V 不占用，避免误触）；
  * - F1：打开 G2 帮助浮层（preventDefault 拦浏览器帮助）。
  */
 import type { DockviewApi } from 'dockview-core'
@@ -52,6 +53,8 @@ export interface HotkeyOptions {
   selectMissionIndex?: (index: number) => void
   /** 驾驶舱模式 Alt+B / Alt+S 聚焦内嵌买/卖执行舱，不再粗暴踢出驾驶舱。 */
   openCockpitOrder?: (side: 'buy' | 'sell') => void
+  /** Shift+V：简洁 / 专业视图切换。 */
+  toggleViewLevel?: () => void
   /** F10：打开当前证券 F10 基本面抽屉。 */
   openF10?: () => void
   /** 模式感知打开面板/航道回调（缺省回退 DockHost.openPanel）。 */
@@ -200,6 +203,11 @@ export function startHotkeys(opts: HotkeyOptions): () => void {
     registry.bind('global.f10', () => {
       if (!opts.openF10) return false
       opts.openF10()
+      return true
+    }),
+    registry.bind('global.view.level', () => {
+      if (!opts.toggleViewLevel) return false
+      opts.toggleViewLevel()
       return true
     }),
     registry.bind('global.order.buy', () => orderTicket('buy')),

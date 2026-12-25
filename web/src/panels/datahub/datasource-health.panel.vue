@@ -31,6 +31,8 @@ const sources = ref<DataSource[]>([])
 const quality = ref<QualityIssue[]>([])
 const loading = ref(false)
 const error = ref('')
+const sourcesLoaded = ref(false)
+const qualityLoaded = ref(false)
 const hint = ref('')
 const toggling = ref('')
 const collecting = ref('')
@@ -68,13 +70,24 @@ const qualityRows = computed(() => quality.value as unknown as QualityRow[])
 
 /* 严重度章走 status-map severityEntry 共享出口（W4b review F4：双面板同一份查册逻辑，禁复制漂移）。 */
 
+/** 分开记两路是否读到过：没读到时空表写「没取到」，不冒充「没有质量问题」。 */
+function applyRead(s: PromiseSettledResult<Awaited<ReturnType<typeof listSources>>>, q: PromiseSettledResult<Awaited<ReturnType<typeof getQuality>>>) {
+  if (s.status === 'fulfilled') {
+    sources.value = s.value
+    sourcesLoaded.value = true
+  }
+  if (q.status === 'fulfilled') {
+    quality.value = q.value
+    qualityLoaded.value = true
+  }
+}
+
 async function load() {
   loading.value = true
   error.value = ''
   try {
     const [s, q] = await Promise.allSettled([listSources(), getQuality({ limit: 50 })])
-    if (s.status === 'fulfilled') sources.value = s.value
-    if (q.status === 'fulfilled') quality.value = q.value
+    applyRead(s, q)
     if (s.status === 'rejected') error.value = messageOf(s.reason)
   } finally {
     loading.value = false
@@ -88,8 +101,7 @@ async function load() {
  */
 async function refreshQuiet() {
   const [s, q] = await Promise.allSettled([listSources(), getQuality({ limit: 50 })])
-  if (s.status === 'fulfilled') sources.value = s.value
-  if (q.status === 'fulfilled') quality.value = q.value
+  applyRead(s, q)
 }
 
 async function toggle(source: DataSource, enabled: boolean) {
@@ -197,12 +209,12 @@ onBeforeUnmount(() => {
           variant="health"
           :health="sourceRows"
           clickable
-          empty="还没有数据源"
+          :empty="loading ? '读取中…' : sourcesLoaded ? '还没有数据源' : '数据源清单没取到，请点刷新重试'"
           @row-click="openSource"
         >
           <template #enabled="{ row }">
             <span @click.stop>
-              <NtSwitch v-if="!auth.isViewer()" :model-value="row.enabled" @update:model-value="toggleRow(row, $event)" />
+              <NtSwitch v-if="!auth.isViewer()" :aria-label="`启用数据源 ${row.name}`" :model-value="row.enabled" @update:model-value="toggleRow(row, $event)" />
               <span v-else>{{ row.enabled ? '开' : '关' }}</span>
             </span>
           </template>
@@ -227,7 +239,7 @@ onBeforeUnmount(() => {
           row-key="id"
           dense
           clickable
-          empty="没有质量问题记录"
+          :empty="loading ? '读取中…' : qualityLoaded ? '没有质量问题记录' : '质量记录没取到，不代表数据没有问题'"
           @row-click="openQuality"
         >
           <template #cell-severity="{ row }">

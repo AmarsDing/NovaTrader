@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
         :class="{ warn: risk.killActive, muted: !riskCurrent && !risk.killActive }"
         :title="riskHint"
         @click="routeClick('risk', 'risk-chain')"
-      >Kill Switch {{ killText }}</button>
+      >急停 {{ killText }}</button>
       <button
         type="button"
         class="cell bell"
@@ -501,6 +501,13 @@ onBeforeUnmount(() => {
   color: var(--nt-text-2);
 }
 
+/* 订阅主题是排障信息，窄屏先让它走，保住时钟与指数 */
+@media (max-width: 1599px) {
+  .topics {
+    display: none;
+  }
+}
+
 .topics {
   min-width: 0;
   flex-shrink: 2;
@@ -520,12 +527,23 @@ onBeforeUnmount(() => {
   color: var(--nt-text-2);
 }
 
+/* 1366 屏放不下三个指数：靠换行 + 单行高度，让放不下的整只让位。
+   不能直接裁：「2,741.63」被切成「2,74」看上去仍像一个真价格。 */
 .indices {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  flex-shrink: 1;
   min-width: 0;
-  flex-shrink: 2;
+  height: 16px;
+  line-height: 16px;
   overflow: hidden;
   gap: 8px;
+}
+
+.idx-item {
+  flex: none;
+  white-space: nowrap;
 }
 
 .idx-item strong.up {
