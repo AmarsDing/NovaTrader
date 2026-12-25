@@ -191,12 +191,13 @@ const activeWeights = computed(() => rebalanced.value ?? matrix.value?.activeAll
 
 const bridgePayload = computed<MatrixRebalanceBridge>(() => {
   const etfLayerWeight =
-    matrix.value?.budget.layers.find((l) => l.id === 'etf_rotation')?.effectiveWeight ?? 0.2
-  const symbolTargets = topEtfRows.value
+    matrix.value?.budget.layers.find((l) => l.id === 'etf_rotation')?.effectiveWeight ?? null
+  // 层权重没取到就不给标的目标：以前按 20% 猜，模拟调仓会算出一张凭空的单子。
+  const symbolTargets = (etfLayerWeight == null ? [] : topEtfRows.value)
     .filter((r) => r.selected && r.targetWeight != null && r.targetWeight > 0)
     .map((r) => ({
       symbol: r.symbol,
-      targetWeight: r.targetWeight! * etfLayerWeight,
+      targetWeight: r.targetWeight! * (etfLayerWeight ?? 0),
       referencePrice: r.lastClose,
     }))
   return {
@@ -427,6 +428,11 @@ async function runCashRepoPreview(): Promise<void> {
 watch(
   () => props.book,
   () => {
+    // 两个账本的配权、持仓互不相干，新数据到之前不留旧账本的。
+    matrix.value = null
+    rebalanced.value = null
+    t0.value = null
+    repoPreview.value = null
     void load(false)
   },
 )

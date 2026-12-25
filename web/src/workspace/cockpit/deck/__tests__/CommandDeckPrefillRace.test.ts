@@ -707,4 +707,33 @@ describe('CommandDeckView prefill & recovery regressions', () => {
       }),
     )
   })
+
+  it('30 秒定时刷新不改写用户已填的价和量；明确给出的卖价不被现价覆盖', async () => {
+    vi.useFakeTimers()
+    wrapper = mount(CommandDeckView, {
+      global: {
+        stubs: {
+          DeckExecutionDock: ExecDockStub,
+          DeckChartWorkspace: ChartWsStub,
+          DeckOpsDrawer: OpsDrawerStub,
+          DeckTelemetryStrip: TelemetryStub,
+          DeckScannerColumn: true,
+          DeckEvidenceDock: true,
+        },
+      },
+    })
+    await flushPromises()
+    wrapper.findComponent(OpsDrawerStub).vm.$emit('prefill-sell', { symbol: '300750.SZ', shares: 500, price: 220 })
+    await flushPromises()
+    expect(mocks.prefillSpy.mock.calls.at(-1)![0]).toMatchObject({ symbol: '300750.SZ', side: 'sell', price: 220, volume: 500 })
+
+    wrapper.findComponent(OpsDrawerStub).vm.$emit('pick-holding', '300750.SZ')
+    await flushPromises()
+    mocks.prefillSpy.mockClear()
+    const quotesBefore = mocks.getQuote.mock.calls.length
+    await vi.advanceTimersByTimeAsync(31_000)
+    await flushPromises()
+    expect(mocks.getQuote.mock.calls.length).toBeGreaterThan(quotesBefore)
+    expect(mocks.prefillSpy).not.toHaveBeenCalled()
+  })
 })

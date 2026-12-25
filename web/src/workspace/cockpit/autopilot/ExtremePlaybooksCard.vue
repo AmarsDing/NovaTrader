@@ -127,9 +127,18 @@ const selectedPlaybook = computed<MergedPlaybook | null>(() => {
   return mergedPlaybooks.value.find((p) => p.id === selectedId.value) ?? null
 })
 
+function isUnverified(code: string): boolean {
+  return posture.value?.playbooks.some((p) => p.code.toUpperCase() === code && p.status === 'degraded_unverified') ?? false
+}
+const unverifiedCount = computed(
+  () => posture.value?.playbooks.filter((p) => p.status === 'degraded_unverified').length ?? 0,
+)
+
 const crisisTierMeta = computed<{ label: string; tone: BadgeTone }>(() => {
   const tier = posture.value?.activeCrisisTier
   if (tier == null) return { label: '—', tone: 'neutral' }
+  // 危机档没有真实读数时后端给 0：不能写成「常态」。
+  if (tier === 0 && isUnverified('PB5')) return { label: '危机档未核', tone: 'warn' }
   if (tier === 0) return { label: 'Lv0 常态', tone: 'neutral' }
   if (tier === 1) return { label: 'Lv1 警戒 60%', tone: 'warn' }
   if (tier === 2) return { label: 'Lv2 收缩 40%', tone: 'danger' }
@@ -250,6 +259,7 @@ defineExpose({ load })
           警戒 {{ posture.armedCount }}
         </NtBadge>
         <NtBadge v-else-if="status === 'offline'" tone="warn">离线</NtBadge>
+        <NtBadge v-else-if="unverifiedCount > 0" tone="warn">{{ unverifiedCount }} 项缺数据未核</NtBadge>
         <NtBadge v-else-if="posture" tone="neutral">全线守望</NtBadge>
       </div>
 
