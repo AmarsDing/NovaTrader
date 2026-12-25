@@ -72,6 +72,7 @@ import {
 } from '@/view/risk-scenario'
 import KillSwitchBar from '@/widgets/KillSwitchBar.vue'
 import AutoExitRules from '@/workspace/cockpit/AutoExitRules.vue'
+import OpenHaltBar from '@/workspace/cockpit/autopilot/OpenHaltBar.vue'
 import AutoRiskChain from '@/workspace/cockpit/AutoRiskChain.vue'
 import AutoStress from '@/workspace/cockpit/AutoStress.vue'
 import ExtremePlaybooksCard from '@/workspace/cockpit/autopilot/ExtremePlaybooksCard.vue'
@@ -821,6 +822,8 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 唯一统一精简离线状态条（管辖全部子卡，零重复虚线离线墙） -->
+    <OpenHaltBar />
+
     <div v-if="isOffline" class="ap-offline-bar" role="status" aria-live="polite">
       <div class="ap-offline-bar__left">
         <NtBadge tone="warn" dot>后端离线</NtBadge>

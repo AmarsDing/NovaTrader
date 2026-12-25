@@ -127,6 +127,15 @@ export function confirmOrder(clientOrderId: string, opts?: TradeRequestOptions):
   return callReq(`/api/trade/orders/${encodeURIComponent(clientOrderId)}/confirm`, { method: 'POST', json: {} }, opts)
 }
 
+/** 人工核对完账目后解除停机，恢复开新仓。仅 owner 可用，说明必填并写入审计。 */
+export async function resolveOpenHalt(account: string, operator: string, note: string): Promise<{ openHalted: boolean; haltReason: string }> {
+  const raw = await request<RawRecord>('/api/trade/live/reconcile/resolve', {
+    method: 'POST',
+    json: { account, operator, note },
+  })
+  return { openHalted: raw?.open_halted === true, haltReason: pick<string>(raw, 'halt_reason') || '' }
+}
+
 function normalizeOrder(raw: RawRecord): Order {
   const intentId = pick<string>(raw, 'intentId', 'intent_id') || ''
   const referencePrice = num(pick(raw, 'referencePrice', 'reference_price'))
