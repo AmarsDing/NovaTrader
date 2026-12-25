@@ -252,7 +252,7 @@ describe('2C-Hub-Review · WalkForwardCockpitCard & BrinsonAttributionCard 组�
     const residual = steps.find((s) => s.key === 'residual')!
     const net = steps.find((s) => s.key === 'net_active')!
     const partsSum = steps
-      .filter((s) => s.category !== 'net' && s.value != null)
+      .filter((s) => s.category !== 'net' && s.value != null && !s.memo)
       .reduce((acc, s) => acc + s.value!, 0)
     expect(residual.value).not.toBeNull()
     expect(partsSum).toBeCloseTo(net.value!, 6)

@@ -596,9 +596,17 @@ async function triggerAIReview() {
   error.value = ''
   try {
     const kind = reviewKind.value === 'ai_week' ? 'ai_week' : 'ai'
-    review.value = await generateAIReview(reviewDate.value, kind)
-    reviewKind.value = kind
-    toast.success('AI 复盘已生成', `日期：${reviewDate.value}`)
+    const day = reviewDate.value
+    const generated = await generateAIReview(day, kind)
+    if (disposed) return
+    // 生成要一两分钟，期间用户可能已切到别的日期：不能把旧日期的复盘贴上去。
+    if (day === reviewDate.value) {
+      sliceSeq += 1
+      review.value = generated
+      reviewKind.value = kind
+      loading.value = false
+    }
+    toast.success('AI 复盘已生成', `日期：${day}`)
   } catch (err) {
     error.value = messageOf(err)
   } finally {
@@ -606,6 +614,10 @@ async function triggerAIReview() {
   }
 }
 
+watch(activeBook, () => {
+  // 新账本的净值没读到之前先清空，否则 SIM 的曲线会挂在 LIVE 名下。
+  navDays.value = []
+})
 watch([activeBook, selectedWindow], () => {
   void loadInstitutionalExtras(false)
 })

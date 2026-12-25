@@ -15,6 +15,7 @@ import {
 } from '@/api/arena'
 import { getAccount, listPositions } from '@/api/trade'
 import { useAccountStore } from '@/stores/account'
+import { useSecurityStore } from '@/stores/security'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 }>()
 
 const account = useAccountStore()
+const security = useSecurityStore()
 const activeBook = computed<'SIM' | 'LIVE'>(() => (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
 
 const indexPct = ref(-3.0) // 百分点，传后端时 / 100
@@ -45,7 +47,19 @@ const loading = ref(false)
 const fallbackUsed = ref(false)
 const offlineReason = ref('')
 const result = ref<WhatIfResult | null>(null)
-const livePositions = ref<WhatIfPositionInput[]>([])
+const rawPositions = ref<WhatIfPositionInput[]>([])
+/** 行业从证券资料补：缺行业时后端与本地都按「综合」算，出口管制等行业冲击会对真实持仓完全不起作用。 */
+const livePositions = computed<WhatIfPositionInput[]>(() =>
+  rawPositions.value.map((p) => {
+    const info = security.get(p.symbol)
+    return {
+      ...p,
+      ...(info?.name ? { name: info.name } : {}),
+      ...(info?.industry ? { sector: info.industry } : {}),
+    }
+  }),
+)
+const positionsError = ref('')
 const liveEquity = ref<number | null>(null)
 let runSeq = 0
 let disposed = false
@@ -210,7 +224,8 @@ async function loadPortfolioAndRun() {
     withOfflineSettlement(() => getAccount(b), { timeoutMs: 1200 }),
   ])
   if (disposed || b !== activeBook.value) return
-  livePositions.value = posRes.ok
+  positionsError.value = posRes.ok ? '' : posRes.reason
+  rawPositions.value = posRes.ok
     ? posRes.data
         .filter((p) => (p.quantity ?? 0) > 0 && ((p.lastPrice ?? p.avgCost) ?? 0) > 0)
         .map((p) => ({
@@ -219,9 +234,18 @@ async function loadPortfolioAndRun() {
           price: (p.lastPrice ?? p.avgCost) ?? 0,
         }))
     : []
+  security.ensure(rawPositions.value.map((p) => p.symbol))
   liveEquity.value = accRes.ok && accRes.data.equity != null ? accRes.data.equity : null
   await runScenario(false)
 }
+
+// 行业资料后到时重算一次，否则首屏结果停在「综合」口径。
+watch(
+  () => livePositions.value.map((p) => `${p.symbol}:${p.sector ?? ''}`).join('|'),
+  () => {
+    if (!useDemoPortfolio.value && livePositions.value.length) void runScenario(false)
+  },
+)
 
 watch(activeBook, () => {
   void loadPortfolioAndRun()
@@ -393,6 +417,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <p v-if="positionsError && !useDemoPortfolio" class="wi__note" role="alert">持仓没读到：{{ positionsError }}，下面的结果不含你的真实持仓。</p>
       <p v-if="result?.note" class="wi__note">{{ result.note }}</p>
 
       <!-- Top 风险暴露持仓表 -->
