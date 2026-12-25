@@ -1831,6 +1831,11 @@ var (
 				Unique:  false,
 				Columns: []*schema.Column{MarketDataColumns[2]},
 			},
+			{
+				Name:    "marketdata_freq_bar_time",
+				Unique:  false,
+				Columns: []*schema.Column{MarketDataColumns[3], MarketDataColumns[2]},
+			},
 		},
 	}
 	// MarketRegimeSnapshotColumns holds the columns for the "market_regime_snapshot" table.

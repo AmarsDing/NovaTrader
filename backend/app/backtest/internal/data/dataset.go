@@ -13,6 +13,7 @@ import (
 	"server/ent/datasetmanifest"
 	"server/ent/datasetrecord"
 	"server/ent/marketdata"
+	"server/ent/predicate"
 	"server/pkg/backtest"
 	"server/pkg/dataset"
 	"server/pkg/tradecal"
@@ -34,7 +35,7 @@ func (s *Source) FreezeDataset(ctx context.Context, cfg backtest.Config, cutoff 
 		}
 		return m, s.saveManifest(ctx, m)
 	}
-	if err = s.backfillLegacyBars(ctx, from, end); err != nil {
+	if err = s.backfillLegacyBars(ctx, from, end, cfg.Freq); err != nil {
 		return nil, err
 	}
 	if err = s.backfillLegacyMetadata(ctx); err != nil {
@@ -44,7 +45,7 @@ func (s *Source) FreezeDataset(ctx context.Context, cfg backtest.Config, cutoff 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.client.DatasetRecord.Query().Where(datasetrecord.EventTimeLTE(end.AddDate(0, 0, 1)), datasetrecord.Or(datasetrecord.DomainNEQ("bar"), datasetrecord.EventTimeGTE(from))).Limit(maxManifestRecords + 1).All(ctx)
+	rows, err := s.client.DatasetRecord.Query().Where(datasetrecord.EventTimeLTE(end.AddDate(0, 0, 1)), datasetrecord.Or(datasetrecord.DomainNEQ("bar"), datasetrecord.And(datasetrecord.EventTimeGTE(from), barKeyOf(cfg.Freq)))).Limit(maxManifestRecords + 1).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -110,31 +111,74 @@ func (s *Source) GetDataset(ctx context.Context, id string) (*dataset.Manifest, 
 	return &m, nil
 }
 
+// barFreqs 是某频率回放要用到的 K 线：日线必用，分钟回放再加 1 分钟线。
+func barFreqs(freq string) []string {
+	if freq == backtest.Freq1m {
+		return []string{backtest.Freq1d, backtest.Freq1m}
+	}
+	return []string{backtest.Freq1d}
+}
+
+// barKeyOf 按业务键里的频率段（代码/频率/时刻）筛冻结记录，用不到的分钟线不占记录上限。
+func barKeyOf(freq string) predicate.DatasetRecord {
+	var or []predicate.DatasetRecord
+	for _, f := range barFreqs(freq) {
+		or = append(or, datasetrecord.BusinessKeyContains("/"+f+"/"))
+	}
+	return datasetrecord.Or(or...)
+}
+
+const backfillChunk = 1000
+
 // Legacy rows have no vintage evidence. Backfill is reentrant and explicitly unknown, never now-as-publication.
-func (s *Source) backfillLegacyBars(ctx context.Context, from, to time.Time) error {
-	rows, err := s.client.MarketData.Query().Where(marketdata.BarTimeGTE(from), marketdata.BarTimeLT(to.AddDate(0, 0, 1))).Limit(maxManifestRecords + 1).All(ctx)
+// 只补本次回放会用到的频率：全市场 1 分钟线一天约 130 万行，不筛频率时日线严格回放只要窗口里有一天分钟线就必超上限。
+func (s *Source) backfillLegacyBars(ctx context.Context, from, to time.Time, freq string) error {
+	rows, err := s.client.MarketData.Query().Where(marketdata.FreqIn(barFreqs(freq)...), marketdata.BarTimeGTE(from), marketdata.BarTimeLT(to.AddDate(0, 0, 1))).Limit(maxManifestRecords + 1).All(ctx)
 	if err != nil {
 		return err
 	}
 	if len(rows) > maxManifestRecords {
 		return fmt.Errorf("dataset: legacy backfill exceeds safe bound; request smaller range")
 	}
-	for _, b := range rows {
+	for lo := 0; lo < len(rows); lo += backfillChunk {
+		if err = s.backfillLegacyChunk(ctx, rows[lo:min(lo+backfillChunk, len(rows))]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Source) backfillLegacyChunk(ctx context.Context, rows []*ent.MarketData) error {
+	keyOf := func(b *ent.MarketData) string {
+		return b.Symbol + "/" + b.Freq + "/" + b.BarTime.UTC().Format(time.RFC3339Nano)
+	}
+	keys := make([]string, len(rows))
+	for i, b := range rows {
+		keys[i] = keyOf(b)
+	}
+	// Live collection already captured its own source record. Do not add an unknown twin every freeze.
+	var have []struct {
+		BusinessKey string `json:"business_key"`
+		Source      string `json:"source"`
+	}
+	if err := s.client.DatasetRecord.Query().Where(datasetrecord.DomainEQ("bar"), datasetrecord.BusinessKeyIn(keys...)).
+		Select(datasetrecord.FieldBusinessKey, datasetrecord.FieldSource).Scan(ctx, &have); err != nil {
+		return err
+	}
+	captured := make(map[[2]string]bool, len(have))
+	for _, h := range have {
+		captured[[2]string{h.BusinessKey, h.Source}] = true
+	}
+	for i, b := range rows {
 		if b.Open == nil || b.High == nil || b.Low == nil || b.Close == nil || b.Volume == nil || b.Amount == nil {
 			continue
 		}
-		key := b.Symbol + "/" + b.Freq + "/" + b.BarTime.UTC().Format(time.RFC3339Nano)
-		// Live collection already captured its own source record. Do not add an unknown twin every freeze.
-		exists, err := s.client.DatasetRecord.Query().Where(datasetrecord.DomainEQ("bar"), datasetrecord.BusinessKeyEQ(key), datasetrecord.SourceEQ(b.Source)).Exist(ctx)
-		if err != nil {
-			return err
-		}
-		if exists {
-			continue
-		}
-		source := b.Source
+		key, source := keys[i], b.Source
 		if source == "" {
 			source = "legacy_unknown"
+		}
+		if captured[[2]string{key, source}] {
+			continue
 		}
 		r, err := dataset.NewRecord("bar", key, source, b.BarTime, time.Now(), dataset.Availability{}, dataset.Bar{Symbol: b.Symbol, Time: b.BarTime, Freq: b.Freq, Open: *b.Open, High: *b.High, Low: *b.Low, Close: *b.Close, PreClose: b.PreClose, Volume: *b.Volume, Amount: *b.Amount})
 		if err != nil {

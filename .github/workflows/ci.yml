@@ -1,6 +1,6 @@
 # NovaTrader CI（P6 工程化）
 # 五道门：web 前端（typecheck/lint/test/build+产物校验）、viz 图形回归（P2-12 golden 比对，windows）、
-# Tauri 桌面壳冒烟、Go 后端（build/vet/test 全服务，带隔离 PG+NATS 集成）、Python 边车（pyworker/source-worker/broker-gw）。
+# Tauri 桌面壳冒烟、Go 后端（build/vet/test 全服务，带隔离 PG+NATS 集成）、Python 边车（pyworker/source-worker/broker-gw/research-worker）。
 name: ci
 
 on:
@@ -61,6 +61,8 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: golden 体检（多个用例共用同一张图=基线作废，先重刷再比）
+        run: npm run check:golden
       - run: npm ci
       - name: 安装 Playwright Chromium
         run: npx playwright install chromium
@@ -118,6 +120,12 @@ jobs:
       NT_TEST_PG_PORT: "15432"
       # 隔离 NATS 独立测试口（守卫禁止生产 4222，见 pkg/events/bus_test.go）。
       NT_TEST_NATS_URL: "nats://127.0.0.1:14222"
+      # 委托回写重投用例要断言「流里最后一条就是自己发的」，与其他包共用一个流会互相干扰，单独一个实例。
+      NT_TEST_EXECUTION_NATS_URL: "nats://127.0.0.1:14223"
+      # 跨进程合同用例（券商网关 mTLS、行情归档 HTTP）只用 Python 标准库，用镜像自带解释器即可。
+      # NT_TEST_RESEARCH_PYTHON 不设：它要装 research-worker/requirements.lock.txt 的隔离环境，本门禁里跳过。
+      NT_BROKER_PYTHON: /usr/bin/python3
+      NT_TEST_SOURCE_PYTHON: /usr/bin/python3
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -142,16 +150,30 @@ jobs:
         run: go build ./...
       - name: vet
         run: go vet ./...
+      - name: ent 迁移表与 schema 同步（改了 ent/schema 忘记 go generate 时失败）
+        run: |
+          go generate ./ent
+          git diff --exit-code -- ent/migrate/schema.go
+          git checkout -- .
       - name: 启动隔离 NATS（JetStream，禁 4222 生产口）
         run: |
           curl -fsSLO https://github.com/nats-io/nats-server/releases/download/v2.11.4/nats-server-v2.11.4-linux-amd64.tar.gz
           curl -fsSL https://github.com/nats-io/nats-server/releases/download/v2.11.4/SHA256SUMS | grep " nats-server-v2.11.4-linux-amd64.tar.gz$" | sha256sum -c -
           tar xzf nats-server-v2.11.4-linux-amd64.tar.gz
-          ./nats-server-v2.11.4-linux-amd64/nats-server -js -p 14222 &
-          for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/14222) 2>/dev/null && exit 0; sleep 1; done
-          echo "nats did not come up" >&2; exit 1
+          for port in 14222 14223; do
+            ./nats-server-v2.11.4-linux-amd64/nats-server -js -sd "$RUNNER_TEMP/nats-$port" -p "$port" &
+          done
+          for port in 14222 14223; do
+            up=0
+            for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null && up=1 && break; sleep 1; done
+            [ "$up" = 1 ] || { echo "nats :$port did not come up" >&2; exit 1; }
+          done
       - name: test（全服务 build/vet/test，隔离 PG+NATS 集成）
-        run: go test ./app/... ./pkg/...
+        run: |
+          rc=0
+          go test -json ./app/... ./pkg/... > "$RUNNER_TEMP/go-test.json" || rc=$?
+          python3 scripts/ci_test_report.py "$RUNNER_TEMP/go-test.json"   # 名单外的跳过也算失败
+          exit "$rc"
 
   sidecars:
     name: Python 边车门禁
@@ -162,10 +184,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install pytest
-      - name: pyworker 单测（假模块注入，不装第三方依赖）
+          cache-dependency-path: pyworker/requirements.txt
+      # pandas 是 pyworker 运行期依赖（requirements.txt），用例要构造真 DataFrame；akshare/mootdx/baostock 仍走假模块注入不安装。
+      - run: python -m pip install pytest "pandas>=2.0,<4"
+      - name: pyworker 单测（行情 SDK 走假模块注入）
         run: cd pyworker && python -m pytest -q
       - name: source-worker 单测
         run: cd source-worker && PYTHONPATH=. python -m pytest -q tests/
       - name: broker-gw 单测
         run: cd broker-gw && PYTHONPATH=. python -m pytest -q tests/
+      # 不装 requirements.lock.txt：依赖 quantstats/pypfopt/scikit-learn 的真包用例在这里跳过，只守协议、归档与沙箱纪律。
+      - name: research-worker 单测（隔离研究依赖缺席时跳过真包用例）
+        run: cd research-worker && PYTHONPATH=. python -m pytest -q tests/

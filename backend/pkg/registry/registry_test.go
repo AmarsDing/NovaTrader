@@ -30,10 +30,14 @@ func TestHeartbeatParamsAndTasks(t *testing.T) {
 	defer cancel()
 	cfg := dbinit.Config{
 		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres",
-		Database: "novatrader", SSLMode: "disable", Timeout: 3 * time.Second,
+		Database: "novatrader_registrytest", SSLMode: "disable", Timeout: 3 * time.Second,
 	}
 	if err := dbinit.EnsureDatabase(ctx, cfg); err != nil {
 		t.Skip(err)
+	}
+	// 不能指望别的包先把扩展装好：各包并行，先后不定。
+	if err := dbinit.EnsureExtension(ctx, cfg, "vector"); err != nil {
+		t.Fatal(err)
 	}
 	if err := migrate.Schema(ctx, cfg); err != nil {
 		t.Fatal(err)
