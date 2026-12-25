@@ -78,10 +78,11 @@ func Settle(f Forecast, realizedBP *float64, at time.Time) (Settlement, error) {
 
 // Bucket 是可靠性曲线的一格。
 type Bucket struct {
-	Lo, Hi    float64
-	N         int
-	Predicted float64
-	Observed  float64
+	Lo        float64 `json:"lo"`
+	Hi        float64 `json:"hi"`
+	N         int     `json:"n"`
+	Predicted float64 `json:"predicted"`
+	Observed  float64 `json:"observed"`
 }
 
 // Calibration 是一组已对账预测的体检结果。

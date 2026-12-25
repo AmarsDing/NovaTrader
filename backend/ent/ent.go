@@ -20,6 +20,7 @@ import (
 	"server/ent/causalgraphedge"
 	"server/ent/causalgraphnode"
 	"server/ent/collectcursor"
+	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
 	"server/ent/dailyreview"
@@ -31,9 +32,13 @@ import (
 	"server/ent/emotiondayfrozen"
 	"server/ent/equityunlock"
 	"server/ent/etfshare"
+	"server/ent/eventabnormalreturn"
 	"server/ent/eventcalendar"
 	"server/ent/eventdisposition"
+	"server/ent/eventimpactcoef"
+	"server/ent/eventimpactforecast"
 	"server/ent/eventimpactprofile"
+	"server/ent/eventimpactsettlement"
 	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
 	"server/ent/exitrule"
@@ -191,6 +196,7 @@ func checkColumn(t, c string) error {
 			causalgraphedge.Table:        causalgraphedge.ValidColumn,
 			causalgraphnode.Table:        causalgraphnode.ValidColumn,
 			collectcursor.Table:          collectcursor.ValidColumn,
+			companyexposure.Table:        companyexposure.ValidColumn,
 			confighead.Table:             confighead.ValidColumn,
 			configreceipt.Table:          configreceipt.ValidColumn,
 			dailyreview.Table:            dailyreview.ValidColumn,
@@ -202,9 +208,13 @@ func checkColumn(t, c string) error {
 			emotiondayfrozen.Table:       emotiondayfrozen.ValidColumn,
 			equityunlock.Table:           equityunlock.ValidColumn,
 			etfshare.Table:               etfshare.ValidColumn,
+			eventabnormalreturn.Table:    eventabnormalreturn.ValidColumn,
 			eventcalendar.Table:          eventcalendar.ValidColumn,
 			eventdisposition.Table:       eventdisposition.ValidColumn,
+			eventimpactcoef.Table:        eventimpactcoef.ValidColumn,
+			eventimpactforecast.Table:    eventimpactforecast.ValidColumn,
 			eventimpactprofile.Table:     eventimpactprofile.ValidColumn,
+			eventimpactsettlement.Table:  eventimpactsettlement.ValidColumn,
 			eventpropagationhit.Table:    eventpropagationhit.ValidColumn,
 			executionintent.Table:        executionintent.ValidColumn,
 			exitrule.Table:               exitrule.ValidColumn,

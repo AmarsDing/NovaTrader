@@ -52,17 +52,32 @@ const (
 
 var impactHorizons = []int{1, 5, 10, 20}
 
-// impactSnapshot 是某一天能算出的全部系数。
-type impactSnapshot struct {
-	builtAt time.Time
+// coefSet 是一组按窗口分开的系数树与半衰期。
+type coefSet struct {
 	explain map[int]*impact.Tree // 含跳空
 	act     map[int]*impact.Tree // 可成交
 	decay   map[string]*impact.DecayFit
-	samples []EventStudySample
-	taxOf   map[int]string // profile → 类别
-	version string
-	used    int
-	skipped map[string]int // 没用上的样本与原因
+}
+
+func newCoefSet() coefSet {
+	return coefSet{explain: map[int]*impact.Tree{}, act: map[int]*impact.Tree{}, decay: map[string]*impact.DecayFit{}}
+}
+
+// impactSnapshot 是某一天能算出的全部系数。公司事件的系数对个股，其余大类的系数对沪深 300，sector 另存行业口径。
+type impactSnapshot struct {
+	coefSet
+	sector    coefSet
+	category  string
+	builtAt   time.Time
+	samples   []EventStudySample
+	taxOf     map[int]string // profile → 类别
+	version   string
+	trainTo   time.Time
+	used      int
+	skipped   map[string]int // 没用上的样本与原因
+	indexVol  float64        // 沪深 300 日波动，小数；0 表示不知道
+	sectorVol map[string]float64
+	returns   []AbnormalReturn
 }
 
 // impactCache 按「大类 + 日期」缓存。估计要读几万行日线，放在后台做，请求不等它。
@@ -79,19 +94,46 @@ func (u *Usecase) historyStore() EventHistoryStore {
 	return s
 }
 
+// impactCategories 是会估系数的大类。
+var impactCategories = []string{"CORP", "MACRO", "GEO", "POLICY", "COMMODITY", "INDUSTRY", "MARKET"}
+
+// trainUntil 返回 asOf 当天可用的训练截止时刻（不含）。同一天内不同时刻共用快照，只用到上一个交易日收盘；
+// 休市日沿用最近一个交易日的截止点，周末不必重算。
+func trainUntil(asOf time.Time) time.Time {
+	d := dayStart(asOf)
+	for i := 0; i < 30 && !isTradingDay(d.AddDate(0, 0, -1)); i++ {
+		d = d.AddDate(0, 0, -1)
+	}
+	return d
+}
+
+func snapshotKey(category string, until time.Time) string {
+	return category + "|" + until.Format("20060102")
+}
+
 // impactFor 取快照。还没算好时返回 nil 和 pending=true，并在后台启动计算。
 func (u *Usecase) impactFor(category string, asOf time.Time) (snap *impactSnapshot, pending bool) {
 	store := u.historyStore()
-	// 目前只有公司事件能和个股行情直接对上；行业、宏观事件需要行业指数，见接线清单。
-	if store == nil || category != "CORP" {
+	if store == nil || category == "" {
+		return nil, false
+	}
+	if _, ok := store.(ImpactLabStore); !ok && category != "CORP" {
 		return nil, false
 	}
 	asOf = asOf.In(tradecal.Shanghai())
-	key := category + "|" + asOf.Format("20060102")
+	until := trainUntil(asOf)
+	key := snapshotKey(category, until)
 	c := &u.impact
 	c.mu.Lock()
 	if c.items == nil {
 		c.items, c.running, c.failed = map[string]*impactSnapshot{}, map[string]bool{}, map[string]time.Time{}
+	}
+	// 收盘后任务已经用当天收盘重估过，晚上直接用新系数。
+	if asOf.Hour() >= 15 && isTradingDay(asOf) {
+		if s := c.items[snapshotKey(category, dayStart(asOf).AddDate(0, 0, 1))]; s != nil {
+			c.mu.Unlock()
+			return s, false
+		}
 	}
 	snap = c.items[key]
 	fresh := snap != nil && u.Now().Sub(snap.builtAt) < historyTTL
@@ -103,8 +145,6 @@ func (u *Usecase) impactFor(category string, asOf time.Time) (snap *impactSnapsh
 	c.running[key] = true
 	c.mu.Unlock()
 
-	// 同一天内不同时刻共用快照，因此只用到前一日收盘为止的数据，盘中回看也不会越界。
-	until := dayStart(asOf)
 	build := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), historyTimeout)
 		defer cancel()
@@ -118,7 +158,7 @@ func (u *Usecase) impactFor(category string, asOf time.Time) (snap *impactSnapsh
 			return
 		}
 		got.builtAt = u.Now()
-		if len(c.items) > 32 { // 回看历史会产生很多键，超过就整体丢弃重算
+		if len(c.items) > 64 { // 回看历史会产生很多键，超过就整体丢弃重算
 			c.items = map[string]*impactSnapshot{}
 		}
 		c.items[key] = got
@@ -145,11 +185,18 @@ func eventPath(taxonomy, eventType string) []string {
 	return path
 }
 
-func buildImpactSnapshot(ctx context.Context, store EventHistoryStore, category string, until time.Time) (*impactSnapshot, error) {
-	snap := &impactSnapshot{
-		explain: map[int]*impact.Tree{}, act: map[int]*impact.Tree{}, decay: map[string]*impact.DecayFit{},
-		taxOf: map[int]string{}, skipped: map[string]int{}, version: "local-" + until.Format("20060102"),
+func newSnapshot(category string, until time.Time) *impactSnapshot {
+	return &impactSnapshot{
+		coefSet: newCoefSet(), sector: newCoefSet(), category: category, taxOf: map[int]string{}, skipped: map[string]int{},
+		sectorVol: map[string]float64{}, version: "local-" + until.Format("20060102"), trainTo: until,
 	}
+}
+
+func buildImpactSnapshot(ctx context.Context, store EventHistoryStore, category string, until time.Time) (*impactSnapshot, error) {
+	if category != "CORP" {
+		return buildTopicSnapshot(ctx, store, category, until)
+	}
+	snap := newSnapshot(category, until)
 	events, err := store.ListHistoricalEvents(ctx, category+"_", until.AddDate(-historyYears, 0, 0), until, historyMaxEvents)
 	if err != nil {
 		return nil, err
@@ -183,31 +230,73 @@ func buildImpactSnapshot(ctx context.Context, store EventHistoryStore, category 
 			bars[k] = v
 		}
 	}
+	items := make([]studyItem, 0, len(events))
+	for _, e := range events {
+		items = append(items, studyItem{ev: e, path: eventPath(e.TaxonomyCode, e.EventType), bars: bars[e.Symbol]})
+	}
+	snap.estimate(&snap.coefSet, items, market, false)
+	return snap, nil
+}
+
+// studyItem 是一次待研究的「事件 × 标的」。
+type studyItem struct {
+	ev   HistoricalEvent
+	path []string
+	bars []impact.Bar
+}
+
+// estimate 对每条样本做事件研究，再估系数树与半衰期。
+// nonOverlap 用于标的相同的样本（指数、行业）：窗口互相重叠的事件共用同一段行情，不去掉就会把一次涨跌数成很多次。
+func (snap *impactSnapshot) estimate(set *coefSet, items []studyItem, market []impact.MarketDay, nonOverlap bool) {
 	cfg := impact.DefaultStudyConfig()
 	cfg.Horizons = impactHorizons
 	cfg.RoundTripCost = 0 // 成本在决策时统一比较，不混进系数
+	pos := make(map[string]int, len(market))
+	for i, d := range market {
+		pos[d.Date.Format("20060102")] = i
+	}
+	lastAt := map[string]int{}
 	explain, act := map[int][]impact.Obs{}, map[int][]impact.Obs{}
 	type curve struct {
 		res []impact.StudyResult
 		dir []float64
 	}
 	curves := map[string]*curve{}
-	for _, e := range events {
+	for _, it := range items {
+		e, path := it.ev, it.path
 		at := e.AvailableAt.In(tradecal.Shanghai())
-		r := impact.Study(impact.EventInput{AvailableAt: at, Side: e.Direction}, bars[e.Symbol], market, cfg)
+		r := impact.Study(impact.EventInput{AvailableAt: at, Side: e.Direction}, it.bars, market, cfg)
 		if r.Status != impact.StatusOK {
 			snap.skipped[r.Status]++
 			continue
 		}
 		snap.used++
-		path := eventPath(e.TaxonomyCode, e.EventType)
 		s := EventStudySample{ProfileID: e.ProfileID, EventAt: e.AvailableAt, Direction: e.Direction}
 		snap.taxOf[e.ProfileID] = e.TaxonomyCode
+		day0 := pos[r.Day0.Format("20060102")]
 		for _, h := range impactHorizons {
 			w, _ := r.Window(h)
+			row := AbnormalReturn{
+				ProfileID: e.ProfileID, Symbol: e.Symbol, Horizon: h, TaxonomyCode: e.TaxonomyCode, EventType: e.EventType, Direction: e.Direction,
+				AvailableAt: e.AvailableAt, Day0: r.Day0, CarEvent: w.Event, CarTradable: w.Tradable, EventStatus: w.EventStatus, TradableStatus: w.TradableStatus,
+				Benchmark: r.Benchmark, Degraded: r.Degraded, Beta: r.Beta, Sigma: r.Sigma, EstDays: r.EstDays,
+			}
+			if !r.EntryDate.IsZero() {
+				d := r.EntryDate
+				row.EntryDate = &d
+			}
+			snap.returns = append(snap.returns, row)
+			if nonOverlap && w.EventStatus != impact.StatusNotMature {
+				k := fmt.Sprintf("%s|%d", strings.Join(path, "|"), h)
+				if prev, ok := lastAt[k]; ok && day0 < prev+h {
+					snap.skipped["overlap"]++
+					continue
+				}
+				lastAt[k] = day0
+			}
 			o := impact.Obs{
 				EventID: fmt.Sprint(e.ProfileID), Date: r.Day0.Format("2006-01-02"), Path: path, Surprise: float64(e.Direction),
-				Sigma: r.Sigma * math.Sqrt(float64(h)), AgeYears: until.Sub(e.AvailableAt).Hours() / 24 / 365,
+				Sigma: r.Sigma * math.Sqrt(float64(h)), AgeYears: snap.trainTo.Sub(e.AvailableAt).Hours() / 24 / 365,
 			}
 			if w.Event != nil {
 				o.Return = *w.Event
@@ -228,7 +317,9 @@ func buildImpactSnapshot(ctx context.Context, store EventHistoryStore, category 
 				act[h] = append(act[h], o)
 			}
 		}
-		snap.samples = append(snap.samples, s)
+		if !nonOverlap {
+			snap.samples = append(snap.samples, s)
+		}
 		for l := 2; l <= len(path); l++ {
 			k := strings.Join(path[:l], "|")
 			if curves[k] == nil {
@@ -239,8 +330,8 @@ func buildImpactSnapshot(ctx context.Context, store EventHistoryStore, category 
 		}
 	}
 	for _, h := range impactHorizons {
-		snap.explain[h] = impact.EstimateTree(explain[h], impact.DefaultTreeConfig(h))
-		snap.act[h] = impact.EstimateTree(act[h], impact.DefaultTreeConfig(h))
+		set.explain[h] = impact.EstimateTree(explain[h], impact.DefaultTreeConfig(h))
+		set.act[h] = impact.EstimateTree(act[h], impact.DefaultTreeConfig(h))
 	}
 	for k, c := range curves {
 		dates := map[string]bool{}
@@ -252,10 +343,9 @@ func buildImpactSnapshot(ctx context.Context, store EventHistoryStore, category 
 		}
 		f := impact.FitDecay(impact.MeanDaily(c.res, c.dir, 20), len(dates))
 		if f.HalfLife != nil || f.Lo != nil {
-			snap.decay[k] = &f
+			set.decay[k] = &f
 		}
 	}
-	return snap, nil
 }
 
 // dropConfounded 去掉互相污染的样本：同一只股票 5 天内的同类事件只留第一条，
@@ -298,6 +388,11 @@ func hardRiskEvent(taxonomy, eventType string) bool {
 
 // assessProfile 给一条事件出完整结论。任何数据取不到都降级为「先验、无幅度」，不影响画像本身。
 func (u *Usecase) assessProfile(ctx context.Context, prof *EventImpactProfile, eventType string, links []string, holding bool, data *subjectData, asOf time.Time) *impact.Assessment {
+	return u.assessWith(ctx, prof, eventType, links, holding, data, asOf, false)
+}
+
+// assessWith 同上。forecast 为真时单次走势的区间只按窗口剩下的交易日算，与对账口径一致。
+func (u *Usecase) assessWith(ctx context.Context, prof *EventImpactProfile, eventType string, links []string, holding bool, data *subjectData, asOf time.Time, forecast bool) *impact.Assessment {
 	path := eventPath(prof.TaxonomyCode, eventType)
 	in := impact.AssessInput{
 		EventID: fmt.Sprint(prof.ID), Path: path, TypeName: prof.TaxonomyName, Scope: prof.Scope, Direction: prof.Direction,
@@ -312,8 +407,19 @@ func (u *Usecase) assessProfile(ctx context.Context, prof *EventImpactProfile, e
 		in.Surprise = prof.SurpriseScore
 	}
 	in.Horizon = nearestHorizon(impact.LookupPrior(path).Horizon)
+	if forecast {
+		in.NoiseDays = max(1, remainingDays(prof.CreatedAt, asOf, in.Horizon))
+	}
+	if u.Now().Sub(asOf) < 24*time.Hour { // 回看历史时不能用后来的对账成绩
+		in.Calibration = u.calibrationFor(ctx, path)
+	}
 	snap, pending := u.impactFor(prof.TaxonomyCategory, asOf)
-	if snap != nil {
+	if snap != nil && prof.TaxonomyCategory != "CORP" {
+		in.DailyVol = snap.indexVol
+	}
+	// 行业级事件对沪深 300 的平均影响不能当成行业的影响，整体幅度留空，逐行业另给。
+	wide := prof.Scope == ScopeMarket || prof.Scope == ScopeGlobal
+	if snap != nil && (prof.TaxonomyCategory == "CORP" || wide) {
 		in.Explain, in.Act = snap.explain[in.Horizon], snap.act[in.Horizon]
 		for l := len(path); l >= 2; l-- {
 			if d := snap.decay[strings.Join(path[:l], "|")]; d != nil {
@@ -343,6 +449,9 @@ func (u *Usecase) assessProfile(ctx context.Context, prof *EventImpactProfile, e
 		data.fill(&in, prof.CreatedAt)
 	}
 	a := impact.Assess(in)
+	if snap != nil && prof.TaxonomyCategory != "CORP" {
+		u.assessSectors(&a, in, snap)
+	}
 	if pending {
 		a.Missing = append(a.Missing, "历史系数正在后台计算，稍后刷新")
 	}

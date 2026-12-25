@@ -88,6 +88,7 @@ type Usecase struct {
 	admit  sync.Mutex
 	log    *log.Helper
 	impact impactCache
+	calib  calibCache
 	Now    func() time.Time
 }
 
