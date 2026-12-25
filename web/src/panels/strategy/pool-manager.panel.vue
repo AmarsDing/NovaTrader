@@ -89,6 +89,8 @@ const riskBlacklistSymbols = ref<string[]>([])
 const localBlacklist = ref<LocalBlacklistEntry[]>(loadLocalBlacklist())
 const loading = ref(false)
 const error = ref('')
+/** 候选池至少成功读到过一次；没读到时计数写「没取到」，不写 0 只。 */
+const poolLoaded = ref(false)
 const offlineReason = ref('')
 const pool = ref(prefs.pool ?? '')
 const stage = ref(prefs.stage ?? '')
@@ -222,6 +224,7 @@ async function load(force = true) {
   loading.value = false
   if (candRes.ok) {
     items.value = candRes.data
+    poolLoaded.value = true
     offlineReason.value = ''
   } else if (candRes.offline) {
     offlineReason.value = candRes.reason
@@ -338,7 +341,7 @@ onMounted(() => {
     <section class="nt-terminal-card pm-card">
       <div class="nt-card-head">
         <h2 class="nt-panel__title">候选股</h2>
-        <span class="nt-note">{{ filtered.length }} 只</span>
+        <span class="nt-note">{{ poolLoaded ? `${filtered.length} 只` : '没取到' }}</span>
       </div>
       <NtTable
         :columns="columns"
@@ -378,7 +381,7 @@ onMounted(() => {
     <section class="nt-terminal-card pm-card">
       <div class="nt-card-head">
         <h2 class="nt-panel__title">活跃黑名单</h2>
-        <span class="nt-note">{{ blacklistRows.length }} 只（扫描自动剔除）</span>
+        <span class="nt-note">{{ poolLoaded || blacklistRows.length ? `${blacklistRows.length} 只（扫描自动剔除）` : '没取到' }}</span>
       </div>
 
       <div v-if="!auth.isViewer()" class="bl">
@@ -393,7 +396,7 @@ onMounted(() => {
         :rows="blacklistRows"
         row-key="symbol"
         dense
-        empty="当前没有活跃黑名单标的"
+        :empty="poolLoaded ? '黑名单是空的' : '黑名单没取到，不代表没有拉黑的股票'"
       >
         <template #cell-source="{ row }">
           <NtBadge tone="neutral">{{ row.source }}</NtBadge>

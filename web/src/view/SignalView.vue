@@ -52,6 +52,9 @@ import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
 import { isLive, onPush, onResync, type WsPushMessage } from '@/ws/hub'
 import { getWorkbench } from '@/workspace/inject'
 import { consumePanelParams, onPanelParams } from '@/workspace/panel-bus'
+import { useMissFunnel } from '@/view/use-miss-funnel'
+
+const missFunnel = useMissFunnel(7)
 
 type SideFilter = '' | 'buy' | 'sell'
 type StateFilter = '' | 'active' | 'executed' | 'expired' | 'closed'
@@ -422,7 +425,7 @@ watch(
     <!-- BE-12 漏斗历史看板：近 7 日候选 vs 未入选 + 最近一日未入选原因 -->
     <section class="nt-panel">
       <h2 class="nt-panel__title">漏斗历史（近 7 日）</h2>
-      <NtMissFunnelHistory :days="7" />
+      <NtMissFunnelHistory :days="7" :items="missFunnel.items.value" :loading="missFunnel.loading.value" :error="missFunnel.error.value" />
     </section>
 
     <p v-if="loading" class="nt-empty">读取中…</p>

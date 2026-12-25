@@ -394,8 +394,9 @@ async function readPage(key: string): Promise<boolean> {
   const distSymbols = [...new Set([...posSymbols, ...candSymbols].filter(Boolean))]
   if (!distSymbols.length) {
     membershipItems.value = []
-    membershipReady.value = true
-    membershipNote.value = '持仓与候选均为空'
+    // 两路都成功且真没有标的，才能说「均为空」；有一路没取到就按未应答显示
+    membershipReady.value = account.positionsOk && candidateRes.status === 'fulfilled'
+    membershipNote.value = membershipReady.value ? '持仓与候选均为空' : ''
   } else {
     try {
       const res = await sectorMembership(distSymbols.slice(0, 200))

@@ -251,7 +251,7 @@ async function load(forceRetry = false) {
         offlineReason.value = firstOff.reason
       } else {
         offlineReason.value = ''
-        error.value = `${date.value} 还没有复盘数据（15:35 后自动生成）`
+        error.value = `${date.value} 的复盘数据没取到。收盘后 15:35 才会自动生成；已过这个时间就点查询重试`
       }
     } else {
       offlineReason.value = ''

@@ -333,7 +333,7 @@ onBeforeUnmount(() => {
       <div class="ar-head__left">
         <h1 class="nt-title">盯盘告警规则</h1>
         <NtHint text="价格三态盯盘（M08 2s 节拍评估，触发一次后转已触发并经 M10 出站；编辑/重置布防按白名单重建防幽灵基线）。支持从图表拖拽预警线预填。" />
-        <NtBadge tone="neutral" class="mono">{{ rules.length }} 条</NtBadge>
+        <NtBadge tone="neutral" class="mono">{{ error && !rules.length ? '没取到' : `${rules.length} 条` }}</NtBadge>
       </div>
       <NtButton size="sm" :loading="loading" @click="load(true)">刷新</NtButton>
     </header>
