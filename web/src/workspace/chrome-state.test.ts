@@ -100,8 +100,8 @@ it('连接成功但未同步不显示实时或Kill Switch未触发，失败原�
   wrappers.push(wrapper)
   // 链路五态册（§7.1）无「待检测」键：health unknown 归 off 档，文案取册词「关闭」（禁自封散值）。
   expect(wrapper.text()).toContain('关闭')
-  expect(wrapper.text()).toContain('Kill Switch 状态待核对')
-  expect(wrapper.text()).not.toContain('Kill Switch 未触发')
+  expect(wrapper.text()).toContain('急停 状态待核对')
+  expect(wrapper.text()).not.toContain('急停 未触发')
   Object.assign(link, { health: 'ok', ws: 'open', sync: 'syncing' })
   await nextTick()
   expect(wrapper.text()).toContain('权威状态同步中')
@@ -122,7 +122,7 @@ it('连接成功但未同步不显示实时或Kill Switch未触发，失败原�
   expect(wrapper.text()).toContain('数据实时')
   expect(wrapper.text()).toContain('账户已核对')
   expect(wrapper.text()).toContain('模式 L1')
-  expect(wrapper.text()).toContain('Kill Switch 未触发')
+  expect(wrapper.text()).toContain('急停 未触发')
 })
 
 it('StatusBar 离线时只在链路/同步主簇保留告警黄，下游账户/风控单元静默降噪且急停仍高亮危险色', async () => {
@@ -141,7 +141,7 @@ it('StatusBar 离线时只在链路/同步主簇保留告警黄，下游账户/�
 
   risk.killActive = true
   await nextTick()
-  expect(wrapper.get('.cluster--risk').find('.warn').text()).toContain('Kill Switch')
+  expect(wrapper.get('.cluster--risk').find('.warn').text()).toContain('急停')
 })
 
 describe('W3-T2 回归锁定：统一 LIFO useOverlay() Esc 栈（模态 / 菜单 / 浮层提示 / L4 AlertCenter）', () => {

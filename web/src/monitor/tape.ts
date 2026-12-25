@@ -19,6 +19,9 @@ import type { HealthScore } from './health'
 import type { CardSilence } from './freshness'
 import type { Pulse } from './types'
 
+/** 通知级别码 → 中文；没收录的原样透出，不吞信息。 */
+const LEVEL_TEXT: Record<string, string> = { critical: '严重', error: '错误', warn: '警告', warning: '警告', info: '提示' }
+
 export type TapeDomain = 'signal' | 'fill' | 'risk' | 'alert' | 'data' | 'model'
 
 export const TAPE_DOMAIN_LABEL: Record<TapeDomain, string> = {
@@ -138,7 +141,7 @@ export function tapeRowsFrom(snapshot: TapeSnapshot): TapeRow[] {
         time: stamp.time,
         domain: 'alert',
         text: item.title || '通知（标题未返回）',
-        ident: item.level || '',
+        ident: LEVEL_TEXT[(item.level || '').toLowerCase()] ?? (item.level || ''),
         selectId: '',
         tone: 'flat',
       })

@@ -4,6 +4,8 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	"server/pkg/factor"
 )
 
 const tradingDaysPerYear = 252
@@ -770,7 +772,13 @@ type PeriodIC struct {
 	AsOf   time.Time `json:"as_of"`
 	RankIC *float64  `json:"rank_ic,omitempty"`
 	ValidN int       `json:"valid_n"`
+	// Insufficient 表示截面不足 MinRankICSample 只，这一期只展示、不进汇总。
+	Insufficient bool `json:"insufficient,omitempty"`
 }
+
+// MinRankICSample 是一期 RankIC 进入汇总所需的最少股票数。N 只股票在没有预测力时
+// IC 的标准差约为 1/√(N−1)：3 只是 0.71，50 只是 0.14，小截面的 IC 只是噪声。
+const MinRankICSample = 50
 
 // HorizonIC pairs a holding horizon in trading days with its mean RankIC for
 // exponential decay half-life estimation.
@@ -784,7 +792,15 @@ type RankICResult struct {
 	MeanRankIC     *float64   `json:"mean_rank_ic,omitempty"`
 	ICStd          *float64   `json:"ic_std,omitempty"`
 	ICIR           *float64   `json:"icir,omitempty"`
-	ICIRAnnualized *float64   `json:"icir_annualized,omitempty"`
+	// ICIRAnnualized 用 Newey-West 长期标准差、并按实际取样频率年化。h 日标签每日滚动取样时
+	// 相邻样本重叠，直接 ICIR×√252 会夸大约 √h 倍。
+	ICIRAnnualized *float64 `json:"icir_annualized,omitempty"`
+	// NWT 是 IC 均值的 Newey-West t 值，滞后 HoldingDays−1。
+	NWT                 *float64 `json:"nw_t,omitempty"`
+	HoldingDays         int      `json:"holding_days,omitempty"`
+	InsufficientPeriods int      `json:"insufficient_periods,omitempty"`
+	// SmallSampleMeanIC 是截面不足的那些期的均值，仅供参考，不得用于准入。
+	SmallSampleMeanIC *float64 `json:"small_sample_mean_ic,omitempty"`
 	PositiveRatio  *float64   `json:"positive_ratio,omitempty"`
 	HalfLifeDays   *float64   `json:"half_life_days,omitempty"`
 	ValidPeriods   int        `json:"valid_periods"`
@@ -868,12 +884,15 @@ func pearsonCorr(x, y []float64) *float64 {
 }
 
 // ComputeRankIC aggregates cross-sectional Spearman RankIC, ICIR, and optional
-// multi-horizon IC Half-Life.
-func ComputeRankIC(slices []CrossSectionSlice, horizonCurve []HorizonIC) RankICResult {
+// multi-horizon IC Half-Life. holdingDays 是标签的持有交易日数，小于 1 按 1 处理。
+func ComputeRankIC(slices []CrossSectionSlice, horizonCurve []HorizonIC, holdingDays int) RankICResult {
+	holdingDays = max(holdingDays, 1)
 	res := RankICResult{
-		Series: make([]PeriodIC, 0, len(slices)),
+		Series:      make([]PeriodIC, 0, len(slices)),
+		HoldingDays: holdingDays,
 	}
-	var validICs []float64
+	var validICs, smallICs []float64
+	var asOf []time.Time
 	posCount := 0
 
 	for _, sl := range slices {
@@ -884,21 +903,33 @@ func ComputeRankIC(slices []CrossSectionSlice, horizonCurve []HorizonIC) RankICR
 			}
 		}
 		ic := ComputeSpearmanRankIC(sl.Points)
+		small := validN < MinRankICSample
 		res.Series = append(res.Series, PeriodIC{
-			AsOf:   sl.AsOf,
-			RankIC: ic,
-			ValidN: validN,
+			AsOf:         sl.AsOf,
+			RankIC:       ic,
+			ValidN:       validN,
+			Insufficient: small,
 		})
 		if ic == nil {
 			res.SkippedPeriods++
 			continue
 		}
+		if small {
+			res.InsufficientPeriods++
+			smallICs = append(smallICs, *ic)
+			continue
+		}
 		validICs = append(validICs, *ic)
+		asOf = append(asOf, sl.AsOf)
 		if *ic > 0 {
 			posCount++
 		}
 	}
 
+	if len(smallICs) > 0 {
+		m, _ := meanStd(smallICs)
+		res.SmallSampleMeanIC = ptrFloat(m)
+	}
 	res.ValidPeriods = len(validICs)
 	if len(validICs) > 0 {
 		mean, sd := meanStd(validICs)
@@ -909,7 +940,10 @@ func ComputeRankIC(slices []CrossSectionSlice, horizonCurve []HorizonIC) RankICR
 			if sd > 0 {
 				icir := mean / sd
 				res.ICIR = ptrFloat(icir)
-				res.ICIRAnnualized = ptrFloat(icir * math.Sqrt(tradingDaysPerYear))
+			}
+			if t := factor.NeweyWestT(validICs, holdingDays-1); isFinite(t) {
+				res.NWT = ptrFloat(t)
+				res.ICIRAnnualized = ptrFloat(t / math.Sqrt(float64(len(validICs))) * math.Sqrt(periodsPerYear(asOf)))
 			}
 		}
 	}
@@ -917,6 +951,16 @@ func ComputeRankIC(slices []CrossSectionSlice, horizonCurve []HorizonIC) RankICR
 		res.HalfLifeDays = EstimateICHalfLife(horizonCurve)
 	}
 	return res
+}
+
+// periodsPerYear 由样本日期推算一年有多少期，封顶为交易日数。日期不全时按每日取样。
+func periodsPerYear(days []time.Time) float64 {
+	if n := len(days); n >= 2 && !days[0].IsZero() {
+		if span := days[n-1].Sub(days[0]).Hours() / 24; span > 0 {
+			return math.Min(float64(n-1)/span*365.25, tradingDaysPerYear)
+		}
+	}
+	return tradingDaysPerYear
 }
 
 // EstimateICHalfLife estimates factor IC decay half-life (in trading days) by

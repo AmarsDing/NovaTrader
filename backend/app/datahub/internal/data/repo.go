@@ -267,46 +267,52 @@ func (r *Repo) UpsertBars(ctx context.Context, bars []biz.Bar, source string, rd
 				return 0, err
 			}
 		}
-		err := chunks(bars, func(part []biz.Bar) error {
-			bulk := make([]*ent.MarketDataCreate, 0, len(part))
-			for _, b := range part {
-				bulk = append(bulk, tx.MarketData.Create().
-					SetSymbol(b.Symbol).
-					SetBarTime(b.Time).
-					SetFreq(b.Freq).
-					SetOpen(b.Open).
-					SetHigh(b.High).
-					SetLow(b.Low).
-					SetClose(b.Close).
-					SetVolume(b.Volume).
-					SetAmount(b.Amount).
-					SetNillablePreClose(b.PreClose).
-					SetSource(source))
-			}
-			return tx.MarketData.CreateBulk(bulk...).
-				OnConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq).
-				Update(func(u *ent.MarketDataUpsert) {
-					u.UpdateOpen()
-					u.UpdateHigh()
-					u.UpdateLow()
-					u.UpdateClose()
-					u.UpdateVolume()
-					u.UpdateAmount()
-					u.UpdateSource()
-				}).Exec(ctx)
-		})
-		if err != nil {
-			return 0, fmt.Errorf("upsert market_data: %w", err)
-		}
-		// 前收只在源头给出时覆盖，通达信文件没有前收。
+		// 前收只在源头给出时覆盖（通达信文件没有前收），所以分两批写；不再逐行补一次 UPDATE。
+		var withPre, withoutPre []biz.Bar
 		for _, b := range bars {
-			if b.PreClose == nil || b.Freq != "1d" {
-				continue
+			if b.PreClose != nil && b.Freq == "1d" {
+				withPre = append(withPre, b)
+			} else {
+				withoutPre = append(withoutPre, b)
 			}
-			if err := tx.MarketData.Update().
-				Where(marketdata.SymbolEQ(b.Symbol), marketdata.BarTimeEQ(b.Time), marketdata.FreqEQ(b.Freq)).
-				SetPreClose(*b.PreClose).Exec(ctx); err != nil {
-				return 0, err
+		}
+		for _, group := range []struct {
+			bars []biz.Bar
+			pre  bool
+		}{{withPre, true}, {withoutPre, false}} {
+			err := chunks(group.bars, func(part []biz.Bar) error {
+				bulk := make([]*ent.MarketDataCreate, 0, len(part))
+				for _, b := range part {
+					bulk = append(bulk, tx.MarketData.Create().
+						SetSymbol(b.Symbol).
+						SetBarTime(b.Time).
+						SetFreq(b.Freq).
+						SetOpen(b.Open).
+						SetHigh(b.High).
+						SetLow(b.Low).
+						SetClose(b.Close).
+						SetVolume(b.Volume).
+						SetAmount(b.Amount).
+						SetNillablePreClose(b.PreClose).
+						SetSource(source))
+				}
+				return tx.MarketData.CreateBulk(bulk...).
+					OnConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq).
+					Update(func(u *ent.MarketDataUpsert) {
+						u.UpdateOpen()
+						u.UpdateHigh()
+						u.UpdateLow()
+						u.UpdateClose()
+						u.UpdateVolume()
+						u.UpdateAmount()
+						u.UpdateSource()
+						if group.pre {
+							u.UpdatePreClose()
+						}
+					}).Exec(ctx)
+			})
+			if err != nil {
+				return 0, fmt.Errorf("upsert market_data: %w", err)
 			}
 		}
 		return len(bars), nil

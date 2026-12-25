@@ -92,6 +92,8 @@ defineSlots<{
           v-for="vote in ticket.votes"
           :key="vote.key"
           :class="{ against: vote.against, focus: focusDim === vote.key }"
+          :tabindex="vote.against ? 0 : undefined"
+          @keydown.enter.self="vote.against && emit('point-dim', vote.key)"
           @click="vote.against && emit('point-dim', vote.key)"
         >
           <span>{{ vote.label }}</span>
@@ -228,6 +230,11 @@ export default { name: 'TicketDetail' }
   padding: 4px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid transparent;
+}
+
+.votes li:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 .votes li.against {

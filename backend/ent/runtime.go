@@ -16,6 +16,7 @@ import (
 	"server/ent/causalgraphedge"
 	"server/ent/causalgraphnode"
 	"server/ent/collectcursor"
+	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
 	"server/ent/dailyreview"
@@ -27,9 +28,13 @@ import (
 	"server/ent/emotiondayfrozen"
 	"server/ent/equityunlock"
 	"server/ent/etfshare"
+	"server/ent/eventabnormalreturn"
 	"server/ent/eventcalendar"
 	"server/ent/eventdisposition"
+	"server/ent/eventimpactcoef"
+	"server/ent/eventimpactforecast"
 	"server/ent/eventimpactprofile"
+	"server/ent/eventimpactsettlement"
 	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
 	"server/ent/exitrule"
@@ -863,6 +868,68 @@ func init() {
 	collectcursor.DefaultUpdatedAt = collectcursorDescUpdatedAt.Default.(func() time.Time)
 	// collectcursor.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	collectcursor.UpdateDefaultUpdatedAt = collectcursorDescUpdatedAt.UpdateDefault.(func() time.Time)
+	companyexposureFields := schema.CompanyExposure{}.Fields()
+	_ = companyexposureFields
+	// companyexposureDescSymbol is the schema descriptor for symbol field.
+	companyexposureDescSymbol := companyexposureFields[0].Descriptor()
+	// companyexposure.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	companyexposure.SymbolValidator = func() func(string) error {
+		validators := companyexposureDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// companyexposureDescExposureType is the schema descriptor for exposure_type field.
+	companyexposureDescExposureType := companyexposureFields[1].Descriptor()
+	// companyexposure.ExposureTypeValidator is a validator for the "exposure_type" field. It is called by the builders before save.
+	companyexposure.ExposureTypeValidator = func() func(string) error {
+		validators := companyexposureDescExposureType.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(exposure_type string) error {
+			for _, fn := range fns {
+				if err := fn(exposure_type); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// companyexposureDescSource is the schema descriptor for source field.
+	companyexposureDescSource := companyexposureFields[4].Descriptor()
+	// companyexposure.SourceValidator is a validator for the "source" field. It is called by the builders before save.
+	companyexposure.SourceValidator = func() func(string) error {
+		validators := companyexposureDescSource.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(source string) error {
+			for _, fn := range fns {
+				if err := fn(source); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// companyexposureDescUpdatedAt is the schema descriptor for updated_at field.
+	companyexposureDescUpdatedAt := companyexposureFields[6].Descriptor()
+	// companyexposure.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	companyexposure.DefaultUpdatedAt = companyexposureDescUpdatedAt.Default.(func() time.Time)
+	// companyexposure.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	companyexposure.UpdateDefaultUpdatedAt = companyexposureDescUpdatedAt.UpdateDefault.(func() time.Time)
 	configheadFields := schema.ConfigHead{}.Fields()
 	_ = configheadFields
 	// configheadDescRevision is the schema descriptor for revision field.
@@ -1363,6 +1430,78 @@ func init() {
 	etfshare.DefaultSource = etfshareDescSource.Default.(string)
 	// etfshare.SourceValidator is a validator for the "source" field. It is called by the builders before save.
 	etfshare.SourceValidator = etfshareDescSource.Validators[0].(func(string) error)
+	eventabnormalreturnFields := schema.EventAbnormalReturn{}.Fields()
+	_ = eventabnormalreturnFields
+	// eventabnormalreturnDescSymbol is the schema descriptor for symbol field.
+	eventabnormalreturnDescSymbol := eventabnormalreturnFields[1].Descriptor()
+	// eventabnormalreturn.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	eventabnormalreturn.SymbolValidator = func() func(string) error {
+		validators := eventabnormalreturnDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventabnormalreturnDescTaxonomyCode is the schema descriptor for taxonomy_code field.
+	eventabnormalreturnDescTaxonomyCode := eventabnormalreturnFields[3].Descriptor()
+	// eventabnormalreturn.DefaultTaxonomyCode holds the default value on creation for the taxonomy_code field.
+	eventabnormalreturn.DefaultTaxonomyCode = eventabnormalreturnDescTaxonomyCode.Default.(string)
+	// eventabnormalreturn.TaxonomyCodeValidator is a validator for the "taxonomy_code" field. It is called by the builders before save.
+	eventabnormalreturn.TaxonomyCodeValidator = eventabnormalreturnDescTaxonomyCode.Validators[0].(func(string) error)
+	// eventabnormalreturnDescEventType is the schema descriptor for event_type field.
+	eventabnormalreturnDescEventType := eventabnormalreturnFields[4].Descriptor()
+	// eventabnormalreturn.DefaultEventType holds the default value on creation for the event_type field.
+	eventabnormalreturn.DefaultEventType = eventabnormalreturnDescEventType.Default.(string)
+	// eventabnormalreturn.EventTypeValidator is a validator for the "event_type" field. It is called by the builders before save.
+	eventabnormalreturn.EventTypeValidator = eventabnormalreturnDescEventType.Validators[0].(func(string) error)
+	// eventabnormalreturnDescEventStatus is the schema descriptor for event_status field.
+	eventabnormalreturnDescEventStatus := eventabnormalreturnFields[11].Descriptor()
+	// eventabnormalreturn.DefaultEventStatus holds the default value on creation for the event_status field.
+	eventabnormalreturn.DefaultEventStatus = eventabnormalreturnDescEventStatus.Default.(string)
+	// eventabnormalreturn.EventStatusValidator is a validator for the "event_status" field. It is called by the builders before save.
+	eventabnormalreturn.EventStatusValidator = eventabnormalreturnDescEventStatus.Validators[0].(func(string) error)
+	// eventabnormalreturnDescTradableStatus is the schema descriptor for tradable_status field.
+	eventabnormalreturnDescTradableStatus := eventabnormalreturnFields[12].Descriptor()
+	// eventabnormalreturn.DefaultTradableStatus holds the default value on creation for the tradable_status field.
+	eventabnormalreturn.DefaultTradableStatus = eventabnormalreturnDescTradableStatus.Default.(string)
+	// eventabnormalreturn.TradableStatusValidator is a validator for the "tradable_status" field. It is called by the builders before save.
+	eventabnormalreturn.TradableStatusValidator = eventabnormalreturnDescTradableStatus.Validators[0].(func(string) error)
+	// eventabnormalreturnDescBenchmark is the schema descriptor for benchmark field.
+	eventabnormalreturnDescBenchmark := eventabnormalreturnFields[13].Descriptor()
+	// eventabnormalreturn.DefaultBenchmark holds the default value on creation for the benchmark field.
+	eventabnormalreturn.DefaultBenchmark = eventabnormalreturnDescBenchmark.Default.(string)
+	// eventabnormalreturn.BenchmarkValidator is a validator for the "benchmark" field. It is called by the builders before save.
+	eventabnormalreturn.BenchmarkValidator = eventabnormalreturnDescBenchmark.Validators[0].(func(string) error)
+	// eventabnormalreturnDescDegraded is the schema descriptor for degraded field.
+	eventabnormalreturnDescDegraded := eventabnormalreturnFields[14].Descriptor()
+	// eventabnormalreturn.DefaultDegraded holds the default value on creation for the degraded field.
+	eventabnormalreturn.DefaultDegraded = eventabnormalreturnDescDegraded.Default.(bool)
+	// eventabnormalreturnDescBeta is the schema descriptor for beta field.
+	eventabnormalreturnDescBeta := eventabnormalreturnFields[15].Descriptor()
+	// eventabnormalreturn.DefaultBeta holds the default value on creation for the beta field.
+	eventabnormalreturn.DefaultBeta = eventabnormalreturnDescBeta.Default.(float64)
+	// eventabnormalreturnDescSigma is the schema descriptor for sigma field.
+	eventabnormalreturnDescSigma := eventabnormalreturnFields[16].Descriptor()
+	// eventabnormalreturn.DefaultSigma holds the default value on creation for the sigma field.
+	eventabnormalreturn.DefaultSigma = eventabnormalreturnDescSigma.Default.(float64)
+	// eventabnormalreturnDescEstDays is the schema descriptor for est_days field.
+	eventabnormalreturnDescEstDays := eventabnormalreturnFields[17].Descriptor()
+	// eventabnormalreturn.DefaultEstDays holds the default value on creation for the est_days field.
+	eventabnormalreturn.DefaultEstDays = eventabnormalreturnDescEstDays.Default.(int)
+	// eventabnormalreturnDescComputedAt is the schema descriptor for computed_at field.
+	eventabnormalreturnDescComputedAt := eventabnormalreturnFields[18].Descriptor()
+	// eventabnormalreturn.DefaultComputedAt holds the default value on creation for the computed_at field.
+	eventabnormalreturn.DefaultComputedAt = eventabnormalreturnDescComputedAt.Default.(func() time.Time)
+	// eventabnormalreturn.UpdateDefaultComputedAt holds the default value on update for the computed_at field.
+	eventabnormalreturn.UpdateDefaultComputedAt = eventabnormalreturnDescComputedAt.UpdateDefault.(func() time.Time)
 	eventcalendarFields := schema.EventCalendar{}.Fields()
 	_ = eventcalendarFields
 	// eventcalendarDescSymbol is the schema descriptor for symbol field.
@@ -1467,6 +1606,266 @@ func init() {
 	eventdispositionDescCreatedAt := eventdispositionFields[5].Descriptor()
 	// eventdisposition.DefaultCreatedAt holds the default value on creation for the created_at field.
 	eventdisposition.DefaultCreatedAt = eventdispositionDescCreatedAt.Default.(func() time.Time)
+	eventimpactcoefFields := schema.EventImpactCoef{}.Fields()
+	_ = eventimpactcoefFields
+	// eventimpactcoefDescVersion is the schema descriptor for version field.
+	eventimpactcoefDescVersion := eventimpactcoefFields[0].Descriptor()
+	// eventimpactcoef.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	eventimpactcoef.VersionValidator = func() func(string) error {
+		validators := eventimpactcoefDescVersion.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(version string) error {
+			for _, fn := range fns {
+				if err := fn(version); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactcoefDescCategory is the schema descriptor for category field.
+	eventimpactcoefDescCategory := eventimpactcoefFields[1].Descriptor()
+	// eventimpactcoef.CategoryValidator is a validator for the "category" field. It is called by the builders before save.
+	eventimpactcoef.CategoryValidator = func() func(string) error {
+		validators := eventimpactcoefDescCategory.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(category string) error {
+			for _, fn := range fns {
+				if err := fn(category); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactcoefDescPath is the schema descriptor for path field.
+	eventimpactcoefDescPath := eventimpactcoefFields[2].Descriptor()
+	// eventimpactcoef.PathValidator is a validator for the "path" field. It is called by the builders before save.
+	eventimpactcoef.PathValidator = func() func(string) error {
+		validators := eventimpactcoefDescPath.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(_path string) error {
+			for _, fn := range fns {
+				if err := fn(_path); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactcoefDescKind is the schema descriptor for kind field.
+	eventimpactcoefDescKind := eventimpactcoefFields[4].Descriptor()
+	// eventimpactcoef.KindValidator is a validator for the "kind" field. It is called by the builders before save.
+	eventimpactcoef.KindValidator = func() func(string) error {
+		validators := eventimpactcoefDescKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(kind string) error {
+			for _, fn := range fns {
+				if err := fn(kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactcoefDescNEvents is the schema descriptor for n_events field.
+	eventimpactcoefDescNEvents := eventimpactcoefFields[5].Descriptor()
+	// eventimpactcoef.DefaultNEvents holds the default value on creation for the n_events field.
+	eventimpactcoef.DefaultNEvents = eventimpactcoefDescNEvents.Default.(int)
+	// eventimpactcoefDescNDates is the schema descriptor for n_dates field.
+	eventimpactcoefDescNDates := eventimpactcoefFields[6].Descriptor()
+	// eventimpactcoef.DefaultNDates holds the default value on creation for the n_dates field.
+	eventimpactcoef.DefaultNDates = eventimpactcoefDescNDates.Default.(int)
+	// eventimpactcoefDescNEff is the schema descriptor for n_eff field.
+	eventimpactcoefDescNEff := eventimpactcoefFields[7].Descriptor()
+	// eventimpactcoef.DefaultNEff holds the default value on creation for the n_eff field.
+	eventimpactcoef.DefaultNEff = eventimpactcoefDescNEff.Default.(float64)
+	// eventimpactcoefDescThetaRaw is the schema descriptor for theta_raw field.
+	eventimpactcoefDescThetaRaw := eventimpactcoefFields[8].Descriptor()
+	// eventimpactcoef.DefaultThetaRaw holds the default value on creation for the theta_raw field.
+	eventimpactcoef.DefaultThetaRaw = eventimpactcoefDescThetaRaw.Default.(float64)
+	// eventimpactcoefDescRawSe is the schema descriptor for raw_se field.
+	eventimpactcoefDescRawSe := eventimpactcoefFields[9].Descriptor()
+	// eventimpactcoef.DefaultRawSe holds the default value on creation for the raw_se field.
+	eventimpactcoef.DefaultRawSe = eventimpactcoefDescRawSe.Default.(float64)
+	// eventimpactcoefDescThetaPost is the schema descriptor for theta_post field.
+	eventimpactcoefDescThetaPost := eventimpactcoefFields[10].Descriptor()
+	// eventimpactcoef.DefaultThetaPost holds the default value on creation for the theta_post field.
+	eventimpactcoef.DefaultThetaPost = eventimpactcoefDescThetaPost.Default.(float64)
+	// eventimpactcoefDescSePost is the schema descriptor for se_post field.
+	eventimpactcoefDescSePost := eventimpactcoefFields[11].Descriptor()
+	// eventimpactcoef.DefaultSePost holds the default value on creation for the se_post field.
+	eventimpactcoef.DefaultSePost = eventimpactcoefDescSePost.Default.(float64)
+	// eventimpactcoefDescShrinkW is the schema descriptor for shrink_w field.
+	eventimpactcoefDescShrinkW := eventimpactcoefFields[12].Descriptor()
+	// eventimpactcoef.DefaultShrinkW holds the default value on creation for the shrink_w field.
+	eventimpactcoef.DefaultShrinkW = eventimpactcoefDescShrinkW.Default.(float64)
+	// eventimpactcoefDescEventSd is the schema descriptor for event_sd field.
+	eventimpactcoefDescEventSd := eventimpactcoefFields[13].Descriptor()
+	// eventimpactcoef.DefaultEventSd holds the default value on creation for the event_sd field.
+	eventimpactcoef.DefaultEventSd = eventimpactcoefDescEventSd.Default.(float64)
+	// eventimpactcoefDescUpRatio is the schema descriptor for up_ratio field.
+	eventimpactcoefDescUpRatio := eventimpactcoefFields[14].Descriptor()
+	// eventimpactcoef.DefaultUpRatio holds the default value on creation for the up_ratio field.
+	eventimpactcoef.DefaultUpRatio = eventimpactcoefDescUpRatio.Default.(float64)
+	// eventimpactcoefDescMedian is the schema descriptor for median field.
+	eventimpactcoefDescMedian := eventimpactcoefFields[15].Descriptor()
+	// eventimpactcoef.DefaultMedian holds the default value on creation for the median field.
+	eventimpactcoef.DefaultMedian = eventimpactcoefDescMedian.Default.(float64)
+	// eventimpactcoefDescPValue is the schema descriptor for p_value field.
+	eventimpactcoefDescPValue := eventimpactcoefFields[16].Descriptor()
+	// eventimpactcoef.DefaultPValue holds the default value on creation for the p_value field.
+	eventimpactcoef.DefaultPValue = eventimpactcoefDescPValue.Default.(float64)
+	// eventimpactcoefDescDiscovered is the schema descriptor for discovered field.
+	eventimpactcoefDescDiscovered := eventimpactcoefFields[17].Descriptor()
+	// eventimpactcoef.DefaultDiscovered holds the default value on creation for the discovered field.
+	eventimpactcoef.DefaultDiscovered = eventimpactcoefDescDiscovered.Default.(bool)
+	// eventimpactcoefDescGrade is the schema descriptor for grade field.
+	eventimpactcoefDescGrade := eventimpactcoefFields[18].Descriptor()
+	// eventimpactcoef.DefaultGrade holds the default value on creation for the grade field.
+	eventimpactcoef.DefaultGrade = eventimpactcoefDescGrade.Default.(string)
+	// eventimpactcoef.GradeValidator is a validator for the "grade" field. It is called by the builders before save.
+	eventimpactcoef.GradeValidator = eventimpactcoefDescGrade.Validators[0].(func(string) error)
+	// eventimpactcoefDescCreatedAt is the schema descriptor for created_at field.
+	eventimpactcoefDescCreatedAt := eventimpactcoefFields[23].Descriptor()
+	// eventimpactcoef.DefaultCreatedAt holds the default value on creation for the created_at field.
+	eventimpactcoef.DefaultCreatedAt = eventimpactcoefDescCreatedAt.Default.(func() time.Time)
+	eventimpactforecastFields := schema.EventImpactForecast{}.Fields()
+	_ = eventimpactforecastFields
+	// eventimpactforecastDescForecastID is the schema descriptor for forecast_id field.
+	eventimpactforecastDescForecastID := eventimpactforecastFields[0].Descriptor()
+	// eventimpactforecast.ForecastIDValidator is a validator for the "forecast_id" field. It is called by the builders before save.
+	eventimpactforecast.ForecastIDValidator = func() func(string) error {
+		validators := eventimpactforecastDescForecastID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(forecast_id string) error {
+			for _, fn := range fns {
+				if err := fn(forecast_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactforecastDescEventID is the schema descriptor for event_id field.
+	eventimpactforecastDescEventID := eventimpactforecastFields[1].Descriptor()
+	// eventimpactforecast.EventIDValidator is a validator for the "event_id" field. It is called by the builders before save.
+	eventimpactforecast.EventIDValidator = func() func(string) error {
+		validators := eventimpactforecastDescEventID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(event_id string) error {
+			for _, fn := range fns {
+				if err := fn(event_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactforecastDescSymbol is the schema descriptor for symbol field.
+	eventimpactforecastDescSymbol := eventimpactforecastFields[2].Descriptor()
+	// eventimpactforecast.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	eventimpactforecast.SymbolValidator = func() func(string) error {
+		validators := eventimpactforecastDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactforecastDescTypePath is the schema descriptor for type_path field.
+	eventimpactforecastDescTypePath := eventimpactforecastFields[3].Descriptor()
+	// eventimpactforecast.TypePathValidator is a validator for the "type_path" field. It is called by the builders before save.
+	eventimpactforecast.TypePathValidator = func() func(string) error {
+		validators := eventimpactforecastDescTypePath.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(type_path string) error {
+			for _, fn := range fns {
+				if err := fn(type_path); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactforecastDescCoefVersion is the schema descriptor for coef_version field.
+	eventimpactforecastDescCoefVersion := eventimpactforecastFields[4].Descriptor()
+	// eventimpactforecast.DefaultCoefVersion holds the default value on creation for the coef_version field.
+	eventimpactforecast.DefaultCoefVersion = eventimpactforecastDescCoefVersion.Default.(string)
+	// eventimpactforecast.CoefVersionValidator is a validator for the "coef_version" field. It is called by the builders before save.
+	eventimpactforecast.CoefVersionValidator = eventimpactforecastDescCoefVersion.Validators[0].(func(string) error)
+	// eventimpactforecastDescSide is the schema descriptor for side field.
+	eventimpactforecastDescSide := eventimpactforecastFields[8].Descriptor()
+	// eventimpactforecast.DefaultSide holds the default value on creation for the side field.
+	eventimpactforecast.DefaultSide = eventimpactforecastDescSide.Default.(int8)
+	// eventimpactforecastDescAction is the schema descriptor for action field.
+	eventimpactforecastDescAction := eventimpactforecastFields[13].Descriptor()
+	// eventimpactforecast.DefaultAction holds the default value on creation for the action field.
+	eventimpactforecast.DefaultAction = eventimpactforecastDescAction.Default.(string)
+	// eventimpactforecast.ActionValidator is a validator for the "action" field. It is called by the builders before save.
+	eventimpactforecast.ActionValidator = eventimpactforecastDescAction.Validators[0].(func(string) error)
+	// eventimpactforecastDescGrade is the schema descriptor for grade field.
+	eventimpactforecastDescGrade := eventimpactforecastFields[14].Descriptor()
+	// eventimpactforecast.DefaultGrade holds the default value on creation for the grade field.
+	eventimpactforecast.DefaultGrade = eventimpactforecastDescGrade.Default.(string)
+	// eventimpactforecast.GradeValidator is a validator for the "grade" field. It is called by the builders before save.
+	eventimpactforecast.GradeValidator = eventimpactforecastDescGrade.Validators[0].(func(string) error)
+	// eventimpactforecastDescTitle is the schema descriptor for title field.
+	eventimpactforecastDescTitle := eventimpactforecastFields[15].Descriptor()
+	// eventimpactforecast.DefaultTitle holds the default value on creation for the title field.
+	eventimpactforecast.DefaultTitle = eventimpactforecastDescTitle.Default.(string)
+	// eventimpactforecast.TitleValidator is a validator for the "title" field. It is called by the builders before save.
+	eventimpactforecast.TitleValidator = eventimpactforecastDescTitle.Validators[0].(func(string) error)
+	// eventimpactforecastDescDigest is the schema descriptor for digest field.
+	eventimpactforecastDescDigest := eventimpactforecastFields[16].Descriptor()
+	// eventimpactforecast.DigestValidator is a validator for the "digest" field. It is called by the builders before save.
+	eventimpactforecast.DigestValidator = func() func(string) error {
+		validators := eventimpactforecastDescDigest.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(digest string) error {
+			for _, fn := range fns {
+				if err := fn(digest); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactforecastDescCreatedAt is the schema descriptor for created_at field.
+	eventimpactforecastDescCreatedAt := eventimpactforecastFields[17].Descriptor()
+	// eventimpactforecast.DefaultCreatedAt holds the default value on creation for the created_at field.
+	eventimpactforecast.DefaultCreatedAt = eventimpactforecastDescCreatedAt.Default.(func() time.Time)
 	eventimpactprofileFields := schema.EventImpactProfile{}.Fields()
 	_ = eventimpactprofileFields
 	// eventimpactprofileDescTaxonomyCode is the schema descriptor for taxonomy_code field.
@@ -1525,6 +1924,44 @@ func init() {
 	eventimpactprofile.DefaultUpdatedAt = eventimpactprofileDescUpdatedAt.Default.(func() time.Time)
 	// eventimpactprofile.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	eventimpactprofile.UpdateDefaultUpdatedAt = eventimpactprofileDescUpdatedAt.UpdateDefault.(func() time.Time)
+	eventimpactsettlementFields := schema.EventImpactSettlement{}.Fields()
+	_ = eventimpactsettlementFields
+	// eventimpactsettlementDescForecastID is the schema descriptor for forecast_id field.
+	eventimpactsettlementDescForecastID := eventimpactsettlementFields[0].Descriptor()
+	// eventimpactsettlement.ForecastIDValidator is a validator for the "forecast_id" field. It is called by the builders before save.
+	eventimpactsettlement.ForecastIDValidator = func() func(string) error {
+		validators := eventimpactsettlementDescForecastID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(forecast_id string) error {
+			for _, fn := range fns {
+				if err := fn(forecast_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// eventimpactsettlementDescStatus is the schema descriptor for status field.
+	eventimpactsettlementDescStatus := eventimpactsettlementFields[1].Descriptor()
+	// eventimpactsettlement.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	eventimpactsettlement.StatusValidator = func() func(string) error {
+		validators := eventimpactsettlementDescStatus.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(status string) error {
+			for _, fn := range fns {
+				if err := fn(status); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	eventpropagationhitFields := schema.EventPropagationHit{}.Fields()
 	_ = eventpropagationhitFields
 	// eventpropagationhitDescHistSampleN is the schema descriptor for hist_sample_n field.

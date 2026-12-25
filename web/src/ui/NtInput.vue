@@ -15,6 +15,10 @@ withDefaults(
     invalid?: boolean
     hint?: string
     disabled?: boolean
+    /** 没有可见 label 时给读屏用；落到 input 上，不能落在外层 label。 */
+    ariaLabel?: string
+    /** 透传给原生 input，让系统密码管理器认得账号 / 密码框。 */
+    autocomplete?: string
   }>(),
   {
     modelValue: '',
@@ -26,6 +30,8 @@ withDefaults(
     invalid: false,
     hint: '',
     disabled: false,
+    ariaLabel: undefined,
+    autocomplete: undefined,
   },
 )
 
@@ -54,6 +60,8 @@ function onBlur(event: FocusEvent) {
         :value="modelValue"
         :placeholder="placeholder"
         :disabled="disabled"
+        :aria-label="ariaLabel || undefined"
+        :autocomplete="autocomplete"
         :step="type === 'number' ? 'any' : undefined"
         :aria-invalid="invalid ? 'true' : undefined"
         :aria-describedby="hint ? hintId : undefined"

@@ -223,7 +223,7 @@ export function createSignalOverlayPrimitive(paletteGetter: () => Palette): Sign
         }
 
         // 2. BOCPD Change-Point vertical dashed lines + collision-free staggered top pill labels
-        ctx.font = '600 10px "IBM Plex Mono", Consolas, monospace'
+        ctx.font = '600 11px "IBM Plex Mono", Consolas, monospace'
         ctx.textBaseline = 'top'
         const placedTags: Array<{ left: number; right: number; row: number }> = []
         const BASE_TAG_Y = 26

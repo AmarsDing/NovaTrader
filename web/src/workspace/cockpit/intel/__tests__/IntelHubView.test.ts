@@ -13,6 +13,9 @@ const m = vi.hoisted(() => ({
   listPolicyDiffs: vi.fn(),
   runPolicyDiff: vi.fn(),
   getHoldingShock: vi.fn(),
+  getImpactToday: vi.fn(),
+  getImpactCalibration: vi.fn(),
+  getImpactChain: vi.fn(),
   listLhbSeatProfiles: vi.fn(),
   getSeatStats: vi.fn(),
   getRegRisk: vi.fn(),
@@ -36,6 +39,11 @@ vi.mock('@/api/causal', () => ({
   listPolicyDiffs: m.listPolicyDiffs,
   runPolicyDiff: m.runPolicyDiff,
   getHoldingShock: m.getHoldingShock,
+}))
+vi.mock('@/api/impact', () => ({
+  getImpactToday: m.getImpactToday,
+  getImpactCalibration: m.getImpactCalibration,
+  getImpactChain: m.getImpactChain,
 }))
 vi.mock('@/api/regime', () => ({
   listLhbSeatProfiles: m.listLhbSeatProfiles,
@@ -79,6 +87,24 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     setActivePinia(createPinia())
     resetReachabilityState()
     vi.resetAllMocks()
+
+    m.getImpactToday.mockResolvedValue({
+      asOf: '2026-12-24T01:30:00Z',
+      session: '2026-12-24',
+      cells: [
+        {
+          key: 'policy', label: '政策', kind: 'forecast', direction: 1, headline: '1 条消息在生效，合计偏利好', meanBp: null, lo80: null, hi80: null,
+          target: '沪深 300', grade: 'D', gradeLabel: '先验、无幅度', validLabel: '', dataDate: '', stale: false, drivers: [],
+          events: [{ profileId: 901, title: '央行超预期下调 LPR 15BP', taxonomy: '货币政策', direction: 1, path: '' }], eventCount: 1, missing: [],
+        },
+      ],
+      sectors: [],
+      holdings: [],
+      pending: false,
+      note: '',
+    })
+    m.getImpactCalibration.mockResolvedValue({ overall: null, groups: [], recent: [], tampered: 0, note: '还没有冻结过预测' })
+    m.getImpactChain.mockRejectedValue(new Error('暂无'))
 
     m.listNarratives.mockResolvedValue({
       total: 3,
@@ -354,6 +380,13 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
           netShockScore: 18.5,
           shockLabel: 'bullish',
           riskFlags: [],
+          impact: {
+            estimate: { meanBp: 62, lo80: 20, hi80: 104, predLo80: -310, predHi80: 434, probPositive: 0.58 },
+            decision: { action: 'notify', label: '只提示', reasons: [], positionScale: 1, needConfirm: false },
+            measured: 1,
+            priorOnly: 0,
+            note: '',
+          },
           drivers: [
             {
               profileId: 901,
@@ -966,15 +999,46 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     expect(lhbEl.find('.lhb-quad__svg').exists()).toBe(true)
     expect(lhbEl.findAll('.lhb-quad__dot')).toHaveLength(3)
 
-    // 6) HoldingShockCard 居中零轴发散冲击条 + 市值加权冲击贡献 + 点击驱动反选叙事
+    // 6) HoldingShockCard 主数字为 bp + 80% 区间，±100 综合分退为次要信息；点击驱动反选叙事
     const shockEl = w.find('.shock')
     expect(shockEl.find('.shock__meter-zero').exists()).toBe(true)
-    expect(shockEl.find('.shock__meter-bar--right').exists()).toBe(true)
-    expect(shockEl.text()).toContain('贡献 +2.8')
+    expect(shockEl.find('.shock__meter-range').exists()).toBe(true)
+    expect(shockEl.find('.shock__score').text()).toBe('+62 bp')
+    expect(shockEl.text()).toContain('−310 ~ +434 bp')
+    expect(shockEl.text()).toContain('综合分 +18.5')
     const driverBtn = shockEl.findAll('.shock__driver')[1]! // 第二个驱动：老旧传闻复述
     await driverBtn.trigger('click')
     await flushPromises()
     expect(w.find('.graph-focus-strip').text()).toContain('老旧传闻复述：算力加税')
+  })
+
+  it('首屏先给今日影响，点开消息打开说明抽屉并按画像编号取传导链', async () => {
+    const w = mount(IntelHubView, {
+      global: {
+        stubs: {
+          NtCausalGraph: {
+            props: ['edges', 'title'],
+            template:
+              '<div class="stub-causal-graph" :data-title="title" :data-edge-88-weight="edges.find(e => e.id === 88)?.weight" @click="$emit(\'override-edge\', { edge: { id: 88, srcName: \'LPR 下调\', dstName: \'银行\' }, patch: { weight: 0.3 } })" />',
+            emits: ['override-edge', 'select-node', 'update:max-hops'],
+          },
+          NtCarBoxplot: true,
+          NtIntelPriceTrack: true,
+          IntelMine: true,
+          IntelLimitThemes: true,
+          IntelCalendar: true,
+          IntelSeats: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(w.find('.mib').text()).toContain('先验、无幅度')
+    await w.find('[data-testid="impact-cell-policy"]').trigger('click')
+    await w.find('.mib__event').trigger('click')
+    await flushPromises()
+    expect(m.getImpactChain).toHaveBeenCalledWith(901, expect.objectContaining({ idType: 'profile' }))
+    expect(document.querySelector('.eid')?.textContent).toContain('这条事件的影响没取到')
+    w.unmount()
   })
 
   it('瞬态离线刷新保留已有持仓与席位缓存并标注「离线缓存」，绝不误清空已拉取数据', async () => {

@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"sync"
 	"testing"
@@ -313,16 +314,17 @@ func TestMetrics28MissingAndPopulatedAndRace(t *testing.T) {
 		{Seq: 3, Symbol: "000001.SZ", Side: "buy", Time: baseDay.AddDate(0, 0, 3), Price: 10, Qty: 20_000, Amount: 200_000, Fee: 60},
 		{Seq: 4, Symbol: "000001.SZ", Side: "sell", Time: baseDay.AddDate(0, 0, 5), Price: 9.8, Qty: 20_000, Amount: 196_000, Fee: 250},
 	}
-	cs := []backtest.CrossSectionSlice{
-		{AsOf: baseDay, Points: []backtest.FactorPoint{
-			{Symbol: "A", Factor: 1, ForwardReturn: 0.01}, {Symbol: "B", Factor: 2, ForwardReturn: 0.02},
-			{Symbol: "C", Factor: 3, ForwardReturn: 0.04}, {Symbol: "D", Factor: 4, ForwardReturn: 0.05},
-		}},
-		{AsOf: baseDay.AddDate(0, 0, 1), Points: []backtest.FactorPoint{
-			{Symbol: "A", Factor: 1, ForwardReturn: -0.01}, {Symbol: "B", Factor: 2, ForwardReturn: 0.03},
-			{Symbol: "C", Factor: 3, ForwardReturn: 0.01}, {Symbol: "D", Factor: 4, ForwardReturn: 0.06},
-		}},
+	// 每期 60 只、共 12 期：截面不足 50 只或期数过少时 RankIC、ICIR 按缺失处理。
+	var cs []backtest.CrossSectionSlice
+	for d := 0; d < 12; d++ {
+		sl := backtest.CrossSectionSlice{AsOf: baseDay.AddDate(0, 0, d)}
+		for k := 0; k < 60; k++ {
+			sl.Points = append(sl.Points, backtest.FactorPoint{Symbol: fmt.Sprintf("S%02d", k), Factor: float64(k),
+				ForwardReturn: 0.001*float64(k) + 0.03*math.Sin(float64(k*(d+3)))})
+		}
+		cs = append(cs, sl)
 	}
+
 	req := Metrics28Request{
 		Strategy:      "firstboard",
 		InitialCash:   1_000_000,

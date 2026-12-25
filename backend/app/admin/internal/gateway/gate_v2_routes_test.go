@@ -1103,6 +1103,7 @@ func TestGateV2AdversarialPathTraversalAndEncodedBoundary(t *testing.T) {
 			{http.MethodPut, "/api/intel/causal-graph/edges/7"},
 			{http.MethodPatch, "/api/intel/causal-graph/edges/7"},
 			{http.MethodPut, "/api/intel/events/42/calibrate"},
+			{http.MethodPost, "/api/intel/impact/exposures"},
 			{http.MethodPost, "/api/brain/analyze/stream"},
 			{http.MethodPost, "/api/brain/checkpoints/thr-1/resume?stream=true"},
 		}

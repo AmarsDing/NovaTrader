@@ -138,7 +138,7 @@ const barOption = computed<EChartsCoreOption | null>(() => {
       data: labels,
       axisLine: { lineStyle: { color: p.border2 } },
       axisTick: { show: false },
-      axisLabel: { ...CHART_TEXT_STYLE, color: p.text3, fontSize: 10 },
+      axisLabel: { ...CHART_TEXT_STYLE, color: p.text3, fontSize: 11 },
     },
     yAxis: {
       type: 'value',
@@ -146,7 +146,7 @@ const barOption = computed<EChartsCoreOption | null>(() => {
       axisLabel: {
         ...CHART_TEXT_STYLE,
         color: p.text3,
-        fontSize: 10,
+        fontSize: 11,
         formatter: (v: number) => (isRet ? `${v > 0 ? '+' : ''}${v.toFixed(0)}%` : v.toFixed(1)),
       },
     },

@@ -1168,14 +1168,14 @@ defineExpose({
   margin-left: 4px;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
-  opacity: 0.55;
+  opacity: 0.85;
   transition:
     color var(--nt-dur-1, 120ms) var(--nt-ease, ease),
     opacity var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
 
 .nt-table th.nt-table__th--sort:hover .nt-table__sort {
-  opacity: 0.9;
+  opacity: 1;
 }
 
 .nt-table__sort--on {

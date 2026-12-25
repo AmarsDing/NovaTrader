@@ -64,12 +64,13 @@ async function submit() {
   <NtButton
     :variant="risk.killActive ? 'danger' : 'ghost'"
     :class="[risk.killActive ? 'kill--hot' : 'kill--idle', isLiveBook ? 'is-live' : 'is-sim']"
+    title="急停（Kill Switch，Shift+K）：停止新买入，并撤掉还没成交的委托"
     @click="open = true"
   >
-    {{ risk.killActive ? 'Kill Switch 已触发' : 'Kill Switch' }}
+    {{ risk.killActive ? '急停中' : '急停' }}
   </NtButton>
 
-  <NtModal v-model:open="open" :title="risk.killActive ? '恢复 Kill Switch' : '触发 Kill Switch'" width="440px">
+  <NtModal v-model:open="open" :title="risk.killActive ? '解除急停（Kill Switch）' : '触发急停（Kill Switch）'" width="440px">
     <p class="kill-book" :class="isLiveBook ? 'is-live' : 'is-sim'">
       当前账本：{{ isLiveBook ? 'LIVE 实盘' : 'SIM 模拟' }}
     </p>
@@ -79,13 +80,13 @@ async function submit() {
     <p class="nt-note">
       {{
         risk.killActive
-          ? `来源 ${risk.killSource || '—'}。恢复后模式仍是 L0。`
-          : '停止新开仓，并请求撤销未成交委托。模式降到 L0。'
+          ? `来源 ${risk.killSource || '—'}。恢复后系统仍停在 L0（只记录信号，不下单），需要你再手动调高档位。`
+          : '停止新买入，并请求撤掉还没成交的委托；系统降到 L0（只记录信号，不下单）。已有持仓不会被卖出。'
       }}
     </p>
     <NtInput v-model="reason" label="原因" />
     <NtInput v-if="risk.killActive" v-model="confirmWord" label="确认字样" placeholder="CONFIRM" mono />
-    <p v-if="auth.isViewer()" class="nt-err">当前是查看角色，不能操作 Kill Switch。</p>
+    <p v-if="auth.isViewer()" class="nt-err">当前是查看角色，不能操作急停。</p>
     <NtErrorGuide :error="error" />
     <template #footer>
       <NtButton @click="open = false">关闭</NtButton>

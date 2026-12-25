@@ -759,17 +759,17 @@ function drawFunnel(context: CanvasRenderingContext2D) {
   for (const segment of funnel.segments) {
     const cx = segment.rect.x + segment.rect.w / 2
     if (segment.missing) {
-      context.font = `9px ${theme.fontMono}`
+      context.font = `11px ${theme.fontMono}`
       context.fillStyle = theme.text3
       context.fillText('未返回', cx, segment.rect.y + segment.rect.h / 2)
     } else {
-      context.font = `10px ${theme.fontMono}`
+      context.font = `11px ${theme.fontMono}`
       context.fillStyle = theme.text1
       context.fillText(funnelCountText(segment.count), cx, segment.rect.y + segment.rect.h / 2)
     }
     const sub = [segment.name, segment.rate].filter(Boolean).join(' · ')
     if (sub) {
-      context.font = `9px ${theme.fontSans}`
+      context.font = `11px ${theme.fontSans}`
       context.fillStyle = theme.text2
       context.fillText(clipText(context, sub, segment.rect.w + 8), cx, segment.rect.y + segment.rect.h + 11)
     }
@@ -785,7 +785,7 @@ function drawFunnel(context: CanvasRenderingContext2D) {
   for (const leak of funnel.leaks) strokePolyline(context, leak.stub)
   if (funnel.collector) strokePolyline(context, funnel.collector)
   context.restore()
-  context.font = `9px ${theme.fontMono}`
+  context.font = `11px ${theme.fontMono}`
   context.textBaseline = 'alphabetic'
   context.fillStyle = withAlpha(warn, 0.75)
   for (const leak of funnel.leaks) {
@@ -795,7 +795,7 @@ function drawFunnel(context: CanvasRenderingContext2D) {
 
   /* 口径提醒（候选上限 200 之类）写在光带左下，让开侧漏横线区 */
   if (funnel.note) {
-    context.font = `9px ${theme.fontSans}`
+    context.font = `11px ${theme.fontSans}`
     context.fillStyle = theme.text3
     context.fillText(funnel.note, funnel.band.x, funnel.band.y + funnel.band.h + 30 + funnel.leaks.length * 8)
   }
@@ -870,7 +870,7 @@ function drawPulses(context: CanvasRenderingContext2D) {
     context.restore()
     const label = pulseLabel(pulse)
     if (label) {
-      context.font = `${hot ? '700 ' : ''}9px ${theme.fontMono}`
+      context.font = `${hot ? '700 ' : ''}11px ${theme.fontMono}`
       context.textBaseline = 'alphabetic'
       context.fillStyle = withAlpha(theme.fiberActive, hot ? 0.95 : 0.85)
       context.fillText(label, point.x + 7, point.y - 5)
@@ -1032,35 +1032,37 @@ function drawNode(context: CanvasRenderingContext2D, item: StageNodeLayout) {
   context.textBaseline = 'middle'
   context.fillStyle = theme.text1
   context.fillText(node.title, rect.x + 18, rect.y + bandH / 2 + 0.5)
+  const titleWidth = measureWidth(context, node.title)
   if (item.role) {
-    context.font = `9px ${theme.fontSans}`
+    context.font = `11px ${theme.fontSans}`
     context.fillStyle = theme.text2
-    const roleWidth = measureWidth(context, item.role)
-    context.fillText(item.role, rect.x + rect.w - roleWidth - 8, rect.y + bandH / 2 + 0.5)
+    /* 职责字放到 11px 后要给标题让位，放不下就省略，不叠字 */
+    const role = clipText(context, item.role, Math.max(0, rect.w - 18 - titleWidth - 16))
+    context.fillText(role, rect.x + rect.w - measureWidth(context, role) - 8, rect.y + bandH / 2 + 0.5)
   }
 
   /* 牌面主词与副行 */
   const faceSize = focus ? 20 : 15
-  const faceY = rect.y + bandH + (rect.h - bandH) / 2 - (node.sub ? 6 : 0)
+  const faceY = rect.y + bandH + (rect.h - bandH) / 2 - (node.sub ? 7 : 0)
   /* S2 新鲜度角标占住主词行右缘，主词给它让位 */
   let badgeWidth = 0
   if (node.fresh?.text) {
-    context.font = `9px ${theme.fontMono}`
+    context.font = `11px ${theme.fontMono}`
     badgeWidth = measureWidth(context, node.fresh.text) + 10
   }
   context.font = `${focus ? 700 : 600} ${faceSize}px ${theme.fontMono}`
   context.fillStyle = faceColor(item)
   context.fillText(clipText(context, node.face || '—', rect.w - 20 - badgeWidth), rect.x + 10, faceY)
   if (node.fresh?.text) {
-    context.font = `9px ${theme.fontMono}`
+    context.font = `11px ${theme.fontMono}`
     context.fillStyle =
       node.fresh.tone === 'danger' ? theme.status.down : node.fresh.tone === 'warn' ? theme.status.gap : theme.text2
     context.fillText(node.fresh.text, rect.x + rect.w - badgeWidth, faceY)
   }
   if (node.sub) {
-    context.font = `9.5px ${theme.fontSans}`
+    context.font = `11px ${theme.fontSans}`
     context.fillStyle = theme.text2
-    context.fillText(clipText(context, node.sub, rect.w - 20), rect.x + 10, faceY + (focus ? 16 : 13))
+    context.fillText(clipText(context, node.sub, rect.w - 20), rect.x + 10, faceY + (focus ? 17 : 12.5))
   }
 
   /* S2 活动条：底缘 2px，60 格每格 1 秒（§4.4.1）。null 格（没观测到）留白 */

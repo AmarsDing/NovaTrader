@@ -993,7 +993,7 @@ async function saveFix(): Promise<void> {
 }
 
 .sym-btn.broken {
-  opacity: 0.72;
+  color: var(--nt-text-3);
 }
 
 .sym-btn:hover {

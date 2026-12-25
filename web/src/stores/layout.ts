@@ -16,6 +16,33 @@ const PRESET_KEY = 'nt.layout.presets.v1'
 /** FE-C5：预设热键映射（'5'..'9' → 预设名）独立存储，不动 presets 存量结构。 */
 const PRESET_HOTKEY_KEY = 'nt.layout.preset-hotkeys.v1'
 
+/**
+ * 视图档位：simple = 简洁视图（一屏只回答今天该看什么、持仓、信号与理由、风险），pro = 原有五航道 / 专家多屏。
+ * 与布局同一套存储：本机 localStorage 为准，随工作区偏好（dock_layouts.viewLevel）上云跟账号走。
+ */
+export type ViewLevel = 'simple' | 'pro'
+export const VIEW_LEVEL_KEY = 'nt.view.level.v1'
+/** 出现任一前缀说明这台机器用过旧界面：老用户保持专业视图，不替他改习惯；全新安装才默认简洁视图。 */
+const PRIOR_USE_PREFIXES = ['nt.workbench.', `${LAYOUT_PREFIX}.`]
+
+export function parseViewLevel(value: unknown): ViewLevel | null {
+  return value === 'simple' || value === 'pro' ? value : null
+}
+
+function initialViewLevel(): ViewLevel {
+  try {
+    const saved = parseViewLevel(localStorage.getItem(VIEW_LEVEL_KEY))
+    if (saved) return saved
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i) ?? ''
+      if (PRIOR_USE_PREFIXES.some((prefix) => key.startsWith(prefix))) return 'pro'
+    }
+  } catch {
+    return 'pro'
+  }
+  return 'simple'
+}
+
 interface StoredLayout {
   version: number
   layout: unknown
@@ -24,6 +51,24 @@ interface StoredLayout {
 export const useLayoutStore = defineStore('layout', () => {
   const presets = ref<Record<string, unknown>>({})
   const presetHotkeys = ref<Record<string, string>>({})
+  const viewLevel = ref<ViewLevel>(initialViewLevel())
+
+  function hasSavedViewLevel(): boolean {
+    try {
+      return parseViewLevel(localStorage.getItem(VIEW_LEVEL_KEY)) !== null
+    } catch {
+      return false
+    }
+  }
+
+  function setViewLevel(next: ViewLevel) {
+    viewLevel.value = next
+    try {
+      localStorage.setItem(VIEW_LEVEL_KEY, next)
+    } catch {
+      /* 存不下就只在本次会话生效 */
+    }
+  }
 
   function storageKey(accountId: string): string {
     return `${LAYOUT_PREFIX}.${accountId || 'local'}`
@@ -152,6 +197,9 @@ export const useLayoutStore = defineStore('layout', () => {
   return {
     presets,
     presetHotkeys,
+    viewLevel,
+    hasSavedViewLevel,
+    setViewLevel,
     storageKey,
     save,
     load,

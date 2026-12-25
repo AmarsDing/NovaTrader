@@ -546,7 +546,8 @@ onBeforeUnmount(() => {
 }
 
 .list__item.broken {
-  opacity: 0.55;
+  color: var(--nt-text-3);
+  filter: saturate(0.6);
 }
 
 .item-acts {

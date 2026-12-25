@@ -184,14 +184,20 @@ func TestPostgresNAVExportHTTPToActualQuantStatsContract(t *testing.T) {
 	fixture["_fixture_scope"] = "synthetic_test"
 	fixture["_fixture_note"] = "isolated novatrader_nav_contract_test; not real market/admission evidence"
 	frozen, _ := json.MarshalIndent(fixture, "", "  ")
-	if err = os.WriteFile(filepath.Join(proofDir, "nav-export-contract.json"), frozen, 0600); err != nil {
-		t.Fatal(err)
+	// 夹具里带自增行号，每次重跑都不同；只有显式要求时才重写，平时跑测试不弄脏工作区。
+	if os.Getenv("NT_TEST_UPDATE_FIXTURES") == "1" {
+		if err = os.WriteFile(filepath.Join(proofDir, "nav-export-contract.json"), frozen, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	worker, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "research-worker"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	python := filepath.Join(worker, ".venv", "Scripts", "python.exe")
+	python := os.Getenv("NT_TEST_RESEARCH_PYTHON")
+	if python == "" {
+		python = filepath.Join(worker, ".venv", "Scripts", "python.exe")
+	}
 	if _, err = os.Stat(python); err != nil {
 		t.Log("optional isolated QuantStats Python unavailable; Go/HTTP contract passed")
 		return

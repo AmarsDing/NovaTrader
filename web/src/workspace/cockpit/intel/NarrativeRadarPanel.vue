@@ -9,6 +9,8 @@
  */
 import { computed, ref } from 'vue'
 import NtBadge from '@/ui/NtBadge.vue'
+import EvidenceTag from './EvidenceTag.vue'
+import { fmtRange } from './impact-text'
 import NtButton from '@/ui/NtButton.vue'
 import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import NtEmpty from '@/ui/NtEmpty.vue'
@@ -80,6 +82,7 @@ const emit = defineEmits<{
   (e: 'calibrate', payload: { item: NarrativeRadarItem; preset: CalibrationPresetKey }): void
   (e: 'generate-profile', item: NarrativeRadarItem): void
   (e: 'ask-ai', item: NarrativeRadarItem): void
+  (e: 'explain', item: NarrativeRadarItem): void
   (e: 'refresh'): void
   (e: 'retry'): void
 }>()
@@ -345,9 +348,15 @@ function formatImpact(val: number | null): string | null {
                 {{ narrativeStageLabel(item.lifecycleStage) }}
               </NtBadge>
               <NtBadge v-if="item.humanVerified" tone="ai">已校准</NtBadge>
+              <EvidenceTag
+                v-if="item.profile?.impact"
+                :bp="item.profile.impact.remaining?.meanBp ?? null"
+                :grade="item.profile.impact.grade"
+                :range="fmtRange(item.profile.impact.remaining?.predLo80, item.profile.impact.remaining?.predHi80)"
+              />
             </div>
 
-            <div class="ncard__score mono" title="当前衰减有效冲击分 I(t)">
+            <div class="ncard__score mono" title="衰减后的展示分 ±100，由文本估计，只用于排序，不是涨跌幅">
               <span class="ncard__score-k">I(t)</span>
               <strong v-if="formatImpact(item.effectiveImpact) !== null" class="ncard__score-v">
                 {{ formatImpact(item.effectiveImpact) }}
@@ -454,6 +463,17 @@ function formatImpact(val: number | null): string | null {
               <NtBadge v-if="item.leakageHigh" tone="danger" :title="item.leakageWarning || '事件前已提前定价超 60%，警惕见光死'">
                 泄密 &gt;60%
               </NtBadge>
+
+              <button
+                v-if="item.profile?.id != null"
+                type="button"
+                class="ncard__exp-btn"
+                title="影响谁、多大、多久、证据多强、建议做什么"
+                :aria-label="`查看 ${item.title} 的影响说明`"
+                @click.stop="emit('explain', item)"
+              >
+                说明
+              </button>
 
               <button
                 v-if="!item.profile && !readonly"
@@ -1024,6 +1044,7 @@ function formatImpact(val: number | null): string | null {
   outline-offset: 2px;
 }
 
+.ncard__exp-btn,
 .ncard__cal-btn {
   display: inline-flex;
   align-items: center;
@@ -1046,12 +1067,14 @@ function formatImpact(val: number | null): string | null {
     background-color var(--nt-dur-1, 120ms) var(--nt-ease, ease);
 }
 
+.ncard__exp-btn:hover,
 .ncard__cal-btn:hover:not(:disabled) {
   color: var(--nt-text-0);
   border-color: var(--nt-accent-border);
   background: var(--nt-accent-soft);
 }
 
+.ncard__exp-btn:focus-visible,
 .ncard__cal-btn:focus-visible {
   outline: 2px solid var(--nt-accent);
   outline-offset: 2px;

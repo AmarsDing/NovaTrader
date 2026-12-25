@@ -727,6 +727,9 @@ onBeforeUnmount(() => {
                 v-for="pos in holdingRows"
                 :key="pos.symbol"
                 :class="{ 'is-stop-hit': pos.stopHit }"
+                tabindex="0"
+                @keydown.enter.self="emit('pick-holding', pos.symbol)"
+                @keydown.space.self.prevent="emit('pick-holding', pos.symbol)"
                 @click="emit('pick-holding', pos.symbol)"
               >
                 <td>
@@ -1395,6 +1398,11 @@ onBeforeUnmount(() => {
 
 .ops-tbl tbody tr:hover {
   background: var(--nt-row-hover);
+}
+
+.ops-tbl tbody tr:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 .ops-tbl tbody tr.is-stop-hit {

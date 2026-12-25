@@ -65,7 +65,7 @@ export interface ConfigSchema { schemaVersion: 1; categories: ConfigSchemaCatego
 const SCHEMA_KINDS = new Set<string>(['number', 'int', 'text', 'bool', 'json', 'secret', 'select'])
 const SCHEMA_STORES = new Set<string>(['config', 'risk'])
 function schemaError(detail: string): Error {
-  return new Error(`配置结构已变更（${detail}，R-UI-38：请刷新页面或升级前端）`)
+  return new Error(`前后台版本不一致（${detail}）。请重启软件，仍不行就升级到最新版`)
 }
 function normalizeOption(value: unknown, fieldKey: string): ConfigSchemaOption {
   const row = record(value)
@@ -122,7 +122,7 @@ function normalizeCategory(value: unknown): ConfigSchemaCategory {
 export function normalizeConfigSchema(value: unknown): ConfigSchema {
   const r = record(value)
   const version = r.schema_version ?? r.schemaVersion
-  if (version !== 1) throw new Error('配置 schema 版本不受支持（R-UI-38：请刷新页面或升级前端）')
+  if (version !== 1) throw new Error('前后台版本不一致。请重启软件，仍不行就升级到最新版')
   if (!Array.isArray(r.categories) || r.categories.length === 0) throw schemaError('字段目录为空')
   const categories = r.categories.map(normalizeCategory)
   const seen = new Set<string>()

@@ -672,7 +672,7 @@ async function submitHitlDecision(action: HitlDecisionAction) {
     emit('hitl-decided', updated)
   } catch (err) {
     hitlError.value = `裁决提交失败：${messageOf(err)}`
-    void toast.error('HITL 裁决未受理', messageOf(err))
+    void toast.error('裁决没有提交成功', messageOf(err))
   } finally {
     decidingAction.value = ''
   }
@@ -752,7 +752,7 @@ onBeforeUnmount(() => {
           :aria-selected="activeTab === 'hitl'"
           @click="activeTab = 'hitl'"
         >
-          <span>HITL 裁决票</span>
+          <span>待你裁决</span>
           <span v-if="hitlPendingCount > 0" class="edock__badge mono">{{ hitlPendingCount }}</span>
         </button>
       </div>
@@ -842,7 +842,7 @@ onBeforeUnmount(() => {
 
         <div v-if="hitlOffline && !activeHitl" class="nt-offline-state edock__offline">
           <span class="nt-offline-state__badge">OFFLINE</span>
-          <span class="nt-offline-state__title">HITL 裁决服务离线 · 待审 —</span>
+          <span class="nt-offline-state__title">裁决服务离线 · 待审 —</span>
           <span class="nt-offline-state__meta">后端恢复后点击刷新同步 L2 异常闸门工单</span>
         </div>
 

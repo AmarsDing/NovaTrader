@@ -394,8 +394,9 @@ async function readPage(key: string): Promise<boolean> {
   const distSymbols = [...new Set([...posSymbols, ...candSymbols].filter(Boolean))]
   if (!distSymbols.length) {
     membershipItems.value = []
-    membershipReady.value = true
-    membershipNote.value = '持仓与候选均为空'
+    // 两路都成功且真没有标的，才能说「均为空」；有一路没取到就按未应答显示
+    membershipReady.value = account.positionsOk && candidateRes.status === 'fulfilled'
+    membershipNote.value = membershipReady.value ? '持仓与候选均为空' : ''
   } else {
     try {
       const res = await sectorMembership(distSymbols.slice(0, 200))
@@ -598,6 +599,10 @@ watch(
               v-for="card in pendingCards"
               :key="card.ticket.id"
               :class="[{ on: selectedId === card.ticket.id }, bandClass(card.ticket.side)]"
+              tabindex="0"
+              :aria-current="selectedId === card.ticket.id ? 'true' : undefined"
+              @keydown.enter.self="pick(card.ticket.id)"
+              @keydown.space.self.prevent="pick(card.ticket.id)"
               @click="pick(card.ticket.id)"
             >
               <span class="row">
@@ -629,6 +634,10 @@ watch(
               v-for="card in executedCards"
               :key="card.ticket.id"
               :class="[{ on: selectedId === card.ticket.id }, bandClass(card.ticket.side)]"
+              tabindex="0"
+              :aria-current="selectedId === card.ticket.id ? 'true' : undefined"
+              @keydown.enter.self="pick(card.ticket.id)"
+              @keydown.space.self.prevent="pick(card.ticket.id)"
               @click="pick(card.ticket.id)"
             >
               <span class="row">
@@ -1079,6 +1088,11 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.lane li:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 /* FE-O2 票卡标准化：票卡两行——头行 时间/代码/状态徽标，副行 方向/分数/入场区间/有效期倒计时；

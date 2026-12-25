@@ -11,6 +11,7 @@ import (
 
 	"server/ent"
 	"server/ent/migrate"
+	"server/pkg/dbinit"
 	"server/pkg/tradecal"
 
 	"entgo.io/ent/dialect"
@@ -19,13 +20,20 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+// brainTestDB 是本包专用的测试库。用例会按代码、日期删行，不能连业务库 novatrader。
+const brainTestDB = "novatrader_braintest"
+
 // openTestDB 在独立 schema 里只建本包读口用到的表，不碰业务数据，也不依赖 pgvector。
 // 连不上库就跳过；地址可用 NT_TEST_PG_DSN 覆盖（默认与 CI 一致）。
 func openTestDB(t *testing.T) *ent.Client {
 	t.Helper()
 	dsn := os.Getenv("NT_TEST_PG_DSN")
 	if dsn == "" {
-		dsn = "postgres://postgres:postgres@127.0.0.1:5432/novatrader?sslmode=disable"
+		dsn = "postgres://postgres:postgres@127.0.0.1:5432/" + brainTestDB + "?sslmode=disable"
+		// 先建库：否则全新环境里本用例排在建库用例之前时会静默跳过。
+		if err := dbinit.EnsureDatabase(context.Background(), dbinit.Config{DSN: dsn, Timeout: 3 * time.Second}); err != nil {
+			t.Skip(err)
+		}
 	}
 	root, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -61,7 +69,7 @@ func openTestDB(t *testing.T) *ent.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Create(context.Background(), migrate.StockFactorTable, migrate.MarketSentimentTable, migrate.MarketDataTable, migrate.AgentDecisionsTable, migrate.StockBasicTable); err != nil {
+	if err := m.Create(context.Background(), migrate.StockFactorTable, migrate.MarketSentimentTable, migrate.MarketDataTable, migrate.AgentDecisionsTable, migrate.StockBasicTable, migrate.NewsSentimentTable, migrate.IntelLinkTable); err != nil {
 		t.Fatal(err)
 	}
 	return ent.NewClient(ent.Driver(drv))
@@ -140,5 +148,28 @@ func TestMarketReadsPointInTime(t *testing.T) {
 	}
 	if len(am) != 60 || am[59] != 1000.2 || am[0] != 941.2 {
 		t.Fatalf("应返回 60 天的收盘截面、升序: n=%d last=%v first=%v", len(am), am[len(am)-1], am[0])
+	}
+}
+
+// 关联表按入库时间收窄：发布日前几天就入库的公告仍要读到，窗口外的旧情报不读。
+func TestStockNewsUsesRecentLinksOnly(t *testing.T) {
+	c := openTestDB(t)
+	ctx := context.Background()
+	const sym = "600123.SH"
+	at := time.Date(2046, 11, 5, 9, 0, 0, 0, tradecal.Shanghai())
+	put := func(title string, published, linked time.Time) {
+		n := c.NewsSentiment.Create().SetNewsTitle(title).SetImportance(3).SetStatus("scored").SetPublishTime(published).SaveX(ctx)
+		c.IntelLink.Create().SetNewsID(n.ID).SetClusterID(0).SetTargetType("stock").SetTarget(sym).
+			SetConfidence(0.9).SetMethod("name").SetCreatedAt(linked).ExecX(ctx)
+	}
+	put("当日快讯", at.Add(-time.Hour), at.Add(-time.Hour))
+	put("周五收到的周一公告", at.Add(-9*time.Hour), at.Add(-64*time.Hour))
+	put("上月旧闻", at.AddDate(0, -1, 0), at.AddDate(0, -1, 0))
+	got, err := NewMarketRepo(c).StockNews(ctx, sym, at.Add(-24*time.Hour), at, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Title != "当日快讯" || got[1].Title != "周五收到的周一公告" {
+		t.Fatalf("%+v", got)
 	}
 }

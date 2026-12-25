@@ -52,7 +52,7 @@ const option = computed<EChartsCoreOption | null>(() => {
     grid: { left: 72, right: 16, top: 16, bottom: 24 },
     xAxis: {
       type: 'value',
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
       axisLine: { lineStyle: { color: p.border2 } },
       splitLine: { lineStyle: { color: p.border1 } },
     },

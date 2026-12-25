@@ -37,6 +37,8 @@ export interface ShellNotice {
 const props = withDefaults(
   defineProps<{
     workspaceMode?: 'cockpit' | 'dock'
+    /** 视图档位：简洁视图下菜单只多一行切换，不露专家多屏入口的细节。 */
+    viewLevel?: 'simple' | 'pro'
     /** 当前所在：航道名或「专家多屏」，由工作台传入。 */
     title?: string
     titleEn?: string
@@ -45,13 +47,14 @@ const props = withDefaults(
     /** 作战中枢已有 DeckTelemetryStrip 展示当日盈亏时隐藏顶栏重复项。 */
     hidePnl?: boolean
   }>(),
-  { workspaceMode: 'cockpit', title: 'NovaTrader', titleEn: '', notices: () => [], hidePnl: false },
+  { workspaceMode: 'cockpit', viewLevel: 'pro', title: 'NovaTrader', titleEn: '', notices: () => [], hidePnl: false },
 )
 const emit = defineEmits<{
   (e: 'palette'): void
   (e: 'config'): void
   (e: 'focus-command'): void
   (e: 'toggle-mode'): void
+  (e: 'toggle-view'): void
 }>()
 
 const router = useRouter()
@@ -398,6 +401,11 @@ function logout() {
         >
           <p class="preset-menu__label">视图与外观</p>
           <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="closeMenu(false); emit('toggle-view')">
+              {{ props.viewLevel === 'simple' ? '切到专业视图（完整盘面）' : '切到简洁视图（只看要紧的）' }}
+            </button>
+          </div>
+          <div class="preset-menu__row">
             <button
               type="button"
               class="preset-menu__name"
@@ -409,6 +417,11 @@ function logout() {
           <div class="preset-menu__row">
             <button type="button" class="preset-menu__name" @click="toggleTheme">
               外观主题：{{ settings.theme === 'dark' ? '曜石暗色（点击切晨雾）' : '晨雾亮色（点击切曜石）' }}
+            </button>
+          </div>
+          <div class="preset-menu__row">
+            <button type="button" class="preset-menu__name" @click="settings.setTermTips(!settings.termTips)">
+              术语小提示：{{ settings.termTips ? '开（点击关闭）' : '关（点击打开）' }}
             </button>
           </div>
           <div class="preset-menu__row">

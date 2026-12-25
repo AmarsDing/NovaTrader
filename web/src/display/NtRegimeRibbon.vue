@@ -12,6 +12,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AutonomyLevel } from '@/api/hitl'
 import type { CrossAssetAlert, OverlayState, RegimeStage } from '@/api/regime'
 import { SENTIMENT_STAGES, clock, phaseName } from '@/utils/format'
+import NtTerm from './NtTerm.vue'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
@@ -338,11 +339,19 @@ function isLevelDisabled(lv: AutonomyLevel): boolean {
   return false
 }
 
+/** 悬停说明：与后端 hitl_gate 的四档语义一致，写成大白话。 */
+const LEVEL_PLAIN: Record<AutonomyLevel, string> = {
+  L0: 'L0 只看：只记录信号，不下单',
+  L1: 'L1 逐笔确认：模拟盘自动，实盘每一笔都等你确认',
+  L2: 'L2 半自动：平时自动，遇到异常停下来等你裁决',
+  L3: 'L3 托管：只让少数成熟策略在总仓上限内自动交易',
+}
+
 function levelTitle(lv: AutonomyLevel): string | undefined {
   if (props.killLocked && lv !== 'L0') return '急停锁生效中，请先解除急停再切换自主档位'
   if (props.l2Locked && lv === 'L2') return 'L2 半自动协同当前已锁定'
   if (props.l3Locked && lv === 'L3') return 'L3 托管执行需满足准入条件后解锁'
-  return undefined
+  return LEVEL_PLAIN[lv]
 }
 
 function onPickLevel(lv: AutonomyLevel) {
@@ -373,7 +382,7 @@ const offlineReason = computed(() => {
     <!-- Left: A股情绪前缀章 + 内盘五态 + 情绪温度 + Δ5 + 风格剪刀差 -->
     <div class="nt-ribbon__section nt-ribbon__left">
       <div class="nt-ribbon__group" aria-label="A股内盘情绪">
-        <span class="nt-ribbon__zone-tag">A股情绪</span>
+        <span class="nt-ribbon__zone-tag"><NtTerm term="情绪阶段" placement="bottom" passive>A股情绪</NtTerm></span>
         <NtBadge v-if="stageLabel" :tone="stageTone" dot>{{ stageLabel }}期</NtBadge>
         <NtMissing v-else label="—" :reason="isOffline ? '' : '无快照'" />
 
@@ -383,7 +392,7 @@ const offlineReason = computed(() => {
           <NtMissing v-else label="—" />
         </span>
 
-        <span class="nt-ribbon__metric mono" title="5日情绪斜率 Δ5">
+        <span class="nt-ribbon__metric mono" title="情绪温度比 5 个交易日前升了多少（Δ5）">
           <span class="nt-ribbon__k">Δ5</span>
           <span v-if="delta5Info" class="nt-ribbon__delta" :class="delta5Info.cls">
             {{ delta5Info.arrow }}{{ delta5Info.text }}
@@ -394,8 +403,8 @@ const offlineReason = computed(() => {
 
       <span class="nt-ribbon__sep" aria-hidden="true" />
 
-      <div class="nt-ribbon__scissors" title="风格剪刀差（沪深300 − 中证2000）">
-        <span class="nt-ribbon__k">剪刀差</span>
+      <div class="nt-ribbon__scissors">
+        <span class="nt-ribbon__k"><NtTerm term="剪刀差" placement="bottom" passive /></span>
         <template v-if="scissorsInfo">
           <span class="nt-ribbon__sc-bar" aria-hidden="true">
             <i class="sc-lg" :style="{ width: `${scissorsInfo.largePct}%` }" />
@@ -424,8 +433,8 @@ const offlineReason = computed(() => {
 
       <span class="nt-ribbon__sep" aria-hidden="true" />
 
-      <span class="nt-ribbon__metric mono" title="离岸中国风险脉冲（USDCNH / 富时A50 / 恒生科技 Z-Score）">
-        <span class="nt-ribbon__k nt-ribbon__k--offshore">离岸 CNH/A50</span>
+      <span class="nt-ribbon__metric mono">
+        <span class="nt-ribbon__k nt-ribbon__k--offshore"><NtTerm term="离岸中国" placement="bottom" passive>离岸 CNH/A50</NtTerm></span>
         <strong v-if="offshoreInfo" class="nt-ribbon__v" :class="offshoreInfo.cls">{{ offshoreInfo.text }}</strong>
         <NtMissing v-else label="—" />
       </span>
@@ -487,8 +496,8 @@ const offlineReason = computed(() => {
         </Teleport>
       </div>
 
-      <span v-else class="nt-ribbon__div-status" title="6 大跨资产相关性断裂监控状态">
-        <span class="nt-ribbon__k">跨资产背离</span>
+      <span v-else class="nt-ribbon__div-status">
+        <span class="nt-ribbon__k"><NtTerm term="跨资产背离" placement="bottom" passive /></span>
         <span v-if="!isOffline" class="nt-ribbon__div-ok">正常</span>
         <NtMissing v-else label="—" />
       </span>
@@ -517,8 +526,8 @@ const offlineReason = computed(() => {
 
       <span class="nt-ribbon__sep" aria-hidden="true" />
 
-      <label class="nt-ribbon__knob" title="宏观总仓位上限旋钮">
-        <span class="nt-ribbon__k">总仓</span>
+      <label class="nt-ribbon__knob">
+        <span class="nt-ribbon__k"><NtTerm term="总仓" placement="bottom" passive /></span>
         <input
           type="range"
           min="0"

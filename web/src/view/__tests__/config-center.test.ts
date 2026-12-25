@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import ConfigCenter from '../ConfigCenter.vue'
 import ConfigRevisionPanel from '../ConfigRevisionPanel.vue'
 import { effectiveScopeOf } from '../config-field-meta'
@@ -39,6 +40,7 @@ const schema = () => ({
   }],
 })
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   m.get.mockResolvedValue(snapshot())
   m.preview.mockResolvedValue(preview())

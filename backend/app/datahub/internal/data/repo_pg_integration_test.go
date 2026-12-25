@@ -53,7 +53,7 @@ func pgRepo(t *testing.T) (*Repo, *ent.Client) {
 		t.Fatal(err)
 	}
 	drv := entsql.OpenDB(dialect.Postgres, db)
-	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true}
+	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true, "source_state_log": true}
 	var tables []*schema.Table
 	for _, tb := range migrate.Tables {
 		if need[tb.Name] {
@@ -191,5 +191,57 @@ func TestPostgresNameHistorySpansJoin(t *testing.T) {
 	rows := c.StockNameHistory.Query().Order(stocknamehistory.ByStartDate()).AllX(ctx)
 	if len(rows) != 2 || rows[0].EndDate == nil || rows[0].EndDate.Format("2006-01-02") != "2024-04-29" || rows[1].EndDate != nil {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+// 前收只在源头给出时覆盖：先由日线源写入，再被没有前收的文件源重写价格，前收要留着；反过来源头更新前收要生效。
+func TestPostgresUpsertBarsKeepsPreCloseWhenSourceLacksIt(t *testing.T) {
+	r, c := pgRepo(t)
+	ctx := context.Background()
+	d := testDay()
+	noPre := dayBar("600001.SH", d, 0, 10.3)
+	noPre.PreClose = nil
+	for _, step := range []struct {
+		bars      []biz.Bar
+		source    string
+		pre, last float64
+	}{
+		{[]biz.Bar{dayBar("600001.SH", d, 9.5, 10.2)}, "tushare", 9.5, 10.2},
+		{[]biz.Bar{noPre, dayBar("600002.SH", d, 7, 7.1)}, "tdx_file", 9.5, 10.3},
+		{[]biz.Bar{dayBar("600001.SH", d, 9.6, 10.4)}, "tushare", 9.6, 10.4},
+	} {
+		if n, err := r.UpsertBars(ctx, step.bars, step.source, biz.Ready{}); err != nil || n != len(step.bars) {
+			t.Fatalf("%s: n=%d err=%v", step.source, n, err)
+		}
+		row := c.MarketData.Query().Where(marketdata.SymbolEQ("600001.SH"), marketdata.FreqEQ("1d")).OnlyX(ctx)
+		if row.PreClose == nil || *row.PreClose != step.pre || *row.Close != step.last || row.Source != step.source {
+			t.Fatalf("%s: pre=%v close=%v source=%s", step.source, row.PreClose, *row.Close, row.Source)
+		}
+	}
+}
+
+func TestPostgresSourceStateHistorySplitsAtWindowStart(t *testing.T) {
+	r, c := pgRepo(t)
+	ctx := context.Background()
+	t0 := testDay()
+	put := func(source, to string, at time.Time) {
+		c.SourceStateLog.Create().SetDomain("daily_bar").SetSource(source).SetToState(to).SetAt(at).ExecX(ctx)
+	}
+	put("tushare", "ok", t0.Add(-48*time.Hour))
+	put("tushare", "down", t0.Add(-time.Hour))
+	put("tushare", "degraded", t0.Add(-time.Hour)) // 同一时刻以后写入的为准
+	put("tushare", "ok", t0.Add(time.Hour))
+	put("akshare", "ok", t0.Add(-72*time.Hour))
+	put("baostock", "ok", t0.Add(2*time.Hour))   // 窗口前没有记录
+	put("akshare", "down", t0.Add(30*time.Hour)) // 窗口之后
+	before, changes, err := r.SourceStateHistory(ctx, t0, t0.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 2 || before["daily_bar|tushare"].To != "degraded" || before["daily_bar|akshare"].To != "ok" {
+		t.Fatalf("before %+v", before)
+	}
+	if len(changes) != 2 || changes[0].Source != "baostock" || changes[1].Source != "tushare" {
+		t.Fatalf("changes %+v", changes)
 	}
 }

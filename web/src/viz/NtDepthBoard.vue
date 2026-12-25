@@ -821,8 +821,14 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
   grid-template-columns: var(--nt-depth-cols-labeled);
 }
 
-.nt-depth__row--out-cage {
-  opacity: 0.42;
+/* 超出价格笼子：只压深度柱和字重，价格与涨跌色保持 AA 可读（整行 0.42 透明时对比度只有 2.0:1） */
+.nt-depth__row--out-cage .nt-depth__bar {
+  opacity: 0.35;
+}
+
+.nt-depth__row--out-cage .nt-depth__price {
+  font-weight: 400;
+  text-decoration: line-through dotted;
 }
 
 .nt-depth__row--flash {
@@ -837,7 +843,6 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 .nt-depth__slot-price {
   font-weight: 500;
   color: var(--nt-text-3);
-  opacity: 0.48;
 }
 
 .nt-depth__slot-gap {
@@ -846,7 +851,6 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
 
 .nt-depth__slot-vol {
   color: var(--nt-text-3);
-  opacity: 0.4;
   text-align: right;
   justify-self: end;
 }
@@ -897,9 +901,11 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
   color: var(--nt-down);
 }
 
-/* 合成档降价不降准：保留相对昨收涨跌语义，用透明度标明是占位。 */
+/* 合成档降价不降准：保留相对昨收涨跌语义，用细体加虚下划线标明是占位（不用透明度，AA 会掉到 2.6:1）。 */
 .nt-depth__row--syn .nt-depth__price {
-  opacity: 0.55;
+  font-weight: 400;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 
 .nt-depth__orders {
@@ -968,10 +974,6 @@ function orderBadgeLabel(order: DepthActiveOrder): string {
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
-}
-
-.nt-depth__slot .nt-depth__side-tag {
-  opacity: 0.72;
 }
 
 .nt-depth__divider {

@@ -1990,6 +1990,7 @@ onBeforeUnmount(() => {
             v-model="question"
             type="text"
             class="ask-input"
+            aria-label="向智脑提问"
             :placeholder="hasActiveSymbol ? `向智脑追问 ${activeSymbol}（输入 / 呼出快指）…` : '先选定标的，或输入 /clear /mine …'"
             :disabled="busy"
             @keydown="onAskKeydown"
