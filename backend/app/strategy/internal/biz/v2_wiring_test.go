@@ -178,7 +178,7 @@ func TestScanFuseV2OverlayCrisisAndRiskOff(t *testing.T) {
 			t.Fatalf("expected 1 signal under lowered threshold: %+v", rep)
 		}
 		sig, _ := e.signals.Get(ctx, rep.Signals[0])
-		want := 1.05 * 0.65 * (0.4*sig.RuleScore + 0.6*90)
+		want := 1.05 * 0.65 * (0.8*sig.RuleScore + 0.2*90)
 		near(t, "risk_off final", sig.FinalScore, want, 1e-9)
 	})
 }
@@ -235,7 +235,7 @@ func TestScanPersistsRichShapAttributionWithMissingMarkersAndRole(t *testing.T) 
 
 	// 验证稀疏快照（仅规则+AI，缺少多数微结构因子）会产出显式 Value=nil 的缺失标记，绝不填 0
 	sparseSnap := firstBoard("000001.SZ")
-	e2 := newEnv(t, scoreAI(20), nil, sparseSnap) // AI=20 低于阈值，验证未入选候选同样落盘归因
+	e2 := newEnv(t, scoreAI(20), modelHeavy(), sparseSnap) // AI=20 低于阈值，验证未入选候选同样落盘归因
 	attrRepo2 := &memAttributionRepo{}
 	e2.uc.SetAttributions(attrRepo2)
 	rep2 := scan(t, e2, ScanRequest{})

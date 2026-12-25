@@ -314,7 +314,7 @@ var numericRules = func() map[string]numberRule {
 	add("factor_alpha_scale fb.max_prev_open_count", 0, 100, false)
 	add("as.max_withdraw_ratio as.min_auction_to_prev_amt fb.min_resistance_dist lr.max_lasa_ratio lr.max_quant_ratio lr.min_reg_headroom lr.seat_penalty_threshold target_daily_vol", 0, 1, false)
 	// shape.band 0 = 扫描层关停形态前置（语义见 pkg/rules 与 scan.go 闸段注释）。
-	add("max_stop_pct sell_slip_pct position_per_stock normal_position_factor fb.gap_min fb.gap_max fb.strength_min pd.dd_min pd.dd_max pd.dd_ideal pd.ma_band pd.rebound_min pd.floor_pct shape.band lr.gap_max lr.strength_min as.prev_gain_min as.gap_min as.gap_max vb.min_gain vb.max_gain", 0, 1, false)
+	add("factor_prior max_stop_pct sell_slip_pct position_per_stock normal_position_factor fb.gap_min fb.gap_max fb.strength_min pd.dd_min pd.dd_max pd.dd_ideal pd.ma_band pd.rebound_min pd.floor_pct shape.band lr.gap_max lr.strength_min as.prev_gain_min as.gap_min as.gap_max vb.min_gain vb.max_gain", 0, 1, false)
 	return m
 }()
 var appAllowed = func() map[string]string {

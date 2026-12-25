@@ -223,9 +223,10 @@ type FuseParams struct {
 	RuleWeight float64
 	AIWeight   float64
 	// AIDownOnly 为真时 AI 分只能拉低、不能抬高规则分。AI 分没有校准出胜率之前，
-	// 60% 的权重能把规则分 60 的票抬过 75 的入选线（0.4×60+0.6×90=78）。默认关，保持原口径。
+	// 过大的权重能把规则分 60 的票抬过 75 的入选线（旧默认 0.4×60+0.6×90=78）。默认关。
 	AIDownOnly          bool
 	FactorAlphaScale    float64 // 多因子合成 Z 值映射到 MetaScore 分值的增益系数（默认 10.0）
+	FactorPrior         float64 // 0..1，给没有 IC 证据的因子启用多少人工先验权重。默认 0：只展示不计分
 	SelectScore         float64
 	HighScore           float64
 	StageCoef           map[Stage]float64
@@ -234,10 +235,16 @@ type FuseParams struct {
 	Veto                VetoConfig
 }
 
+// 模型分没有任何样本外证据支持它占多数，默认从 0.6 降到 0.2；影子记录证明有增量后再由用户调高。
+const (
+	defaultRuleWeight = 0.8
+	defaultAIWeight   = 0.2
+)
+
 func DefaultFuse() FuseParams {
 	return FuseParams{
-		RuleWeight:       0.4,
-		AIWeight:         0.6,
+		RuleWeight:       defaultRuleWeight,
+		AIWeight:         defaultAIWeight,
 		FactorAlphaScale: defaultFactorAlphaScale,
 		SelectScore:      75,
 		HighScore:        85,
@@ -265,11 +272,13 @@ func LoadFuse(get Lookup) FuseParams {
 	for st, v := range d.OverlayCoefs {
 		overlay[st] = pick(get, "m06.overlay_coef."+string(st), v)
 	}
+	rule, ai := fuseWeights(get, d)
 	return FuseParams{
-		RuleWeight:          pick(get, "m06.rule_weight", d.RuleWeight),
-		AIWeight:            pick(get, "m06.ai_weight", d.AIWeight),
+		RuleWeight:          rule,
+		AIWeight:            ai,
 		AIDownOnly:          pick(get, "m06.ai_down_only", 0) > 0,
 		FactorAlphaScale:    pick(get, "m06.factor_alpha_scale", d.FactorAlphaScale),
+		FactorPrior:         clamp(pick(get, "m06.factor_prior", d.FactorPrior), 0, 1),
 		SelectScore:         pick(get, "m06.select_score", d.SelectScore),
 		HighScore:           pick(get, "m06.high_score", d.HighScore),
 		StageCoef:           coef,
@@ -277,6 +286,22 @@ func LoadFuse(get Lookup) FuseParams {
 		OverlayCoefs:        overlay,
 		Veto:                d.Veto,
 	}
+}
+
+// fuseWeights 读融合权重。用户只存过其中一个时，另一个取 1 减它：默认值改过之后，
+// 拿存着的规则权重 0.4 配新默认的模型权重 0.2，满分只剩 60，永远过不了入选线。
+func fuseWeights(get Lookup, d FuseParams) (rule, ai float64) {
+	rule, ai = pick(get, "m06.rule_weight", math.NaN()), pick(get, "m06.ai_weight", math.NaN())
+	hasRule, hasAI := isFinite(rule), isFinite(ai)
+	switch {
+	case !hasRule && !hasAI:
+		return d.RuleWeight, d.AIWeight
+	case !hasRule:
+		return math.Max(0, 1-ai), ai
+	case !hasAI:
+		return rule, math.Max(0, 1-rule)
+	}
+	return rule, ai
 }
 
 // Coef 返回通用情绪阶段系数。阶段未知或缺失时按 1（遵守「没取到 ≠ 0」）。
@@ -457,6 +482,7 @@ func (p FuseParams) FuseV2(in FuseInput) FuseResult {
 			var sumPts float64
 			for i, fc := range in.Composite.Contributions {
 				cp := fc
+				cp.Weight = effectiveWeight(cp.Weight, cp.Prior, p.FactorPrior)
 				if cp.Observed && cp.ZScore != nil {
 					cp.Points = alphaScale * cp.Weight * cp.Sign * (*cp.ZScore)
 					sumPts += cp.Points
@@ -469,7 +495,7 @@ func (p FuseParams) FuseV2(in FuseInput) FuseResult {
 			res.Score = clamp(50.0+sumPts*(50.0/30.0), 0, 100)
 			return res
 		}
-		return evaluateMultiFactorSnapshot(in.Snapshot, nil, alphaScale)
+		return evaluateMultiFactorSnapshot(in.Snapshot, WithPrior(DefaultMultiFactorSpecs(), p.FactorPrior), alphaScale)
 	}
 
 	switch {
@@ -509,7 +535,8 @@ func (p FuseParams) FuseV2(in FuseInput) FuseResult {
 		comp := resolveComposite()
 		if comp != nil {
 			factorContibs = comp.Contributions
-			if comp.ObservedCount > 0 && isFinite(comp.AlphaPoints) {
+			// 权重全为 0 时没有分可言，CompositeScore 留空，不拿 50 分冒充中性结论。
+			if comp.ObservedCount > 0 && comp.weighted() && isFinite(comp.AlphaPoints) {
 				factorDelta = comp.AlphaPoints
 				sc := comp.Score
 				compScore = &sc

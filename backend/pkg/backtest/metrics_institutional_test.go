@@ -2,6 +2,7 @@ package backtest
 
 import (
 	"math"
+	"math/rand"
 	"testing"
 	"time"
 )
@@ -243,6 +244,63 @@ func TestComputeCVaR5And1AccuracyAndSampleGuards(t *testing.T) {
 // 4. RankIC / ICIR / IC Half-Life Tests
 // ---------------------------------------------------------------------------
 
+// padSlices 把每期复制到 MinRankICSample 只以上。整份复制只产生同值并列，秩相关不变。
+func padSlices(in []CrossSectionSlice) []CrossSectionSlice {
+	out := make([]CrossSectionSlice, len(in))
+	for i, s := range in {
+		out[i].AsOf = s.AsOf
+		for len(out[i].Points) < MinRankICSample*2 {
+			out[i].Points = append(out[i].Points, s.Points...)
+		}
+	}
+	return out
+}
+
+// 小截面的 IC 是噪声：保留在序列里并标明，但不进均值、ICIR 和 t 值。
+func TestRankICSmallCrossSectionIsInsufficient(t *testing.T) {
+	small := CrossSectionSlice{AsOf: day("2026-01-05")}
+	for i := 0; i < 3; i++ {
+		small.Points = append(small.Points, FactorPoint{Factor: float64(i), ForwardReturn: float64(i)})
+	}
+	r := ComputeRankIC([]CrossSectionSlice{small}, nil, 1)
+	if r.MeanRankIC != nil || r.ICIR != nil || r.ValidPeriods != 0 || r.InsufficientPeriods != 1 {
+		t.Fatalf("3 stocks must not produce an IC conclusion: %+v", r)
+	}
+	if !r.Series[0].Insufficient || r.Series[0].RankIC == nil || r.SmallSampleMeanIC == nil || *r.SmallSampleMeanIC != 1 {
+		t.Fatalf("small sample must stay visible: %+v", r)
+	}
+}
+
+// 5 日标签每日滚动：相邻 IC 重叠，年化 ICIR 不能再是 日频×√252。
+func TestICIRAnnualizationCorrectsOverlap(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	const n, hold = 250, 5
+	noise := make([]float64, n+hold)
+	for i := range noise {
+		noise[i] = rng.NormFloat64()
+	}
+	var slices []CrossSectionSlice
+	for i := 0; i < n; i++ {
+		avg := 0.0
+		for _, v := range noise[i : i+hold] {
+			avg += v / hold
+		}
+		s := CrossSectionSlice{AsOf: day("2026-01-05").AddDate(0, 0, i)}
+		for k := 0; k < 60; k++ {
+			x := float64(k)
+			s.Points = append(s.Points, FactorPoint{Factor: x, ForwardReturn: (0.1+avg)*x + 20*math.Sin(float64(k*k+i))})
+		}
+		slices = append(slices, s)
+	}
+	one, five := ComputeRankIC(slices, nil, 1), ComputeRankIC(slices, nil, hold)
+	if *one.ICIR != *five.ICIR || !nearTol(*one.ICIRAnnualized, *one.ICIR*math.Sqrt(252)*math.Sqrt(250.0/249), 0.02**one.ICIRAnnualized) {
+		t.Fatalf("daily non-overlapping case changed: %v %v", *one.ICIR, *one.ICIRAnnualized)
+	}
+	if *five.ICIRAnnualized > 0.7**one.ICIRAnnualized || *five.NWT > 0.7**one.NWT {
+		t.Fatalf("overlap not corrected: %v vs %v", *five.ICIRAnnualized, *one.ICIRAnnualized)
+	}
+}
+
 func TestRankICICIRAndHalfLife(t *testing.T) {
 	// Period 1: perfect monotonic positive correlation -> RankIC = +1.0
 	// Period 2: imperfect positive correlation
@@ -285,7 +343,7 @@ func TestRankICICIRAndHalfLife(t *testing.T) {
 		{HorizonDays: 15, MeanRankIC: 0.01},
 	}
 
-	res := ComputeRankIC(slices, curve)
+	res := ComputeRankIC(padSlices(slices), curve, 1)
 	if res.ValidPeriods != 2 || res.SkippedPeriods != 1 {
 		t.Fatalf("periods valid=%d skipped=%d, want 2/1", res.ValidPeriods, res.SkippedPeriods)
 	}

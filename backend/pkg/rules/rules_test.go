@@ -263,12 +263,12 @@ func TestFuse(t *testing.T) {
 	}
 	ai := 90.0
 	score, degraded = p.Fuse(80, &ai, StageWarm)
-	near(t, "fused", score, 0.4*80+0.6*90, 1e-9)
+	near(t, "fused", score, 0.8*80+0.2*90, 1e-9)
 	if degraded {
 		t.Fatal("should not be degraded")
 	}
 	score, _ = p.Fuse(80, &ai, StageIce)
-	near(t, "ice", score, 0.4*80*0.8+0.6*90, 1e-9)
+	near(t, "ice", score, 0.8*80*0.8+0.2*90, 1e-9)
 	score, _ = p.Fuse(100, nil, StageHot)
 	if score != 100 {
 		t.Fatalf("score must be capped at 100, got %v", score)

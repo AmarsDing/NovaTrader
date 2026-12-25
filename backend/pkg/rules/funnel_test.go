@@ -157,14 +157,16 @@ func TestScreenMultiFactorCrossSectionComposite(t *testing.T) {
 		t.Fatalf("expected 4 ranked candidates, got %d", len(res.Ranked))
 	}
 
-	bySym := map[string]Candidate{}
 	for _, c := range res.Ranked {
-		bySym[c.Snapshot.Symbol] = c
+		if c.Composite.AlphaPoints != 0 {
+			t.Fatalf("factors without IC evidence must not score: %+v", c.Composite)
+		}
 	}
-
-	csStrong := bySym["600001.SH"].Composite
-	csWeak := bySym["600003.SH"].Composite
-	csSparse := bySym["600004.SH"].Composite
+	// 合成口径本身用人工先验权重检验。
+	comps := ComputeMultiFactorCrossSection([]Snapshot{strong, mid, weak, sparse}, WithPrior(DefaultMultiFactorSpecs(), 1))
+	csStrong := comps["600001.SH"]
+	csWeak := comps["600003.SH"]
+	csSparse := comps["600004.SH"]
 	if csStrong == nil || !csStrong.CrossSection || csStrong.ObservedCount != 6 || csStrong.AlphaPoints <= 0 || csStrong.Score <= 50 {
 		t.Fatalf("strong composite unexpected: %+v", csStrong)
 	}

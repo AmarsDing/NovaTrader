@@ -37,7 +37,7 @@ func TestScanSentimentStage(t *testing.T) {
 			t.Fatalf("report %+v", rep)
 		}
 		sig, _ := e.signals.Get(ctx, rep.Signals[0])
-		near(t, "final", sig.FinalScore, 0.85*(0.4*sig.RuleScore+0.6*95), 1e-9)
+		near(t, "final", sig.FinalScore, 0.85*(0.8*sig.RuleScore+0.2*95), 1e-9)
 	})
 	t.Run("missing coef 1.0 not warm", func(t *testing.T) {
 		e := newEnv(t, scoreAI(80), nil, firstBoard("600000.SH"))
@@ -47,7 +47,7 @@ func TestScanSentimentStage(t *testing.T) {
 			t.Fatalf("report %+v", rep)
 		}
 		sig, _ := e.signals.Get(ctx, rep.Signals[0])
-		near(t, "final", sig.FinalScore, 0.4*sig.RuleScore+0.6*80, 1e-9)
+		near(t, "final", sig.FinalScore, 0.8*sig.RuleScore+0.2*80, 1e-9)
 	})
 	t.Run("fetch error same as missing", func(t *testing.T) {
 		e := newEnv(t, scoreAI(80), nil, firstBoard("600000.SH"))
