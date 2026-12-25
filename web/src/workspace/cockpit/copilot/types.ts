@@ -6,6 +6,7 @@
  * - 组装管线阶段圆点列表（fast / standard / deep / ask）；
  * - 生成可一键导出的结构化 Markdown 研判报告。
  */
+import { AI_DISCLOSURE } from '@/ui/NtAiLabel.vue'
 import type { Analysis, DimensionScore } from '@/api/brain'
 import type {
   ComputeMode,
@@ -909,6 +910,7 @@ export function buildCopilotMarkdown(input: MarkdownExportInput): string {
   lines.push(`# NovaBrain 智脑研判报告 · ${title}`)
   lines.push('')
   lines.push(`- **算力模式**: ${computeModeLabel(input.mode)}`)
+  lines.push(`- **内容标识**: ${AI_DISCLOSURE}`)
   if (input.threadId) lines.push(`- **检查点 ID**: \`${input.threadId}\``)
   lines.push(`- **导出时间**: ${new Date().toISOString()}`)
   if (input.validation) {

@@ -14,6 +14,7 @@ import {
   type PredictionCheck,
 } from '@/api/brain'
 import { getEmotionPath, type EmotionPath } from '@/api/market'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -540,6 +541,7 @@ onMounted(() => void load())
         <template v-else>
           <div class="review-head">
             <div>
+              <NtAiLabel :model="aiModel" :time="aiSealedAt" />
               <NtBadge v-if="parsedAIStats?.partial" tone="warn" dot>部分降级</NtBadge>
               <NtBadge
                 v-if="omittedCount == null || omittedCount > 0"
@@ -605,6 +607,7 @@ onMounted(() => void load())
         <template v-else>
           <div class="review-head">
             <div>
+              <NtAiLabel v-if="!parsedWKStats?.degraded" :model="wkModel" :time="wkSealedAt" />
               <NtBadge v-if="parsedWKStats?.degraded" tone="warn" dot>模型未参与，展示兜底</NtBadge>
               <NtBadge v-else-if="parsedWKStats?.partial" tone="warn" dot>有缺失</NtBadge>
               <NtBadge

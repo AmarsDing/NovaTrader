@@ -321,6 +321,7 @@ func startSSE(w http.ResponseWriter) *sseWriter {
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")
 	h.Set("Cache-Control", "no-cache, no-transform")
 	h.Set("Connection", "keep-alive")
+	h.Set("X-AI-Generated", "true") // 流里是模型实时输出，头上先标明；正文标识在 done 事件里
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 

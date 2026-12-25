@@ -22,7 +22,7 @@ import (
 var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 
 func NewHTTPServer(c *conf.Brain, svc *service.BrainService, logger log.Logger) *khttp.Server {
-	opts := []khttp.ServerOption{khttp.Middleware(recovery.Recovery(), logging.Server(logger)), khttp.Filter(internalhttp.Protect), khttp.Address("127.0.0.1:2051")}
+	opts := []khttp.ServerOption{khttp.Middleware(recovery.Recovery(), logging.Server(logger)), khttp.Filter(internalhttp.Protect), khttp.Address("127.0.0.1:2051"), khttp.ResponseEncoder(encodeWithAILabel)}
 	if h := c.GetHttp(); h != nil {
 		if h.GetNetwork() != "" {
 			opts = append(opts, khttp.Network(h.GetNetwork()))

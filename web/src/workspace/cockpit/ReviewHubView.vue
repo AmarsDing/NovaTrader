@@ -75,6 +75,7 @@ import {
   type ReviewExportPayload,
   type WalkForwardSummary,
 } from '@/workspace/cockpit/review/review-metrics'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -1050,6 +1051,7 @@ onBeforeUnmount(() => {
                 <span v-if="reviewKind !== 'program'" aria-hidden="true">✦</span>复盘报告
               </h2>
               <span class="nt-card-head__meta">{{ reviewDate }}</span>
+              <NtAiLabel v-if="reviewKind !== 'program' && review?.content && review.model" :model="review.model" />
               <NtBadge v-if="effectiveOffline && !review?.content" tone="warn">离线待同步</NtBadge>
             </div>
             <div class="nt-card-head__actions">

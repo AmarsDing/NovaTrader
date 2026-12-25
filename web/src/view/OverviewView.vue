@@ -21,6 +21,7 @@ import IntelRow from '@/display/IntelRow.vue'
 import NtStatCard from '@/display/NtStatCard.vue'
 import SymbolName from '@/display/SymbolName.vue'
 import TicketDetail from '@/display/TicketDetail.vue'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -713,7 +714,7 @@ watch(
 
     <div class="nt-split desk-split">
       <section class="nt-panel">
-        <h2 class="nt-panel__title">晨报与热词</h2>
+        <h2 class="nt-panel__title">晨报与热词 <NtAiLabel v-if="briefing?.summary && !briefing.degraded" /></h2>
         <p v-if="briefing?.summary" class="brief">{{ briefing.summary }}</p>
         <p v-else class="nt-empty">晨报未返回。</p>
         <ul v-if="briefing?.items.length" class="brief-items">
