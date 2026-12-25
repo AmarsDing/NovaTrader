@@ -6,6 +6,7 @@
 //	factoreval -stage validate …                                    验证段：定配置和仓位闸门
 //	factoreval -stage test     …                                    最终测试段：每个结果目录只能打开一次
 //	factoreval -stage repeat   …                                    用已锁定的方案重算测试段，核对是否逐位一致
+//	factoreval -stage explore  …                                    事后分析：分数十档的收益，只读到验证段末
 //
 // 方案（切分、配置、判据）写在结果目录的 PLAN.md，常量在 plan.go。数据只供研究，不随仓库分发。
 package main
@@ -24,7 +25,7 @@ import (
 )
 
 func main() {
-	stage := flag.String("stage", "", "select | validate | test | repeat")
+	stage := flag.String("stage", "", "select | validate | test | repeat | explore")
 	data := flag.String("data", "", "清洗后的日线目录")
 	out := flag.String("out", "", "结果目录")
 	workers := flag.Int("workers", 2, "并发数")
@@ -48,6 +49,8 @@ func run(stage, data, out string) error {
 		return runValidate(data, out)
 	case "test", "repeat":
 		return runTest(data, out, stage == "repeat")
+	case "explore":
+		return runExplore(data, out)
 	}
 	return fmt.Errorf("unknown stage %q", stage)
 }
