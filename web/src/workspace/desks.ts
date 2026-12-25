@@ -45,6 +45,13 @@ export const DEFAULT_LAYOUT: DeskPanelSpec[] = [
   { id: 'trade-bar', ref: 'overview', direction: 'below' },
 ]
 
+/** 公开研究模式的默认屏：只有行情与资讯，没有信号和下单条。 */
+export const PUBLIC_LAYOUT: DeskPanelSpec[] = [
+  { id: 'market' },
+  { id: 'limit-ladder', ref: 'market', direction: 'right' },
+  { id: 'intraday-alerts', ref: 'limit-ladder', direction: 'below' },
+]
+
 export const DESKS: DeskDef[] = [
   {
     id: 'preopen',

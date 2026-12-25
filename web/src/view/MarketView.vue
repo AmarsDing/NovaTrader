@@ -4,6 +4,7 @@ import { listAlertRules, type AlertRule } from '@/api/alert-rules'
 import { request } from '@/api/http'
 import { timeline, type IntelItem } from '@/api/intel'
 import { getBars, getFactors, getIndicators, type Bar, type MarketIndicator } from '@/api/market'
+import { can } from '@/utils/product'
 import { listFills, type Fill } from '@/api/trade'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -1211,6 +1212,7 @@ onBeforeUnmount(() => {
       <div class="market-toolbar__actions">
         <NtButton variant="primary" size="sm" :loading="loading" @click="applyManualSymbol">读取</NtButton>
         <NtButton
+          v-if="can('trading')"
           size="sm"
           :disabled="!symbol.trim()"
           @click="getWorkbench()?.openPanel('trade-bar', { symbol: symbol.trim() })"

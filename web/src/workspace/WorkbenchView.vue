@@ -37,6 +37,7 @@ import { useF10Store } from '@/stores/f10'
 import { PAPER_DAYS_REQUIRED } from '@/view/decision-desk'
 import { VISUAL_DOCUMENT_EVENT } from '@/theme/visual-quality'
 import { clock, messageOf } from '@/utils/format'
+import { can, isPublicResearch, product } from '@/utils/product'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { registerShellBridge } from '@/ui/shell-bridge'
 import { useOverlay } from '@/ui/useOverlay'
@@ -195,7 +196,8 @@ const palette = ref<InstanceType<typeof CommandPalette> | null>(null)
 const help = ref<InstanceType<typeof FunctionIndexOverlay> | null>(null)
 const configOverlay = useOverlay(() => closeConfig())
 const configOpen = configOverlay.visible
-const workspaceMode = ref<WorkspaceMode>(readMode())
+// 公开研究模式只有多屏行情工作台：驾驶舱五航道都围绕信号、研判与交易。
+const workspaceMode = ref<WorkspaceMode>(isPublicResearch.value ? 'dock' : readMode())
 const missionTab = ref<MissionTab>(readTab())
 /** 简洁视图下是否停在「今日」首页；点别的航道后变 false，专业视图里不起作用。 */
 const simpleHome = ref(true)
@@ -229,6 +231,7 @@ const SIMPLE_SHORT: Partial<Record<MissionTab, string>> = { command: '交易' }
 
 /** 导航栏条目：数字键 1..5 与这里的顺序一致，两种视图都是「看到第几个就按几」。 */
 const railItems = computed<{ id: MissionTab | 'today'; label: string; short: string; icon: IconName }[]>(() => {
+  if (isPublicResearch.value) return []
   if (!isSimple.value) return MISSIONS
   return [
     { id: 'today', label: '今日', short: '今日', icon: 'clock' },
@@ -574,6 +577,7 @@ let stopHotkeys: (() => void) | undefined
 let stopPopoutAppearance: (() => void) | undefined
 
 function setWorkspaceMode(next: WorkspaceMode) {
+  if (isPublicResearch.value) next = 'dock'
   workspaceMode.value = next
   try {
     localStorage.setItem(MODE_KEY, next)
@@ -999,6 +1003,7 @@ watch(() => route.fullPath, consumeDeepLink)
       </div>
       <div class="rail__foot">
         <button
+          v-if="can('ai_analysis')"
           type="button"
           class="rail__item rail__item--ai"
           :class="{ active: aiDrawerOpen }"
@@ -1010,6 +1015,7 @@ watch(() => route.fullPath, consumeDeepLink)
           <span>智脑</span>
         </button>
         <button
+          v-if="!isPublicResearch"
           type="button"
           class="rail__item"
           :title="isSimple ? '切到专业视图：五航道与 27 面板（Shift+V）' : '切到简洁视图：只看今天该看什么、持仓、信号、风险（Shift+V）'"
@@ -1019,7 +1025,7 @@ watch(() => route.fullPath, consumeDeepLink)
           <span>{{ isSimple ? '专业' : '简洁' }}</span>
         </button>
         <button
-          v-if="!isSimple || workspaceMode === 'dock'"
+          v-if="!isPublicResearch && (!isSimple || workspaceMode === 'dock')"
           type="button"
           class="rail__item"
           :class="{ active: workspaceMode === 'dock' }"
@@ -1054,7 +1060,8 @@ watch(() => route.fullPath, consumeDeepLink)
       />
 
       <!-- 单行双脉冲顶栏带：内盘 5 态 + 外围 GRAI + 跨资产背离 + L0–L3 + 宏观仓位旋钮（32px 紧凑单行） -->
-      <div v-if="!onSimpleHome" class="shell__ribbon">
+      <p v-if="isPublicResearch" class="shell__product" role="note">{{ product.notice }}</p>
+      <div v-else-if="!onSimpleHome" class="shell__ribbon">
         <NtRegimeRibbon
           class="shell__ribbon-inner"
           :stage="ribbonStage"
@@ -1117,7 +1124,7 @@ watch(() => route.fullPath, consumeDeepLink)
       @navigate="onStatusBarNavigate"
     />
 
-    <AiCopilotDrawer :open="aiDrawerOpen" :workspace-mode="workspaceMode" @close="aiDrawerOpen = false" />
+    <AiCopilotDrawer v-if="can('ai_analysis')" :open="aiDrawerOpen" :workspace-mode="workspaceMode" @close="aiDrawerOpen = false" />
     <ConfirmSheet />
     <CommandPalette
       ref="palette"
@@ -1150,6 +1157,13 @@ watch(() => route.fullPath, consumeDeepLink)
 </template>
 
 <style scoped>
+.shell__product {
+  margin: 0;
+  padding: var(--nt-sp-1) var(--nt-sp-3);
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-micro);
+}
+
 /* 外壳网格：左导航贯穿顶栏到主区，状态栏通栏。浮层都是 fixed，不占网格。 */
 .shell {
   --nt-ai-drawer-w: clamp(380px, 28vw, 440px);

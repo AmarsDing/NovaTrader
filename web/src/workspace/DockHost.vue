@@ -24,7 +24,8 @@ import {
   replacePanelLinkGroups,
   setPanelLinkGroup,
 } from './panel-registry'
-import { DEFAULT_LAYOUT, DESKS, getDesk, type DeskPanelSpec } from './desks'
+import { DEFAULT_LAYOUT, PUBLIC_LAYOUT, DESKS, getDesk, type DeskPanelSpec } from './desks'
+import { isPublicResearch } from '@/utils/product'
 import {
   cancelLayoutMutation,
   canRedoLayout,
@@ -184,13 +185,13 @@ function buildPanels(dock: DockviewApi, specs: DeskPanelSpec[]) {
       title: def.title,
       minimumWidth,
       minimumHeight,
-      position: spec.ref ? { referencePanel: spec.ref, direction: spec.direction ?? 'within' } : undefined,
+      position: spec.ref && dock.getPanel(spec.ref) ? { referencePanel: spec.ref, direction: spec.direction ?? 'within' } : undefined,
     })
   }
 }
 
 function buildDefault(dock: DockviewApi) {
-  buildPanels(dock, DEFAULT_LAYOUT)
+  buildPanels(dock, isPublicResearch.value ? PUBLIC_LAYOUT : DEFAULT_LAYOUT)
 }
 
 /** 为非单例面板分配最小未占用的实例编号（若基础 id 尚未开启则优先占基础 id，否则分配 #2, #3...）。 */
