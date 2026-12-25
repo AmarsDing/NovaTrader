@@ -151,7 +151,11 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.login(w, r)
 		return
 	}
-	if !g.admit(w, r) {
+	if r.Method == http.MethodGet && r.URL.Path == "/api/product" {
+		g.product(w, r)
+		return
+	}
+	if !g.admit(w, r) || !g.admitProduct(w, r) {
 		return
 	}
 	switch {
@@ -887,6 +891,9 @@ func (g *Gate) initProxies() {
 			proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 				WriteCORS(w, r, g.Settings)
 				writeErr(w, http.StatusBadGateway, "服务不可用")
+			}
+			if g.Settings.Mode.Public() && publicScrubbed[name] {
+				proxy.ModifyResponse = scrubResponse
 			}
 			g.proxies[name] = proxy
 

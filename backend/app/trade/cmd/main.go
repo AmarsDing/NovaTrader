@@ -10,6 +10,7 @@ import (
 	"server/app/trade/internal/core"
 	"server/conf"
 	"server/pkg/internalhttp"
+	"server/pkg/productmode"
 	alog "server/utils/log"
 
 	"github.com/go-kratos/kratos/v2"
@@ -59,6 +60,11 @@ func main() {
 		"service.name", Name,
 		"service.version", Version,
 	)
+	mode, modeOK := productmode.FromConfig(c)
+	productmode.Set(mode)
+	if !modeOK {
+		log.NewHelper(logger).Errorf("product.mode 的值无法识别，已按 %s 处理（可选：%s、%s）", mode, productmode.SelfUse, productmode.PublicResearch)
+	}
 	internalhttp.MustCheck(Name, bc.GetTrade().GetHttp().GetAddr(), bc.GetTrade().GetGrpc().GetAddr())
 	app, cleanup, err := wireApp(bc.GetTrade(), bc.GetPostgres(), bc.GetNats(), bc.GetRedis(), logger)
 	if err != nil {

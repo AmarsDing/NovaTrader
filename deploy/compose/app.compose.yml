@@ -29,6 +29,7 @@ services:
       # 服务间令牌：单容器部署内部端口只听回环，可留空；设了就全部进程一起生效。
       NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:-}
       # 实盘通道准入声明，两项缺一就不装配 MiniQMT/文件单（见 deploy/README.md）。
+      NT_PRODUCT_MODE: ${NT_PRODUCT_MODE:-}
       NT_LIVE_CLIENT_TYPE: ${NT_LIVE_CLIENT_TYPE:-}
       NT_LIVE_BROKER_CONFIRMED: ${NT_LIVE_BROKER_CONFIRMED:-}
       NT_ADMIN_PASSWORD: ${NT_ADMIN_PASSWORD:-}
@@ -85,6 +86,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       NT_MCP_TOKEN: ${NT_MCP_TOKEN:-}
+      NT_PRODUCT_MODE: ${NT_PRODUCT_MODE:-}
     volumes:
       - ../runtime/configs:/app/configs:ro
       - ${NT_DATA_ROOT:-/mnt/exdata/novatrader/data}/app-logs:/app/logs

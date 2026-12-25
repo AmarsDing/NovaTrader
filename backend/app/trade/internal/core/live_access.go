@@ -3,6 +3,8 @@ package core
 import (
 	"os"
 	"strings"
+
+	"server/pkg/productmode"
 )
 
 // 实盘通道的准入声明。MiniQMT 与文件单都属于「外部系统接入券商」：
@@ -45,6 +47,8 @@ func LiveAccessFromEnv() LiveAccess {
 		Notice:          liveAccessNotice,
 	}
 	switch {
+	case productmode.Current().Public():
+		out.Reason = "实盘通道已停用：公开研究模式不提供交易"
 	case kind == "":
 		out.Reason = "实盘通道已停用：未声明客户类型（" + EnvLiveClientType + "）"
 	case kind == "individual":

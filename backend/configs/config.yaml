@@ -1,6 +1,13 @@
-# 监听地址一律先绑回环：除 admin 外各服务都没有鉴权，只信网关注入的 X-User，
-# 绑到 0.0.0.0 等于让同网段任何人直接下单。容器部署由 deploy/scripts/render_config.sh 与
+# 监听地址一律先绑回环：内部服务只信网关注入的 X-User。没有设置 NT_INTERNAL_TOKEN 时，
+# 绑到回环以外的内部服务会拒绝启动。容器部署由 deploy/scripts/render_config.sh 与
 # deploy/docker/entrypoint.sh 按需放开（admin 对外、分容器时的内部端口）。
+
+# 产品模式：self_use（默认，自用，功能不受限）| public_research（向公众提供时用）。
+# public_research 由网关关闭个股买卖点、目标价、涨跌预测和自动交易；写错的值也按它处理。
+# 环境变量 NT_PRODUCT_MODE 优先。改完要重启 admin、trade、ntmcp。
+product:
+  mode: self_use
+
 # 服务
 admin:
   http:

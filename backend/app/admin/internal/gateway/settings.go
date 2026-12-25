@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"server/pkg/productmode"
 )
 
 const (
@@ -50,6 +52,8 @@ type Settings struct {
 	Users     []User
 	Upstreams map[string]string
 	RedisAddr string
+	// Mode 决定是否关闭买卖点、预测与自动交易（见 product.go）。
+	Mode productmode.Mode
 	// AllowedOrigins 是浏览器跨域白名单（精确匹配 Origin，如 http://127.0.0.1:9302）。
 	// 空表示只放行回环地址与本机同源（开发/桌面形态的默认），不再回 ACAO:*。
 	AllowedOrigins []string

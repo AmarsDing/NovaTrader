@@ -13,6 +13,7 @@ import (
 	"server/pkg/brokerif"
 	"server/pkg/brokerif/sim"
 	"server/pkg/events"
+	"server/pkg/productmode"
 	"server/pkg/symbol"
 	"server/pkg/tradecal"
 
@@ -199,6 +200,11 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 			return Order{}, err
 		}
 		return order, nil
+	}
+
+	// 公开研究模式不替任何人自动开仓。卖出与人工单不受影响：已有持仓的保护不能因此失效。
+	if productmode.Current().Public() && req.Side == string(brokerif.Buy) && req.Source != "manual" {
+		return reject("公开研究模式已关闭自动交易")
 	}
 
 	if book == BookLive {
