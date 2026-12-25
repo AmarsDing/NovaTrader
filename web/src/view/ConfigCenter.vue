@@ -43,6 +43,7 @@ import ConfigRevisionPanel from './ConfigRevisionPanel.vue'
 import { opsStatus, type OpsNode } from '@/api/ops'
 import { useAuthStore } from '@/stores/auth'
 import { useRiskStore } from '@/stores/risk'
+import { useLayoutStore, type ViewLevel } from '@/stores/layout'
 import { useSettingsStore, type ColorVisionName, type DensityName, type ThemeName } from '@/stores/settings'
 import type { VisualQuality } from '@/theme/visual-quality'
 import NtButton from '@/ui/NtButton.vue'
@@ -65,6 +66,16 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const auth = useAuthStore()
 const risk = useRiskStore()
 const settings = useSettingsStore()
+const layoutStore = useLayoutStore()
+const viewLevelOptions: { value: ViewLevel; label: string }[] = [
+  { value: 'simple', label: '简洁' },
+  { value: 'pro', label: '专业' },
+]
+
+function setViewLevel(next: ViewLevel) {
+  layoutStore.setViewLevel(next)
+  window.dispatchEvent(new CustomEvent('nt:workspace-prefs-dirty'))
+}
 /** 当前是否启用曜石皮肤（index.html 的 <html data-skin>），外观说明随明暗主题动态切换 */
 function isObsidianSkin(): boolean {
   return typeof document !== 'undefined' && document.documentElement.dataset.skin === 'obsidian'
@@ -698,6 +709,28 @@ onBeforeUnmount(() => {
                 :model-value="settings.sound"
                 :label="settings.sound ? '极端预警时循环响铃' : '已静音'"
                 @update:model-value="settings.setSound($event)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head">
+                <span>视图</span>
+                <NtHint text="简洁视图只放今天该看什么、持仓、信号与理由、风险；专业视图是完整的五航道与 27 面板。随时可换，不影响交易与风控。" />
+              </div>
+              <NtSegmented
+                :model-value="layoutStore.viewLevel"
+                :options="viewLevelOptions"
+                @update:model-value="setViewLevel($event as ViewLevel)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head">
+                <span>术语小提示</span>
+                <NtHint text="带虚下划线的词可以悬停看大白话解释。熟悉后可以关掉；F1 里始终能查到全部术语。" />
+              </div>
+              <NtSwitch
+                :model-value="settings.termTips"
+                :label="settings.termTips ? '悬停时解释术语' : '已关闭'"
+                @update:model-value="settings.setTermTips($event)"
               />
             </div>
             <div class="material-preview" aria-hidden="true">

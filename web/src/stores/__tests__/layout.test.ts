@@ -131,3 +131,29 @@ describe('layout 预设', () => {
     expect(store.presets['默认']).toEqual({ v: 2 })
   })
 })
+
+describe('视图档位（简洁 / 专业）', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
+  it('全新安装默认简洁视图，且不算「用户选过」，云端可以覆盖', () => {
+    const store = useLayoutStore()
+    expect(store.viewLevel).toBe('simple')
+    expect(store.hasSavedViewLevel()).toBe(false)
+  })
+
+  it.each(['nt.workbench.mode.v1', 'nt.workbench.mission.v1', 'nt.layout.v1.owner'])('用过旧界面（%s）的老用户保持专业视图', (key) => {
+    localStorage.setItem(key, 'x')
+    expect(useLayoutStore().viewLevel).toBe('pro')
+  })
+
+  it('选过就记住，重开仍是所选', () => {
+    localStorage.setItem('nt.workbench.mode.v1', 'dock')
+    useLayoutStore().setViewLevel('simple')
+    setActivePinia(createPinia())
+    expect(useLayoutStore().viewLevel).toBe('simple')
+    expect(useLayoutStore().hasSavedViewLevel()).toBe(true)
+  })
+})

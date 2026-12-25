@@ -358,8 +358,8 @@ function applyLayout(next: unknown, opts: { persist?: boolean; record?: boolean;
     replacePanelLinkGroups(bundle.linkGroups)
     syncSymbolStoreLinkGroups(bundle.linkGroups)
   }
-  applying = false
   if (!api.panels.length) buildDefault(api)
+  applying = false
   stampAllPanels()
   updateActiveControls()
   syncCommittedLayout(captureAtomicSnapshot())
@@ -593,7 +593,9 @@ onMounted(() => {
     updateActiveControls()
     const activeId = (ev as { panel?: { id?: string }; id?: string } | undefined)?.panel?.id
       ?? (ev as { id?: string } | undefined)?.id
-    if (activeId) emit('panel-activated', activeId)
+    // 启动建默认屏、恢复布局时 dockview 也会报「激活」，那不是用户在开面板；
+    // 不挡住的话，每次进工作台都会被踢到专家多屏，驾驶舱当不成首屏。
+    if (activeId && !applying) emit('panel-activated', activeId)
   })
 
   offAddPopout = api.onDidAddPopoutGroup((popoutGroup) => {

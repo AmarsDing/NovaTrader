@@ -4,6 +4,7 @@
  */
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref } from 'vue'
+import { termTipsEnabled } from '@/ui/term-tips'
 import { reduceVisualMotion, VISUAL_DOCUMENT_EVENT, visualQualityOf, type VisualQuality } from '@/theme/visual-quality'
 
 export type ThemeName = 'dark' | 'light'
@@ -33,12 +34,15 @@ export const useSettingsStore = defineStore('settings', () => {
   const visualDocuments = new Map<Document, () => void>()
   /** 极端预警声（AlertCenter 未确认期间循环响）；默认开。 */
   const sound = ref(true)
+  /** 术语小提示（NtTerm 虚下划线 + 大白话解释）；默认开，老手可关。 */
+  const termTips = termTipsEnabled
 
   function resetToDefaults() {
     theme.value = DEFAULT_THEME
     density.value = 'normal'
     colorVision.value = 'default'
     sound.value = true
+    termTips.value = true
     visualQuality.value = 'full'
   }
 
@@ -49,12 +53,13 @@ export const useSettingsStore = defineStore('settings', () => {
         resetToDefaults()
         return
       }
-      const data = JSON.parse(raw) as { theme?: unknown; density?: unknown; colorVision?: unknown; sound?: unknown; visualQuality?: unknown }
+      const data = JSON.parse(raw) as { theme?: unknown; density?: unknown; colorVision?: unknown; sound?: unknown; visualQuality?: unknown; termTips?: unknown }
       theme.value = resolveThemeName(data?.theme)
       density.value = data?.density === 'compact' ? 'compact' : 'normal'
       colorVision.value = data?.colorVision === 'safe' ? 'safe' : 'default'
       sound.value = typeof data?.sound === 'boolean' ? data.sound : true
       visualQuality.value = visualQualityOf(data?.visualQuality)
+      termTips.value = data?.termTips !== false
     } catch {
       // 损坏偏好直接回暗色曜石默认。
       resetToDefaults()
@@ -65,6 +70,7 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       localStorage.setItem(KEY, JSON.stringify({
         theme: theme.value, density: density.value, colorVision: colorVision.value, sound: sound.value, visualQuality: visualQuality.value,
+        termTips: termTips.value,
       }))
     } catch {
       /* 忽略 */
@@ -141,6 +147,11 @@ export const useSettingsStore = defineStore('settings', () => {
     persist()
   }
 
+  function setTermTips(value: boolean) {
+    termTips.value = value
+    persist()
+  }
+
   function setVisualQuality(value: VisualQuality) {
     visualQuality.value = visualQualityOf(value)
     persist()
@@ -182,7 +193,7 @@ export const useSettingsStore = defineStore('settings', () => {
   })
 
   return {
-    theme, density, colorVision, sound, visualQuality, systemReducedMotion, pageVisible, reducedMotion,
-    init, load, applyAll, setTheme, setDensity, setColorVision, setSound, setVisualQuality, attachVisualDocument,
+    theme, density, colorVision, sound, termTips, visualQuality, systemReducedMotion, pageVisible, reducedMotion,
+    init, load, applyAll, setTheme, setDensity, setColorVision, setSound, setTermTips, setVisualQuality, attachVisualDocument,
   }
 })

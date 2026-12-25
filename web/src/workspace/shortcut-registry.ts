@@ -248,6 +248,7 @@ export const GLOBAL_SHORTCUT_SPECS: readonly ShortcutSpec[] = [
   { id: 'global.slot.7', combo: '7', desc: '多屏切组内第 7 面板', scope: 'global' },
   { id: 'global.slot.8', combo: '8', desc: '多屏切组内第 8 面板', scope: 'global' },
   { id: 'global.slot.9', combo: '9', desc: '多屏切组内第 9 面板', scope: 'global' },
+  { id: 'global.view.level', combo: 'Shift+V', desc: '简洁视图 / 专业视图切换', scope: 'global' },
   { id: 'global.panel.trade', combo: 'Shift+T', desc: '打开交易面板', scope: 'global' },
   { id: 'global.killswitch', combo: 'Shift+K', desc: '打开 Kill Switch 急停确认', scope: 'global' },
   { id: 'global.panel.limit-ladder', combo: 'Shift+M', desc: '打开涨停梯队面板', scope: 'global' },
