@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
         :class="{ warn: risk.killActive, muted: !riskCurrent && !risk.killActive }"
         :title="riskHint"
         @click="routeClick('risk', 'risk-chain')"
-      >Kill Switch {{ killText }}</button>
+      >急停 {{ killText }}</button>
       <button
         type="button"
         class="cell bell"

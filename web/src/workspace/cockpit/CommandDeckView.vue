@@ -1423,10 +1423,10 @@ onBeforeUnmount(() => {
                 'has-pending': hitlStatus.count > 0,
               }"
               :aria-selected="rightTab === 'hitl'"
-              :title="hitlStatus.count > 0 ? `有 ${hitlStatus.count} 笔 L2 异常闸门挂起待裁决` : 'HITL 裁决队列'"
+              :title="hitlStatus.count > 0 ? `有 ${hitlStatus.count} 笔委托因异常停下来等你裁决（HITL）` : '没有等你裁决的委托（HITL）'"
               @click="rightTab = 'hitl'"
             >
-              <span>HITL</span>
+              <span>待裁决</span>
               <span v-if="hitlStatus.count > 0" class="right-hitl-cnt mono">({{ hitlStatus.count }})</span>
               <span
                 v-if="hitlStatus.count > 0 && hitlStatus.remainingSec != null"
