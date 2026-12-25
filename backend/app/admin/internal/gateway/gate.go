@@ -840,7 +840,7 @@ func matchRouteURL(u *url.URL) (route, bool) {
 
 // routes 声明桌面端 /api/* 到各后端微服务的权威转发与前缀重写表（按顺序最先命中）：
 //   - market   : /api/market/*   -> /v1/market/*   (含 V2: /auction/board, /microstructure/:symbol, /sector-roles, /regime/*, /lhb/seats)
-//   - intel    : 升级路由原样透传 (/narratives, /events/*, /causal-graph*, /policy-diff, /holding-shock)；其余 /api/intel/* -> /v1/intel/*
+//   - intel    : 升级路由原样透传 (/narratives, /events/*, /causal-graph*, /policy-diff, /holding-shock, /impact/*)；其余 /api/intel/* -> /v1/intel/*
 //   - risk     : /api/risk/*     -> /risk/v1/*
 //   - trade    : /api/trade/hitl/* 原样透传；其余 /api/trade/* -> /v1/trade/*
 //     (含 V2: /matrix, /matrix/rebalance-weights, /etf-rotation, /t0/status, /playbooks, /cash-repo/plan,
@@ -858,6 +858,7 @@ var routes = []route{
 	{name: "intel", prefix: "/api/intel/causal-graph", trim: "", join: "", timeout: 20 * time.Second},
 	{name: "intel", prefix: "/api/intel/policy-diff", trim: "", join: "", timeout: 20 * time.Second},
 	{name: "intel", prefix: "/api/intel/holding-shock", trim: "", join: "", timeout: 20 * time.Second},
+	{name: "intel", prefix: "/api/intel/impact/", trim: "", join: "", timeout: 20 * time.Second},
 	{name: "intel", prefix: "/api/intel/", trim: "/api/intel", join: "/v1/intel", timeout: 20 * time.Second},
 	{name: "intel", prefix: "/api/kb/", trim: "/api/kb", join: "/v1/kb", timeout: 20 * time.Second},
 	{name: "risk", prefix: "/api/risk/", trim: "/api/risk", join: "/risk/v1", timeout: 20 * time.Second},

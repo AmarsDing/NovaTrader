@@ -84,6 +84,9 @@ func Decide(in DecisionInput) Decision {
 	if in.Remaining == nil {
 		return out(ActionNotify, 1, false, "方向为专家假设，幅度尚未用历史数据验证")
 	}
+	if in.Calibration != nil && in.Calibration.Demote {
+		return out(ActionNotify, 1, false, append([]string{"这一类预测近期对账不合格，退回只提示"}, in.Calibration.Reasons...)...)
+	}
 	r := *in.Remaining
 	if in.Grade != GradeA && in.Grade != GradeB {
 		return out(ActionNotify, 1, false, "历史样本不足，区间只供参考")
@@ -159,6 +162,7 @@ type AssessInput struct {
 	Novelty   float64
 	Elapsed   float64 // 公开后经过的交易日
 	Horizon   int     // 0 用先验里的窗口
+	NoiseDays int     // 单次走势区间按几个交易日的波动算；0 与 Horizon 相同
 	// Explain 用含跳空的口径，Act 用可成交口径；都可为 nil。
 	Explain, Act *Tree
 	Decay        *DecayFit
@@ -282,7 +286,11 @@ func Assess(in AssessInput) Assessment {
 			a.Missing = append(a.Missing, "个股特质波动（按同类事件离散度计）")
 			vol = coef.EventSD / math.Sqrt(float64(h))
 		}
-		noise := vol * math.Sqrt(float64(h)) * 1e4
+		days := h
+		if in.NoiseDays > 0 {
+			days = in.NoiseDays
+		}
+		noise := vol * math.Sqrt(float64(days)) * 1e4
 		base := Effect{
 			ID: in.EventID, Type: pathKey(in.Path), Theta: full * share, SE: coef.PostSE * strength * share * 1e4, NEff: coef.NEff,
 			Quality: in.Quality, Novelty: in.Novelty, Exposure: 1,
