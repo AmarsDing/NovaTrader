@@ -10,6 +10,7 @@ import (
 
 	"server/app/strategy/internal/core"
 	"server/conf"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/config"
@@ -67,6 +68,7 @@ func main() {
 			s.IntelAddr = v
 		}
 	}
+	internalhttp.MustCheck(Name, bc.GetStrategy().GetHttp().GetAddr(), bc.GetStrategy().GetGrpc().GetAddr())
 	app, cleanup, err := wireApp(bc.GetStrategy(), bc.GetPostgres(), bc.GetRedis(), bc.GetNats(), logger)
 	if err != nil {
 		panic(err)

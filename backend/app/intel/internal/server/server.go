@@ -28,7 +28,7 @@ const maxRecvBytes = 32 << 20
 func NewHTTPServer(c *conf.Intel, svc *service.IntelService, kbs *kbsvc.KnowledgeService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Filter(internalhttp.Protect),
 		khttp.Address("127.0.0.1:2031"),
 	}
 	if h := c.GetHttp(); h != nil {
@@ -61,6 +61,8 @@ func NewHTTPServer(c *conf.Intel, svc *service.IntelService, kbs *kbsvc.Knowledg
 func NewGRPCServer(c *conf.Intel, svc *service.IntelService, kbs *kbsvc.KnowledgeService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
+		grpc.UnaryInterceptor(internalhttp.UnaryServer),
+		grpc.StreamInterceptor(internalhttp.StreamServer),
 		grpc.Address("127.0.0.1:2032"),
 		// 知识库上传整份文件，默认 4 MB 不够（M04 设计第 1 节）。
 		grpc.Options(ggrpc.MaxRecvMsgSize(maxRecvBytes)),

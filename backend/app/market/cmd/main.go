@@ -9,6 +9,7 @@ import (
 
 	"server/app/market/internal/core"
 	"server/conf"
+	"server/pkg/internalhttp"
 	alog "server/utils/log"
 
 	"github.com/go-kratos/kratos/v2"
@@ -58,6 +59,7 @@ func main() {
 		"service.name", Name,
 		"service.version", Version,
 	)
+	internalhttp.MustCheck(Name, bc.GetMarket().GetHttp().GetAddr(), bc.GetMarket().GetGrpc().GetAddr())
 	app, cleanup, err := wireApp(bc.GetMarket(), bc.GetPostgres(), bc.GetRedis(), bc.GetNats(), logger)
 	if err != nil {
 		panic(err)

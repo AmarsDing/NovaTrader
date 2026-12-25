@@ -28,7 +28,7 @@ const maxMsgBytes = 64 << 20
 func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Filter(internalhttp.Protect),
 		khttp.Address("127.0.0.1:2021"),
 	}
 	if h := c.GetHttp(); h != nil {
@@ -73,6 +73,8 @@ func NewHTTPServer(c *conf.Market, svc *service.MarketService, logger log.Logger
 func NewGRPCServer(c *conf.Market, svc *service.MarketService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
+		grpc.UnaryInterceptor(internalhttp.UnaryServer),
+		grpc.StreamInterceptor(internalhttp.StreamServer),
 		grpc.Address("127.0.0.1:2022"),
 		grpc.Options(ggrpc.MaxSendMsgSize(maxMsgBytes)),
 	}

@@ -9,6 +9,7 @@ import (
 
 	"server/app/datahub/internal/core"
 	"server/conf"
+	"server/pkg/internalhttp"
 	alog "server/utils/log"
 
 	"github.com/go-kratos/kratos/v2"
@@ -58,6 +59,7 @@ func main() {
 		"service.name", Name,
 		"service.version", Version,
 	)
+	internalhttp.MustCheck(Name, bc.GetDatahub().GetHttp().GetAddr(), bc.GetDatahub().GetGrpc().GetAddr())
 	app, cleanup, err := wireApp(bc.GetDatahub(), bc.GetPostgres(), bc.GetRedis(), bc.GetNats(), logger)
 	if err != nil {
 		panic(err)

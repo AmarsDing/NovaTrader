@@ -9,6 +9,7 @@ import (
 
 	"server/app/brain/internal/core"
 	"server/conf"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/config"
@@ -55,6 +56,7 @@ func main() {
 	if err := c.Scan(&bc); err != nil {
 		panic(err)
 	}
+	internalhttp.MustCheck(Name, bc.GetBrain().GetHttp().GetAddr(), bc.GetBrain().GetGrpc().GetAddr())
 	app, cleanup, err := wireApp(bc.GetBrain(), bc.GetPostgres(), bc.GetNats(), logger)
 	if err != nil {
 		panic(err)
