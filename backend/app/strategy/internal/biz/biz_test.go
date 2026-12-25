@@ -492,8 +492,8 @@ func TestScanCreatesSignal(t *testing.T) {
 	if rule < 85 || rule > 88 {
 		t.Fatalf("rule score %.2f", rule)
 	}
-	// V2 FuseV2: firstboard × WARM 适配乘数 = 1.05, MetaScore = 0.4*rule + 0.6*80 ≈ 82.68 → Final ≈ 86.814 (>=85 高价值)
-	near(t, "final", sig.FinalScore, 1.05*(0.4*rule+0.6*80), 1e-9)
+	// V2 FuseV2: firstboard × WARM 适配乘数 = 1.05, MetaScore = 0.8*rule + 0.2*80 ≈ 85.35 → Final ≈ 89.61 (>=85 高价值)
+	near(t, "final", sig.FinalScore, 1.05*(0.8*rule+0.2*80), 1e-9)
 	if sig.AIScore == nil || *sig.AIScore != 80 || sig.AIDegraded || !sig.HighValue {
 		t.Fatalf("ai fields %+v", sig)
 	}
@@ -547,6 +547,11 @@ func TestScanDegraded(t *testing.T) {
 	}
 }
 
+// modelHeavy 把模型权重调到 0.6，用来检验“模型分决定去留”时的流程；默认权重只有 0.2。
+func modelHeavy() map[string]string {
+	return map[string]string{"m06.rule_weight": "0.4", "m06.ai_weight": "0.6"}
+}
+
 func TestScanDiscardedAndBelow(t *testing.T) {
 	e := newEnv(t, &fakeAnalyzer{fn: func(AnalyzeInput) (AnalyzeOutput, error) {
 		return AnalyzeOutput{Discarded: true, Reason: "证据不足"}, nil
@@ -554,7 +559,7 @@ func TestScanDiscardedAndBelow(t *testing.T) {
 	if rep := scan(t, e, ScanRequest{}); len(rep.Signals) != 0 || rep.Misses[MissAIInvalid] != 1 {
 		t.Fatalf("discarded %+v", rep)
 	}
-	e = newEnv(t, scoreAI(20), nil, firstBoard("600000.SH"))
+	e = newEnv(t, scoreAI(20), modelHeavy(), firstBoard("600000.SH"))
 	if rep := scan(t, e, ScanRequest{}); len(rep.Signals) != 0 || rep.Misses[MissBelow] != 1 {
 		t.Fatalf("below %+v", rep)
 	}
