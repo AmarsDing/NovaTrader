@@ -67,7 +67,9 @@ var defs = []Def{
 	{Key: Rev5, Label: "5 日反转", Formula: "−Σ ln(1+r)，5 日", Group: "reversal", Warmup: 4,
 		calc: func(s *series) []float64 { return roll(5, 4, s.r, func(v []float64) float64 { return -sumLog(v) }) }},
 	{Key: Rev20, Label: "20 日反转", Formula: "−Σ ln(1+r)，20 日", Group: "reversal", Warmup: minWin,
-		calc: func(s *series) []float64 { return roll(win, minWin, s.r, func(v []float64) float64 { return -sumLog(v) }) }},
+		calc: func(s *series) []float64 {
+			return roll(win, minWin, s.r, func(v []float64) float64 { return -sumLog(v) })
+		}},
 	{Key: TwRev20, Label: "换手加权反转", Formula: "−Σ(r·turn)/Σturn，20 日", Group: "reversal", Warmup: minWin,
 		calc: func(s *series) []float64 { return twrev(s.r, s.w) }},
 	{Key: AbTurn, Label: "异常换手", Formula: "−mean20(turn)/mean250(turn)", Group: "activity", Warmup: minLongWin, Turn: true,
