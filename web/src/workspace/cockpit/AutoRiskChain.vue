@@ -507,7 +507,7 @@ const drillRejects = computed(() =>
       <template v-else>
         <!-- 机构级五大硬护栏矩阵（90-8-2 静默至越界） -->
         <div class="guards" aria-label="R14合规划线、R17危机降仓、公司行动避雷、R18/R19集中度与尾部预算、PB3停牌空间">
-          <article class="guard" :class="{ 'is-alert': r14Metrics.alerted }" @click="openRuleDrill('R14')">
+          <article class="guard" :class="{ 'is-alert': r14Metrics.alerted }" tabindex="0" @keydown.enter.self="openRuleDrill('R14')" @click="openRuleDrill('R14')">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R14</span>
               <strong class="guard__title">2025 合规三红线</strong>
@@ -539,7 +539,7 @@ const drillRejects = computed(() =>
             </div>
           </article>
 
-          <article class="guard" :class="{ 'is-alert': (r17Meta.tier ?? 0) >= 1 }" @click="openRuleDrill('R17')">
+          <article class="guard" :class="{ 'is-alert': (r17Meta.tier ?? 0) >= 1 }" tabindex="0" @keydown.enter.self="openRuleDrill('R17')" @click="openRuleDrill('R17')">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R17</span>
               <strong class="guard__title">四级危机降仓</strong>
@@ -943,6 +943,11 @@ const drillRejects = computed(() =>
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--nt-sp-2);
+}
+
+.guard:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 .guard {

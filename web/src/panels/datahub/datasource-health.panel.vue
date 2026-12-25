@@ -202,7 +202,7 @@ onBeforeUnmount(() => {
         >
           <template #enabled="{ row }">
             <span @click.stop>
-              <NtSwitch v-if="!auth.isViewer()" :model-value="row.enabled" @update:model-value="toggleRow(row, $event)" />
+              <NtSwitch v-if="!auth.isViewer()" :aria-label="`启用数据源 ${row.name}`" :model-value="row.enabled" @update:model-value="toggleRow(row, $event)" />
               <span v-else>{{ row.enabled ? '开' : '关' }}</span>
             </span>
           </template>

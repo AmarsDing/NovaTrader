@@ -598,6 +598,10 @@ watch(
               v-for="card in pendingCards"
               :key="card.ticket.id"
               :class="[{ on: selectedId === card.ticket.id }, bandClass(card.ticket.side)]"
+              tabindex="0"
+              :aria-current="selectedId === card.ticket.id ? 'true' : undefined"
+              @keydown.enter.self="pick(card.ticket.id)"
+              @keydown.space.self.prevent="pick(card.ticket.id)"
               @click="pick(card.ticket.id)"
             >
               <span class="row">
@@ -629,6 +633,10 @@ watch(
               v-for="card in executedCards"
               :key="card.ticket.id"
               :class="[{ on: selectedId === card.ticket.id }, bandClass(card.ticket.side)]"
+              tabindex="0"
+              :aria-current="selectedId === card.ticket.id ? 'true' : undefined"
+              @keydown.enter.self="pick(card.ticket.id)"
+              @keydown.space.self.prevent="pick(card.ticket.id)"
               @click="pick(card.ticket.id)"
             >
               <span class="row">
@@ -1079,6 +1087,11 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.lane li:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 /* FE-O2 票卡标准化：票卡两行——头行 时间/代码/状态徽标，副行 方向/分数/入场区间/有效期倒计时；

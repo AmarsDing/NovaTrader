@@ -551,7 +551,7 @@ function discardDraft() {
 }
 async function saveCurrent() {
   if (!current.value || saving.value || auth.isViewer()) return
-  if (schemaError.value) { error.value = '配置 schema 不可达，不能保存（R-UI-38）'; return }
+  if (schemaError.value) { error.value = '配置项目录没取到，这次不能保存。请检查后台连接后重试'; return }
   if (!configLoaded.value || !configSnapshot.value) { error.value = '还没读到版本化配置，无法保存'; return }
   error.value = ''; hint.value = ''; saving.value = true
   const generation = configGeneration
@@ -655,7 +655,7 @@ onBeforeUnmount(() => {
 
       <div class="cfg__main">
         <p v-if="schemaError" class="cfg-schema-error" role="alert" data-testid="schema-error">
-          配置结构已变更或不可达：{{ schemaError }}。字段目录由后端下发，本次不能保存任何配置分类（R-UI-38）。
+          配置项目录没取到，为避免存错，暂时不能保存。{{ schemaError }}
         </p>
 
         <section v-if="currentId === 'look'" class="block">

@@ -52,6 +52,7 @@ import { calcPriceCage, isCallAuctionPhase, noCancelWindowCountdown } from '@/ut
 import { deskNotify } from '@/utils/notify'
 import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
+import { formatDateTime } from '@/utils/time'
 import { sizeByRisk } from '@/view/signal-evidence'
 import {
   isNonTerminalOrderStatus,
@@ -2309,7 +2310,7 @@ defineExpose({
       <NtBadge tone="accent">信号 {{ localSignalCtx.signalId || '—' }}</NtBadge>
       <span>策略版本 {{ localSignalCtx.strategyVersionId || '—' }}</span>
       <span>{{ localSignalCtx.book || '—' }}</span>
-      <span>有效至 {{ localSignalCtx.validUntil || '—' }}</span>
+      <span>有效至 {{ formatDateTime(localSignalCtx.validUntil) || '—' }}</span>
     </p>
 
     <!-- EMS 算法拆单计划预览（含 cageClamped 徽标） -->

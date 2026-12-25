@@ -509,7 +509,7 @@ onBeforeUnmount(() => {
 
     <section class="nt-panel">
       <h2 class="nt-panel__title">候选池</h2>
-      <textarea v-model="draft" class="draft" rows="3" placeholder="000001.SZ 600519.SH …（空格或逗号分隔）" />
+      <textarea v-model="draft" class="draft" rows="3" aria-label="要登记的股票代码，空格或逗号分隔" placeholder="000001.SZ 600519.SH …（空格或逗号分隔）" />
       <div class="row">
         <NtButton v-if="!auth.isViewer()" size="sm" :loading="saving" :disabled="!draft.trim()" @click="save">登记</NtButton>
         <NtButton size="sm" variant="quiet" :loading="quotesLoading" :disabled="!activeWatchSymbols.length" @click="refreshWatchQuotes()">刷新报价</NtButton>

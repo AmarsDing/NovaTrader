@@ -1682,6 +1682,31 @@ onBeforeUnmount(() => {
   }
 }
 
+/* 1366 屏打开智脑抽屉后舱面约 920px 宽：以前下单舱被排到 K 线和持仓下面，要滚 660px 才看得到。
+   这一档让下单舱紧跟在信号队列下面，与 K 线同屏。336px 是下单舱自己的最小宽度。 */
+@container (min-width: 880px) and (max-width: 1120px) {
+  .deck-grid {
+    grid-template-columns: minmax(336px, 1fr) minmax(0, 1.6fr);
+    grid-template-rows: auto 1fr;
+    align-items: start;
+  }
+
+  .deck-col--left {
+    grid-area: 1 / 1;
+    max-height: 340px;
+  }
+
+  .deck-col--right {
+    grid-area: 2 / 1;
+  }
+
+  .deck-col--center {
+    grid-area: 1 / 2 / span 2;
+    position: sticky;
+    top: 0;
+  }
+}
+
 @container (max-width: 760px) {
   .deck-grid {
     grid-template-columns: minmax(0, 1fr);

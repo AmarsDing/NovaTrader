@@ -109,7 +109,7 @@ function wideOf(row: SchemaFormRow): boolean {
 <template>
   <div class="nt-schema-form" data-testid="nt-schema-form">
     <p v-if="schemaError" class="nt-schema-form__error" role="alert">
-      配置结构已变更或不可达：{{ schemaError }}。字段目录由后端下发，本次不能编辑任何配置（R-UI-38）。
+      配置项目录没取到，为避免改错，暂时不能编辑。{{ schemaError }}
     </p>
     <div v-else-if="layout === 'cards' && blocks" class="nt-schema-form__cards">
       <article v-for="block in blocks" :key="block.title" class="nt-schema-form__card">

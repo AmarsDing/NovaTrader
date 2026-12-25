@@ -98,19 +98,19 @@ onMounted(check)
         <NovaStatusPulse :active="healthTone === 'ok'" />
         <div>
           <h1 class="title">NovaTrader 智脑</h1>
-          <p class="desc">AI 驱动的超短线交易控制中枢</p>
+          <p class="desc">A 股短线信号、下单与风控，一处看清</p>
         </div>
       </div>
 
       <form class="form" @submit.prevent="onSubmit">
-        <NtInput v-model="username" label="账号" placeholder="用户名 / 邮箱" />
-        <NtInput v-model="password" label="密码" type="password" placeholder="••••••••" />
+        <NtInput v-model="username" label="账号" placeholder="用户名 / 邮箱" autocomplete="username" />
+        <NtInput v-model="password" label="密码" type="password" placeholder="••••••••" autocomplete="current-password" />
 
         <div class="node-box">
           <div class="node-bar">
-            <p class="status" :class="`status--${healthTone}`">
+            <p class="status" :class="`status--${healthTone}`" role="status" :title="`${health} · ${portLabel}`">
               <span class="status__dot" aria-hidden="true" />
-              <span>连接 {{ health }} · {{ portLabel }}</span>
+              <span>{{ healthTone === 'ok' ? '后台已连接' : healthTone === 'checking' ? '正在检测后台' : '连不上后台，请先启动后台服务' }}</span>
             </p>
             <button
               type="button"
@@ -119,13 +119,13 @@ onMounted(check)
               aria-controls="login-node-settings"
               @click="toggleNodeSettings"
             >
-              <span>节点连接设置</span>
+              <span>连接设置</span>
               <span class="node-toggle__caret" :class="{ open: nodeSettingsOpen }" aria-hidden="true">▾</span>
             </button>
           </div>
 
           <div v-if="nodeSettingsOpen" id="login-node-settings" class="node-panel">
-            <NtInput v-model="host" label="admin 主机" mono @blur="check" />
+            <NtInput v-model="host" label="后台地址" mono @blur="check" />
             <div class="ports">
               <NtInput v-model="httpPort" label="HTTP 端口" mono @blur="check" />
               <NtInput v-model="wsPort" label="WebSocket 端口" mono @blur="check" />
@@ -133,15 +133,15 @@ onMounted(check)
           </div>
         </div>
 
-        <p v-if="auth.error" class="err">{{ auth.error }}<span v-if="showStartHint">——先启动 admin 服务再登录</span></p>
+        <p v-if="auth.error" class="err" role="alert">{{ auth.error }}<span v-if="showStartHint">——先启动后台服务（admin）再登录</span></p>
 
         <NtButton type="submit" variant="primary" block :loading="auth.loading">
-          {{ auth.loading ? '验证中…' : '进入驾驶舱' }}
+          {{ auth.loading ? '验证中…' : '登录' }}
         </NtButton>
-        <NtButton v-if="auth.canLocal" block @click="onLocal">仍进入驾驶舱（本地会话）</NtButton>
+        <NtButton v-if="auth.canLocal" block @click="onLocal">先进去看看（不连后台，没有真实数据）</NtButton>
       </form>
 
-      <p class="hint">桌面端把令牌写入系统凭据库。本地会话不会伪造账户数字，顶栏会标明不是实时。</p>
+      <p class="hint">登录凭证只保存在这台电脑的系统凭据库里。没连上后台时，界面会写「没取到」，不会编数字。</p>
     </div>
   </BlankLayout>
 </template>
