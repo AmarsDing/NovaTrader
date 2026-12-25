@@ -57,6 +57,7 @@ import { canCancelOrder, clock, messageOf, missLabel, orderStatusLabel, price, r
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
 import { blockingGaps, gateItems, PLAN_AUTH_GATES } from '@/utils/preflight'
 import { buildMissed, groupMissed, PAPER_DAYS_REQUIRED } from '@/view/decision-desk'
+import LiveChannelNotice from '@/widgets/LiveChannelNotice.vue'
 import PaperAdmission from '@/view/PaperAdmission.vue'
 import {
   admissionDots,
@@ -878,7 +879,7 @@ onBeforeUnmount(() => {
           <div class="ap-band__head">
             <div class="ap-band__title-wrap">
               <h2 class="ap-band__title">20日 SIM 准入</h2>
-              <NtHint text="实盘四级爬坡第一门禁：连续 20 个真实交易日模拟盘无对账差错、无合规越界、含完整收盘证明，方可放行实盘总闸与 L2/L3 权限。" />
+              <NtHint text="实盘四级爬坡第一门禁：连续 20 个真实交易日模拟盘无对账差错、无风控越界、含完整收盘证明，方可放行实盘总闸与 L2/L3 权限。" />
               <NtBadge :tone="admission.liveEnabled ? 'success' : 'warn'">
                 实盘{{ admission.liveEnabled ? '已放行' : '锁定' }}
               </NtBadge>
@@ -912,7 +913,7 @@ onBeforeUnmount(() => {
           <div class="ap-band__head">
             <div class="ap-band__title-wrap">
               <h2 class="ap-band__title">执行网关</h2>
-              <NtHint text="支持 MiniQMT（xtquant 主通道）与东财量化终端 CSV 文件单（备通道）。所有实盘委托必须经 Go EMS 价格笼子钳位与 R01–R19 风控链。" />
+              <NtHint text="模拟盘始终可用。MiniQMT 与文件单实盘通道默认停用：个人投资者不在券商外部接入的客户范围内，机构客户须声明客户类型并取得券商书面确认后由部署者启用。启用后所有实盘委托仍要过价格笼子与 R01–R19 风控。" />
               <NtBadge :tone="admission.brokerConnected ? 'neutral' : 'warn'">
                 柜台{{ admission.brokerConnected ? '已连接' : '未连接' }}
               </NtBadge>
@@ -938,6 +939,7 @@ onBeforeUnmount(() => {
               禁买 {{ blockedBuySymbols.length }}
             </span>
           </div>
+          <LiveChannelNotice />
         </section>
       </div>
 
@@ -1525,6 +1527,7 @@ onBeforeUnmount(() => {
 
     <!-- 模态 4：内联 20 日 SIM 准入核验（零 Dock 弹出） -->
     <NtModal v-model:open="admissionModalOpen" title="20 日 SIM 准入核验与实盘总闸" width="700px">
+      <LiveChannelNotice />
       <PaperAdmission />
       <template #footer>
         <NtButton size="sm" variant="quiet" @click="admissionModalOpen = false">关闭</NtButton>

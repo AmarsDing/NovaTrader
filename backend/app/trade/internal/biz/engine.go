@@ -70,6 +70,7 @@ type Engine struct {
 	risk                  Checker
 	set                   Settings
 	liveBroker            LiveBroker // 统一实盘出口（MiniQMT 主 / 东财文件单 emfile 备）；nil 时 LIVE 出口 fail-closed
+	liveBlocked           string     // 通道被准入声明停用的原因；非空时 LIVE 新单直接按此拒绝
 	liveStartupReconciled bool       // 实盘连接后是否已通过启动三方对账
 	liveLastReconciledAt  time.Time
 	evidenceOKUntil       time.Time // 运行证据「合格」结论的短缓存，见 runEvidenceReady
@@ -206,6 +207,9 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 			chName = "unconfigured"
 		}
 		order.Channel = chName
+		if e.liveBlocked != "" {
+			return reject(e.liveBlocked)
+		}
 		if !e.set.BrokerConnected {
 			return reject("实盘柜台通道尚未接入或未完成对账")
 		}

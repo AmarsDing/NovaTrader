@@ -159,7 +159,7 @@ const totalRejectsToday = computed<number | null>(() =>
   props.rejectsReady ? props.rejects.length : null,
 )
 
-/* ── R14 2025 合规三红线实时读数（严守 没取到 ≠ 0，未核对阈值一律展示 —） ─── */
+/* ── R14 程序化交易自设保守线实时读数（严守 没取到 ≠ 0，未核对阈值一律展示 —） ─── */
 const r14Metrics = computed(() => {
   const cancelLim = findLimit([/cancel.*ratio/i, /撤单率/])
   const restLim = findLimit([/rest.*sec|min_order_rest/i, /留存/])
@@ -355,7 +355,7 @@ const r18R19Meters = computed<{
       label = '近红线'
       tone = 'warn'
     } else if (anyVerified) {
-      label = '合规'
+      label = '预算内'
       tone = 'neutral'
     }
   }
@@ -449,7 +449,7 @@ const drillRejects = computed(() =>
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">风控链 R01–R19</h2>
         <NtHint
-          text="Fail-Closed 确定性 Go 风控链（R01–R19）：大模型与 Kronos 永不绕过风控直接下单。涵盖 R04 ±2% 价格笼子、R09 板块集中度、R14 2025 合规三红线、R17 四级危机降仓、R18 个股(≤0.15)/板块(≤0.25) HHI 集中度与 R19 组合 CVaR(95% ≤2.5%) 预算，以及 PB3 严重异动停牌空间。"
+          text="Fail-Closed 确定性 Go 风控链（R01–R19）：大模型与 Kronos 永不绕过风控直接下单。涵盖 R04 ±2% 价格笼子、R09 板块集中度、R14 程序化交易保守线（本系统自设，交易所未公布对应数值，低于它不等于合规）、R17 四级危机降仓、R18 个股(≤0.15)/板块(≤0.25) HHI 集中度与 R19 组合 CVaR(95% ≤2.5%) 预算，以及 PB3 严重异动停牌空间。"
         />
         <NtBadge v-if="offline" tone="warn">离线</NtBadge>
         <NtBadge v-else-if="(totalRejectsToday ?? 0) > 0" tone="warn">
@@ -506,11 +506,11 @@ const drillRejects = computed(() =>
 
       <template v-else>
         <!-- 机构级五大硬护栏矩阵（90-8-2 静默至越界） -->
-        <div class="guards" aria-label="R14合规划线、R17危机降仓、公司行动避雷、R18/R19集中度与尾部预算、PB3停牌空间">
+        <div class="guards" aria-label="R14自设保守线、R17危机降仓、公司行动避雷、R18/R19集中度与尾部预算、PB3停牌空间">
           <article class="guard" :class="{ 'is-alert': r14Metrics.alerted }" tabindex="0" @keydown.enter.self="openRuleDrill('R14')" @click="openRuleDrill('R14')">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R14</span>
-              <strong class="guard__title">2025 合规三红线</strong>
+              <strong class="guard__title">程序化保守线（自设）</strong>
               <NtBadge :tone="r14Metrics.badgeTone">
                 {{ r14Metrics.hits != null ? `拦 ${r14Metrics.hits}` : '—' }}
               </NtBadge>

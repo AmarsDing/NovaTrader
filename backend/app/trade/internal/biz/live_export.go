@@ -38,6 +38,13 @@ func (e *Engine) AttachLiveBroker(b LiveBroker) {
 	e.liveBroker = b
 }
 
+// SetLiveBlocked 记下实盘通道被停用的原因，拒单时直接告诉用户，而不是笼统说「未接入」。
+func (e *Engine) SetLiveBlocked(reason string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.liveBlocked = reason
+}
+
 // AttachFileBroker 兼容旧装配口：将东财文件单出口适配为 LiveBroker 后挂载。
 func (e *Engine) AttachFileBroker(b FileBroker) {
 	e.AttachLiveBroker(NewEMFileLiveBroker(b))

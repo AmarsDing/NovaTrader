@@ -361,3 +361,21 @@ export async function cancelExitRule(id: string, operator: string, opts?: TradeR
     ),
   )
 }
+
+export interface LiveChannelPolicy {
+  allowed: boolean
+  clientTypeLabel: string
+  reason: string
+  notice: string
+}
+
+/** 实盘通道（MiniQMT / 文件单）的准入声明。取不到时抛错，由调用方按「未核实」显示，不当作已放行。 */
+export async function getLiveChannelPolicy(opts?: TradeRequestOptions): Promise<LiveChannelPolicy> {
+  const raw = await callReq<RawRecord>('/api/trade/channel/policy', undefined, opts)
+  return {
+    allowed: pick(raw, 'allowed') === true,
+    clientTypeLabel: pick<string>(raw, 'clientTypeLabel', 'client_type_label') || '',
+    reason: pick<string>(raw, 'reason') || '',
+    notice: pick<string>(raw, 'notice') || '',
+  }
+}

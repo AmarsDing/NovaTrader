@@ -335,7 +335,7 @@ onBeforeUnmount(() => {
     <header class="nt-card-head rc-head">
       <div class="rc-head__left">
         <h1 class="nt-title">风控链 R01–R19</h1>
-        <NtHint text="覆盖 R01–R19 完整风控规则链（含 R14 合规三红线、R17 危机流动性降仓、R18 HHI 集中度、R19 组合 CVaR）、实时限额水位与当日拒绝明细。" />
+        <NtHint text="覆盖 R01–R19 完整风控规则链（含 R14 程序化交易自设保守线、R17 危机流动性降仓、R18 HHI 集中度、R19 组合 CVaR）、实时限额水位与当日拒绝明细。" />
         <NtBadge tone="neutral" class="mono">{{ risk.mode || '—' }}</NtBadge>
         <NtBadge v-if="risk.killActive" :tone="statusOf('risk.killswitch').tone" dot>Kill Switch {{ statusOf('risk.killswitch').text }}</NtBadge>
         <NtBadge v-if="risk.marketBreaker" :tone="statusOf('risk.breaker').tone">{{ statusOf('risk.breaker').text }} {{ risk.marketBreaker }}</NtBadge>

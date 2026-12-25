@@ -736,7 +736,7 @@ const emsSliceError = computed<string>(() => {
     }
   } else if (algoMode.value === 'POV') {
     if (!Number.isFinite(algoParticipationCap.value) || algoParticipationCap.value <= 0 || algoParticipationCap.value > 0.05 + 1e-9) {
-      return 'POV 参与率须在 0.5%–5.0% 之间（严守 R14 ≤5% 合规红线）'
+      return 'POV 参与率须在 0.5%–5.0% 之间（R14 自设上限 5%）'
     }
   }
   return ''

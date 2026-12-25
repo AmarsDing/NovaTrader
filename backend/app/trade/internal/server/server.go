@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	v1 "server/api/trade/v1"
+	"server/app/trade/internal/core"
 	"server/app/trade/internal/service"
 	"server/conf"
 	"server/pkg/internalhttp"
@@ -53,6 +54,10 @@ func NewHTTPServer(c *conf.Trade, svc *service.TradeService, admission *service.
 	v1.RegisterAdmissionHTTPServer(srv, admission)
 	v1.RegisterNavHTTPServer(srv, nav)
 	mountDesk(srv, svc)
+	// 通道准入声明的只读说明，界面用它解释「为什么实盘通道停用」。
+	srv.Route("/").GET("/v1/trade/channel/policy", func(ctx khttp.Context) error {
+		return ctx.Result(http.StatusOK, core.LiveAccessFromEnv())
+	})
 	return srv
 }
 

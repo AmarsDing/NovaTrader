@@ -44,6 +44,7 @@ func TestNewLiveChannelUnconfigured(t *testing.T) {
 }
 
 func TestNewLiveChannelStartupFailuresHonestDown(t *testing.T) {
+	declareLiveAccess(t)
 	t.Run("missing pem files", func(t *testing.T) {
 		lc := NewLiveChannel(&conf.Trade{BrokerFile: &conf.BrokerFile{
 			Url: "https://broker.local:9443", AccountId: "T123456",
@@ -98,6 +99,7 @@ func assertHonestDown(t *testing.T, lc *LiveChannel) {
 // 健康语义合法 → connected；服务端拉倒后连败满阈值 → down
 // （且从未建连的 idle 期失败只累计、不降级——G7 口径同一份折算）。
 func TestLiveProbeTransitions(t *testing.T) {
+	declareLiveAccess(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	fixture := newBrokerFixture(t, 0)
@@ -149,6 +151,7 @@ func TestLiveProbeTransitions(t *testing.T) {
 // TestLiveProbeSurfacesTransportUnknown 是 D7 的数据出口：探测成功时 Probe 必须把
 // broker-gw 健康载荷原样带回来（告警边沿判定在 Runner 侧，本层不做任何折算）。
 func TestLiveProbeSurfacesTransportUnknown(t *testing.T) {
+	declareLiveAccess(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	fixture := newBrokerFixture(t, 2)
@@ -228,6 +231,7 @@ func TestNoteLiveUnknownEdge(t *testing.T) {
 // 折算纪律：未探测/探测失败一律 fail-closed（默认关、任何失败立即回落关），
 // 健康探测成功才置位开——闸只认这条核验链，无配置/界面旁路。
 func TestProbeLiveBrokerConnectedGate(t *testing.T) {
+	declareLiveAccess(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	fixture := newBrokerFixture(t, 0)

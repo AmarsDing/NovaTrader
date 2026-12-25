@@ -75,7 +75,7 @@ func (s *RiskService) CheckOrder(ctx context.Context, req *v1.CheckOrderRequest)
 	return out, nil
 }
 
-// CheckCancel 执行独立撤单合规校验（R14 2025.07：最小挂单留存 + 撤单率 + 速度上限）。
+// CheckCancel 执行独立撤单校验（R14 自设保守线：最小挂单留存 + 撤单率 + 速度上限）。
 func (s *RiskService) CheckCancel(ctx context.Context, account risk.AccountType, placedAt time.Time, protectiveStop bool) (*v1.CheckOrderReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()

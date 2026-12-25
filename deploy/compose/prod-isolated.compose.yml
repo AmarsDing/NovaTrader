@@ -35,6 +35,9 @@ x-core-auth-env: &core-auth-env
   NT_TOKEN_TTL_HOURS: ${NT_TOKEN_TTL_HOURS:-24}
   NT_TRUSTED_PROXIES: ${NT_TRUSTED_PROXIES:-}
   NT_ALLOW_DEFAULT_PASSWORD: ${NT_ALLOW_DEFAULT_PASSWORD:-}
+  # 实盘通道准入声明，两项缺一就不装配 MiniQMT/文件单（见 deploy/README.md）。
+  NT_LIVE_CLIENT_TYPE: ${NT_LIVE_CLIENT_TYPE:-}
+  NT_LIVE_BROKER_CONFIRMED: ${NT_LIVE_BROKER_CONFIRMED:-}
 
 x-common-logging: &common-logging
   driver: json-file

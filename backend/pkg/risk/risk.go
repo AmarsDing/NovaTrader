@@ -1,4 +1,4 @@
-// Package risk 是事前风控的纯规则：参数、规则链 R01–R17（含 2025.07 合规红线与危机流动性降仓）、
+// Package risk 是事前风控的纯规则：参数、规则链 R01–R17（含程序化交易自设保守线与危机流动性降仓）、
 // 公司行动避雷器、盯盘、Kill Switch 状态和速度计数。
 // 这里不访问数据库和网络。risk 服务把内存里的账户、行情拼成 Input 再调用 Check；回测直接调用。
 package risk
@@ -186,7 +186,7 @@ type Market struct {
 }
 
 // Counters 是校验时的计数。BuysToday 是当日已放行买单数；LastSecond、Today 是申报加撤单笔数。
-// OrdersToday/CancelsToday 与 SymbolMinuteVolume/SymbolMinuteAmount 用于 R14 2025.07 合规门禁。
+// OrdersToday/CancelsToday 与 SymbolMinuteVolume/SymbolMinuteAmount 用于 R14 自设门禁。
 type Counters struct {
 	BuysToday          int     `json:"buys_today"`
 	LastSecond         int     `json:"last_second"`

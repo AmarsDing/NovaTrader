@@ -28,6 +28,9 @@ services:
       NT_AUTH_KEY: ${NT_AUTH_KEY:-}
       # 服务间令牌：单容器部署内部端口只听回环，可留空；设了就全部进程一起生效。
       NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:-}
+      # 实盘通道准入声明，两项缺一就不装配 MiniQMT/文件单（见 deploy/README.md）。
+      NT_LIVE_CLIENT_TYPE: ${NT_LIVE_CLIENT_TYPE:-}
+      NT_LIVE_BROKER_CONFIRMED: ${NT_LIVE_BROKER_CONFIRMED:-}
       NT_ADMIN_PASSWORD: ${NT_ADMIN_PASSWORD:-}
       NT_VIEWER_PASSWORD: ${NT_VIEWER_PASSWORD:-}
       NT_ALLOWED_ORIGINS: ${NT_ALLOWED_ORIGINS:-}

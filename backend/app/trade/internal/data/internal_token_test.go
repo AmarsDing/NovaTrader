@@ -21,7 +21,7 @@ func TestRiskCheckCarriesInternalToken(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, _ = w.Write([]byte(`{"passed":true}`))
+		_, _ = w.Write([]byte(`{"approved":true,"volume":100}`))
 	}))
 	defer srv.Close()
 	c := NewRiskClient(&conf.Trade{RiskAddr: srv.URL})

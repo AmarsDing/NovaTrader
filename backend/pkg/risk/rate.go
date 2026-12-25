@@ -122,7 +122,7 @@ func (r *Rate) Counts(t time.Time) (lastSecond, today int) {
 	return len(r.recent), r.today
 }
 
-// ComplianceCounts 返回 R14 2025.07 合规所需的完整计数快照。
+// ComplianceCounts 返回 R14 自设保守线所需的完整计数快照。
 func (r *Rate) ComplianceCounts(t time.Time) (lastSecond, today, ordersToday, cancelsToday int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
