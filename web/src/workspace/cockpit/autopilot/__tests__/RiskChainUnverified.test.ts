@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it } from 'vitest'
 import type { PlaybookPosture } from '@/api/deep'
+import { pendingExposure } from '@/view/risk-scenario'
 import AutoRiskChain from '../../AutoRiskChain.vue'
 
 beforeEach(() => setActivePinia(createPinia()))
@@ -12,7 +13,7 @@ function posture(status: string): PlaybookPosture {
 }
 const mountWith = (status: string) =>
   mount(AutoRiskChain, {
-    props: { limits: [], limitsReady: true, rejects: [], rejectsReady: true, trend: null, playbookPosture: posture(status) },
+    props: { limits: [], limitsReady: true, rejects: [], rejectsReady: true, trend: null, pending: pendingExposure([], null, undefined), playbookPosture: posture(status) },
   })
 
 it('公司行动与危机档缺数据时不写「安全」「常态」', () => {
