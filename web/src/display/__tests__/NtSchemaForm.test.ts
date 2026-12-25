@@ -25,7 +25,7 @@ describe('NtSchemaForm R-UI-38', () => {
         rows: [row({ id: 'm06.select_score', field: { key: 'm06.select_score', label: '入选分', kind: 'number' }, value: '75' })],
       },
     })
-    expect(wrapper.text()).toContain('配置结构已变更或不可达')
+    expect(wrapper.text()).toContain('配置项目录没取到')
     expect(wrapper.text()).toContain('版本不受支持')
     expect(wrapper.findAllComponents(NtConfigField)).toHaveLength(0)
     expect(wrapper.findAll('[data-field]')).toHaveLength(0)

@@ -2251,7 +2251,7 @@ onMounted(() => {
       background: { type: ColorType.Solid, color: 'transparent' },
       textColor: palette.value.text2,
       fontFamily: CHART_TEXT_STYLE.fontFamily,
-      fontSize: 10,
+      fontSize: 11,
       panes: { separatorColor: palette.value.border1, separatorHoverColor: colorWithAlpha(palette.value.accent, 0.25) },
     },
     grid: {

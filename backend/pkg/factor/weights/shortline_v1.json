@@ -1,0 +1,16 @@
+{
+ "name": "shortline",
+ "version": "v1",
+ "title": "短线扫描的微结构与事件因子",
+ "sample": {"from": "", "to": "", "universe": "", "source": ""},
+ "label": "",
+ "verdict": "没有历史样本可算 IC，权重全部为 0，只展示不计分。prior 是改动前写死的数值，来自人工设定，不是由 IC 算出。",
+ "factors": [
+  {"key": "ofi_z", "weight": 0, "ic_mean": null, "nw_t": null, "days": 0, "prior": 0.22, "note": "需逐笔或盘口历史"},
+  {"key": "vpin_pct", "weight": 0, "ic_mean": null, "nw_t": null, "days": 0, "prior": 0.18, "note": "需逐笔历史"},
+  {"key": "kronos_up_prob", "weight": 0, "ic_mean": null, "nw_t": null, "days": 0, "prior": 0.22, "note": "需先做影子记录"},
+  {"key": "event_decayed_impact", "weight": 0, "ic_mean": null, "nw_t": null, "days": 0, "prior": 0.16, "note": "需事件时点数据"},
+  {"key": "chan_beichi_score", "weight": 0, "ic_mean": null, "nw_t": null, "days": 0, "prior": 0.12, "note": "可用日线补测，尚未评测"},
+  {"key": "seal_to_float_mv", "weight": 0, "ic_mean": null, "nw_t": null, "days": 0, "prior": 0.10, "note": "需封单与流通市值历史"}
+ ]
+}

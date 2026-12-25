@@ -189,7 +189,7 @@ const option = computed<EChartsCoreOption | null>(() => {
           position: 'insideEndTop',
           formatter: '1.000',
           color: p.text3,
-          fontSize: 10,
+          fontSize: 11,
           fontFamily: monoFont,
         },
         data: [{ yAxis: 1 }],
@@ -334,7 +334,7 @@ const option = computed<EChartsCoreOption | null>(() => {
         data: days,
         axisLine: { lineStyle: { color: p.border2 } },
         axisTick: { show: false },
-        axisLabel: { color: p.text3, fontSize: 10, fontFamily: monoFont },
+        axisLabel: { color: p.text3, fontSize: 11, fontFamily: monoFont },
       },
       yAxis: {
         type: 'value',
@@ -342,7 +342,7 @@ const option = computed<EChartsCoreOption | null>(() => {
         splitLine: { lineStyle: { color: p.border1 } },
         axisLabel: {
           color: p.text3,
-          fontSize: 10,
+          fontSize: 11,
           fontFamily: monoFont,
           formatter: (v: number) => (isNavScale ? v.toFixed(2) : String(v)),
         },
@@ -369,7 +369,7 @@ const option = computed<EChartsCoreOption | null>(() => {
             itemStyle: { color: p.danger, borderColor: p.bg2, borderWidth: 1 },
             label: {
               color: p.text0,
-              fontSize: 9,
+              fontSize: 11,
               fontFamily: monoFont,
               formatter: () => `${maxDdValue.toFixed(1)}%`,
             },
@@ -410,7 +410,7 @@ const option = computed<EChartsCoreOption | null>(() => {
           splitLine: { lineStyle: { color: p.border1, type: 'dashed' } },
           axisLabel: {
             color: p.text3,
-            fontSize: 10,
+            fontSize: 11,
             fontFamily: monoFont,
             formatter: (v: number) => `${v.toFixed(0)}%`,
           },
@@ -422,7 +422,7 @@ const option = computed<EChartsCoreOption | null>(() => {
           splitLine: { lineStyle: { color: p.border1, type: 'dashed' } },
           axisLabel: {
             color: p.text3,
-            fontSize: 10,
+            fontSize: 11,
             fontFamily: monoFont,
             formatter: (v: number) => v.toFixed(1),
           },
@@ -456,7 +456,7 @@ const option = computed<EChartsCoreOption | null>(() => {
           data: days,
           axisLine: { lineStyle: { color: p.border2 } },
           axisTick: { show: false },
-          axisLabel: { color: p.text3, fontSize: 10, fontFamily: monoFont },
+          axisLabel: { color: p.text3, fontSize: 11, fontFamily: monoFont },
         },
       ],
       yAxis: [
@@ -467,7 +467,7 @@ const option = computed<EChartsCoreOption | null>(() => {
           splitLine: { lineStyle: { color: p.border1 } },
           axisLabel: {
             color: p.text3,
-            fontSize: 10,
+            fontSize: 11,
             fontFamily: monoFont,
             formatter: (v: number) => (isNavScale ? v.toFixed(2) : String(v)),
           },
@@ -516,7 +516,7 @@ const option = computed<EChartsCoreOption | null>(() => {
         data: days,
         axisLine: { lineStyle: { color: p.border2 } },
         axisTick: { show: false },
-        axisLabel: { color: p.text3, fontSize: 10, fontFamily: monoFont },
+        axisLabel: { color: p.text3, fontSize: 11, fontFamily: monoFont },
       },
     ],
     yAxis: [
@@ -527,7 +527,7 @@ const option = computed<EChartsCoreOption | null>(() => {
         splitLine: { lineStyle: { color: p.border1 } },
         axisLabel: {
           color: p.text3,
-          fontSize: 10,
+          fontSize: 11,
           fontFamily: monoFont,
           formatter: (v: number) => (isNavScale ? v.toFixed(2) : String(v)),
         },
@@ -540,7 +540,7 @@ const option = computed<EChartsCoreOption | null>(() => {
         splitLine: { lineStyle: { color: p.border1, type: 'dashed' } },
         axisLabel: {
           color: p.text3,
-          fontSize: 10,
+          fontSize: 11,
           fontFamily: monoFont,
           formatter: (v: number) => `${v.toFixed(0)}%`,
         },
@@ -552,7 +552,7 @@ const option = computed<EChartsCoreOption | null>(() => {
         splitLine: { lineStyle: { color: p.border1, type: 'dashed' } },
         axisLabel: {
           color: p.text3,
-          fontSize: 10,
+          fontSize: 11,
           fontFamily: monoFont,
           formatter: (v: number) => v.toFixed(1),
         },

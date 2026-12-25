@@ -125,7 +125,8 @@ const PHASE: Record<string, string> = Object.fromEntries(SENTIMENT_STAGES.map((s
 export function phaseName(code: unknown): string {
   if (!code) return '—'
   const key = String(code)
-  return PHASE[key] || key
+  // regime 快照给小写码（warm），行情情绪给大写码（WARM）；两种都要出中文，否则监控页会露出英文代码
+  return PHASE[key] || PHASE[key.toUpperCase()] || key
 }
 
 const DIM_KEYS: Record<string, string[]> = {

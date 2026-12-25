@@ -103,7 +103,7 @@ export function buildEmotionPathOption(points: EmotionPathPoint[], p: Palette, o
   const marks = opts.phaseMarks
     ? shiftIndexes(points).map((m) => ({
         xAxis: labels[m.index]!,
-        label: { formatter: phaseName(m.phase), color: p.text2, fontSize: 10, position: 'end', distance: 2 },
+        label: { formatter: phaseName(m.phase), color: p.text2, fontSize: 11, position: 'end', distance: 2 },
       }))
     : []
   const phaseBands = buildPhaseBands(points, labels, p)
@@ -157,13 +157,13 @@ export function buildEmotionPathOption(points: EmotionPathPoint[], p: Palette, o
       boundaryGap: false,
       axisLine: { lineStyle: { color: p.border1 } },
       axisTick: { show: false },
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
       splitLine: { lineStyle: { color: p.border1 } },
-      axisLabel: { color: p.text3, fontSize: 10 },
+      axisLabel: { color: p.text3, fontSize: 11 },
     },
     series: [
       {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"sort"
+
+	"server/pkg/factor"
 )
 
 // 硬过滤的淘汰原因。
@@ -301,7 +303,8 @@ func medianFloat64(in []float64) float64 {
 type MultiFactorSpec struct {
 	Key          string  // Snapshot.Factors / Shortline 因子键名
 	Label        string  // 中文展示名（归因与诊断共用）
-	Weight       float64 // ICIR 权重（非负，6 因子之和为 1.0）
+	Weight       float64 // 有 IC 证据的权重，取自 factor.Shortline 权重表；没有证据为 0，只展示不计分
+	Prior        float64 // 没有证据时的人工先验，由 FuseParams.FactorPrior 决定是否启用
 	Sign         float64 // 方向：+1 越高越好，-1 越低越好（如 VPIN 毒性）
 	NeutralValue float64 // 小样本（<3 只观测）时的中性中心值
 	NaturalScale float64 // 小样本标准化尺度（>0）
@@ -316,6 +319,7 @@ type FactorContribution struct {
 	Value    *float64
 	ZScore   *float64
 	Weight   float64
+	Prior    float64 // 未启用的人工先验权重
 	Sign     float64
 	Points   float64 // 对 MetaScore（0..100 量纲）的精确贡献分值
 	Observed bool
@@ -331,32 +335,81 @@ type MultiFactorResult struct {
 	Contributions []FactorContribution // 按配置顺序记录全部 6 个核心因子的精确贡献（缺失项 Observed=false, Value=nil）
 }
 
-// DefaultMultiFactorSpecs 返回集成 6 大高频微结构/基础模型/事件/缠论/封单因子的默认 IC 权重配置。
+// weighted 表示至少有一个观测到的因子真正计分。
+func (r *MultiFactorResult) weighted() bool {
+	for _, c := range r.Contributions {
+		if c.Observed && c.Weight > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// shortlineTable 是短线因子权重表，随程序内置，装载失败属于打包错误。
+var shortlineTable = func() *factor.WeightTable {
+	t, err := factor.LoadWeights(factor.Shortline)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}()
+
+// DefaultMultiFactorSpecs 返回 6 个微结构/基础模型/事件/缠论/封单因子的配置，权重来自版本化权重表。
+// 此前这里写死 0.22/0.18/… 并称为 IC 权重，实际从未由 IC 算出；现在没有证据的一律为 0。
 func DefaultMultiFactorSpecs() []MultiFactorSpec {
+	specs := multiFactorScales()
+	for i := range specs {
+		for _, e := range shortlineTable.Factors {
+			if e.Key == specs[i].Key {
+				specs[i].Weight, specs[i].Prior = e.Weight, e.Prior
+			}
+		}
+	}
+	return specs
+}
+
+// WithPrior 给没有证据权重的因子启用 k 倍先验（k 取 0..1）。
+func WithPrior(specs []MultiFactorSpec, k float64) []MultiFactorSpec {
+	out := append([]MultiFactorSpec(nil), specs...)
+	for i := range out {
+		out[i].Weight = effectiveWeight(out[i].Weight, out[i].Prior, k)
+	}
+	return out
+}
+
+func effectiveWeight(weight, prior, k float64) float64 {
+	if weight > 0 || !isFinite(k) || k <= 0 {
+		return weight
+	}
+	return prior * math.Min(k, 1)
+}
+
+// multiFactorScales 是各因子的方向与单只股票没有截面可比时的标准化尺度。
+func multiFactorScales() []MultiFactorSpec {
 	return []MultiFactorSpec{
 		{
 			Key: FactorOFIZ, Label: "订单流失衡(OFI-Z)",
-			Weight: 0.22, Sign: +1, NeutralValue: 0.0, NaturalScale: 1.5,
+			Sign: +1, NeutralValue: 0.0, NaturalScale: 1.5,
 		},
 		{
 			Key: FactorVPINPct, Label: "成交毒性(VPIN分位)",
-			Weight: 0.18, Sign: -1, NeutralValue: 0.50, NaturalScale: 0.25, IsPercentile: true,
+			Sign: -1, NeutralValue: 0.50, NaturalScale: 0.25, IsPercentile: true,
 		},
 		{
 			Key: FactorKronosUpProb, Label: "Kronos上涨概率",
-			Weight: 0.22, Sign: +1, NeutralValue: 0.50, NaturalScale: 0.15,
+			Sign: +1, NeutralValue: 0.50, NaturalScale: 0.15,
 		},
 		{
 			Key: FactorEventDecayedImpact, Label: "事件衰减冲击I(t)",
-			Weight: 0.16, Sign: +1, NeutralValue: 0.0, NaturalScale: 0.50,
+			Sign: +1, NeutralValue: 0.0, NaturalScale: 0.50,
 		},
 		{
 			Key: FactorChanBeichiScore, Label: "缠论背驰强度",
-			Weight: 0.12, Sign: +1, NeutralValue: 0.0, NaturalScale: 0.50,
+			Sign: +1, NeutralValue: 0.0, NaturalScale: 0.50,
 		},
 		{
 			Key: FactorSealToFloatMV, Label: "封单流通市值比",
-			Weight: 0.10, Sign: +1, NeutralValue: 0.015, NaturalScale: 0.015,
+			Sign: +1, NeutralValue: 0.015, NaturalScale: 0.015,
 		},
 	}
 }
@@ -429,6 +482,7 @@ func computeMultiFactorCrossSection(snaps []Snapshot, specs []MultiFactorSpec, a
 				Key:    sp.Key,
 				Label:  sp.Label,
 				Weight: sp.Weight,
+				Prior:  sp.Prior,
 				Sign:   sp.Sign,
 			}
 			if rawVal, ok := rawByFactor[fIdx][s.Symbol]; ok {
@@ -481,6 +535,7 @@ func evaluateMultiFactorSnapshot(s Snapshot, specs []MultiFactorSpec, alphaScale
 			Key:    sp.Key,
 			Label:  sp.Label,
 			Weight: sp.Weight,
+			Prior:  sp.Prior,
 			Sign:   sp.Sign,
 		}
 		if rawVal, ok := readSpecFactor(s, sp); ok {

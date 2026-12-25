@@ -38,6 +38,8 @@ type Tx struct {
 	CausalGraphNode *CausalGraphNodeClient
 	// CollectCursor is the client for interacting with the CollectCursor builders.
 	CollectCursor *CollectCursorClient
+	// CompanyExposure is the client for interacting with the CompanyExposure builders.
+	CompanyExposure *CompanyExposureClient
 	// ConfigHead is the client for interacting with the ConfigHead builders.
 	ConfigHead *ConfigHeadClient
 	// ConfigReceipt is the client for interacting with the ConfigReceipt builders.
@@ -60,12 +62,20 @@ type Tx struct {
 	EquityUnlock *EquityUnlockClient
 	// EtfShare is the client for interacting with the EtfShare builders.
 	EtfShare *EtfShareClient
+	// EventAbnormalReturn is the client for interacting with the EventAbnormalReturn builders.
+	EventAbnormalReturn *EventAbnormalReturnClient
 	// EventCalendar is the client for interacting with the EventCalendar builders.
 	EventCalendar *EventCalendarClient
 	// EventDisposition is the client for interacting with the EventDisposition builders.
 	EventDisposition *EventDispositionClient
+	// EventImpactCoef is the client for interacting with the EventImpactCoef builders.
+	EventImpactCoef *EventImpactCoefClient
+	// EventImpactForecast is the client for interacting with the EventImpactForecast builders.
+	EventImpactForecast *EventImpactForecastClient
 	// EventImpactProfile is the client for interacting with the EventImpactProfile builders.
 	EventImpactProfile *EventImpactProfileClient
+	// EventImpactSettlement is the client for interacting with the EventImpactSettlement builders.
+	EventImpactSettlement *EventImpactSettlementClient
 	// EventPropagationHit is the client for interacting with the EventPropagationHit builders.
 	EventPropagationHit *EventPropagationHitClient
 	// ExecutionIntent is the client for interacting with the ExecutionIntent builders.
@@ -368,6 +378,7 @@ func (tx *Tx) init() {
 	tx.CausalGraphEdge = NewCausalGraphEdgeClient(tx.config)
 	tx.CausalGraphNode = NewCausalGraphNodeClient(tx.config)
 	tx.CollectCursor = NewCollectCursorClient(tx.config)
+	tx.CompanyExposure = NewCompanyExposureClient(tx.config)
 	tx.ConfigHead = NewConfigHeadClient(tx.config)
 	tx.ConfigReceipt = NewConfigReceiptClient(tx.config)
 	tx.DailyReview = NewDailyReviewClient(tx.config)
@@ -379,9 +390,13 @@ func (tx *Tx) init() {
 	tx.EmotionDayFrozen = NewEmotionDayFrozenClient(tx.config)
 	tx.EquityUnlock = NewEquityUnlockClient(tx.config)
 	tx.EtfShare = NewEtfShareClient(tx.config)
+	tx.EventAbnormalReturn = NewEventAbnormalReturnClient(tx.config)
 	tx.EventCalendar = NewEventCalendarClient(tx.config)
 	tx.EventDisposition = NewEventDispositionClient(tx.config)
+	tx.EventImpactCoef = NewEventImpactCoefClient(tx.config)
+	tx.EventImpactForecast = NewEventImpactForecastClient(tx.config)
 	tx.EventImpactProfile = NewEventImpactProfileClient(tx.config)
+	tx.EventImpactSettlement = NewEventImpactSettlementClient(tx.config)
 	tx.EventPropagationHit = NewEventPropagationHitClient(tx.config)
 	tx.ExecutionIntent = NewExecutionIntentClient(tx.config)
 	tx.ExitRule = NewExitRuleClient(tx.config)

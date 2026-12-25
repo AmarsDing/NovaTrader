@@ -506,6 +506,7 @@ const brokerLine = computed(() => {
         class="nt-duty"
         :class="{ 'is-loud': dot.loud }"
         :title="`${dot.name} ${dot.status || '无状态'}`"
+        :aria-label="`${dot.name}：${dot.status || '无状态'}`"
         @click="emit('select', dot.id)"
       >
         <i class="dot" :class="dotClass(dot.status)"></i>

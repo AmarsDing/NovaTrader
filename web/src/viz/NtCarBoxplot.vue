@@ -284,7 +284,7 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
       type: 'value',
       axisLabel: {
         color: p.text3,
-        fontSize: 10,
+        fontSize: 11,
         fontFamily: CHART_TEXT_STYLE.fontFamily,
         formatter: (v: number) => `${v > 0 ? '+' : ''}${v}%`,
       },
@@ -305,7 +305,7 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
             position: 'insideEndTop',
             formatter: '0%',
             color: p.text3,
-            fontSize: 10,
+            fontSize: 11,
             fontFamily: CHART_TEXT_STYLE.fontFamily,
           },
           data: [{ yAxis: 0 }],

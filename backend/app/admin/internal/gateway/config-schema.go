@@ -179,8 +179,9 @@ func buildConfigSchemaCatalog() []*adminv1.ConfigSchemaCategory {
 			Id: "score", Title: "评分与信号",
 			Note: "融合权重和信号节拍。下次扫描读取。",
 			Fields: []*adminv1.ConfigSchemaField{
-				numF("m06.rule_weight", "规则权重", "和模型权重一起用", "0.4", "融合"),
-				numF("m06.ai_weight", "模型权重", "模型不可用时整笔退回规则分", "0.6", "融合"),
+				numF("m06.rule_weight", "规则权重", "和模型权重一起用，两者之和应为 1；只填一个时另一个自动补足", "0.8", "融合"),
+				numF("m06.ai_weight", "模型权重", "没有样本外证据支持模型占多数，默认 0.2；模型不可用时整笔退回规则分", "0.2", "融合"),
+				numF("m06.factor_prior", "因子先验", "0 到 1。盘口、事件、缠论等因子还没有历史 IC 证据，默认 0 只展示不计分；填 1 恢复改版前的人工权重", "0", "融合"),
 				intF("m06.ai_down_only", "模型只减分", "填 1 时模型分只能拉低规则分，不能把没过线的候选抬进来；校准出胜率之前建议开启", "0", "融合"),
 				numF("m06.select_score", "入选分", "综合分达到即入选", "75", "融合"),
 				numF("m06.high_score", "高价值分", "达到后界面按高分信号显示", "85", "融合"),

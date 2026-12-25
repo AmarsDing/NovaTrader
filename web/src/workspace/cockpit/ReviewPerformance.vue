@@ -34,6 +34,9 @@ import {
 import { computeBenchmarkRelative, type BenchmarkRelativeMetrics } from '@/workspace/cockpit/review/review-metrics'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { pnlClass, ratioPct, strategyLabel } from '@/utils/format'
+import { useMissFunnel } from '@/view/use-miss-funnel'
+
+const missFunnel = useMissFunnel(10)
 
 const props = withDefaults(
   defineProps<{
@@ -436,7 +439,7 @@ function jumpToReplayDate(date: string) {
         </div>
       </header>
       <div class="perf__body">
-        <NtMissFunnelHistory v-if="shadow.state === 'ok'" :days="10" height="160px" />
+        <NtMissFunnelHistory v-if="shadow.state === 'ok'" :days="10" :items="missFunnel.items.value" :loading="missFunnel.loading.value" :error="missFunnel.error.value" height="160px" />
         <p v-if="shadow.state === 'loading'" class="muted" aria-live="polite">影子仓后验同步中…</p>
         <div v-else-if="shadow.state === 'offline' && !suppressOfflineBanner" class="nt-offline-state perf-offline">
           <div class="perf-offline__info">

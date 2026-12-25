@@ -52,8 +52,8 @@ func wireApp(intel *conf.Intel, confKb *conf.Kb, postgres *conf.Postgres, nats *
 	}
 	dispatcher := outbox.NewDispatcher(client, bus)
 	beater := registry.NewBeater(client)
-	worker := core.NewWorker(usecase, dispatcher, beater, bus, intel, logger)
 	store := scheduler.NewEntStore(client)
+	worker := core.NewWorker(usecase, dispatcher, beater, bus, store, intel, logger)
 	runner := kbjobs.New(knowledgeUsecase, store, bus, confKb, logger)
 	app := newApp(logger, httpServer, grpcServer, worker, runner)
 	return app, func() {

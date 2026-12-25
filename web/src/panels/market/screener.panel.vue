@@ -2131,7 +2131,7 @@ onBeforeUnmount(() => {
 
 .filter-input::placeholder {
   color: var(--nt-text-3);
-  opacity: 0.65;
+  opacity: 1;
 }
 
 .filter-actions {

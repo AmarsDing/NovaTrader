@@ -142,3 +142,15 @@ it('首次访问无 localStorage 偏好或偏好损坏时默认启用暗色曜�
   store.load()
   expect(store.theme).toBe('dark')
 })
+
+it('术语小提示默认开，关掉后写入并在重开时保持', () => {
+  const store = settings()
+  store.init()
+  expect(store.termTips).toBe(true)
+  store.setTermTips(false)
+  setActivePinia(createPinia())
+  const restored = settings()
+  restored.init()
+  expect(restored.termTips).toBe(false)
+  restored.setTermTips(true)
+})

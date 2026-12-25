@@ -25,7 +25,7 @@ import { useAdmissionStore } from '@/stores/admission'
 import { useAlertsStore } from '@/stores/alerts'
 import { useAuthStore } from '@/stores/auth'
 import { useClockStore } from '@/stores/clock'
-import { useLayoutStore } from '@/stores/layout'
+import { parseViewLevel, useLayoutStore, type ViewLevel } from '@/stores/layout'
 import { useMarketStore } from '@/stores/market'
 import { useRegimeStore } from '@/stores/regime'
 import { useRiskStore } from '@/stores/risk'
@@ -63,6 +63,7 @@ import {
   type WorkspaceIntent,
 } from './shortcuts'
 
+const SimpleView = defineAsyncComponent(() => import('./simple/SimpleView.vue'))
 const F10Drawer = defineAsyncComponent(() => import('./F10Drawer.vue'))
 const ConfigCenter = defineAsyncComponent(() => import('@/view/ConfigCenter.vue'))
 const CommandDeckView = defineAsyncComponent(() => import('./cockpit/CommandDeckView.vue'))
@@ -196,6 +197,8 @@ const configOverlay = useOverlay(() => closeConfig())
 const configOpen = configOverlay.visible
 const workspaceMode = ref<WorkspaceMode>(readMode())
 const missionTab = ref<MissionTab>(readTab())
+/** 简洁视图下是否停在「今日」首页；点别的航道后变 false，专业视图里不起作用。 */
+const simpleHome = ref(true)
 const aiDrawerOpen = ref(false)
 let configPreviousFocus: HTMLElement | null = null
 
@@ -217,9 +220,52 @@ const MISSIONS: { id: MissionTab; label: string; short: string; en: string; icon
   { id: 'review', label: '复盘与绩效', short: '复盘', en: 'Review', icon: 'backtest' },
 ]
 
+/* ---------- 简洁视图：少露面，不减能力。隐藏的航道仍可由告警、命令面板、F1 到达；急停与状态栏始终在。 ---------- */
+
+const isSimple = computed(() => layoutStore.viewLevel === 'simple')
+const onSimpleHome = computed(() => isSimple.value && workspaceMode.value === 'cockpit' && simpleHome.value)
+const SIMPLE_MISSIONS: readonly MissionTab[] = ['command', 'intel', 'review']
+const SIMPLE_SHORT: Partial<Record<MissionTab, string>> = { command: '交易' }
+
+/** 导航栏条目：数字键 1..5 与这里的顺序一致，两种视图都是「看到第几个就按几」。 */
+const railItems = computed<{ id: MissionTab | 'today'; label: string; short: string; icon: IconName }[]>(() => {
+  if (!isSimple.value) return MISSIONS
+  return [
+    { id: 'today', label: '今日', short: '今日', icon: 'clock' },
+    ...MISSIONS.filter((m) => SIMPLE_MISSIONS.includes(m.id)).map((m) => ({ ...m, short: SIMPLE_SHORT[m.id] ?? m.short })),
+  ]
+})
+
+function railActive(id: MissionTab | 'today'): boolean {
+  if (workspaceMode.value !== 'cockpit') return false
+  return onSimpleHome.value ? id === 'today' : id === missionTab.value
+}
+
+function selectRail(id: MissionTab | 'today') {
+  if (id === 'today') goSimpleHome()
+  else selectMission(id)
+}
+
+function goSimpleHome() {
+  simpleHome.value = true
+  if (workspaceMode.value !== 'cockpit') setWorkspaceMode('cockpit')
+}
+
+function setViewLevel(next: ViewLevel) {
+  layoutStore.setViewLevel(next)
+  if (next === 'simple') goSimpleHome()
+  else if (workspaceMode.value !== 'cockpit') setWorkspaceMode('cockpit')
+  window.dispatchEvent(new CustomEvent('nt:workspace-prefs-dirty'))
+}
+
+function toggleViewLevel() {
+  setViewLevel(isSimple.value ? 'pro' : 'simple')
+}
+
 /** 顶栏的「我在哪」：驾驶舱显示当前航道，专家多屏显示固定标题。 */
 const where = computed(() => {
   if (workspaceMode.value === 'dock') return { title: '专家多屏', en: 'Expert Dock' }
+  if (onSimpleHome.value) return { title: '今日', en: '' }
   const mission = MISSIONS.find((m) => m.id === missionTab.value) ?? MISSIONS[0]!
   return { title: mission.label, en: mission.en }
 })
@@ -464,6 +510,9 @@ async function hydrateWorkspacePrefs() {
   if (dockLayouts.linkGroups && typeof dockLayouts.linkGroups === 'object') {
     hydratePanelLinkGroups(dockLayouts.linkGroups as Record<string, unknown>)
   }
+  // 视图档位跟账号走：这台机器没选过才用云端的，选过就听本机的
+  const cloudLevel = parseViewLevel(dockLayouts.viewLevel)
+  if (cloudLevel && !layoutStore.hasSavedViewLevel()) layoutStore.setViewLevel(cloudLevel)
   const cloudPresets = asObj(dockLayouts.presets)
   for (const [name, snapshot] of Object.entries(cloudPresets)) {
     if (!Object.prototype.hasOwnProperty.call(layoutStore.presets, name) && snapshot != null) {
@@ -487,6 +536,7 @@ function buildWorkspacePrefsPayload(): WorkspacePrefsPayload {
       ...(currentDock ? { current: currentDock } : {}),
       presets: { ...layoutStore.presets },
       linkGroups: allPanelLinkGroups(),
+      viewLevel: layoutStore.viewLevel,
     },
     kline_drawings: localCache.kline_drawings,
     table_columns: localCache.table_columns,
@@ -541,6 +591,7 @@ function toggleWorkspaceMode() {
 
 function selectMission(tab: MissionTab) {
   missionTab.value = tab
+  simpleHome.value = false
   if (workspaceMode.value !== 'cockpit') setWorkspaceMode('cockpit')
   void nextTick(() => {
     if (cockpitScrollRef.value) cockpitScrollRef.value.scrollTop = 0
@@ -757,7 +808,7 @@ function registerWorkbenchShellBridge() {
       // 模式感知：驾驶舱内停留在作战中枢更新当前标的，绝不调 openPanel('quote-sidebar') 踢出到 Dock！
       if (workspaceMode.value === 'cockpit') {
         symbolStore.setSymbol(code, opts?.source ?? 'SymbolName')
-        if (missionTab.value !== 'command' && opts?.source !== 'inline-stay') {
+        if ((missionTab.value !== 'command' || onSimpleHome.value) && opts?.source !== 'inline-stay') {
           selectMission('command')
         }
         return
@@ -844,9 +895,10 @@ onMounted(() => {
     openPalette: (source) => palette.value?.open(source),
     getMode: () => workspaceMode.value,
     selectMissionIndex: (idx) => {
-      const target = MISSIONS[idx]
-      if (target) selectMission(target.id)
+      const target = railItems.value[idx]
+      if (target) selectRail(target.id)
     },
+    toggleViewLevel,
     openCockpitOrder: (side) => {
       navigateIntent({ kind: 'order', side, autoExecute: false })
     },
@@ -914,6 +966,7 @@ watch(() => route.fullPath, consumeDeepLink)
       'shell--live': isLiveBook,
       'shell--live-danger': isLiveDanger,
       'shell--ai-open': aiDrawerOpen,
+      'shell--simple-home': onSimpleHome,
     }"
   >
     <nav class="rail" aria-label="业务航道">
@@ -931,14 +984,14 @@ watch(() => route.fullPath, consumeDeepLink)
       </div>
       <div class="rail__nav">
         <button
-          v-for="(m, index) in MISSIONS"
+          v-for="(m, index) in railItems"
           :key="m.id"
           type="button"
           class="rail__item"
-          :class="{ active: workspaceMode === 'cockpit' && missionTab === m.id }"
-          :aria-current="workspaceMode === 'cockpit' && missionTab === m.id ? 'page' : undefined"
+          :class="{ active: railActive(m.id) }"
+          :aria-current="railActive(m.id) ? 'page' : undefined"
           :title="`${m.label}（按 ${index + 1}）`"
-          @click="selectMission(m.id)"
+          @click="selectRail(m.id)"
         >
           <NtIcon :name="m.icon" :size="20" />
           <span>{{ m.short }}</span>
@@ -957,6 +1010,16 @@ watch(() => route.fullPath, consumeDeepLink)
           <span>智脑</span>
         </button>
         <button
+          type="button"
+          class="rail__item"
+          :title="isSimple ? '切到专业视图：五航道与 27 面板（Shift+V）' : '切到简洁视图：只看今天该看什么、持仓、信号、风险（Shift+V）'"
+          @click="toggleViewLevel"
+        >
+          <NtIcon :name="isSimple ? 'expand' : 'menu'" :size="20" />
+          <span>{{ isSimple ? '专业' : '简洁' }}</span>
+        </button>
+        <button
+          v-if="!isSimple || workspaceMode === 'dock'"
           type="button"
           class="rail__item"
           :class="{ active: workspaceMode === 'dock' }"
@@ -981,15 +1044,17 @@ watch(() => route.fullPath, consumeDeepLink)
         :title="where.title"
         :title-en="where.en"
         :notices="shellNotices"
-        :hide-pnl="workspaceMode === 'cockpit' && missionTab === 'command'"
+        :hide-pnl="onSimpleHome || (workspaceMode === 'cockpit' && missionTab === 'command')"
+        :view-level="layoutStore.viewLevel"
         @palette="palette?.open('panel')"
         @config="openConfig"
         @focus-command="selectMission('command')"
         @toggle-mode="toggleWorkspaceMode"
+        @toggle-view="toggleViewLevel"
       />
 
       <!-- 单行双脉冲顶栏带：内盘 5 态 + 外围 GRAI + 跨资产背离 + L0–L3 + 宏观仓位旋钮（32px 紧凑单行） -->
-      <div class="shell__ribbon">
+      <div v-if="!onSimpleHome" class="shell__ribbon">
         <NtRegimeRibbon
           class="shell__ribbon-inner"
           :stage="ribbonStage"
@@ -1023,8 +1088,9 @@ watch(() => route.fullPath, consumeDeepLink)
     <main v-if="workspaceMode === 'cockpit'" class="shell__main cockpit-stage" :class="{ receded: aiDrawerOpen }">
       <div ref="cockpitScrollRef" class="cockpit-scroll">
         <div class="cockpit-inner">
+          <SimpleView v-if="onSimpleHome" @intent="navigateIntent" @pro="setViewLevel('pro')" />
           <CommandDeckView
-            v-if="missionTab === 'command'"
+            v-else-if="missionTab === 'command'"
             :workspace-mode="workspaceMode"
             @navigate="selectMission"
             @open-panel="openLegacyPanel"
@@ -1161,6 +1227,10 @@ watch(() => route.fullPath, consumeDeepLink)
   width: var(--nt-ai-drawer-w);
   z-index: 35;
   border-top: 1px solid var(--nt-border-1);
+}
+
+.shell--simple-home :deep(.ai-drawer) {
+  top: var(--nt-topbar-h, 44px);
 }
 
 .shell--live :deep(.ai-drawer) {

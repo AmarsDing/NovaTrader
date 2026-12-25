@@ -53,6 +53,7 @@ import { calcPriceCage, isCallAuctionPhase, noCancelWindowCountdown } from '@/ut
 import { deskNotify } from '@/utils/notify'
 import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
+import { formatDateTime } from '@/utils/time'
 import { sizeByRisk } from '@/view/signal-evidence'
 import {
   isNonTerminalOrderStatus,
@@ -2460,7 +2461,7 @@ defineExpose({
       <NtBadge tone="accent">信号 {{ localSignalCtx.signalId || '—' }}</NtBadge>
       <span>策略版本 {{ localSignalCtx.strategyVersionId || '—' }}</span>
       <span>{{ localSignalCtx.book || '—' }}</span>
-      <span>有效至 {{ localSignalCtx.validUntil || '—' }}</span>
+      <span>有效至 {{ formatDateTime(localSignalCtx.validUntil) || '—' }}</span>
     </p>
 
     <!-- EMS 算法拆单计划预览（含 cageClamped 徽标） -->
@@ -2888,7 +2889,6 @@ defineExpose({
 
 .otc__l1-btn:disabled {
   cursor: default;
-  opacity: 0.72;
 }
 
 .otc__l1-btn:focus-visible {
@@ -3052,7 +3052,6 @@ defineExpose({
   padding: 2px 4px;
   border-radius: var(--nt-radius-s);
   border: 1px solid currentColor;
-  opacity: 0.78;
 }
 
 /* ── 字段与数值步进外壳（focus-within 独占轮廓） ─────────────────────────── */

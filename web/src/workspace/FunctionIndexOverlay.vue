@@ -22,6 +22,7 @@ import {
 import { functionIndex, type FunctionCard } from './command-grammar'
 import { isComposingEvent } from './shortcut-registry'
 import NtInput from '@/ui/NtInput.vue'
+import { searchGlossary } from '@/utils/glossary'
 
 const props = withDefaults(
   defineProps<{
@@ -94,6 +95,9 @@ const filtered = computed<FunctionCard[]>(() => {
       c.aliases.some((a) => a.toUpperCase().includes(kw)),
   )
 })
+
+/** 术语解释与功能目录共用一个过滤框：不知道词义的人也不知道它叫什么面板。 */
+const glossaryHits = computed(() => searchGlossary(filter.value))
 
 watch(filtered, () => {
   activeIndex.value = 0
@@ -241,7 +245,7 @@ defineExpose({ open, close })
 
         <section class="help__index">
           <p class="help__label">功能目录</p>
-          <NtInput v-model="filter" placeholder="按助记符 / 标题 / 描述过滤（↑↓ 移动，Enter 打开）" type="search" />
+          <NtInput v-model="filter" aria-label="过滤功能与术语" placeholder="搜功能或术语，例如 止损、GRAI、风控（↑↓ 移动，Enter 打开）" type="search" />
           <ul class="index" role="listbox" aria-label="功能目录列表">
             <li v-for="(card, index) in filtered" :key="card.id" role="option" :aria-selected="index === activeIndex">
               <button
@@ -258,8 +262,19 @@ defineExpose({ open, close })
                 <span class="index__desc">{{ card.description }}</span>
               </button>
             </li>
-            <li v-if="!filtered.length" class="index__empty">无匹配助记符</li>
+            <li v-if="!filtered.length" class="index__empty">没有匹配的功能，看看下面的术语</li>
           </ul>
+        </section>
+
+        <section class="help__terms">
+          <p class="help__label">术语解释（{{ glossaryHits.length }}）</p>
+          <dl v-if="glossaryHits.length" class="terms">
+            <div v-for="g in glossaryHits" :key="g.term" class="terms__row">
+              <dt>{{ g.term }}<small v-if="g.aliases?.length">{{ g.aliases.slice(0, 3).join(' · ') }}</small></dt>
+              <dd>{{ g.plain }}{{ g.read ?? '' }}</dd>
+            </div>
+          </dl>
+          <p v-else class="help__nocard">没有收录这个词。</p>
         </section>
       </div>
     </div>
@@ -561,5 +576,40 @@ defineExpose({ open, close })
   padding: 12px;
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
+}
+.terms {
+  display: grid;
+  gap: 2px 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  margin: 0;
+}
+
+.terms__row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--nt-border-0);
+}
+
+.terms dt {
+  font-size: var(--nt-fs-body);
+  font-weight: 600;
+  color: var(--nt-text-1);
+}
+
+.terms dt small {
+  display: block;
+  font-size: var(--nt-fs-micro);
+  font-weight: 400;
+  color: var(--nt-text-3);
+  overflow-wrap: anywhere;
+}
+
+.terms dd {
+  margin: 0;
+  font-size: var(--nt-fs-caption);
+  line-height: 18px;
+  color: var(--nt-text-2);
 }
 </style>

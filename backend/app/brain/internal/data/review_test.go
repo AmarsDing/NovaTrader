@@ -83,7 +83,7 @@ func TestKnowledgeClientNil(t *testing.T) {
 // TestSaveProgramReviewWithEventPG：M13-T07② 落库与 strategy.review 事件必须同一事务可见。
 func TestSaveProgramReviewWithEventPG(t *testing.T) {
 	client, cleanup, err := NewEntClient(&conf.Postgres{
-		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres", Database: "novatrader", SslMode: "disable",
+		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres", Database: brainTestDB, SslMode: "disable",
 	}, log.DefaultLogger)
 	if err != nil {
 		t.Skip(err)
@@ -134,7 +134,7 @@ func TestSaveProgramReviewWithEventPG(t *testing.T) {
 // TestSignalsOnDaysPG：M13-T08 到期终态买入信号查询（含 trade_date NULL 回退 signal_time）。
 func TestSignalsOnDaysPG(t *testing.T) {
 	client, cleanup, err := NewEntClient(&conf.Postgres{
-		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres", Database: "novatrader", SslMode: "disable",
+		Host: "127.0.0.1", Port: 5432, User: "postgres", Password: "postgres", Database: brainTestDB, SslMode: "disable",
 	}, log.DefaultLogger)
 	if err != nil {
 		t.Skip(err)

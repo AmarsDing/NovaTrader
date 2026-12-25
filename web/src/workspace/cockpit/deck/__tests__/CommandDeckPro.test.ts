@@ -182,6 +182,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   wrapper?.unmount()
   wrapper = undefined
   resetShellBridge()
@@ -947,6 +948,8 @@ describe('DeckOpsDrawer', () => {
 
 describe('DeckChartWorkspace', () => {
   it('separates compact header from Kronos/OFI subbar, avoids duplicate NtKline toolbar, syncs Kronos reload, and recovers offline -> online', async () => {
+    // 默认周期随上海时间变（09:15–10:00 是分时），钉在盘中，否则每天这 45 分钟里跑必红。
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T10:30:00+08:00') })
     mocks.getFactors.mockResolvedValue([
       {
         symbol: '600519.SH',

@@ -93,9 +93,13 @@ func dailyBarCutoff(asOf time.Time) time.Time {
 	return d.AddDate(0, 0, 1)
 }
 
+// linkLead 是情报入库可以早于其发布时间的最大跨度：公告常在前一晚或周五收到，发布日写的是下一个公告日。
+const linkLead = 7 * 24 * time.Hour
+
 func (r *marketRepo) StockNews(ctx context.Context, symbol string, from, to time.Time, limit int) ([]biz.Intel, error) {
 	links, err := r.db.IntelLink.Query().
-		Where(intellink.TargetTypeEQ("stock"), intellink.TargetEQ(symbol)).
+		// 关联表只增不删；不限时间的话热门股几年下来有上万个编号，全部塞进下面的 IN。
+		Where(intellink.TargetTypeEQ("stock"), intellink.TargetEQ(symbol), intellink.CreatedAtGTE(from.Add(-linkLead))).
 		Select(intellink.FieldNewsID).
 		All(ctx)
 	if err != nil {

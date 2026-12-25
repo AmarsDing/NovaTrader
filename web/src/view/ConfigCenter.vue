@@ -43,6 +43,7 @@ import ConfigRevisionPanel from './ConfigRevisionPanel.vue'
 import { opsStatus, type OpsNode } from '@/api/ops'
 import { useAuthStore } from '@/stores/auth'
 import { useRiskStore } from '@/stores/risk'
+import { useLayoutStore, type ViewLevel } from '@/stores/layout'
 import { useSettingsStore, type ColorVisionName, type DensityName, type ThemeName } from '@/stores/settings'
 import type { VisualQuality } from '@/theme/visual-quality'
 import NtButton from '@/ui/NtButton.vue'
@@ -65,6 +66,16 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const auth = useAuthStore()
 const risk = useRiskStore()
 const settings = useSettingsStore()
+const layoutStore = useLayoutStore()
+const viewLevelOptions: { value: ViewLevel; label: string }[] = [
+  { value: 'simple', label: '简洁' },
+  { value: 'pro', label: '专业' },
+]
+
+function setViewLevel(next: ViewLevel) {
+  layoutStore.setViewLevel(next)
+  window.dispatchEvent(new CustomEvent('nt:workspace-prefs-dirty'))
+}
 /** 当前是否启用曜石皮肤（index.html 的 <html data-skin>），外观说明随明暗主题动态切换 */
 function isObsidianSkin(): boolean {
   return typeof document !== 'undefined' && document.documentElement.dataset.skin === 'obsidian'
@@ -540,7 +551,7 @@ function discardDraft() {
 }
 async function saveCurrent() {
   if (!current.value || saving.value || auth.isViewer()) return
-  if (schemaError.value) { error.value = '配置 schema 不可达，不能保存（R-UI-38）'; return }
+  if (schemaError.value) { error.value = '配置项目录没取到，这次不能保存。请检查后台连接后重试'; return }
   if (!configLoaded.value || !configSnapshot.value) { error.value = '还没读到版本化配置，无法保存'; return }
   error.value = ''; hint.value = ''; saving.value = true
   const generation = configGeneration
@@ -644,7 +655,7 @@ onBeforeUnmount(() => {
 
       <div class="cfg__main">
         <p v-if="schemaError" class="cfg-schema-error" role="alert" data-testid="schema-error">
-          配置结构已变更或不可达：{{ schemaError }}。字段目录由后端下发，本次不能保存任何配置分类（R-UI-38）。
+          配置项目录没取到，为避免存错，暂时不能保存。{{ schemaError }}
         </p>
 
         <section v-if="currentId === 'look'" class="block">
@@ -698,6 +709,28 @@ onBeforeUnmount(() => {
                 :model-value="settings.sound"
                 :label="settings.sound ? '极端预警时循环响铃' : '已静音'"
                 @update:model-value="settings.setSound($event)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head">
+                <span>视图</span>
+                <NtHint text="简洁视图只放今天该看什么、持仓、信号与理由、风险；专业视图是完整的五航道与 27 面板。随时可换，不影响交易与风控。" />
+              </div>
+              <NtSegmented
+                :model-value="layoutStore.viewLevel"
+                :options="viewLevelOptions"
+                @update:model-value="setViewLevel($event as ViewLevel)"
+              />
+            </div>
+            <div class="pref-card">
+              <div class="pref-card__head">
+                <span>术语小提示</span>
+                <NtHint text="带虚下划线的词可以悬停看大白话解释。熟悉后可以关掉；F1 里始终能查到全部术语。" />
+              </div>
+              <NtSwitch
+                :model-value="settings.termTips"
+                :label="settings.termTips ? '悬停时解释术语' : '已关闭'"
+                @update:model-value="settings.setTermTips($event)"
               />
             </div>
             <div class="material-preview" aria-hidden="true">

@@ -40,7 +40,7 @@ func TestScanDoesNotRerollModelScore(t *testing.T) {
 		ai := &fakeAnalyzer{fn: func(AnalyzeInput) (AnalyzeOutput, error) {
 			return AnalyzeOutput{Score: math.Max(0, math.Min(100, 50+rng.NormFloat64()*4)), Dims: map[string]float64{}}, nil
 		}}
-		e := newEnv(t, ai, nil, firstBoard("600000.SH"))
+		e := newEnv(t, ai, modelHeavy(), firstBoard("600000.SH"))
 		for i := 0; i < scans; i++ {
 			if rep := scan(t, e, ScanRequest{Pool: PoolIntraday, Full: true, AsOf: asOf.Add(time.Duration(i) * time.Minute)}); len(rep.Signals) > 0 {
 				hit++
@@ -56,7 +56,9 @@ func TestScanDoesNotRerollModelScore(t *testing.T) {
 
 func TestJudgeReasksOnlyOnMaterialChange(t *testing.T) {
 	ai := scoreAI(20)
-	e := newEnv(t, ai, map[string]string{"m06.ai_max_daily_per_symbol": "2"}, firstBoard("600000.SH"))
+	params := modelHeavy()
+	params["m06.ai_max_daily_per_symbol"] = "2"
+	e := newEnv(t, ai, params, firstBoard("600000.SH"))
 	step := func(min int, last float64) *ScanReport {
 		b := *e.market.snaps[0].Today
 		b.Close, b.High = last, math.Max(b.High, last)

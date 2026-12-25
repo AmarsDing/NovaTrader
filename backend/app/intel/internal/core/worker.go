@@ -16,6 +16,7 @@ import (
 	"server/pkg/observe"
 	"server/pkg/outbox"
 	"server/pkg/registry"
+	"server/pkg/scheduler"
 
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/google/wire"
@@ -44,19 +45,22 @@ type Worker struct {
 	log    *log.Helper
 	addr   string
 	id     string
+	impact *scheduler.Scheduler
 
 	msgs   chan *nats.Msg
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
-func NewWorker(uc *biz.Usecase, box *outbox.Dispatcher, beat *registry.Beater, bus *events.Bus, cfg *conf.Intel, logger log.Logger) *Worker {
+func NewWorker(uc *biz.Usecase, box *outbox.Dispatcher, beat *registry.Beater, bus *events.Bus, store scheduler.Store, cfg *conf.Intel, logger log.Logger) *Worker {
 	id, _ := os.Hostname()
 	addr := ":2031"
 	if h := cfg.GetHttp(); h != nil && h.GetAddr() != "" {
 		addr = h.GetAddr()
 	}
-	return &Worker{uc: uc, box: box, beater: beat, bus: bus, log: log.NewHelper(log.With(logger, "module", "intel/core")), addr: addr, id: id}
+	w := &Worker{uc: uc, box: box, beater: beat, bus: bus, log: log.NewHelper(log.With(logger, "module", "intel/core")), addr: addr, id: id}
+	w.impact = w.newImpactScheduler(store)
+	return w
 }
 
 func (w *Worker) Start(ctx context.Context) error {
@@ -95,7 +99,8 @@ func (w *Worker) Start(ctx context.Context) error {
 		cancel()
 		return err
 	}
-	w.wg.Add(3)
+	w.wg.Add(4)
+	go w.loop(runCtx, impactTick, w.tickImpact)
 	go w.loop(runCtx, dispatchEvery, w.dispatch)
 	go w.loop(runCtx, dictionaryEvery, w.reloadDictionary)
 	go w.beatLoop(runCtx)

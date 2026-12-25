@@ -151,6 +151,10 @@ func TestGateNewUpgradeRoutesMappedCleanly(t *testing.T) {
 		{"/api/intel/causal-graph/edges/7", "intel", "/api/intel/causal-graph/edges/7"},
 		{"/api/intel/policy-diff", "intel", "/api/intel/policy-diff"},
 		{"/api/intel/holding-shock", "intel", "/api/intel/holding-shock"},
+		{"/api/intel/impact/today", "intel", "/api/intel/impact/today"},
+		{"/api/intel/impact/coefs", "intel", "/api/intel/impact/coefs"},
+		{"/api/intel/impact/calibration", "intel", "/api/intel/impact/calibration"},
+		{"/api/intel/impact/chain/42", "intel", "/api/intel/impact/chain/42"},
 		// legacy intel route continues to map to /v1/intel/*
 		{"/api/intel/news", "intel", "/v1/intel/news"},
 		{"/api/brain/checkpoints/abc", "brain", "/v1/brain/checkpoints/abc"},

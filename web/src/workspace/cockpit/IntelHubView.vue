@@ -55,12 +55,17 @@ import {
 import { getBars, getRegRisk, getSeatStats, type Bar, type RegRisk, type SeatStatsReply } from '@/api/market'
 import { listLhbSeatProfiles, type LhbSeatProfile, type LhbSeatTag } from '@/api/regime'
 import SymbolName from '@/display/SymbolName.vue'
+import { getImpactCalibration, getImpactToday, type CalibrationReport, type ImpactToday } from '@/api/impact'
 import IntelCalendar from '@/workspace/cockpit/IntelCalendar.vue'
 import IntelLimitThemes from '@/workspace/cockpit/IntelLimitThemes.vue'
 import IntelMine from '@/workspace/cockpit/IntelMine.vue'
 import IntelSeats from '@/workspace/cockpit/IntelSeats.vue'
+import EventImpactDrawer from '@/workspace/cockpit/intel/EventImpactDrawer.vue'
 import HoldingShockCard, { type HoldingMinefieldEntry } from '@/workspace/cockpit/intel/HoldingShockCard.vue'
+import ImpactScorecard from '@/workspace/cockpit/intel/ImpactScorecard.vue'
+import ImpactTargetsCard from '@/workspace/cockpit/intel/ImpactTargetsCard.vue'
 import LhbSeatEcologyCard from '@/workspace/cockpit/intel/LhbSeatEcologyCard.vue'
+import MarketImpactBar from '@/workspace/cockpit/intel/MarketImpactBar.vue'
 import NarrativeRadarPanel from '@/workspace/cockpit/intel/NarrativeRadarPanel.vue'
 import PolicySemanticDiffCard from '@/workspace/cockpit/intel/PolicySemanticDiffCard.vue'
 import {
@@ -188,6 +193,18 @@ const policySubmitting = ref(false)
 
 const holdingShock = ref<HoldingShockReport | null>(null)
 const shockBook = ref('')
+
+/* 影响因子引擎：今日五格、受影响的行业与持仓、预测成绩单、单条事件说明 */
+const impactToday = ref<ImpactToday | null>(null)
+const impactTodayLoading = ref(false)
+const impactTodayError = ref('')
+const impactCalibration = ref<CalibrationReport | null>(null)
+const calibrationLoading = ref(false)
+const calibrationError = ref('')
+const explainOpen = ref(false)
+const explainEvent = ref<{ id: number; title: string } | null>(null)
+let impactSeq = 0
+let calibrationSeq = 0
 const shockStatus = ref<SettlementStatus>('idle')
 const shockOfflineReason = ref('')
 const minefieldBySymbol = ref<Record<string, HoldingMinefieldEntry>>({})
@@ -1175,9 +1192,58 @@ async function loadLhbSeats(force = false) {
   seatStatus.value = 'error'
 }
 
+async function loadImpactToday(force = false) {
+  const seq = ++impactSeq
+  impactTodayLoading.value = true
+  const res = await reachability.settle(
+    (signal) => getImpactToday({ book: shockBook.value, asOf: activeAsOfIso.value || undefined, signal }),
+    { timeoutMs: SETTLE_TIMEOUT_MS, fastFailIfOffline: !force, signal: unmountCtrl.signal },
+  )
+  if (seq !== impactSeq) return
+  impactTodayLoading.value = false
+  if (res.ok) {
+    impactToday.value = res.data
+    impactTodayError.value = ''
+    return
+  }
+  // 保留上一次的结果，界面标「旧数据」
+  impactTodayError.value = res.offline ? res.reason : '接口返回错误'
+}
+
+async function loadImpactCalibration(force = false) {
+  const seq = ++calibrationSeq
+  calibrationLoading.value = true
+  const res = await reachability.settle((signal) => getImpactCalibration({ signal }), {
+    timeoutMs: SETTLE_TIMEOUT_MS,
+    fastFailIfOffline: !force,
+    signal: unmountCtrl.signal,
+  })
+  if (seq !== calibrationSeq) return
+  calibrationLoading.value = false
+  if (res.ok) {
+    impactCalibration.value = res.data
+    calibrationError.value = ''
+    return
+  }
+  calibrationError.value = res.offline ? res.reason : '接口返回错误'
+}
+
+function explainImpact(profileId: number | null | undefined, title = '') {
+  if (profileId == null) return
+  explainEvent.value = { id: profileId, title }
+  explainOpen.value = true
+}
+
+function onExplainInspect(symbol: string) {
+  explainOpen.value = false
+  inspectSymbolInTrack(symbol)
+}
+
 async function refreshCausalWorkbench(force = false) {
   error.value = ''
   const seq = ++radarSeq
+  void loadImpactToday(force)
+  void loadImpactCalibration(force)
   // 全部 5 路请求并行起飞（立置 radarStatus='loading'，杜绝先闪空态再加载瀑布）
   const [narrativesRes] = await Promise.allSettled([
     fetchNarrativesList(seq, force),
@@ -1433,6 +1499,7 @@ async function onRunPolicyDiff(req: PolicyDiffRequest) {
 function onBookChange(book: string) {
   shockBook.value = book
   void loadHoldingShock(book)
+  void loadImpactToday()
 }
 
 function onSeatTagChange(tag: LhbSeatTag | '') {
@@ -1836,6 +1903,24 @@ onBeforeUnmount(() => {
 
     <!-- 主模式：三栏高密度 Bento 事件驱动与席位生态终端 + A股连板梯队/炸板池主雷达 -->
     <template v-if="activeMode === 'causal'">
+      <!-- 先回答「今天什么在影响市场、影响到我什么」，再给图谱与明细 -->
+      <MarketImpactBar
+        :today="impactToday"
+        :loading="impactTodayLoading"
+        :error="impactTodayError"
+        @refresh="loadImpactToday(true)"
+        @select-event="explainImpact($event.profileId, $event.title)"
+      />
+      <div class="impact-row">
+        <ImpactTargetsCard
+          v-if="impactToday"
+          :today="impactToday"
+          @select-event="explainImpact($event.profileId, $event.title)"
+          @inspect-symbol="inspectSymbolInTrack"
+        />
+        <ImpactScorecard :report="impactCalibration" :loading="calibrationLoading" :error="calibrationError" @retry="loadImpactCalibration(true)" />
+      </div>
+
       <div class="bento-grid" aria-label="三栏因果情报与席位生态工作台">
         <!-- 左栏：上 叙事线程冲击雷达 / 下 政策语义 Diff 引擎 -->
         <div class="bento-col bento-col--left">
@@ -1854,6 +1939,7 @@ onBeforeUnmount(() => {
             @calibrate="onCalibrateNarrative"
             @generate-profile="onGenerateNarrativeProfile"
             @ask-ai="askAiAboutNarrative"
+            @explain="explainImpact($event.profile?.id ?? $event.profileId, $event.title)"
             @refresh="loadNarrativesAndProfiles(true)"
             @retry="refreshCausalWorkbench(true)"
           />
@@ -2102,6 +2188,7 @@ onBeforeUnmount(() => {
             @open-f10="openF10"
             @ask-ai="askAiAboutHolding"
             @select-driver="onSelectShockDriver"
+            @explain="explainImpact($event.profileId, $event.eventTitle)"
           />
         </div>
       </div>
@@ -2336,6 +2423,14 @@ onBeforeUnmount(() => {
       </aside>
     </div>
 
+    <EventImpactDrawer
+      v-model:open="explainOpen"
+      :event-id="explainEvent?.id ?? null"
+      :title="explainEvent?.title ?? ''"
+      :as-of="activeAsOfIso || ''"
+      @inspect-symbol="onExplainInspect"
+    />
+
     <!-- 紧凑预警列表弹框（统一收敛泄密预警、持仓冲击、席位陷阱、监管异动、公告排雷与近30日日历） -->
     <NtModal v-model:open="alertsModalOpen" title="情报与持仓风险预警" width="560px">
       <ul class="diag-list">
@@ -2462,6 +2557,23 @@ onBeforeUnmount(() => {
 }
 
 /* 紧凑 3-Column Bento 机构情报终端网格（同步双行基线，在线与离线三栏严丝合缝对齐） */
+.impact-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(280px, 1fr);
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.impact-row > :only-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1080px) {
+  .impact-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .bento-grid {
   --intel-row1-h: clamp(310px, 44vh, 380px);
   --intel-row2-h: minmax(280px, 1fr);

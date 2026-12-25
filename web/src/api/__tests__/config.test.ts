@@ -44,7 +44,7 @@ describe('configuration schema API (W7b / R-UI-38)', () => {
     const s = normalizeConfigSchema(schemaFixture())
     expect(s.schemaVersion).toBe(1)
     expect(s.categories[0]?.fields[0]?.key).toBe('m06.select_score')
-    expect(() => normalizeConfigSchema({ schema_version: 2, categories: [] })).toThrow(/R-UI-38/)
+    expect(() => normalizeConfigSchema({ schema_version: 2, categories: [] })).toThrow(/前后台版本不一致/)
     expect(() => normalizeConfigSchema({ schema_version: 1 })).toThrow(/字段目录为空/)
     expect(() => normalizeConfigSchema({ schema_version: 1, categories: [] })).toThrow(/字段目录为空/)
     const broken = schemaFixture()

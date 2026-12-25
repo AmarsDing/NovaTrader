@@ -1,8 +1,15 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ modelValue?: boolean; label?: string; disabled?: boolean }>(), {
+withDefaults(defineProps<{
+  modelValue?: boolean
+  label?: string
+  disabled?: boolean
+  /** 没有可见 label 时必须给：读屏软件靠它知道这个开关管什么。 */
+  ariaLabel?: string
+}>(), {
   modelValue: false,
   label: '',
   disabled: false,
+  ariaLabel: undefined,
 })
 
 const emit = defineEmits<{ (e: 'update:modelValue', value: boolean): void }>()
@@ -14,6 +21,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: boolean): void }>()
       type="button"
       role="switch"
       :aria-checked="modelValue"
+      :aria-label="ariaLabel || label || undefined"
       :disabled="disabled"
       class="nt-switch__track"
       :class="{ on: modelValue }"

@@ -292,7 +292,7 @@ const compareChartOption = computed<EChartsCoreOption | null>(() => {
       type: 'category',
       data: dates,
       axisLine: { lineStyle: { color: p.border2 } },
-      axisLabel: { ...CHART_TEXT_STYLE, color: p.text3, fontSize: 10 },
+      axisLabel: { ...CHART_TEXT_STYLE, color: p.text3, fontSize: 11 },
     },
     yAxis: {
       type: 'value',
@@ -300,7 +300,7 @@ const compareChartOption = computed<EChartsCoreOption | null>(() => {
       axisLabel: {
         ...CHART_TEXT_STYLE,
         color: p.text3,
-        fontSize: 10,
+        fontSize: 11,
         formatter: (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(0)}%`,
       },
     },
@@ -1067,6 +1067,11 @@ onBeforeUnmount(() => {
 
 .bt-step:focus {
   outline: none;
+}
+
+.bt-step:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 2px;
 }
 
 .bt-step {

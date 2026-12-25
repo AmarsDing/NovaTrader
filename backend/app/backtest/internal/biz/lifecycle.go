@@ -1348,6 +1348,8 @@ type Metrics28Request struct {
 	PBO           *float64                     `json:"pbo,omitempty"`
 	CrossSections []backtest.CrossSectionSlice `json:"cross_sections,omitempty"`
 	HorizonIC     []backtest.HorizonIC         `json:"horizon_ic,omitempty"`
+	// HoldingDays 是 CrossSections 里前瞻收益的持有交易日数，用来修正标签重叠。缺省为 1。
+	HoldingDays int `json:"holding_days,omitempty"`
 	TCAOrders     []backtest.TCAOrder          `json:"tca_orders,omitempty"`
 	Excursions    []backtest.TradeExcursion    `json:"excursions,omitempty"`
 	RegimeTags    []backtest.RegimeTag         `json:"regime_tags,omitempty"`
@@ -1443,7 +1445,7 @@ func (uc *Usecase) ComputeMetrics28(ctx context.Context, req Metrics28Request) (
 
 	var rankIC *backtest.RankICResult
 	if len(req.CrossSections) > 0 || len(req.HorizonIC) > 0 {
-		r := backtest.ComputeRankIC(req.CrossSections, req.HorizonIC)
+		r := backtest.ComputeRankIC(req.CrossSections, req.HorizonIC, req.HoldingDays)
 		rankIC = &r
 	} else if rep != nil && rep.RankIC != nil {
 		rankIC = rep.RankIC
@@ -1549,10 +1551,8 @@ func (uc *Usecase) ComputeMetrics28(ctx context.Context, req Metrics28Request) (
 	}
 	if rankIC != nil {
 		meanIC = rankIC.MeanRankIC
+		// 门槛 0.50 针对年化值。样本不足没有年化值时按缺失处理，不拿未年化的日频值顶替。
 		icir = rankIC.ICIRAnnualized
-		if icir == nil {
-			icir = rankIC.ICIR
-		}
 		icHL = rankIC.HalfLifeDays
 	}
 	if lookaheadPass != nil {

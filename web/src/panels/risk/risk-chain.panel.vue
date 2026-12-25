@@ -280,6 +280,10 @@ const chainRows = computed(() => {
   return base
 })
 
+/** 至少成功读到过一次。没读到就不许写「0 条 / 没有拒绝」：接口挂了和今天真没拦截是两回事。 */
+const rejectsLoaded = ref(false)
+const limitsLoaded = ref(false)
+
 async function refreshAll(force = false) {
   loadingMeta.value = true
   const [riskRes, trendRes, limitsRes, rejectsRes] = await Promise.all([
@@ -291,8 +295,14 @@ async function refreshAll(force = false) {
   loadingMeta.value = false
   if (disposed) return
   if (trendRes.ok) todayReject.value = trendRes.data
-  if (limitsRes.ok) limits.value = limitsRes.data
-  if (rejectsRes.ok) rejectItems.value = rejectsRes.data.items
+  if (limitsRes.ok) {
+    limits.value = limitsRes.data
+    limitsLoaded.value = true
+  }
+  if (rejectsRes.ok) {
+    rejectItems.value = rejectsRes.data.items
+    rejectsLoaded.value = true
+  }
   if (riskRes.ok || trendRes.ok || limitsRes.ok || rejectsRes.ok) {
     offlineReason.value = ''
   } else if (riskRes.offline || trendRes.offline || limitsRes.offline || rejectsRes.offline) {
@@ -301,6 +311,9 @@ async function refreshAll(force = false) {
 }
 
 watch(book, () => {
+  // 换账本后旧账本的明细不能冒充新账本的
+  rejectsLoaded.value = false
+  limitsLoaded.value = false
   void refreshAll()
 })
 
@@ -418,7 +431,7 @@ onBeforeUnmount(() => {
       <section class="nt-terminal-card rc-card">
         <div class="nt-card-head">
           <h2 class="nt-panel__title">实时限额水位（{{ book }}）</h2>
-          <span class="meta">{{ limitRows.length }} 项</span>
+          <span class="meta">{{ limitsLoaded ? `${limitRows.length} 项` : '没取到' }}</span>
         </div>
         <NtTable
           :columns="limitColumns"
@@ -447,14 +460,14 @@ onBeforeUnmount(() => {
     <section class="nt-terminal-card rc-card">
       <div class="nt-card-head">
         <h2 class="nt-panel__title">当日拒绝明细（{{ book }}）</h2>
-        <span class="meta">{{ rejectRows.length }} 条</span>
+        <span class="meta">{{ rejectsLoaded ? `${rejectRows.length} 条` : '没取到' }}</span>
       </div>
       <NtTable
         :columns="rejectColumns"
         :rows="rejectRows"
         row-key="rowKey"
         dense
-        :empty="loadingMeta ? '读取中…' : '当日没有风控拒绝记录'"
+        :empty="loadingMeta ? '读取中…' : rejectsLoaded ? '今天没有委托被风控拦下' : '拦截记录没取到，不代表今天没有被拦的委托；点右上角刷新重试'"
       />
     </section>
   </div>

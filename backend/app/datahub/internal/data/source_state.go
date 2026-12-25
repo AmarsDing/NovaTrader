@@ -65,14 +65,24 @@ func (r *Repo) logStateChanges(ctx context.Context, rows []biz.Health) error {
 
 // SourceStateHistory 读窗口前每个源最后一次变更，以及窗口内全部变更。
 func (r *Repo) SourceStateHistory(ctx context.Context, from, to time.Time) (map[string]biz.StateChange, []biz.StateChange, error) {
-	older, err := r.client.SourceStateLog.Query().Where(sourcestatelog.AtLT(from)).
-		Order(ent.Asc(sourcestatelog.FieldAt), ent.Asc(sourcestatelog.FieldID)).All(ctx)
-	if err != nil {
+	// 源只有几十个：先列出源，再各取一条走 (domain, source, at) 索引。流水只增不删，不能把历史整表读进来。
+	var pairs []struct {
+		Domain string `json:"domain"`
+		Source string `json:"source"`
+	}
+	if err := r.client.SourceStateLog.Query().Where(sourcestatelog.AtLT(from)).
+		GroupBy(sourcestatelog.FieldDomain, sourcestatelog.FieldSource).Scan(ctx, &pairs); err != nil {
 		return nil, nil, err
 	}
-	before := map[string]biz.StateChange{}
-	for _, row := range older {
-		before[row.Domain+"|"+row.Source] = stateChangeFrom(row)
+	before := make(map[string]biz.StateChange, len(pairs))
+	for _, p := range pairs {
+		row, err := r.client.SourceStateLog.Query().
+			Where(sourcestatelog.DomainEQ(p.Domain), sourcestatelog.SourceEQ(p.Source), sourcestatelog.AtLT(from)).
+			Order(ent.Desc(sourcestatelog.FieldAt), ent.Desc(sourcestatelog.FieldID)).First(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		before[p.Domain+"|"+p.Source] = stateChangeFrom(row)
 	}
 	rows, err := r.client.SourceStateLog.Query().Where(sourcestatelog.AtGTE(from), sourcestatelog.AtLTE(to)).
 		Order(ent.Asc(sourcestatelog.FieldDomain), ent.Asc(sourcestatelog.FieldSource), ent.Asc(sourcestatelog.FieldAt), ent.Asc(sourcestatelog.FieldID)).

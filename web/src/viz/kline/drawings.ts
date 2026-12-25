@@ -320,7 +320,7 @@ export function createDrawingsPrimitive(paletteGetter: () => Palette): DrawingsP
 
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
         ctx.save()
-        ctx.font = '500 10px "IBM Plex Mono", Consolas, monospace'
+        ctx.font = '500 11px "IBM Plex Mono", Consolas, monospace'
         ctx.textBaseline = 'middle'
 
         const resolveTrendX = (logical: number, t?: string | number): number | null => {

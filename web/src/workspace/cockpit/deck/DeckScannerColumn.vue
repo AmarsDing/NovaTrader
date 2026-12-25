@@ -1545,6 +1545,14 @@ function handleSectorKeydown(ev: KeyboardEvent) {
   outline: none;
 }
 
+/* 列表容器本身可聚焦（方向键选行），键盘进来时要看得见焦点在哪 */
+.sig-list:focus-visible,
+.auc-list:focus-visible,
+.sec-groups:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
+}
+
 .sig-row {
   width: 100%;
   display: flex;

@@ -20,6 +20,7 @@ import (
 	"server/ent/causalgraphedge"
 	"server/ent/causalgraphnode"
 	"server/ent/collectcursor"
+	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
 	"server/ent/dailyreview"
@@ -31,9 +32,13 @@ import (
 	"server/ent/emotiondayfrozen"
 	"server/ent/equityunlock"
 	"server/ent/etfshare"
+	"server/ent/eventabnormalreturn"
 	"server/ent/eventcalendar"
 	"server/ent/eventdisposition"
+	"server/ent/eventimpactcoef"
+	"server/ent/eventimpactforecast"
 	"server/ent/eventimpactprofile"
+	"server/ent/eventimpactsettlement"
 	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
 	"server/ent/exitrule"
@@ -145,6 +150,7 @@ const (
 	TypeCausalGraphEdge        = "CausalGraphEdge"
 	TypeCausalGraphNode        = "CausalGraphNode"
 	TypeCollectCursor          = "CollectCursor"
+	TypeCompanyExposure        = "CompanyExposure"
 	TypeConfigHead             = "ConfigHead"
 	TypeConfigReceipt          = "ConfigReceipt"
 	TypeDailyReview            = "DailyReview"
@@ -156,9 +162,13 @@ const (
 	TypeEmotionDayFrozen       = "EmotionDayFrozen"
 	TypeEquityUnlock           = "EquityUnlock"
 	TypeEtfShare               = "EtfShare"
+	TypeEventAbnormalReturn    = "EventAbnormalReturn"
 	TypeEventCalendar          = "EventCalendar"
 	TypeEventDisposition       = "EventDisposition"
+	TypeEventImpactCoef        = "EventImpactCoef"
+	TypeEventImpactForecast    = "EventImpactForecast"
 	TypeEventImpactProfile     = "EventImpactProfile"
+	TypeEventImpactSettlement  = "EventImpactSettlement"
 	TypeEventPropagationHit    = "EventPropagationHit"
 	TypeExecutionIntent        = "ExecutionIntent"
 	TypeExitRule               = "ExitRule"
@@ -833,8 +843,8 @@ func (m *AccountSnapshotMutation) ResetPositionCount() {
 }
 
 // SetState sets the "state" field.
-func (m *AccountSnapshotMutation) SetState(jm json.RawMessage) {
-	m.state = &jm
+func (m *AccountSnapshotMutation) SetState(j json.RawMessage) {
+	m.state = &j
 	m.appendstate = nil
 }
 
@@ -864,9 +874,9 @@ func (m *AccountSnapshotMutation) OldState(ctx context.Context) (v json.RawMessa
 	return oldValue.State, nil
 }
 
-// AppendState adds jm to the "state" field.
-func (m *AccountSnapshotMutation) AppendState(jm json.RawMessage) {
-	m.appendstate = append(m.appendstate, jm...)
+// AppendState adds j to the "state" field.
+func (m *AccountSnapshotMutation) AppendState(j json.RawMessage) {
+	m.appendstate = append(m.appendstate, j...)
 }
 
 // AppendedState returns the list of values that were appended to the "state" field in this mutation.
@@ -7270,8 +7280,8 @@ func (m *BacktestReportMutation) ResetFillsHash() {
 }
 
 // SetResult sets the "result" field.
-func (m *BacktestReportMutation) SetResult(jm json.RawMessage) {
-	m.result = &jm
+func (m *BacktestReportMutation) SetResult(j json.RawMessage) {
+	m.result = &j
 	m.appendresult = nil
 }
 
@@ -7301,9 +7311,9 @@ func (m *BacktestReportMutation) OldResult(ctx context.Context) (v json.RawMessa
 	return oldValue.Result, nil
 }
 
-// AppendResult adds jm to the "result" field.
-func (m *BacktestReportMutation) AppendResult(jm json.RawMessage) {
-	m.appendresult = append(m.appendresult, jm...)
+// AppendResult adds j to the "result" field.
+func (m *BacktestReportMutation) AppendResult(j json.RawMessage) {
+	m.appendresult = append(m.appendresult, j...)
 }
 
 // AppendedResult returns the list of values that were appended to the "result" field in this mutation.
@@ -8200,8 +8210,8 @@ func (m *BacktestTaskMutation) ResetEndDate() {
 }
 
 // SetConfig sets the "config" field.
-func (m *BacktestTaskMutation) SetConfig(jm json.RawMessage) {
-	m._config = &jm
+func (m *BacktestTaskMutation) SetConfig(j json.RawMessage) {
+	m._config = &j
 	m.append_config = nil
 }
 
@@ -8231,9 +8241,9 @@ func (m *BacktestTaskMutation) OldConfig(ctx context.Context) (v json.RawMessage
 	return oldValue.Config, nil
 }
 
-// AppendConfig adds jm to the "config" field.
-func (m *BacktestTaskMutation) AppendConfig(jm json.RawMessage) {
-	m.append_config = append(m.append_config, jm...)
+// AppendConfig adds j to the "config" field.
+func (m *BacktestTaskMutation) AppendConfig(j json.RawMessage) {
+	m.append_config = append(m.append_config, j...)
 }
 
 // AppendedConfig returns the list of values that were appended to the "config" field in this mutation.
@@ -14086,6 +14096,692 @@ func (m *CollectCursorMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown CollectCursor edge %s", name)
 }
 
+// CompanyExposureMutation represents an operation that mutates the CompanyExposure nodes in the graph.
+type CompanyExposureMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *int
+	symbol        *string
+	exposure_type *string
+	value         *float64
+	addvalue      *float64
+	period        *time.Time
+	source        *string
+	available_at  *time.Time
+	updated_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*CompanyExposure, error)
+	predicates    []predicate.CompanyExposure
+}
+
+var _ ent.Mutation = (*CompanyExposureMutation)(nil)
+
+// companyexposureOption allows management of the mutation configuration using functional options.
+type companyexposureOption func(*CompanyExposureMutation)
+
+// newCompanyExposureMutation creates new mutation for the CompanyExposure entity.
+func newCompanyExposureMutation(c config, op Op, opts ...companyexposureOption) *CompanyExposureMutation {
+	m := &CompanyExposureMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeCompanyExposure,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withCompanyExposureID sets the ID field of the mutation.
+func withCompanyExposureID(id int) companyexposureOption {
+	return func(m *CompanyExposureMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *CompanyExposure
+		)
+		m.oldValue = func(ctx context.Context) (*CompanyExposure, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().CompanyExposure.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withCompanyExposure sets the old CompanyExposure of the mutation.
+func withCompanyExposure(node *CompanyExposure) companyexposureOption {
+	return func(m *CompanyExposureMutation) {
+		m.oldValue = func(context.Context) (*CompanyExposure, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m CompanyExposureMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m CompanyExposureMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *CompanyExposureMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *CompanyExposureMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().CompanyExposure.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetSymbol sets the "symbol" field.
+func (m *CompanyExposureMutation) SetSymbol(s string) {
+	m.symbol = &s
+}
+
+// Symbol returns the value of the "symbol" field in the mutation.
+func (m *CompanyExposureMutation) Symbol() (r string, exists bool) {
+	v := m.symbol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSymbol returns the old "symbol" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldSymbol(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSymbol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSymbol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSymbol: %w", err)
+	}
+	return oldValue.Symbol, nil
+}
+
+// ResetSymbol resets all changes to the "symbol" field.
+func (m *CompanyExposureMutation) ResetSymbol() {
+	m.symbol = nil
+}
+
+// SetExposureType sets the "exposure_type" field.
+func (m *CompanyExposureMutation) SetExposureType(s string) {
+	m.exposure_type = &s
+}
+
+// ExposureType returns the value of the "exposure_type" field in the mutation.
+func (m *CompanyExposureMutation) ExposureType() (r string, exists bool) {
+	v := m.exposure_type
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExposureType returns the old "exposure_type" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldExposureType(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExposureType is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExposureType requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExposureType: %w", err)
+	}
+	return oldValue.ExposureType, nil
+}
+
+// ResetExposureType resets all changes to the "exposure_type" field.
+func (m *CompanyExposureMutation) ResetExposureType() {
+	m.exposure_type = nil
+}
+
+// SetValue sets the "value" field.
+func (m *CompanyExposureMutation) SetValue(f float64) {
+	m.value = &f
+	m.addvalue = nil
+}
+
+// Value returns the value of the "value" field in the mutation.
+func (m *CompanyExposureMutation) Value() (r float64, exists bool) {
+	v := m.value
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldValue returns the old "value" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldValue(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldValue is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldValue requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldValue: %w", err)
+	}
+	return oldValue.Value, nil
+}
+
+// AddValue adds f to the "value" field.
+func (m *CompanyExposureMutation) AddValue(f float64) {
+	if m.addvalue != nil {
+		*m.addvalue += f
+	} else {
+		m.addvalue = &f
+	}
+}
+
+// AddedValue returns the value that was added to the "value" field in this mutation.
+func (m *CompanyExposureMutation) AddedValue() (r float64, exists bool) {
+	v := m.addvalue
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetValue resets all changes to the "value" field.
+func (m *CompanyExposureMutation) ResetValue() {
+	m.value = nil
+	m.addvalue = nil
+}
+
+// SetPeriod sets the "period" field.
+func (m *CompanyExposureMutation) SetPeriod(t time.Time) {
+	m.period = &t
+}
+
+// Period returns the value of the "period" field in the mutation.
+func (m *CompanyExposureMutation) Period() (r time.Time, exists bool) {
+	v := m.period
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPeriod returns the old "period" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldPeriod(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPeriod is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPeriod requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPeriod: %w", err)
+	}
+	return oldValue.Period, nil
+}
+
+// ResetPeriod resets all changes to the "period" field.
+func (m *CompanyExposureMutation) ResetPeriod() {
+	m.period = nil
+}
+
+// SetSource sets the "source" field.
+func (m *CompanyExposureMutation) SetSource(s string) {
+	m.source = &s
+}
+
+// Source returns the value of the "source" field in the mutation.
+func (m *CompanyExposureMutation) Source() (r string, exists bool) {
+	v := m.source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSource returns the old "source" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSource: %w", err)
+	}
+	return oldValue.Source, nil
+}
+
+// ResetSource resets all changes to the "source" field.
+func (m *CompanyExposureMutation) ResetSource() {
+	m.source = nil
+}
+
+// SetAvailableAt sets the "available_at" field.
+func (m *CompanyExposureMutation) SetAvailableAt(t time.Time) {
+	m.available_at = &t
+}
+
+// AvailableAt returns the value of the "available_at" field in the mutation.
+func (m *CompanyExposureMutation) AvailableAt() (r time.Time, exists bool) {
+	v := m.available_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAvailableAt returns the old "available_at" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldAvailableAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAvailableAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAvailableAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAvailableAt: %w", err)
+	}
+	return oldValue.AvailableAt, nil
+}
+
+// ResetAvailableAt resets all changes to the "available_at" field.
+func (m *CompanyExposureMutation) ResetAvailableAt() {
+	m.available_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *CompanyExposureMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *CompanyExposureMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the CompanyExposure entity.
+// If the CompanyExposure object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompanyExposureMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *CompanyExposureMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the CompanyExposureMutation builder.
+func (m *CompanyExposureMutation) Where(ps ...predicate.CompanyExposure) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the CompanyExposureMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *CompanyExposureMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.CompanyExposure, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *CompanyExposureMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *CompanyExposureMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (CompanyExposure).
+func (m *CompanyExposureMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *CompanyExposureMutation) Fields() []string {
+	fields := make([]string, 0, 7)
+	if m.symbol != nil {
+		fields = append(fields, companyexposure.FieldSymbol)
+	}
+	if m.exposure_type != nil {
+		fields = append(fields, companyexposure.FieldExposureType)
+	}
+	if m.value != nil {
+		fields = append(fields, companyexposure.FieldValue)
+	}
+	if m.period != nil {
+		fields = append(fields, companyexposure.FieldPeriod)
+	}
+	if m.source != nil {
+		fields = append(fields, companyexposure.FieldSource)
+	}
+	if m.available_at != nil {
+		fields = append(fields, companyexposure.FieldAvailableAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, companyexposure.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *CompanyExposureMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case companyexposure.FieldSymbol:
+		return m.Symbol()
+	case companyexposure.FieldExposureType:
+		return m.ExposureType()
+	case companyexposure.FieldValue:
+		return m.Value()
+	case companyexposure.FieldPeriod:
+		return m.Period()
+	case companyexposure.FieldSource:
+		return m.Source()
+	case companyexposure.FieldAvailableAt:
+		return m.AvailableAt()
+	case companyexposure.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *CompanyExposureMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case companyexposure.FieldSymbol:
+		return m.OldSymbol(ctx)
+	case companyexposure.FieldExposureType:
+		return m.OldExposureType(ctx)
+	case companyexposure.FieldValue:
+		return m.OldValue(ctx)
+	case companyexposure.FieldPeriod:
+		return m.OldPeriod(ctx)
+	case companyexposure.FieldSource:
+		return m.OldSource(ctx)
+	case companyexposure.FieldAvailableAt:
+		return m.OldAvailableAt(ctx)
+	case companyexposure.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown CompanyExposure field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CompanyExposureMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case companyexposure.FieldSymbol:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSymbol(v)
+		return nil
+	case companyexposure.FieldExposureType:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExposureType(v)
+		return nil
+	case companyexposure.FieldValue:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetValue(v)
+		return nil
+	case companyexposure.FieldPeriod:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPeriod(v)
+		return nil
+	case companyexposure.FieldSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSource(v)
+		return nil
+	case companyexposure.FieldAvailableAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAvailableAt(v)
+		return nil
+	case companyexposure.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CompanyExposure field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *CompanyExposureMutation) AddedFields() []string {
+	var fields []string
+	if m.addvalue != nil {
+		fields = append(fields, companyexposure.FieldValue)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *CompanyExposureMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case companyexposure.FieldValue:
+		return m.AddedValue()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CompanyExposureMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case companyexposure.FieldValue:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddValue(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CompanyExposure numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *CompanyExposureMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *CompanyExposureMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *CompanyExposureMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown CompanyExposure nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *CompanyExposureMutation) ResetField(name string) error {
+	switch name {
+	case companyexposure.FieldSymbol:
+		m.ResetSymbol()
+		return nil
+	case companyexposure.FieldExposureType:
+		m.ResetExposureType()
+		return nil
+	case companyexposure.FieldValue:
+		m.ResetValue()
+		return nil
+	case companyexposure.FieldPeriod:
+		m.ResetPeriod()
+		return nil
+	case companyexposure.FieldSource:
+		m.ResetSource()
+		return nil
+	case companyexposure.FieldAvailableAt:
+		m.ResetAvailableAt()
+		return nil
+	case companyexposure.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown CompanyExposure field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *CompanyExposureMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *CompanyExposureMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *CompanyExposureMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *CompanyExposureMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *CompanyExposureMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *CompanyExposureMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *CompanyExposureMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown CompanyExposure unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *CompanyExposureMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown CompanyExposure edge %s", name)
+}
+
 // ConfigHeadMutation represents an operation that mutates the ConfigHead nodes in the graph.
 type ConfigHeadMutation struct {
 	config
@@ -17201,8 +17897,8 @@ func (m *DatasetManifestMutation) ResetCutoff() {
 }
 
 // SetContent sets the "content" field.
-func (m *DatasetManifestMutation) SetContent(jm json.RawMessage) {
-	m.content = &jm
+func (m *DatasetManifestMutation) SetContent(j json.RawMessage) {
+	m.content = &j
 	m.appendcontent = nil
 }
 
@@ -17232,9 +17928,9 @@ func (m *DatasetManifestMutation) OldContent(ctx context.Context) (v json.RawMes
 	return oldValue.Content, nil
 }
 
-// AppendContent adds jm to the "content" field.
-func (m *DatasetManifestMutation) AppendContent(jm json.RawMessage) {
-	m.appendcontent = append(m.appendcontent, jm...)
+// AppendContent adds j to the "content" field.
+func (m *DatasetManifestMutation) AppendContent(j json.RawMessage) {
+	m.appendcontent = append(m.appendcontent, j...)
 }
 
 // AppendedContent returns the list of values that were appended to the "content" field in this mutation.
@@ -18062,8 +18758,8 @@ func (m *DatasetRecordMutation) ResetRevisionHash() {
 }
 
 // SetPayload sets the "payload" field.
-func (m *DatasetRecordMutation) SetPayload(jm json.RawMessage) {
-	m.payload = &jm
+func (m *DatasetRecordMutation) SetPayload(j json.RawMessage) {
+	m.payload = &j
 	m.appendpayload = nil
 }
 
@@ -18093,9 +18789,9 @@ func (m *DatasetRecordMutation) OldPayload(ctx context.Context) (v json.RawMessa
 	return oldValue.Payload, nil
 }
 
-// AppendPayload adds jm to the "payload" field.
-func (m *DatasetRecordMutation) AppendPayload(jm json.RawMessage) {
-	m.appendpayload = append(m.appendpayload, jm...)
+// AppendPayload adds j to the "payload" field.
+func (m *DatasetRecordMutation) AppendPayload(j json.RawMessage) {
+	m.appendpayload = append(m.appendpayload, j...)
 }
 
 // AppendedPayload returns the list of values that were appended to the "payload" field in this mutation.
@@ -19560,8 +20256,8 @@ func (m *DecisionPlanMutation) ResetSignalID() {
 }
 
 // SetSnapshot sets the "snapshot" field.
-func (m *DecisionPlanMutation) SetSnapshot(jm json.RawMessage) {
-	m.snapshot = &jm
+func (m *DecisionPlanMutation) SetSnapshot(j json.RawMessage) {
+	m.snapshot = &j
 	m.appendsnapshot = nil
 }
 
@@ -19591,9 +20287,9 @@ func (m *DecisionPlanMutation) OldSnapshot(ctx context.Context) (v json.RawMessa
 	return oldValue.Snapshot, nil
 }
 
-// AppendSnapshot adds jm to the "snapshot" field.
-func (m *DecisionPlanMutation) AppendSnapshot(jm json.RawMessage) {
-	m.appendsnapshot = append(m.appendsnapshot, jm...)
+// AppendSnapshot adds j to the "snapshot" field.
+func (m *DecisionPlanMutation) AppendSnapshot(j json.RawMessage) {
+	m.appendsnapshot = append(m.appendsnapshot, j...)
 }
 
 // AppendedSnapshot returns the list of values that were appended to the "snapshot" field in this mutation.
@@ -19611,8 +20307,8 @@ func (m *DecisionPlanMutation) ResetSnapshot() {
 }
 
 // SetPlan sets the "plan" field.
-func (m *DecisionPlanMutation) SetPlan(jm json.RawMessage) {
-	m.plan = &jm
+func (m *DecisionPlanMutation) SetPlan(j json.RawMessage) {
+	m.plan = &j
 	m.appendplan = nil
 }
 
@@ -19642,9 +20338,9 @@ func (m *DecisionPlanMutation) OldPlan(ctx context.Context) (v json.RawMessage, 
 	return oldValue.Plan, nil
 }
 
-// AppendPlan adds jm to the "plan" field.
-func (m *DecisionPlanMutation) AppendPlan(jm json.RawMessage) {
-	m.appendplan = append(m.appendplan, jm...)
+// AppendPlan adds j to the "plan" field.
+func (m *DecisionPlanMutation) AppendPlan(j json.RawMessage) {
+	m.appendplan = append(m.appendplan, j...)
 }
 
 // AppendedPlan returns the list of values that were appended to the "plan" field in this mutation.
@@ -24688,6 +25384,1633 @@ func (m *EtfShareMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown EtfShare edge %s", name)
 }
 
+// EventAbnormalReturnMutation represents an operation that mutates the EventAbnormalReturn nodes in the graph.
+type EventAbnormalReturnMutation struct {
+	config
+	op              Op
+	typ             string
+	id              *int
+	profile_id      *int
+	addprofile_id   *int
+	symbol          *string
+	horizon         *int
+	addhorizon      *int
+	taxonomy_code   *string
+	event_type      *string
+	direction       *int8
+	adddirection    *int8
+	available_at    *time.Time
+	day0            *time.Time
+	entry_date      *time.Time
+	car_event       *float64
+	addcar_event    *float64
+	car_tradable    *float64
+	addcar_tradable *float64
+	event_status    *string
+	tradable_status *string
+	benchmark       *string
+	degraded        *bool
+	beta            *float64
+	addbeta         *float64
+	sigma           *float64
+	addsigma        *float64
+	est_days        *int
+	addest_days     *int
+	computed_at     *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*EventAbnormalReturn, error)
+	predicates      []predicate.EventAbnormalReturn
+}
+
+var _ ent.Mutation = (*EventAbnormalReturnMutation)(nil)
+
+// eventabnormalreturnOption allows management of the mutation configuration using functional options.
+type eventabnormalreturnOption func(*EventAbnormalReturnMutation)
+
+// newEventAbnormalReturnMutation creates new mutation for the EventAbnormalReturn entity.
+func newEventAbnormalReturnMutation(c config, op Op, opts ...eventabnormalreturnOption) *EventAbnormalReturnMutation {
+	m := &EventAbnormalReturnMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeEventAbnormalReturn,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withEventAbnormalReturnID sets the ID field of the mutation.
+func withEventAbnormalReturnID(id int) eventabnormalreturnOption {
+	return func(m *EventAbnormalReturnMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *EventAbnormalReturn
+		)
+		m.oldValue = func(ctx context.Context) (*EventAbnormalReturn, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().EventAbnormalReturn.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withEventAbnormalReturn sets the old EventAbnormalReturn of the mutation.
+func withEventAbnormalReturn(node *EventAbnormalReturn) eventabnormalreturnOption {
+	return func(m *EventAbnormalReturnMutation) {
+		m.oldValue = func(context.Context) (*EventAbnormalReturn, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m EventAbnormalReturnMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m EventAbnormalReturnMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *EventAbnormalReturnMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *EventAbnormalReturnMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().EventAbnormalReturn.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProfileID sets the "profile_id" field.
+func (m *EventAbnormalReturnMutation) SetProfileID(i int) {
+	m.profile_id = &i
+	m.addprofile_id = nil
+}
+
+// ProfileID returns the value of the "profile_id" field in the mutation.
+func (m *EventAbnormalReturnMutation) ProfileID() (r int, exists bool) {
+	v := m.profile_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProfileID returns the old "profile_id" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldProfileID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProfileID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProfileID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProfileID: %w", err)
+	}
+	return oldValue.ProfileID, nil
+}
+
+// AddProfileID adds i to the "profile_id" field.
+func (m *EventAbnormalReturnMutation) AddProfileID(i int) {
+	if m.addprofile_id != nil {
+		*m.addprofile_id += i
+	} else {
+		m.addprofile_id = &i
+	}
+}
+
+// AddedProfileID returns the value that was added to the "profile_id" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedProfileID() (r int, exists bool) {
+	v := m.addprofile_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetProfileID resets all changes to the "profile_id" field.
+func (m *EventAbnormalReturnMutation) ResetProfileID() {
+	m.profile_id = nil
+	m.addprofile_id = nil
+}
+
+// SetSymbol sets the "symbol" field.
+func (m *EventAbnormalReturnMutation) SetSymbol(s string) {
+	m.symbol = &s
+}
+
+// Symbol returns the value of the "symbol" field in the mutation.
+func (m *EventAbnormalReturnMutation) Symbol() (r string, exists bool) {
+	v := m.symbol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSymbol returns the old "symbol" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldSymbol(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSymbol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSymbol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSymbol: %w", err)
+	}
+	return oldValue.Symbol, nil
+}
+
+// ResetSymbol resets all changes to the "symbol" field.
+func (m *EventAbnormalReturnMutation) ResetSymbol() {
+	m.symbol = nil
+}
+
+// SetHorizon sets the "horizon" field.
+func (m *EventAbnormalReturnMutation) SetHorizon(i int) {
+	m.horizon = &i
+	m.addhorizon = nil
+}
+
+// Horizon returns the value of the "horizon" field in the mutation.
+func (m *EventAbnormalReturnMutation) Horizon() (r int, exists bool) {
+	v := m.horizon
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHorizon returns the old "horizon" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldHorizon(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHorizon is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHorizon requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHorizon: %w", err)
+	}
+	return oldValue.Horizon, nil
+}
+
+// AddHorizon adds i to the "horizon" field.
+func (m *EventAbnormalReturnMutation) AddHorizon(i int) {
+	if m.addhorizon != nil {
+		*m.addhorizon += i
+	} else {
+		m.addhorizon = &i
+	}
+}
+
+// AddedHorizon returns the value that was added to the "horizon" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedHorizon() (r int, exists bool) {
+	v := m.addhorizon
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetHorizon resets all changes to the "horizon" field.
+func (m *EventAbnormalReturnMutation) ResetHorizon() {
+	m.horizon = nil
+	m.addhorizon = nil
+}
+
+// SetTaxonomyCode sets the "taxonomy_code" field.
+func (m *EventAbnormalReturnMutation) SetTaxonomyCode(s string) {
+	m.taxonomy_code = &s
+}
+
+// TaxonomyCode returns the value of the "taxonomy_code" field in the mutation.
+func (m *EventAbnormalReturnMutation) TaxonomyCode() (r string, exists bool) {
+	v := m.taxonomy_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTaxonomyCode returns the old "taxonomy_code" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldTaxonomyCode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTaxonomyCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTaxonomyCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTaxonomyCode: %w", err)
+	}
+	return oldValue.TaxonomyCode, nil
+}
+
+// ResetTaxonomyCode resets all changes to the "taxonomy_code" field.
+func (m *EventAbnormalReturnMutation) ResetTaxonomyCode() {
+	m.taxonomy_code = nil
+}
+
+// SetEventType sets the "event_type" field.
+func (m *EventAbnormalReturnMutation) SetEventType(s string) {
+	m.event_type = &s
+}
+
+// EventType returns the value of the "event_type" field in the mutation.
+func (m *EventAbnormalReturnMutation) EventType() (r string, exists bool) {
+	v := m.event_type
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEventType returns the old "event_type" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldEventType(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEventType is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEventType requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEventType: %w", err)
+	}
+	return oldValue.EventType, nil
+}
+
+// ResetEventType resets all changes to the "event_type" field.
+func (m *EventAbnormalReturnMutation) ResetEventType() {
+	m.event_type = nil
+}
+
+// SetDirection sets the "direction" field.
+func (m *EventAbnormalReturnMutation) SetDirection(i int8) {
+	m.direction = &i
+	m.adddirection = nil
+}
+
+// Direction returns the value of the "direction" field in the mutation.
+func (m *EventAbnormalReturnMutation) Direction() (r int8, exists bool) {
+	v := m.direction
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDirection returns the old "direction" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldDirection(ctx context.Context) (v int8, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDirection is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDirection requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDirection: %w", err)
+	}
+	return oldValue.Direction, nil
+}
+
+// AddDirection adds i to the "direction" field.
+func (m *EventAbnormalReturnMutation) AddDirection(i int8) {
+	if m.adddirection != nil {
+		*m.adddirection += i
+	} else {
+		m.adddirection = &i
+	}
+}
+
+// AddedDirection returns the value that was added to the "direction" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedDirection() (r int8, exists bool) {
+	v := m.adddirection
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetDirection resets all changes to the "direction" field.
+func (m *EventAbnormalReturnMutation) ResetDirection() {
+	m.direction = nil
+	m.adddirection = nil
+}
+
+// SetAvailableAt sets the "available_at" field.
+func (m *EventAbnormalReturnMutation) SetAvailableAt(t time.Time) {
+	m.available_at = &t
+}
+
+// AvailableAt returns the value of the "available_at" field in the mutation.
+func (m *EventAbnormalReturnMutation) AvailableAt() (r time.Time, exists bool) {
+	v := m.available_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAvailableAt returns the old "available_at" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldAvailableAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAvailableAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAvailableAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAvailableAt: %w", err)
+	}
+	return oldValue.AvailableAt, nil
+}
+
+// ResetAvailableAt resets all changes to the "available_at" field.
+func (m *EventAbnormalReturnMutation) ResetAvailableAt() {
+	m.available_at = nil
+}
+
+// SetDay0 sets the "day0" field.
+func (m *EventAbnormalReturnMutation) SetDay0(t time.Time) {
+	m.day0 = &t
+}
+
+// Day0 returns the value of the "day0" field in the mutation.
+func (m *EventAbnormalReturnMutation) Day0() (r time.Time, exists bool) {
+	v := m.day0
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDay0 returns the old "day0" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldDay0(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDay0 is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDay0 requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDay0: %w", err)
+	}
+	return oldValue.Day0, nil
+}
+
+// ResetDay0 resets all changes to the "day0" field.
+func (m *EventAbnormalReturnMutation) ResetDay0() {
+	m.day0 = nil
+}
+
+// SetEntryDate sets the "entry_date" field.
+func (m *EventAbnormalReturnMutation) SetEntryDate(t time.Time) {
+	m.entry_date = &t
+}
+
+// EntryDate returns the value of the "entry_date" field in the mutation.
+func (m *EventAbnormalReturnMutation) EntryDate() (r time.Time, exists bool) {
+	v := m.entry_date
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEntryDate returns the old "entry_date" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldEntryDate(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEntryDate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEntryDate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEntryDate: %w", err)
+	}
+	return oldValue.EntryDate, nil
+}
+
+// ClearEntryDate clears the value of the "entry_date" field.
+func (m *EventAbnormalReturnMutation) ClearEntryDate() {
+	m.entry_date = nil
+	m.clearedFields[eventabnormalreturn.FieldEntryDate] = struct{}{}
+}
+
+// EntryDateCleared returns if the "entry_date" field was cleared in this mutation.
+func (m *EventAbnormalReturnMutation) EntryDateCleared() bool {
+	_, ok := m.clearedFields[eventabnormalreturn.FieldEntryDate]
+	return ok
+}
+
+// ResetEntryDate resets all changes to the "entry_date" field.
+func (m *EventAbnormalReturnMutation) ResetEntryDate() {
+	m.entry_date = nil
+	delete(m.clearedFields, eventabnormalreturn.FieldEntryDate)
+}
+
+// SetCarEvent sets the "car_event" field.
+func (m *EventAbnormalReturnMutation) SetCarEvent(f float64) {
+	m.car_event = &f
+	m.addcar_event = nil
+}
+
+// CarEvent returns the value of the "car_event" field in the mutation.
+func (m *EventAbnormalReturnMutation) CarEvent() (r float64, exists bool) {
+	v := m.car_event
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCarEvent returns the old "car_event" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldCarEvent(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCarEvent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCarEvent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCarEvent: %w", err)
+	}
+	return oldValue.CarEvent, nil
+}
+
+// AddCarEvent adds f to the "car_event" field.
+func (m *EventAbnormalReturnMutation) AddCarEvent(f float64) {
+	if m.addcar_event != nil {
+		*m.addcar_event += f
+	} else {
+		m.addcar_event = &f
+	}
+}
+
+// AddedCarEvent returns the value that was added to the "car_event" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedCarEvent() (r float64, exists bool) {
+	v := m.addcar_event
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearCarEvent clears the value of the "car_event" field.
+func (m *EventAbnormalReturnMutation) ClearCarEvent() {
+	m.car_event = nil
+	m.addcar_event = nil
+	m.clearedFields[eventabnormalreturn.FieldCarEvent] = struct{}{}
+}
+
+// CarEventCleared returns if the "car_event" field was cleared in this mutation.
+func (m *EventAbnormalReturnMutation) CarEventCleared() bool {
+	_, ok := m.clearedFields[eventabnormalreturn.FieldCarEvent]
+	return ok
+}
+
+// ResetCarEvent resets all changes to the "car_event" field.
+func (m *EventAbnormalReturnMutation) ResetCarEvent() {
+	m.car_event = nil
+	m.addcar_event = nil
+	delete(m.clearedFields, eventabnormalreturn.FieldCarEvent)
+}
+
+// SetCarTradable sets the "car_tradable" field.
+func (m *EventAbnormalReturnMutation) SetCarTradable(f float64) {
+	m.car_tradable = &f
+	m.addcar_tradable = nil
+}
+
+// CarTradable returns the value of the "car_tradable" field in the mutation.
+func (m *EventAbnormalReturnMutation) CarTradable() (r float64, exists bool) {
+	v := m.car_tradable
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCarTradable returns the old "car_tradable" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldCarTradable(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCarTradable is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCarTradable requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCarTradable: %w", err)
+	}
+	return oldValue.CarTradable, nil
+}
+
+// AddCarTradable adds f to the "car_tradable" field.
+func (m *EventAbnormalReturnMutation) AddCarTradable(f float64) {
+	if m.addcar_tradable != nil {
+		*m.addcar_tradable += f
+	} else {
+		m.addcar_tradable = &f
+	}
+}
+
+// AddedCarTradable returns the value that was added to the "car_tradable" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedCarTradable() (r float64, exists bool) {
+	v := m.addcar_tradable
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearCarTradable clears the value of the "car_tradable" field.
+func (m *EventAbnormalReturnMutation) ClearCarTradable() {
+	m.car_tradable = nil
+	m.addcar_tradable = nil
+	m.clearedFields[eventabnormalreturn.FieldCarTradable] = struct{}{}
+}
+
+// CarTradableCleared returns if the "car_tradable" field was cleared in this mutation.
+func (m *EventAbnormalReturnMutation) CarTradableCleared() bool {
+	_, ok := m.clearedFields[eventabnormalreturn.FieldCarTradable]
+	return ok
+}
+
+// ResetCarTradable resets all changes to the "car_tradable" field.
+func (m *EventAbnormalReturnMutation) ResetCarTradable() {
+	m.car_tradable = nil
+	m.addcar_tradable = nil
+	delete(m.clearedFields, eventabnormalreturn.FieldCarTradable)
+}
+
+// SetEventStatus sets the "event_status" field.
+func (m *EventAbnormalReturnMutation) SetEventStatus(s string) {
+	m.event_status = &s
+}
+
+// EventStatus returns the value of the "event_status" field in the mutation.
+func (m *EventAbnormalReturnMutation) EventStatus() (r string, exists bool) {
+	v := m.event_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEventStatus returns the old "event_status" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldEventStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEventStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEventStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEventStatus: %w", err)
+	}
+	return oldValue.EventStatus, nil
+}
+
+// ResetEventStatus resets all changes to the "event_status" field.
+func (m *EventAbnormalReturnMutation) ResetEventStatus() {
+	m.event_status = nil
+}
+
+// SetTradableStatus sets the "tradable_status" field.
+func (m *EventAbnormalReturnMutation) SetTradableStatus(s string) {
+	m.tradable_status = &s
+}
+
+// TradableStatus returns the value of the "tradable_status" field in the mutation.
+func (m *EventAbnormalReturnMutation) TradableStatus() (r string, exists bool) {
+	v := m.tradable_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTradableStatus returns the old "tradable_status" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldTradableStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTradableStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTradableStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTradableStatus: %w", err)
+	}
+	return oldValue.TradableStatus, nil
+}
+
+// ResetTradableStatus resets all changes to the "tradable_status" field.
+func (m *EventAbnormalReturnMutation) ResetTradableStatus() {
+	m.tradable_status = nil
+}
+
+// SetBenchmark sets the "benchmark" field.
+func (m *EventAbnormalReturnMutation) SetBenchmark(s string) {
+	m.benchmark = &s
+}
+
+// Benchmark returns the value of the "benchmark" field in the mutation.
+func (m *EventAbnormalReturnMutation) Benchmark() (r string, exists bool) {
+	v := m.benchmark
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBenchmark returns the old "benchmark" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldBenchmark(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBenchmark is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBenchmark requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBenchmark: %w", err)
+	}
+	return oldValue.Benchmark, nil
+}
+
+// ResetBenchmark resets all changes to the "benchmark" field.
+func (m *EventAbnormalReturnMutation) ResetBenchmark() {
+	m.benchmark = nil
+}
+
+// SetDegraded sets the "degraded" field.
+func (m *EventAbnormalReturnMutation) SetDegraded(b bool) {
+	m.degraded = &b
+}
+
+// Degraded returns the value of the "degraded" field in the mutation.
+func (m *EventAbnormalReturnMutation) Degraded() (r bool, exists bool) {
+	v := m.degraded
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDegraded returns the old "degraded" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldDegraded(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDegraded is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDegraded requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDegraded: %w", err)
+	}
+	return oldValue.Degraded, nil
+}
+
+// ResetDegraded resets all changes to the "degraded" field.
+func (m *EventAbnormalReturnMutation) ResetDegraded() {
+	m.degraded = nil
+}
+
+// SetBeta sets the "beta" field.
+func (m *EventAbnormalReturnMutation) SetBeta(f float64) {
+	m.beta = &f
+	m.addbeta = nil
+}
+
+// Beta returns the value of the "beta" field in the mutation.
+func (m *EventAbnormalReturnMutation) Beta() (r float64, exists bool) {
+	v := m.beta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBeta returns the old "beta" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldBeta(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBeta is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBeta requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBeta: %w", err)
+	}
+	return oldValue.Beta, nil
+}
+
+// AddBeta adds f to the "beta" field.
+func (m *EventAbnormalReturnMutation) AddBeta(f float64) {
+	if m.addbeta != nil {
+		*m.addbeta += f
+	} else {
+		m.addbeta = &f
+	}
+}
+
+// AddedBeta returns the value that was added to the "beta" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedBeta() (r float64, exists bool) {
+	v := m.addbeta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBeta resets all changes to the "beta" field.
+func (m *EventAbnormalReturnMutation) ResetBeta() {
+	m.beta = nil
+	m.addbeta = nil
+}
+
+// SetSigma sets the "sigma" field.
+func (m *EventAbnormalReturnMutation) SetSigma(f float64) {
+	m.sigma = &f
+	m.addsigma = nil
+}
+
+// Sigma returns the value of the "sigma" field in the mutation.
+func (m *EventAbnormalReturnMutation) Sigma() (r float64, exists bool) {
+	v := m.sigma
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSigma returns the old "sigma" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldSigma(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSigma is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSigma requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSigma: %w", err)
+	}
+	return oldValue.Sigma, nil
+}
+
+// AddSigma adds f to the "sigma" field.
+func (m *EventAbnormalReturnMutation) AddSigma(f float64) {
+	if m.addsigma != nil {
+		*m.addsigma += f
+	} else {
+		m.addsigma = &f
+	}
+}
+
+// AddedSigma returns the value that was added to the "sigma" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedSigma() (r float64, exists bool) {
+	v := m.addsigma
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSigma resets all changes to the "sigma" field.
+func (m *EventAbnormalReturnMutation) ResetSigma() {
+	m.sigma = nil
+	m.addsigma = nil
+}
+
+// SetEstDays sets the "est_days" field.
+func (m *EventAbnormalReturnMutation) SetEstDays(i int) {
+	m.est_days = &i
+	m.addest_days = nil
+}
+
+// EstDays returns the value of the "est_days" field in the mutation.
+func (m *EventAbnormalReturnMutation) EstDays() (r int, exists bool) {
+	v := m.est_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEstDays returns the old "est_days" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldEstDays(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEstDays is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEstDays requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEstDays: %w", err)
+	}
+	return oldValue.EstDays, nil
+}
+
+// AddEstDays adds i to the "est_days" field.
+func (m *EventAbnormalReturnMutation) AddEstDays(i int) {
+	if m.addest_days != nil {
+		*m.addest_days += i
+	} else {
+		m.addest_days = &i
+	}
+}
+
+// AddedEstDays returns the value that was added to the "est_days" field in this mutation.
+func (m *EventAbnormalReturnMutation) AddedEstDays() (r int, exists bool) {
+	v := m.addest_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEstDays resets all changes to the "est_days" field.
+func (m *EventAbnormalReturnMutation) ResetEstDays() {
+	m.est_days = nil
+	m.addest_days = nil
+}
+
+// SetComputedAt sets the "computed_at" field.
+func (m *EventAbnormalReturnMutation) SetComputedAt(t time.Time) {
+	m.computed_at = &t
+}
+
+// ComputedAt returns the value of the "computed_at" field in the mutation.
+func (m *EventAbnormalReturnMutation) ComputedAt() (r time.Time, exists bool) {
+	v := m.computed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldComputedAt returns the old "computed_at" field's value of the EventAbnormalReturn entity.
+// If the EventAbnormalReturn object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventAbnormalReturnMutation) OldComputedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldComputedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldComputedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldComputedAt: %w", err)
+	}
+	return oldValue.ComputedAt, nil
+}
+
+// ResetComputedAt resets all changes to the "computed_at" field.
+func (m *EventAbnormalReturnMutation) ResetComputedAt() {
+	m.computed_at = nil
+}
+
+// Where appends a list predicates to the EventAbnormalReturnMutation builder.
+func (m *EventAbnormalReturnMutation) Where(ps ...predicate.EventAbnormalReturn) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the EventAbnormalReturnMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *EventAbnormalReturnMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.EventAbnormalReturn, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *EventAbnormalReturnMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *EventAbnormalReturnMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (EventAbnormalReturn).
+func (m *EventAbnormalReturnMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *EventAbnormalReturnMutation) Fields() []string {
+	fields := make([]string, 0, 19)
+	if m.profile_id != nil {
+		fields = append(fields, eventabnormalreturn.FieldProfileID)
+	}
+	if m.symbol != nil {
+		fields = append(fields, eventabnormalreturn.FieldSymbol)
+	}
+	if m.horizon != nil {
+		fields = append(fields, eventabnormalreturn.FieldHorizon)
+	}
+	if m.taxonomy_code != nil {
+		fields = append(fields, eventabnormalreturn.FieldTaxonomyCode)
+	}
+	if m.event_type != nil {
+		fields = append(fields, eventabnormalreturn.FieldEventType)
+	}
+	if m.direction != nil {
+		fields = append(fields, eventabnormalreturn.FieldDirection)
+	}
+	if m.available_at != nil {
+		fields = append(fields, eventabnormalreturn.FieldAvailableAt)
+	}
+	if m.day0 != nil {
+		fields = append(fields, eventabnormalreturn.FieldDay0)
+	}
+	if m.entry_date != nil {
+		fields = append(fields, eventabnormalreturn.FieldEntryDate)
+	}
+	if m.car_event != nil {
+		fields = append(fields, eventabnormalreturn.FieldCarEvent)
+	}
+	if m.car_tradable != nil {
+		fields = append(fields, eventabnormalreturn.FieldCarTradable)
+	}
+	if m.event_status != nil {
+		fields = append(fields, eventabnormalreturn.FieldEventStatus)
+	}
+	if m.tradable_status != nil {
+		fields = append(fields, eventabnormalreturn.FieldTradableStatus)
+	}
+	if m.benchmark != nil {
+		fields = append(fields, eventabnormalreturn.FieldBenchmark)
+	}
+	if m.degraded != nil {
+		fields = append(fields, eventabnormalreturn.FieldDegraded)
+	}
+	if m.beta != nil {
+		fields = append(fields, eventabnormalreturn.FieldBeta)
+	}
+	if m.sigma != nil {
+		fields = append(fields, eventabnormalreturn.FieldSigma)
+	}
+	if m.est_days != nil {
+		fields = append(fields, eventabnormalreturn.FieldEstDays)
+	}
+	if m.computed_at != nil {
+		fields = append(fields, eventabnormalreturn.FieldComputedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *EventAbnormalReturnMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case eventabnormalreturn.FieldProfileID:
+		return m.ProfileID()
+	case eventabnormalreturn.FieldSymbol:
+		return m.Symbol()
+	case eventabnormalreturn.FieldHorizon:
+		return m.Horizon()
+	case eventabnormalreturn.FieldTaxonomyCode:
+		return m.TaxonomyCode()
+	case eventabnormalreturn.FieldEventType:
+		return m.EventType()
+	case eventabnormalreturn.FieldDirection:
+		return m.Direction()
+	case eventabnormalreturn.FieldAvailableAt:
+		return m.AvailableAt()
+	case eventabnormalreturn.FieldDay0:
+		return m.Day0()
+	case eventabnormalreturn.FieldEntryDate:
+		return m.EntryDate()
+	case eventabnormalreturn.FieldCarEvent:
+		return m.CarEvent()
+	case eventabnormalreturn.FieldCarTradable:
+		return m.CarTradable()
+	case eventabnormalreturn.FieldEventStatus:
+		return m.EventStatus()
+	case eventabnormalreturn.FieldTradableStatus:
+		return m.TradableStatus()
+	case eventabnormalreturn.FieldBenchmark:
+		return m.Benchmark()
+	case eventabnormalreturn.FieldDegraded:
+		return m.Degraded()
+	case eventabnormalreturn.FieldBeta:
+		return m.Beta()
+	case eventabnormalreturn.FieldSigma:
+		return m.Sigma()
+	case eventabnormalreturn.FieldEstDays:
+		return m.EstDays()
+	case eventabnormalreturn.FieldComputedAt:
+		return m.ComputedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *EventAbnormalReturnMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case eventabnormalreturn.FieldProfileID:
+		return m.OldProfileID(ctx)
+	case eventabnormalreturn.FieldSymbol:
+		return m.OldSymbol(ctx)
+	case eventabnormalreturn.FieldHorizon:
+		return m.OldHorizon(ctx)
+	case eventabnormalreturn.FieldTaxonomyCode:
+		return m.OldTaxonomyCode(ctx)
+	case eventabnormalreturn.FieldEventType:
+		return m.OldEventType(ctx)
+	case eventabnormalreturn.FieldDirection:
+		return m.OldDirection(ctx)
+	case eventabnormalreturn.FieldAvailableAt:
+		return m.OldAvailableAt(ctx)
+	case eventabnormalreturn.FieldDay0:
+		return m.OldDay0(ctx)
+	case eventabnormalreturn.FieldEntryDate:
+		return m.OldEntryDate(ctx)
+	case eventabnormalreturn.FieldCarEvent:
+		return m.OldCarEvent(ctx)
+	case eventabnormalreturn.FieldCarTradable:
+		return m.OldCarTradable(ctx)
+	case eventabnormalreturn.FieldEventStatus:
+		return m.OldEventStatus(ctx)
+	case eventabnormalreturn.FieldTradableStatus:
+		return m.OldTradableStatus(ctx)
+	case eventabnormalreturn.FieldBenchmark:
+		return m.OldBenchmark(ctx)
+	case eventabnormalreturn.FieldDegraded:
+		return m.OldDegraded(ctx)
+	case eventabnormalreturn.FieldBeta:
+		return m.OldBeta(ctx)
+	case eventabnormalreturn.FieldSigma:
+		return m.OldSigma(ctx)
+	case eventabnormalreturn.FieldEstDays:
+		return m.OldEstDays(ctx)
+	case eventabnormalreturn.FieldComputedAt:
+		return m.OldComputedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown EventAbnormalReturn field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventAbnormalReturnMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case eventabnormalreturn.FieldProfileID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProfileID(v)
+		return nil
+	case eventabnormalreturn.FieldSymbol:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSymbol(v)
+		return nil
+	case eventabnormalreturn.FieldHorizon:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHorizon(v)
+		return nil
+	case eventabnormalreturn.FieldTaxonomyCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTaxonomyCode(v)
+		return nil
+	case eventabnormalreturn.FieldEventType:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEventType(v)
+		return nil
+	case eventabnormalreturn.FieldDirection:
+		v, ok := value.(int8)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDirection(v)
+		return nil
+	case eventabnormalreturn.FieldAvailableAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAvailableAt(v)
+		return nil
+	case eventabnormalreturn.FieldDay0:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDay0(v)
+		return nil
+	case eventabnormalreturn.FieldEntryDate:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEntryDate(v)
+		return nil
+	case eventabnormalreturn.FieldCarEvent:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCarEvent(v)
+		return nil
+	case eventabnormalreturn.FieldCarTradable:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCarTradable(v)
+		return nil
+	case eventabnormalreturn.FieldEventStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEventStatus(v)
+		return nil
+	case eventabnormalreturn.FieldTradableStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTradableStatus(v)
+		return nil
+	case eventabnormalreturn.FieldBenchmark:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBenchmark(v)
+		return nil
+	case eventabnormalreturn.FieldDegraded:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDegraded(v)
+		return nil
+	case eventabnormalreturn.FieldBeta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBeta(v)
+		return nil
+	case eventabnormalreturn.FieldSigma:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSigma(v)
+		return nil
+	case eventabnormalreturn.FieldEstDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEstDays(v)
+		return nil
+	case eventabnormalreturn.FieldComputedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetComputedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventAbnormalReturn field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *EventAbnormalReturnMutation) AddedFields() []string {
+	var fields []string
+	if m.addprofile_id != nil {
+		fields = append(fields, eventabnormalreturn.FieldProfileID)
+	}
+	if m.addhorizon != nil {
+		fields = append(fields, eventabnormalreturn.FieldHorizon)
+	}
+	if m.adddirection != nil {
+		fields = append(fields, eventabnormalreturn.FieldDirection)
+	}
+	if m.addcar_event != nil {
+		fields = append(fields, eventabnormalreturn.FieldCarEvent)
+	}
+	if m.addcar_tradable != nil {
+		fields = append(fields, eventabnormalreturn.FieldCarTradable)
+	}
+	if m.addbeta != nil {
+		fields = append(fields, eventabnormalreturn.FieldBeta)
+	}
+	if m.addsigma != nil {
+		fields = append(fields, eventabnormalreturn.FieldSigma)
+	}
+	if m.addest_days != nil {
+		fields = append(fields, eventabnormalreturn.FieldEstDays)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *EventAbnormalReturnMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case eventabnormalreturn.FieldProfileID:
+		return m.AddedProfileID()
+	case eventabnormalreturn.FieldHorizon:
+		return m.AddedHorizon()
+	case eventabnormalreturn.FieldDirection:
+		return m.AddedDirection()
+	case eventabnormalreturn.FieldCarEvent:
+		return m.AddedCarEvent()
+	case eventabnormalreturn.FieldCarTradable:
+		return m.AddedCarTradable()
+	case eventabnormalreturn.FieldBeta:
+		return m.AddedBeta()
+	case eventabnormalreturn.FieldSigma:
+		return m.AddedSigma()
+	case eventabnormalreturn.FieldEstDays:
+		return m.AddedEstDays()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventAbnormalReturnMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case eventabnormalreturn.FieldProfileID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddProfileID(v)
+		return nil
+	case eventabnormalreturn.FieldHorizon:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHorizon(v)
+		return nil
+	case eventabnormalreturn.FieldDirection:
+		v, ok := value.(int8)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddDirection(v)
+		return nil
+	case eventabnormalreturn.FieldCarEvent:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCarEvent(v)
+		return nil
+	case eventabnormalreturn.FieldCarTradable:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCarTradable(v)
+		return nil
+	case eventabnormalreturn.FieldBeta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBeta(v)
+		return nil
+	case eventabnormalreturn.FieldSigma:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSigma(v)
+		return nil
+	case eventabnormalreturn.FieldEstDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEstDays(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventAbnormalReturn numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *EventAbnormalReturnMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(eventabnormalreturn.FieldEntryDate) {
+		fields = append(fields, eventabnormalreturn.FieldEntryDate)
+	}
+	if m.FieldCleared(eventabnormalreturn.FieldCarEvent) {
+		fields = append(fields, eventabnormalreturn.FieldCarEvent)
+	}
+	if m.FieldCleared(eventabnormalreturn.FieldCarTradable) {
+		fields = append(fields, eventabnormalreturn.FieldCarTradable)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *EventAbnormalReturnMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *EventAbnormalReturnMutation) ClearField(name string) error {
+	switch name {
+	case eventabnormalreturn.FieldEntryDate:
+		m.ClearEntryDate()
+		return nil
+	case eventabnormalreturn.FieldCarEvent:
+		m.ClearCarEvent()
+		return nil
+	case eventabnormalreturn.FieldCarTradable:
+		m.ClearCarTradable()
+		return nil
+	}
+	return fmt.Errorf("unknown EventAbnormalReturn nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *EventAbnormalReturnMutation) ResetField(name string) error {
+	switch name {
+	case eventabnormalreturn.FieldProfileID:
+		m.ResetProfileID()
+		return nil
+	case eventabnormalreturn.FieldSymbol:
+		m.ResetSymbol()
+		return nil
+	case eventabnormalreturn.FieldHorizon:
+		m.ResetHorizon()
+		return nil
+	case eventabnormalreturn.FieldTaxonomyCode:
+		m.ResetTaxonomyCode()
+		return nil
+	case eventabnormalreturn.FieldEventType:
+		m.ResetEventType()
+		return nil
+	case eventabnormalreturn.FieldDirection:
+		m.ResetDirection()
+		return nil
+	case eventabnormalreturn.FieldAvailableAt:
+		m.ResetAvailableAt()
+		return nil
+	case eventabnormalreturn.FieldDay0:
+		m.ResetDay0()
+		return nil
+	case eventabnormalreturn.FieldEntryDate:
+		m.ResetEntryDate()
+		return nil
+	case eventabnormalreturn.FieldCarEvent:
+		m.ResetCarEvent()
+		return nil
+	case eventabnormalreturn.FieldCarTradable:
+		m.ResetCarTradable()
+		return nil
+	case eventabnormalreturn.FieldEventStatus:
+		m.ResetEventStatus()
+		return nil
+	case eventabnormalreturn.FieldTradableStatus:
+		m.ResetTradableStatus()
+		return nil
+	case eventabnormalreturn.FieldBenchmark:
+		m.ResetBenchmark()
+		return nil
+	case eventabnormalreturn.FieldDegraded:
+		m.ResetDegraded()
+		return nil
+	case eventabnormalreturn.FieldBeta:
+		m.ResetBeta()
+		return nil
+	case eventabnormalreturn.FieldSigma:
+		m.ResetSigma()
+		return nil
+	case eventabnormalreturn.FieldEstDays:
+		m.ResetEstDays()
+		return nil
+	case eventabnormalreturn.FieldComputedAt:
+		m.ResetComputedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown EventAbnormalReturn field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *EventAbnormalReturnMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *EventAbnormalReturnMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *EventAbnormalReturnMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *EventAbnormalReturnMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *EventAbnormalReturnMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *EventAbnormalReturnMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *EventAbnormalReturnMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown EventAbnormalReturn unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *EventAbnormalReturnMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown EventAbnormalReturn edge %s", name)
+}
+
 // EventCalendarMutation represents an operation that mutates the EventCalendar nodes in the graph.
 type EventCalendarMutation struct {
 	config
@@ -26045,6 +28368,3613 @@ func (m *EventDispositionMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *EventDispositionMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown EventDisposition edge %s", name)
+}
+
+// EventImpactCoefMutation represents an operation that mutates the EventImpactCoef nodes in the graph.
+type EventImpactCoefMutation struct {
+	config
+	op              Op
+	typ             string
+	id              *int
+	version         *string
+	category        *string
+	_path           *string
+	horizon         *int
+	addhorizon      *int
+	kind            *string
+	n_events        *int
+	addn_events     *int
+	n_dates         *int
+	addn_dates      *int
+	n_eff           *float64
+	addn_eff        *float64
+	theta_raw       *float64
+	addtheta_raw    *float64
+	raw_se          *float64
+	addraw_se       *float64
+	theta_post      *float64
+	addtheta_post   *float64
+	se_post         *float64
+	addse_post      *float64
+	shrink_w        *float64
+	addshrink_w     *float64
+	event_sd        *float64
+	addevent_sd     *float64
+	up_ratio        *float64
+	addup_ratio     *float64
+	median          *float64
+	addmedian       *float64
+	p_value         *float64
+	addp_value      *float64
+	discovered      *bool
+	grade           *string
+	half_life       *float64
+	addhalf_life    *float64
+	half_life_lo    *float64
+	addhalf_life_lo *float64
+	half_life_hi    *float64
+	addhalf_life_hi *float64
+	train_to        *time.Time
+	created_at      *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*EventImpactCoef, error)
+	predicates      []predicate.EventImpactCoef
+}
+
+var _ ent.Mutation = (*EventImpactCoefMutation)(nil)
+
+// eventimpactcoefOption allows management of the mutation configuration using functional options.
+type eventimpactcoefOption func(*EventImpactCoefMutation)
+
+// newEventImpactCoefMutation creates new mutation for the EventImpactCoef entity.
+func newEventImpactCoefMutation(c config, op Op, opts ...eventimpactcoefOption) *EventImpactCoefMutation {
+	m := &EventImpactCoefMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeEventImpactCoef,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withEventImpactCoefID sets the ID field of the mutation.
+func withEventImpactCoefID(id int) eventimpactcoefOption {
+	return func(m *EventImpactCoefMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *EventImpactCoef
+		)
+		m.oldValue = func(ctx context.Context) (*EventImpactCoef, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().EventImpactCoef.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withEventImpactCoef sets the old EventImpactCoef of the mutation.
+func withEventImpactCoef(node *EventImpactCoef) eventimpactcoefOption {
+	return func(m *EventImpactCoefMutation) {
+		m.oldValue = func(context.Context) (*EventImpactCoef, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m EventImpactCoefMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m EventImpactCoefMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *EventImpactCoefMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *EventImpactCoefMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().EventImpactCoef.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetVersion sets the "version" field.
+func (m *EventImpactCoefMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *EventImpactCoefMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *EventImpactCoefMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetCategory sets the "category" field.
+func (m *EventImpactCoefMutation) SetCategory(s string) {
+	m.category = &s
+}
+
+// Category returns the value of the "category" field in the mutation.
+func (m *EventImpactCoefMutation) Category() (r string, exists bool) {
+	v := m.category
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCategory returns the old "category" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldCategory(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCategory is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCategory requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCategory: %w", err)
+	}
+	return oldValue.Category, nil
+}
+
+// ResetCategory resets all changes to the "category" field.
+func (m *EventImpactCoefMutation) ResetCategory() {
+	m.category = nil
+}
+
+// SetPath sets the "path" field.
+func (m *EventImpactCoefMutation) SetPath(s string) {
+	m._path = &s
+}
+
+// Path returns the value of the "path" field in the mutation.
+func (m *EventImpactCoefMutation) Path() (r string, exists bool) {
+	v := m._path
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPath returns the old "path" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldPath(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPath is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPath requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPath: %w", err)
+	}
+	return oldValue.Path, nil
+}
+
+// ResetPath resets all changes to the "path" field.
+func (m *EventImpactCoefMutation) ResetPath() {
+	m._path = nil
+}
+
+// SetHorizon sets the "horizon" field.
+func (m *EventImpactCoefMutation) SetHorizon(i int) {
+	m.horizon = &i
+	m.addhorizon = nil
+}
+
+// Horizon returns the value of the "horizon" field in the mutation.
+func (m *EventImpactCoefMutation) Horizon() (r int, exists bool) {
+	v := m.horizon
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHorizon returns the old "horizon" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldHorizon(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHorizon is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHorizon requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHorizon: %w", err)
+	}
+	return oldValue.Horizon, nil
+}
+
+// AddHorizon adds i to the "horizon" field.
+func (m *EventImpactCoefMutation) AddHorizon(i int) {
+	if m.addhorizon != nil {
+		*m.addhorizon += i
+	} else {
+		m.addhorizon = &i
+	}
+}
+
+// AddedHorizon returns the value that was added to the "horizon" field in this mutation.
+func (m *EventImpactCoefMutation) AddedHorizon() (r int, exists bool) {
+	v := m.addhorizon
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetHorizon resets all changes to the "horizon" field.
+func (m *EventImpactCoefMutation) ResetHorizon() {
+	m.horizon = nil
+	m.addhorizon = nil
+}
+
+// SetKind sets the "kind" field.
+func (m *EventImpactCoefMutation) SetKind(s string) {
+	m.kind = &s
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *EventImpactCoefMutation) Kind() (r string, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *EventImpactCoefMutation) ResetKind() {
+	m.kind = nil
+}
+
+// SetNEvents sets the "n_events" field.
+func (m *EventImpactCoefMutation) SetNEvents(i int) {
+	m.n_events = &i
+	m.addn_events = nil
+}
+
+// NEvents returns the value of the "n_events" field in the mutation.
+func (m *EventImpactCoefMutation) NEvents() (r int, exists bool) {
+	v := m.n_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNEvents returns the old "n_events" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldNEvents(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNEvents: %w", err)
+	}
+	return oldValue.NEvents, nil
+}
+
+// AddNEvents adds i to the "n_events" field.
+func (m *EventImpactCoefMutation) AddNEvents(i int) {
+	if m.addn_events != nil {
+		*m.addn_events += i
+	} else {
+		m.addn_events = &i
+	}
+}
+
+// AddedNEvents returns the value that was added to the "n_events" field in this mutation.
+func (m *EventImpactCoefMutation) AddedNEvents() (r int, exists bool) {
+	v := m.addn_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetNEvents resets all changes to the "n_events" field.
+func (m *EventImpactCoefMutation) ResetNEvents() {
+	m.n_events = nil
+	m.addn_events = nil
+}
+
+// SetNDates sets the "n_dates" field.
+func (m *EventImpactCoefMutation) SetNDates(i int) {
+	m.n_dates = &i
+	m.addn_dates = nil
+}
+
+// NDates returns the value of the "n_dates" field in the mutation.
+func (m *EventImpactCoefMutation) NDates() (r int, exists bool) {
+	v := m.n_dates
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNDates returns the old "n_dates" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldNDates(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNDates is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNDates requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNDates: %w", err)
+	}
+	return oldValue.NDates, nil
+}
+
+// AddNDates adds i to the "n_dates" field.
+func (m *EventImpactCoefMutation) AddNDates(i int) {
+	if m.addn_dates != nil {
+		*m.addn_dates += i
+	} else {
+		m.addn_dates = &i
+	}
+}
+
+// AddedNDates returns the value that was added to the "n_dates" field in this mutation.
+func (m *EventImpactCoefMutation) AddedNDates() (r int, exists bool) {
+	v := m.addn_dates
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetNDates resets all changes to the "n_dates" field.
+func (m *EventImpactCoefMutation) ResetNDates() {
+	m.n_dates = nil
+	m.addn_dates = nil
+}
+
+// SetNEff sets the "n_eff" field.
+func (m *EventImpactCoefMutation) SetNEff(f float64) {
+	m.n_eff = &f
+	m.addn_eff = nil
+}
+
+// NEff returns the value of the "n_eff" field in the mutation.
+func (m *EventImpactCoefMutation) NEff() (r float64, exists bool) {
+	v := m.n_eff
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNEff returns the old "n_eff" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldNEff(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNEff is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNEff requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNEff: %w", err)
+	}
+	return oldValue.NEff, nil
+}
+
+// AddNEff adds f to the "n_eff" field.
+func (m *EventImpactCoefMutation) AddNEff(f float64) {
+	if m.addn_eff != nil {
+		*m.addn_eff += f
+	} else {
+		m.addn_eff = &f
+	}
+}
+
+// AddedNEff returns the value that was added to the "n_eff" field in this mutation.
+func (m *EventImpactCoefMutation) AddedNEff() (r float64, exists bool) {
+	v := m.addn_eff
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetNEff resets all changes to the "n_eff" field.
+func (m *EventImpactCoefMutation) ResetNEff() {
+	m.n_eff = nil
+	m.addn_eff = nil
+}
+
+// SetThetaRaw sets the "theta_raw" field.
+func (m *EventImpactCoefMutation) SetThetaRaw(f float64) {
+	m.theta_raw = &f
+	m.addtheta_raw = nil
+}
+
+// ThetaRaw returns the value of the "theta_raw" field in the mutation.
+func (m *EventImpactCoefMutation) ThetaRaw() (r float64, exists bool) {
+	v := m.theta_raw
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldThetaRaw returns the old "theta_raw" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldThetaRaw(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldThetaRaw is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldThetaRaw requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldThetaRaw: %w", err)
+	}
+	return oldValue.ThetaRaw, nil
+}
+
+// AddThetaRaw adds f to the "theta_raw" field.
+func (m *EventImpactCoefMutation) AddThetaRaw(f float64) {
+	if m.addtheta_raw != nil {
+		*m.addtheta_raw += f
+	} else {
+		m.addtheta_raw = &f
+	}
+}
+
+// AddedThetaRaw returns the value that was added to the "theta_raw" field in this mutation.
+func (m *EventImpactCoefMutation) AddedThetaRaw() (r float64, exists bool) {
+	v := m.addtheta_raw
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetThetaRaw resets all changes to the "theta_raw" field.
+func (m *EventImpactCoefMutation) ResetThetaRaw() {
+	m.theta_raw = nil
+	m.addtheta_raw = nil
+}
+
+// SetRawSe sets the "raw_se" field.
+func (m *EventImpactCoefMutation) SetRawSe(f float64) {
+	m.raw_se = &f
+	m.addraw_se = nil
+}
+
+// RawSe returns the value of the "raw_se" field in the mutation.
+func (m *EventImpactCoefMutation) RawSe() (r float64, exists bool) {
+	v := m.raw_se
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRawSe returns the old "raw_se" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldRawSe(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRawSe is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRawSe requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRawSe: %w", err)
+	}
+	return oldValue.RawSe, nil
+}
+
+// AddRawSe adds f to the "raw_se" field.
+func (m *EventImpactCoefMutation) AddRawSe(f float64) {
+	if m.addraw_se != nil {
+		*m.addraw_se += f
+	} else {
+		m.addraw_se = &f
+	}
+}
+
+// AddedRawSe returns the value that was added to the "raw_se" field in this mutation.
+func (m *EventImpactCoefMutation) AddedRawSe() (r float64, exists bool) {
+	v := m.addraw_se
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRawSe resets all changes to the "raw_se" field.
+func (m *EventImpactCoefMutation) ResetRawSe() {
+	m.raw_se = nil
+	m.addraw_se = nil
+}
+
+// SetThetaPost sets the "theta_post" field.
+func (m *EventImpactCoefMutation) SetThetaPost(f float64) {
+	m.theta_post = &f
+	m.addtheta_post = nil
+}
+
+// ThetaPost returns the value of the "theta_post" field in the mutation.
+func (m *EventImpactCoefMutation) ThetaPost() (r float64, exists bool) {
+	v := m.theta_post
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldThetaPost returns the old "theta_post" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldThetaPost(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldThetaPost is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldThetaPost requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldThetaPost: %w", err)
+	}
+	return oldValue.ThetaPost, nil
+}
+
+// AddThetaPost adds f to the "theta_post" field.
+func (m *EventImpactCoefMutation) AddThetaPost(f float64) {
+	if m.addtheta_post != nil {
+		*m.addtheta_post += f
+	} else {
+		m.addtheta_post = &f
+	}
+}
+
+// AddedThetaPost returns the value that was added to the "theta_post" field in this mutation.
+func (m *EventImpactCoefMutation) AddedThetaPost() (r float64, exists bool) {
+	v := m.addtheta_post
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetThetaPost resets all changes to the "theta_post" field.
+func (m *EventImpactCoefMutation) ResetThetaPost() {
+	m.theta_post = nil
+	m.addtheta_post = nil
+}
+
+// SetSePost sets the "se_post" field.
+func (m *EventImpactCoefMutation) SetSePost(f float64) {
+	m.se_post = &f
+	m.addse_post = nil
+}
+
+// SePost returns the value of the "se_post" field in the mutation.
+func (m *EventImpactCoefMutation) SePost() (r float64, exists bool) {
+	v := m.se_post
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSePost returns the old "se_post" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldSePost(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSePost is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSePost requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSePost: %w", err)
+	}
+	return oldValue.SePost, nil
+}
+
+// AddSePost adds f to the "se_post" field.
+func (m *EventImpactCoefMutation) AddSePost(f float64) {
+	if m.addse_post != nil {
+		*m.addse_post += f
+	} else {
+		m.addse_post = &f
+	}
+}
+
+// AddedSePost returns the value that was added to the "se_post" field in this mutation.
+func (m *EventImpactCoefMutation) AddedSePost() (r float64, exists bool) {
+	v := m.addse_post
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSePost resets all changes to the "se_post" field.
+func (m *EventImpactCoefMutation) ResetSePost() {
+	m.se_post = nil
+	m.addse_post = nil
+}
+
+// SetShrinkW sets the "shrink_w" field.
+func (m *EventImpactCoefMutation) SetShrinkW(f float64) {
+	m.shrink_w = &f
+	m.addshrink_w = nil
+}
+
+// ShrinkW returns the value of the "shrink_w" field in the mutation.
+func (m *EventImpactCoefMutation) ShrinkW() (r float64, exists bool) {
+	v := m.shrink_w
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldShrinkW returns the old "shrink_w" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldShrinkW(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldShrinkW is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldShrinkW requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldShrinkW: %w", err)
+	}
+	return oldValue.ShrinkW, nil
+}
+
+// AddShrinkW adds f to the "shrink_w" field.
+func (m *EventImpactCoefMutation) AddShrinkW(f float64) {
+	if m.addshrink_w != nil {
+		*m.addshrink_w += f
+	} else {
+		m.addshrink_w = &f
+	}
+}
+
+// AddedShrinkW returns the value that was added to the "shrink_w" field in this mutation.
+func (m *EventImpactCoefMutation) AddedShrinkW() (r float64, exists bool) {
+	v := m.addshrink_w
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetShrinkW resets all changes to the "shrink_w" field.
+func (m *EventImpactCoefMutation) ResetShrinkW() {
+	m.shrink_w = nil
+	m.addshrink_w = nil
+}
+
+// SetEventSd sets the "event_sd" field.
+func (m *EventImpactCoefMutation) SetEventSd(f float64) {
+	m.event_sd = &f
+	m.addevent_sd = nil
+}
+
+// EventSd returns the value of the "event_sd" field in the mutation.
+func (m *EventImpactCoefMutation) EventSd() (r float64, exists bool) {
+	v := m.event_sd
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEventSd returns the old "event_sd" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldEventSd(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEventSd is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEventSd requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEventSd: %w", err)
+	}
+	return oldValue.EventSd, nil
+}
+
+// AddEventSd adds f to the "event_sd" field.
+func (m *EventImpactCoefMutation) AddEventSd(f float64) {
+	if m.addevent_sd != nil {
+		*m.addevent_sd += f
+	} else {
+		m.addevent_sd = &f
+	}
+}
+
+// AddedEventSd returns the value that was added to the "event_sd" field in this mutation.
+func (m *EventImpactCoefMutation) AddedEventSd() (r float64, exists bool) {
+	v := m.addevent_sd
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEventSd resets all changes to the "event_sd" field.
+func (m *EventImpactCoefMutation) ResetEventSd() {
+	m.event_sd = nil
+	m.addevent_sd = nil
+}
+
+// SetUpRatio sets the "up_ratio" field.
+func (m *EventImpactCoefMutation) SetUpRatio(f float64) {
+	m.up_ratio = &f
+	m.addup_ratio = nil
+}
+
+// UpRatio returns the value of the "up_ratio" field in the mutation.
+func (m *EventImpactCoefMutation) UpRatio() (r float64, exists bool) {
+	v := m.up_ratio
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpRatio returns the old "up_ratio" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldUpRatio(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpRatio is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpRatio requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpRatio: %w", err)
+	}
+	return oldValue.UpRatio, nil
+}
+
+// AddUpRatio adds f to the "up_ratio" field.
+func (m *EventImpactCoefMutation) AddUpRatio(f float64) {
+	if m.addup_ratio != nil {
+		*m.addup_ratio += f
+	} else {
+		m.addup_ratio = &f
+	}
+}
+
+// AddedUpRatio returns the value that was added to the "up_ratio" field in this mutation.
+func (m *EventImpactCoefMutation) AddedUpRatio() (r float64, exists bool) {
+	v := m.addup_ratio
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetUpRatio resets all changes to the "up_ratio" field.
+func (m *EventImpactCoefMutation) ResetUpRatio() {
+	m.up_ratio = nil
+	m.addup_ratio = nil
+}
+
+// SetMedian sets the "median" field.
+func (m *EventImpactCoefMutation) SetMedian(f float64) {
+	m.median = &f
+	m.addmedian = nil
+}
+
+// Median returns the value of the "median" field in the mutation.
+func (m *EventImpactCoefMutation) Median() (r float64, exists bool) {
+	v := m.median
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMedian returns the old "median" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldMedian(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMedian is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMedian requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMedian: %w", err)
+	}
+	return oldValue.Median, nil
+}
+
+// AddMedian adds f to the "median" field.
+func (m *EventImpactCoefMutation) AddMedian(f float64) {
+	if m.addmedian != nil {
+		*m.addmedian += f
+	} else {
+		m.addmedian = &f
+	}
+}
+
+// AddedMedian returns the value that was added to the "median" field in this mutation.
+func (m *EventImpactCoefMutation) AddedMedian() (r float64, exists bool) {
+	v := m.addmedian
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetMedian resets all changes to the "median" field.
+func (m *EventImpactCoefMutation) ResetMedian() {
+	m.median = nil
+	m.addmedian = nil
+}
+
+// SetPValue sets the "p_value" field.
+func (m *EventImpactCoefMutation) SetPValue(f float64) {
+	m.p_value = &f
+	m.addp_value = nil
+}
+
+// PValue returns the value of the "p_value" field in the mutation.
+func (m *EventImpactCoefMutation) PValue() (r float64, exists bool) {
+	v := m.p_value
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPValue returns the old "p_value" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldPValue(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPValue is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPValue requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPValue: %w", err)
+	}
+	return oldValue.PValue, nil
+}
+
+// AddPValue adds f to the "p_value" field.
+func (m *EventImpactCoefMutation) AddPValue(f float64) {
+	if m.addp_value != nil {
+		*m.addp_value += f
+	} else {
+		m.addp_value = &f
+	}
+}
+
+// AddedPValue returns the value that was added to the "p_value" field in this mutation.
+func (m *EventImpactCoefMutation) AddedPValue() (r float64, exists bool) {
+	v := m.addp_value
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPValue resets all changes to the "p_value" field.
+func (m *EventImpactCoefMutation) ResetPValue() {
+	m.p_value = nil
+	m.addp_value = nil
+}
+
+// SetDiscovered sets the "discovered" field.
+func (m *EventImpactCoefMutation) SetDiscovered(b bool) {
+	m.discovered = &b
+}
+
+// Discovered returns the value of the "discovered" field in the mutation.
+func (m *EventImpactCoefMutation) Discovered() (r bool, exists bool) {
+	v := m.discovered
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDiscovered returns the old "discovered" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldDiscovered(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDiscovered is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDiscovered requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDiscovered: %w", err)
+	}
+	return oldValue.Discovered, nil
+}
+
+// ResetDiscovered resets all changes to the "discovered" field.
+func (m *EventImpactCoefMutation) ResetDiscovered() {
+	m.discovered = nil
+}
+
+// SetGrade sets the "grade" field.
+func (m *EventImpactCoefMutation) SetGrade(s string) {
+	m.grade = &s
+}
+
+// Grade returns the value of the "grade" field in the mutation.
+func (m *EventImpactCoefMutation) Grade() (r string, exists bool) {
+	v := m.grade
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrade returns the old "grade" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldGrade(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrade is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrade requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrade: %w", err)
+	}
+	return oldValue.Grade, nil
+}
+
+// ResetGrade resets all changes to the "grade" field.
+func (m *EventImpactCoefMutation) ResetGrade() {
+	m.grade = nil
+}
+
+// SetHalfLife sets the "half_life" field.
+func (m *EventImpactCoefMutation) SetHalfLife(f float64) {
+	m.half_life = &f
+	m.addhalf_life = nil
+}
+
+// HalfLife returns the value of the "half_life" field in the mutation.
+func (m *EventImpactCoefMutation) HalfLife() (r float64, exists bool) {
+	v := m.half_life
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHalfLife returns the old "half_life" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldHalfLife(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHalfLife is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHalfLife requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHalfLife: %w", err)
+	}
+	return oldValue.HalfLife, nil
+}
+
+// AddHalfLife adds f to the "half_life" field.
+func (m *EventImpactCoefMutation) AddHalfLife(f float64) {
+	if m.addhalf_life != nil {
+		*m.addhalf_life += f
+	} else {
+		m.addhalf_life = &f
+	}
+}
+
+// AddedHalfLife returns the value that was added to the "half_life" field in this mutation.
+func (m *EventImpactCoefMutation) AddedHalfLife() (r float64, exists bool) {
+	v := m.addhalf_life
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearHalfLife clears the value of the "half_life" field.
+func (m *EventImpactCoefMutation) ClearHalfLife() {
+	m.half_life = nil
+	m.addhalf_life = nil
+	m.clearedFields[eventimpactcoef.FieldHalfLife] = struct{}{}
+}
+
+// HalfLifeCleared returns if the "half_life" field was cleared in this mutation.
+func (m *EventImpactCoefMutation) HalfLifeCleared() bool {
+	_, ok := m.clearedFields[eventimpactcoef.FieldHalfLife]
+	return ok
+}
+
+// ResetHalfLife resets all changes to the "half_life" field.
+func (m *EventImpactCoefMutation) ResetHalfLife() {
+	m.half_life = nil
+	m.addhalf_life = nil
+	delete(m.clearedFields, eventimpactcoef.FieldHalfLife)
+}
+
+// SetHalfLifeLo sets the "half_life_lo" field.
+func (m *EventImpactCoefMutation) SetHalfLifeLo(f float64) {
+	m.half_life_lo = &f
+	m.addhalf_life_lo = nil
+}
+
+// HalfLifeLo returns the value of the "half_life_lo" field in the mutation.
+func (m *EventImpactCoefMutation) HalfLifeLo() (r float64, exists bool) {
+	v := m.half_life_lo
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHalfLifeLo returns the old "half_life_lo" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldHalfLifeLo(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHalfLifeLo is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHalfLifeLo requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHalfLifeLo: %w", err)
+	}
+	return oldValue.HalfLifeLo, nil
+}
+
+// AddHalfLifeLo adds f to the "half_life_lo" field.
+func (m *EventImpactCoefMutation) AddHalfLifeLo(f float64) {
+	if m.addhalf_life_lo != nil {
+		*m.addhalf_life_lo += f
+	} else {
+		m.addhalf_life_lo = &f
+	}
+}
+
+// AddedHalfLifeLo returns the value that was added to the "half_life_lo" field in this mutation.
+func (m *EventImpactCoefMutation) AddedHalfLifeLo() (r float64, exists bool) {
+	v := m.addhalf_life_lo
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearHalfLifeLo clears the value of the "half_life_lo" field.
+func (m *EventImpactCoefMutation) ClearHalfLifeLo() {
+	m.half_life_lo = nil
+	m.addhalf_life_lo = nil
+	m.clearedFields[eventimpactcoef.FieldHalfLifeLo] = struct{}{}
+}
+
+// HalfLifeLoCleared returns if the "half_life_lo" field was cleared in this mutation.
+func (m *EventImpactCoefMutation) HalfLifeLoCleared() bool {
+	_, ok := m.clearedFields[eventimpactcoef.FieldHalfLifeLo]
+	return ok
+}
+
+// ResetHalfLifeLo resets all changes to the "half_life_lo" field.
+func (m *EventImpactCoefMutation) ResetHalfLifeLo() {
+	m.half_life_lo = nil
+	m.addhalf_life_lo = nil
+	delete(m.clearedFields, eventimpactcoef.FieldHalfLifeLo)
+}
+
+// SetHalfLifeHi sets the "half_life_hi" field.
+func (m *EventImpactCoefMutation) SetHalfLifeHi(f float64) {
+	m.half_life_hi = &f
+	m.addhalf_life_hi = nil
+}
+
+// HalfLifeHi returns the value of the "half_life_hi" field in the mutation.
+func (m *EventImpactCoefMutation) HalfLifeHi() (r float64, exists bool) {
+	v := m.half_life_hi
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHalfLifeHi returns the old "half_life_hi" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldHalfLifeHi(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHalfLifeHi is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHalfLifeHi requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHalfLifeHi: %w", err)
+	}
+	return oldValue.HalfLifeHi, nil
+}
+
+// AddHalfLifeHi adds f to the "half_life_hi" field.
+func (m *EventImpactCoefMutation) AddHalfLifeHi(f float64) {
+	if m.addhalf_life_hi != nil {
+		*m.addhalf_life_hi += f
+	} else {
+		m.addhalf_life_hi = &f
+	}
+}
+
+// AddedHalfLifeHi returns the value that was added to the "half_life_hi" field in this mutation.
+func (m *EventImpactCoefMutation) AddedHalfLifeHi() (r float64, exists bool) {
+	v := m.addhalf_life_hi
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearHalfLifeHi clears the value of the "half_life_hi" field.
+func (m *EventImpactCoefMutation) ClearHalfLifeHi() {
+	m.half_life_hi = nil
+	m.addhalf_life_hi = nil
+	m.clearedFields[eventimpactcoef.FieldHalfLifeHi] = struct{}{}
+}
+
+// HalfLifeHiCleared returns if the "half_life_hi" field was cleared in this mutation.
+func (m *EventImpactCoefMutation) HalfLifeHiCleared() bool {
+	_, ok := m.clearedFields[eventimpactcoef.FieldHalfLifeHi]
+	return ok
+}
+
+// ResetHalfLifeHi resets all changes to the "half_life_hi" field.
+func (m *EventImpactCoefMutation) ResetHalfLifeHi() {
+	m.half_life_hi = nil
+	m.addhalf_life_hi = nil
+	delete(m.clearedFields, eventimpactcoef.FieldHalfLifeHi)
+}
+
+// SetTrainTo sets the "train_to" field.
+func (m *EventImpactCoefMutation) SetTrainTo(t time.Time) {
+	m.train_to = &t
+}
+
+// TrainTo returns the value of the "train_to" field in the mutation.
+func (m *EventImpactCoefMutation) TrainTo() (r time.Time, exists bool) {
+	v := m.train_to
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTrainTo returns the old "train_to" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldTrainTo(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTrainTo is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTrainTo requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTrainTo: %w", err)
+	}
+	return oldValue.TrainTo, nil
+}
+
+// ResetTrainTo resets all changes to the "train_to" field.
+func (m *EventImpactCoefMutation) ResetTrainTo() {
+	m.train_to = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *EventImpactCoefMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *EventImpactCoefMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the EventImpactCoef entity.
+// If the EventImpactCoef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactCoefMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *EventImpactCoefMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the EventImpactCoefMutation builder.
+func (m *EventImpactCoefMutation) Where(ps ...predicate.EventImpactCoef) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the EventImpactCoefMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *EventImpactCoefMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.EventImpactCoef, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *EventImpactCoefMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *EventImpactCoefMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (EventImpactCoef).
+func (m *EventImpactCoefMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *EventImpactCoefMutation) Fields() []string {
+	fields := make([]string, 0, 24)
+	if m.version != nil {
+		fields = append(fields, eventimpactcoef.FieldVersion)
+	}
+	if m.category != nil {
+		fields = append(fields, eventimpactcoef.FieldCategory)
+	}
+	if m._path != nil {
+		fields = append(fields, eventimpactcoef.FieldPath)
+	}
+	if m.horizon != nil {
+		fields = append(fields, eventimpactcoef.FieldHorizon)
+	}
+	if m.kind != nil {
+		fields = append(fields, eventimpactcoef.FieldKind)
+	}
+	if m.n_events != nil {
+		fields = append(fields, eventimpactcoef.FieldNEvents)
+	}
+	if m.n_dates != nil {
+		fields = append(fields, eventimpactcoef.FieldNDates)
+	}
+	if m.n_eff != nil {
+		fields = append(fields, eventimpactcoef.FieldNEff)
+	}
+	if m.theta_raw != nil {
+		fields = append(fields, eventimpactcoef.FieldThetaRaw)
+	}
+	if m.raw_se != nil {
+		fields = append(fields, eventimpactcoef.FieldRawSe)
+	}
+	if m.theta_post != nil {
+		fields = append(fields, eventimpactcoef.FieldThetaPost)
+	}
+	if m.se_post != nil {
+		fields = append(fields, eventimpactcoef.FieldSePost)
+	}
+	if m.shrink_w != nil {
+		fields = append(fields, eventimpactcoef.FieldShrinkW)
+	}
+	if m.event_sd != nil {
+		fields = append(fields, eventimpactcoef.FieldEventSd)
+	}
+	if m.up_ratio != nil {
+		fields = append(fields, eventimpactcoef.FieldUpRatio)
+	}
+	if m.median != nil {
+		fields = append(fields, eventimpactcoef.FieldMedian)
+	}
+	if m.p_value != nil {
+		fields = append(fields, eventimpactcoef.FieldPValue)
+	}
+	if m.discovered != nil {
+		fields = append(fields, eventimpactcoef.FieldDiscovered)
+	}
+	if m.grade != nil {
+		fields = append(fields, eventimpactcoef.FieldGrade)
+	}
+	if m.half_life != nil {
+		fields = append(fields, eventimpactcoef.FieldHalfLife)
+	}
+	if m.half_life_lo != nil {
+		fields = append(fields, eventimpactcoef.FieldHalfLifeLo)
+	}
+	if m.half_life_hi != nil {
+		fields = append(fields, eventimpactcoef.FieldHalfLifeHi)
+	}
+	if m.train_to != nil {
+		fields = append(fields, eventimpactcoef.FieldTrainTo)
+	}
+	if m.created_at != nil {
+		fields = append(fields, eventimpactcoef.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *EventImpactCoefMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case eventimpactcoef.FieldVersion:
+		return m.Version()
+	case eventimpactcoef.FieldCategory:
+		return m.Category()
+	case eventimpactcoef.FieldPath:
+		return m.Path()
+	case eventimpactcoef.FieldHorizon:
+		return m.Horizon()
+	case eventimpactcoef.FieldKind:
+		return m.Kind()
+	case eventimpactcoef.FieldNEvents:
+		return m.NEvents()
+	case eventimpactcoef.FieldNDates:
+		return m.NDates()
+	case eventimpactcoef.FieldNEff:
+		return m.NEff()
+	case eventimpactcoef.FieldThetaRaw:
+		return m.ThetaRaw()
+	case eventimpactcoef.FieldRawSe:
+		return m.RawSe()
+	case eventimpactcoef.FieldThetaPost:
+		return m.ThetaPost()
+	case eventimpactcoef.FieldSePost:
+		return m.SePost()
+	case eventimpactcoef.FieldShrinkW:
+		return m.ShrinkW()
+	case eventimpactcoef.FieldEventSd:
+		return m.EventSd()
+	case eventimpactcoef.FieldUpRatio:
+		return m.UpRatio()
+	case eventimpactcoef.FieldMedian:
+		return m.Median()
+	case eventimpactcoef.FieldPValue:
+		return m.PValue()
+	case eventimpactcoef.FieldDiscovered:
+		return m.Discovered()
+	case eventimpactcoef.FieldGrade:
+		return m.Grade()
+	case eventimpactcoef.FieldHalfLife:
+		return m.HalfLife()
+	case eventimpactcoef.FieldHalfLifeLo:
+		return m.HalfLifeLo()
+	case eventimpactcoef.FieldHalfLifeHi:
+		return m.HalfLifeHi()
+	case eventimpactcoef.FieldTrainTo:
+		return m.TrainTo()
+	case eventimpactcoef.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *EventImpactCoefMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case eventimpactcoef.FieldVersion:
+		return m.OldVersion(ctx)
+	case eventimpactcoef.FieldCategory:
+		return m.OldCategory(ctx)
+	case eventimpactcoef.FieldPath:
+		return m.OldPath(ctx)
+	case eventimpactcoef.FieldHorizon:
+		return m.OldHorizon(ctx)
+	case eventimpactcoef.FieldKind:
+		return m.OldKind(ctx)
+	case eventimpactcoef.FieldNEvents:
+		return m.OldNEvents(ctx)
+	case eventimpactcoef.FieldNDates:
+		return m.OldNDates(ctx)
+	case eventimpactcoef.FieldNEff:
+		return m.OldNEff(ctx)
+	case eventimpactcoef.FieldThetaRaw:
+		return m.OldThetaRaw(ctx)
+	case eventimpactcoef.FieldRawSe:
+		return m.OldRawSe(ctx)
+	case eventimpactcoef.FieldThetaPost:
+		return m.OldThetaPost(ctx)
+	case eventimpactcoef.FieldSePost:
+		return m.OldSePost(ctx)
+	case eventimpactcoef.FieldShrinkW:
+		return m.OldShrinkW(ctx)
+	case eventimpactcoef.FieldEventSd:
+		return m.OldEventSd(ctx)
+	case eventimpactcoef.FieldUpRatio:
+		return m.OldUpRatio(ctx)
+	case eventimpactcoef.FieldMedian:
+		return m.OldMedian(ctx)
+	case eventimpactcoef.FieldPValue:
+		return m.OldPValue(ctx)
+	case eventimpactcoef.FieldDiscovered:
+		return m.OldDiscovered(ctx)
+	case eventimpactcoef.FieldGrade:
+		return m.OldGrade(ctx)
+	case eventimpactcoef.FieldHalfLife:
+		return m.OldHalfLife(ctx)
+	case eventimpactcoef.FieldHalfLifeLo:
+		return m.OldHalfLifeLo(ctx)
+	case eventimpactcoef.FieldHalfLifeHi:
+		return m.OldHalfLifeHi(ctx)
+	case eventimpactcoef.FieldTrainTo:
+		return m.OldTrainTo(ctx)
+	case eventimpactcoef.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown EventImpactCoef field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventImpactCoefMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case eventimpactcoef.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case eventimpactcoef.FieldCategory:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCategory(v)
+		return nil
+	case eventimpactcoef.FieldPath:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPath(v)
+		return nil
+	case eventimpactcoef.FieldHorizon:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHorizon(v)
+		return nil
+	case eventimpactcoef.FieldKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
+		return nil
+	case eventimpactcoef.FieldNEvents:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNEvents(v)
+		return nil
+	case eventimpactcoef.FieldNDates:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNDates(v)
+		return nil
+	case eventimpactcoef.FieldNEff:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNEff(v)
+		return nil
+	case eventimpactcoef.FieldThetaRaw:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetThetaRaw(v)
+		return nil
+	case eventimpactcoef.FieldRawSe:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRawSe(v)
+		return nil
+	case eventimpactcoef.FieldThetaPost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetThetaPost(v)
+		return nil
+	case eventimpactcoef.FieldSePost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSePost(v)
+		return nil
+	case eventimpactcoef.FieldShrinkW:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetShrinkW(v)
+		return nil
+	case eventimpactcoef.FieldEventSd:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEventSd(v)
+		return nil
+	case eventimpactcoef.FieldUpRatio:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpRatio(v)
+		return nil
+	case eventimpactcoef.FieldMedian:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMedian(v)
+		return nil
+	case eventimpactcoef.FieldPValue:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPValue(v)
+		return nil
+	case eventimpactcoef.FieldDiscovered:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDiscovered(v)
+		return nil
+	case eventimpactcoef.FieldGrade:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrade(v)
+		return nil
+	case eventimpactcoef.FieldHalfLife:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHalfLife(v)
+		return nil
+	case eventimpactcoef.FieldHalfLifeLo:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHalfLifeLo(v)
+		return nil
+	case eventimpactcoef.FieldHalfLifeHi:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHalfLifeHi(v)
+		return nil
+	case eventimpactcoef.FieldTrainTo:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTrainTo(v)
+		return nil
+	case eventimpactcoef.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactCoef field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *EventImpactCoefMutation) AddedFields() []string {
+	var fields []string
+	if m.addhorizon != nil {
+		fields = append(fields, eventimpactcoef.FieldHorizon)
+	}
+	if m.addn_events != nil {
+		fields = append(fields, eventimpactcoef.FieldNEvents)
+	}
+	if m.addn_dates != nil {
+		fields = append(fields, eventimpactcoef.FieldNDates)
+	}
+	if m.addn_eff != nil {
+		fields = append(fields, eventimpactcoef.FieldNEff)
+	}
+	if m.addtheta_raw != nil {
+		fields = append(fields, eventimpactcoef.FieldThetaRaw)
+	}
+	if m.addraw_se != nil {
+		fields = append(fields, eventimpactcoef.FieldRawSe)
+	}
+	if m.addtheta_post != nil {
+		fields = append(fields, eventimpactcoef.FieldThetaPost)
+	}
+	if m.addse_post != nil {
+		fields = append(fields, eventimpactcoef.FieldSePost)
+	}
+	if m.addshrink_w != nil {
+		fields = append(fields, eventimpactcoef.FieldShrinkW)
+	}
+	if m.addevent_sd != nil {
+		fields = append(fields, eventimpactcoef.FieldEventSd)
+	}
+	if m.addup_ratio != nil {
+		fields = append(fields, eventimpactcoef.FieldUpRatio)
+	}
+	if m.addmedian != nil {
+		fields = append(fields, eventimpactcoef.FieldMedian)
+	}
+	if m.addp_value != nil {
+		fields = append(fields, eventimpactcoef.FieldPValue)
+	}
+	if m.addhalf_life != nil {
+		fields = append(fields, eventimpactcoef.FieldHalfLife)
+	}
+	if m.addhalf_life_lo != nil {
+		fields = append(fields, eventimpactcoef.FieldHalfLifeLo)
+	}
+	if m.addhalf_life_hi != nil {
+		fields = append(fields, eventimpactcoef.FieldHalfLifeHi)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *EventImpactCoefMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case eventimpactcoef.FieldHorizon:
+		return m.AddedHorizon()
+	case eventimpactcoef.FieldNEvents:
+		return m.AddedNEvents()
+	case eventimpactcoef.FieldNDates:
+		return m.AddedNDates()
+	case eventimpactcoef.FieldNEff:
+		return m.AddedNEff()
+	case eventimpactcoef.FieldThetaRaw:
+		return m.AddedThetaRaw()
+	case eventimpactcoef.FieldRawSe:
+		return m.AddedRawSe()
+	case eventimpactcoef.FieldThetaPost:
+		return m.AddedThetaPost()
+	case eventimpactcoef.FieldSePost:
+		return m.AddedSePost()
+	case eventimpactcoef.FieldShrinkW:
+		return m.AddedShrinkW()
+	case eventimpactcoef.FieldEventSd:
+		return m.AddedEventSd()
+	case eventimpactcoef.FieldUpRatio:
+		return m.AddedUpRatio()
+	case eventimpactcoef.FieldMedian:
+		return m.AddedMedian()
+	case eventimpactcoef.FieldPValue:
+		return m.AddedPValue()
+	case eventimpactcoef.FieldHalfLife:
+		return m.AddedHalfLife()
+	case eventimpactcoef.FieldHalfLifeLo:
+		return m.AddedHalfLifeLo()
+	case eventimpactcoef.FieldHalfLifeHi:
+		return m.AddedHalfLifeHi()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventImpactCoefMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case eventimpactcoef.FieldHorizon:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHorizon(v)
+		return nil
+	case eventimpactcoef.FieldNEvents:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddNEvents(v)
+		return nil
+	case eventimpactcoef.FieldNDates:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddNDates(v)
+		return nil
+	case eventimpactcoef.FieldNEff:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddNEff(v)
+		return nil
+	case eventimpactcoef.FieldThetaRaw:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddThetaRaw(v)
+		return nil
+	case eventimpactcoef.FieldRawSe:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRawSe(v)
+		return nil
+	case eventimpactcoef.FieldThetaPost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddThetaPost(v)
+		return nil
+	case eventimpactcoef.FieldSePost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSePost(v)
+		return nil
+	case eventimpactcoef.FieldShrinkW:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddShrinkW(v)
+		return nil
+	case eventimpactcoef.FieldEventSd:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEventSd(v)
+		return nil
+	case eventimpactcoef.FieldUpRatio:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddUpRatio(v)
+		return nil
+	case eventimpactcoef.FieldMedian:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddMedian(v)
+		return nil
+	case eventimpactcoef.FieldPValue:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPValue(v)
+		return nil
+	case eventimpactcoef.FieldHalfLife:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHalfLife(v)
+		return nil
+	case eventimpactcoef.FieldHalfLifeLo:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHalfLifeLo(v)
+		return nil
+	case eventimpactcoef.FieldHalfLifeHi:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHalfLifeHi(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactCoef numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *EventImpactCoefMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(eventimpactcoef.FieldHalfLife) {
+		fields = append(fields, eventimpactcoef.FieldHalfLife)
+	}
+	if m.FieldCleared(eventimpactcoef.FieldHalfLifeLo) {
+		fields = append(fields, eventimpactcoef.FieldHalfLifeLo)
+	}
+	if m.FieldCleared(eventimpactcoef.FieldHalfLifeHi) {
+		fields = append(fields, eventimpactcoef.FieldHalfLifeHi)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *EventImpactCoefMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *EventImpactCoefMutation) ClearField(name string) error {
+	switch name {
+	case eventimpactcoef.FieldHalfLife:
+		m.ClearHalfLife()
+		return nil
+	case eventimpactcoef.FieldHalfLifeLo:
+		m.ClearHalfLifeLo()
+		return nil
+	case eventimpactcoef.FieldHalfLifeHi:
+		m.ClearHalfLifeHi()
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactCoef nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *EventImpactCoefMutation) ResetField(name string) error {
+	switch name {
+	case eventimpactcoef.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case eventimpactcoef.FieldCategory:
+		m.ResetCategory()
+		return nil
+	case eventimpactcoef.FieldPath:
+		m.ResetPath()
+		return nil
+	case eventimpactcoef.FieldHorizon:
+		m.ResetHorizon()
+		return nil
+	case eventimpactcoef.FieldKind:
+		m.ResetKind()
+		return nil
+	case eventimpactcoef.FieldNEvents:
+		m.ResetNEvents()
+		return nil
+	case eventimpactcoef.FieldNDates:
+		m.ResetNDates()
+		return nil
+	case eventimpactcoef.FieldNEff:
+		m.ResetNEff()
+		return nil
+	case eventimpactcoef.FieldThetaRaw:
+		m.ResetThetaRaw()
+		return nil
+	case eventimpactcoef.FieldRawSe:
+		m.ResetRawSe()
+		return nil
+	case eventimpactcoef.FieldThetaPost:
+		m.ResetThetaPost()
+		return nil
+	case eventimpactcoef.FieldSePost:
+		m.ResetSePost()
+		return nil
+	case eventimpactcoef.FieldShrinkW:
+		m.ResetShrinkW()
+		return nil
+	case eventimpactcoef.FieldEventSd:
+		m.ResetEventSd()
+		return nil
+	case eventimpactcoef.FieldUpRatio:
+		m.ResetUpRatio()
+		return nil
+	case eventimpactcoef.FieldMedian:
+		m.ResetMedian()
+		return nil
+	case eventimpactcoef.FieldPValue:
+		m.ResetPValue()
+		return nil
+	case eventimpactcoef.FieldDiscovered:
+		m.ResetDiscovered()
+		return nil
+	case eventimpactcoef.FieldGrade:
+		m.ResetGrade()
+		return nil
+	case eventimpactcoef.FieldHalfLife:
+		m.ResetHalfLife()
+		return nil
+	case eventimpactcoef.FieldHalfLifeLo:
+		m.ResetHalfLifeLo()
+		return nil
+	case eventimpactcoef.FieldHalfLifeHi:
+		m.ResetHalfLifeHi()
+		return nil
+	case eventimpactcoef.FieldTrainTo:
+		m.ResetTrainTo()
+		return nil
+	case eventimpactcoef.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactCoef field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *EventImpactCoefMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *EventImpactCoefMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *EventImpactCoefMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *EventImpactCoefMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *EventImpactCoefMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *EventImpactCoefMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *EventImpactCoefMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown EventImpactCoef unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *EventImpactCoefMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown EventImpactCoef edge %s", name)
+}
+
+// EventImpactForecastMutation represents an operation that mutates the EventImpactForecast nodes in the graph.
+type EventImpactForecastMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *int
+	forecast_id      *string
+	event_id         *string
+	symbol           *string
+	type_path        *string
+	coef_version     *string
+	issued_at        *time.Time
+	horizon          *int
+	addhorizon       *int
+	due_at           *time.Time
+	side             *int8
+	addside          *int8
+	point_bp         *float64
+	addpoint_bp      *float64
+	lo80_bp          *float64
+	addlo80_bp       *float64
+	hi80_bp          *float64
+	addhi80_bp       *float64
+	prob_positive    *float64
+	addprob_positive *float64
+	action           *string
+	grade            *string
+	title            *string
+	digest           *string
+	created_at       *time.Time
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*EventImpactForecast, error)
+	predicates       []predicate.EventImpactForecast
+}
+
+var _ ent.Mutation = (*EventImpactForecastMutation)(nil)
+
+// eventimpactforecastOption allows management of the mutation configuration using functional options.
+type eventimpactforecastOption func(*EventImpactForecastMutation)
+
+// newEventImpactForecastMutation creates new mutation for the EventImpactForecast entity.
+func newEventImpactForecastMutation(c config, op Op, opts ...eventimpactforecastOption) *EventImpactForecastMutation {
+	m := &EventImpactForecastMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeEventImpactForecast,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withEventImpactForecastID sets the ID field of the mutation.
+func withEventImpactForecastID(id int) eventimpactforecastOption {
+	return func(m *EventImpactForecastMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *EventImpactForecast
+		)
+		m.oldValue = func(ctx context.Context) (*EventImpactForecast, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().EventImpactForecast.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withEventImpactForecast sets the old EventImpactForecast of the mutation.
+func withEventImpactForecast(node *EventImpactForecast) eventimpactforecastOption {
+	return func(m *EventImpactForecastMutation) {
+		m.oldValue = func(context.Context) (*EventImpactForecast, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m EventImpactForecastMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m EventImpactForecastMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *EventImpactForecastMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *EventImpactForecastMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().EventImpactForecast.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetForecastID sets the "forecast_id" field.
+func (m *EventImpactForecastMutation) SetForecastID(s string) {
+	m.forecast_id = &s
+}
+
+// ForecastID returns the value of the "forecast_id" field in the mutation.
+func (m *EventImpactForecastMutation) ForecastID() (r string, exists bool) {
+	v := m.forecast_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldForecastID returns the old "forecast_id" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldForecastID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldForecastID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldForecastID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldForecastID: %w", err)
+	}
+	return oldValue.ForecastID, nil
+}
+
+// ResetForecastID resets all changes to the "forecast_id" field.
+func (m *EventImpactForecastMutation) ResetForecastID() {
+	m.forecast_id = nil
+}
+
+// SetEventID sets the "event_id" field.
+func (m *EventImpactForecastMutation) SetEventID(s string) {
+	m.event_id = &s
+}
+
+// EventID returns the value of the "event_id" field in the mutation.
+func (m *EventImpactForecastMutation) EventID() (r string, exists bool) {
+	v := m.event_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEventID returns the old "event_id" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldEventID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEventID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEventID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEventID: %w", err)
+	}
+	return oldValue.EventID, nil
+}
+
+// ResetEventID resets all changes to the "event_id" field.
+func (m *EventImpactForecastMutation) ResetEventID() {
+	m.event_id = nil
+}
+
+// SetSymbol sets the "symbol" field.
+func (m *EventImpactForecastMutation) SetSymbol(s string) {
+	m.symbol = &s
+}
+
+// Symbol returns the value of the "symbol" field in the mutation.
+func (m *EventImpactForecastMutation) Symbol() (r string, exists bool) {
+	v := m.symbol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSymbol returns the old "symbol" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldSymbol(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSymbol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSymbol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSymbol: %w", err)
+	}
+	return oldValue.Symbol, nil
+}
+
+// ResetSymbol resets all changes to the "symbol" field.
+func (m *EventImpactForecastMutation) ResetSymbol() {
+	m.symbol = nil
+}
+
+// SetTypePath sets the "type_path" field.
+func (m *EventImpactForecastMutation) SetTypePath(s string) {
+	m.type_path = &s
+}
+
+// TypePath returns the value of the "type_path" field in the mutation.
+func (m *EventImpactForecastMutation) TypePath() (r string, exists bool) {
+	v := m.type_path
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTypePath returns the old "type_path" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldTypePath(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTypePath is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTypePath requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTypePath: %w", err)
+	}
+	return oldValue.TypePath, nil
+}
+
+// ResetTypePath resets all changes to the "type_path" field.
+func (m *EventImpactForecastMutation) ResetTypePath() {
+	m.type_path = nil
+}
+
+// SetCoefVersion sets the "coef_version" field.
+func (m *EventImpactForecastMutation) SetCoefVersion(s string) {
+	m.coef_version = &s
+}
+
+// CoefVersion returns the value of the "coef_version" field in the mutation.
+func (m *EventImpactForecastMutation) CoefVersion() (r string, exists bool) {
+	v := m.coef_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCoefVersion returns the old "coef_version" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldCoefVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCoefVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCoefVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCoefVersion: %w", err)
+	}
+	return oldValue.CoefVersion, nil
+}
+
+// ResetCoefVersion resets all changes to the "coef_version" field.
+func (m *EventImpactForecastMutation) ResetCoefVersion() {
+	m.coef_version = nil
+}
+
+// SetIssuedAt sets the "issued_at" field.
+func (m *EventImpactForecastMutation) SetIssuedAt(t time.Time) {
+	m.issued_at = &t
+}
+
+// IssuedAt returns the value of the "issued_at" field in the mutation.
+func (m *EventImpactForecastMutation) IssuedAt() (r time.Time, exists bool) {
+	v := m.issued_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssuedAt returns the old "issued_at" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldIssuedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssuedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssuedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssuedAt: %w", err)
+	}
+	return oldValue.IssuedAt, nil
+}
+
+// ResetIssuedAt resets all changes to the "issued_at" field.
+func (m *EventImpactForecastMutation) ResetIssuedAt() {
+	m.issued_at = nil
+}
+
+// SetHorizon sets the "horizon" field.
+func (m *EventImpactForecastMutation) SetHorizon(i int) {
+	m.horizon = &i
+	m.addhorizon = nil
+}
+
+// Horizon returns the value of the "horizon" field in the mutation.
+func (m *EventImpactForecastMutation) Horizon() (r int, exists bool) {
+	v := m.horizon
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHorizon returns the old "horizon" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldHorizon(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHorizon is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHorizon requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHorizon: %w", err)
+	}
+	return oldValue.Horizon, nil
+}
+
+// AddHorizon adds i to the "horizon" field.
+func (m *EventImpactForecastMutation) AddHorizon(i int) {
+	if m.addhorizon != nil {
+		*m.addhorizon += i
+	} else {
+		m.addhorizon = &i
+	}
+}
+
+// AddedHorizon returns the value that was added to the "horizon" field in this mutation.
+func (m *EventImpactForecastMutation) AddedHorizon() (r int, exists bool) {
+	v := m.addhorizon
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetHorizon resets all changes to the "horizon" field.
+func (m *EventImpactForecastMutation) ResetHorizon() {
+	m.horizon = nil
+	m.addhorizon = nil
+}
+
+// SetDueAt sets the "due_at" field.
+func (m *EventImpactForecastMutation) SetDueAt(t time.Time) {
+	m.due_at = &t
+}
+
+// DueAt returns the value of the "due_at" field in the mutation.
+func (m *EventImpactForecastMutation) DueAt() (r time.Time, exists bool) {
+	v := m.due_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDueAt returns the old "due_at" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldDueAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDueAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDueAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDueAt: %w", err)
+	}
+	return oldValue.DueAt, nil
+}
+
+// ResetDueAt resets all changes to the "due_at" field.
+func (m *EventImpactForecastMutation) ResetDueAt() {
+	m.due_at = nil
+}
+
+// SetSide sets the "side" field.
+func (m *EventImpactForecastMutation) SetSide(i int8) {
+	m.side = &i
+	m.addside = nil
+}
+
+// Side returns the value of the "side" field in the mutation.
+func (m *EventImpactForecastMutation) Side() (r int8, exists bool) {
+	v := m.side
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSide returns the old "side" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldSide(ctx context.Context) (v int8, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSide is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSide requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSide: %w", err)
+	}
+	return oldValue.Side, nil
+}
+
+// AddSide adds i to the "side" field.
+func (m *EventImpactForecastMutation) AddSide(i int8) {
+	if m.addside != nil {
+		*m.addside += i
+	} else {
+		m.addside = &i
+	}
+}
+
+// AddedSide returns the value that was added to the "side" field in this mutation.
+func (m *EventImpactForecastMutation) AddedSide() (r int8, exists bool) {
+	v := m.addside
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSide resets all changes to the "side" field.
+func (m *EventImpactForecastMutation) ResetSide() {
+	m.side = nil
+	m.addside = nil
+}
+
+// SetPointBp sets the "point_bp" field.
+func (m *EventImpactForecastMutation) SetPointBp(f float64) {
+	m.point_bp = &f
+	m.addpoint_bp = nil
+}
+
+// PointBp returns the value of the "point_bp" field in the mutation.
+func (m *EventImpactForecastMutation) PointBp() (r float64, exists bool) {
+	v := m.point_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPointBp returns the old "point_bp" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldPointBp(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPointBp is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPointBp requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPointBp: %w", err)
+	}
+	return oldValue.PointBp, nil
+}
+
+// AddPointBp adds f to the "point_bp" field.
+func (m *EventImpactForecastMutation) AddPointBp(f float64) {
+	if m.addpoint_bp != nil {
+		*m.addpoint_bp += f
+	} else {
+		m.addpoint_bp = &f
+	}
+}
+
+// AddedPointBp returns the value that was added to the "point_bp" field in this mutation.
+func (m *EventImpactForecastMutation) AddedPointBp() (r float64, exists bool) {
+	v := m.addpoint_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPointBp resets all changes to the "point_bp" field.
+func (m *EventImpactForecastMutation) ResetPointBp() {
+	m.point_bp = nil
+	m.addpoint_bp = nil
+}
+
+// SetLo80Bp sets the "lo80_bp" field.
+func (m *EventImpactForecastMutation) SetLo80Bp(f float64) {
+	m.lo80_bp = &f
+	m.addlo80_bp = nil
+}
+
+// Lo80Bp returns the value of the "lo80_bp" field in the mutation.
+func (m *EventImpactForecastMutation) Lo80Bp() (r float64, exists bool) {
+	v := m.lo80_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLo80Bp returns the old "lo80_bp" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldLo80Bp(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLo80Bp is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLo80Bp requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLo80Bp: %w", err)
+	}
+	return oldValue.Lo80Bp, nil
+}
+
+// AddLo80Bp adds f to the "lo80_bp" field.
+func (m *EventImpactForecastMutation) AddLo80Bp(f float64) {
+	if m.addlo80_bp != nil {
+		*m.addlo80_bp += f
+	} else {
+		m.addlo80_bp = &f
+	}
+}
+
+// AddedLo80Bp returns the value that was added to the "lo80_bp" field in this mutation.
+func (m *EventImpactForecastMutation) AddedLo80Bp() (r float64, exists bool) {
+	v := m.addlo80_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetLo80Bp resets all changes to the "lo80_bp" field.
+func (m *EventImpactForecastMutation) ResetLo80Bp() {
+	m.lo80_bp = nil
+	m.addlo80_bp = nil
+}
+
+// SetHi80Bp sets the "hi80_bp" field.
+func (m *EventImpactForecastMutation) SetHi80Bp(f float64) {
+	m.hi80_bp = &f
+	m.addhi80_bp = nil
+}
+
+// Hi80Bp returns the value of the "hi80_bp" field in the mutation.
+func (m *EventImpactForecastMutation) Hi80Bp() (r float64, exists bool) {
+	v := m.hi80_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHi80Bp returns the old "hi80_bp" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldHi80Bp(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHi80Bp is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHi80Bp requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHi80Bp: %w", err)
+	}
+	return oldValue.Hi80Bp, nil
+}
+
+// AddHi80Bp adds f to the "hi80_bp" field.
+func (m *EventImpactForecastMutation) AddHi80Bp(f float64) {
+	if m.addhi80_bp != nil {
+		*m.addhi80_bp += f
+	} else {
+		m.addhi80_bp = &f
+	}
+}
+
+// AddedHi80Bp returns the value that was added to the "hi80_bp" field in this mutation.
+func (m *EventImpactForecastMutation) AddedHi80Bp() (r float64, exists bool) {
+	v := m.addhi80_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetHi80Bp resets all changes to the "hi80_bp" field.
+func (m *EventImpactForecastMutation) ResetHi80Bp() {
+	m.hi80_bp = nil
+	m.addhi80_bp = nil
+}
+
+// SetProbPositive sets the "prob_positive" field.
+func (m *EventImpactForecastMutation) SetProbPositive(f float64) {
+	m.prob_positive = &f
+	m.addprob_positive = nil
+}
+
+// ProbPositive returns the value of the "prob_positive" field in the mutation.
+func (m *EventImpactForecastMutation) ProbPositive() (r float64, exists bool) {
+	v := m.prob_positive
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProbPositive returns the old "prob_positive" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldProbPositive(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProbPositive is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProbPositive requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProbPositive: %w", err)
+	}
+	return oldValue.ProbPositive, nil
+}
+
+// AddProbPositive adds f to the "prob_positive" field.
+func (m *EventImpactForecastMutation) AddProbPositive(f float64) {
+	if m.addprob_positive != nil {
+		*m.addprob_positive += f
+	} else {
+		m.addprob_positive = &f
+	}
+}
+
+// AddedProbPositive returns the value that was added to the "prob_positive" field in this mutation.
+func (m *EventImpactForecastMutation) AddedProbPositive() (r float64, exists bool) {
+	v := m.addprob_positive
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetProbPositive resets all changes to the "prob_positive" field.
+func (m *EventImpactForecastMutation) ResetProbPositive() {
+	m.prob_positive = nil
+	m.addprob_positive = nil
+}
+
+// SetAction sets the "action" field.
+func (m *EventImpactForecastMutation) SetAction(s string) {
+	m.action = &s
+}
+
+// Action returns the value of the "action" field in the mutation.
+func (m *EventImpactForecastMutation) Action() (r string, exists bool) {
+	v := m.action
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAction returns the old "action" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldAction(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAction is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAction requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAction: %w", err)
+	}
+	return oldValue.Action, nil
+}
+
+// ResetAction resets all changes to the "action" field.
+func (m *EventImpactForecastMutation) ResetAction() {
+	m.action = nil
+}
+
+// SetGrade sets the "grade" field.
+func (m *EventImpactForecastMutation) SetGrade(s string) {
+	m.grade = &s
+}
+
+// Grade returns the value of the "grade" field in the mutation.
+func (m *EventImpactForecastMutation) Grade() (r string, exists bool) {
+	v := m.grade
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrade returns the old "grade" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldGrade(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrade is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrade requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrade: %w", err)
+	}
+	return oldValue.Grade, nil
+}
+
+// ResetGrade resets all changes to the "grade" field.
+func (m *EventImpactForecastMutation) ResetGrade() {
+	m.grade = nil
+}
+
+// SetTitle sets the "title" field.
+func (m *EventImpactForecastMutation) SetTitle(s string) {
+	m.title = &s
+}
+
+// Title returns the value of the "title" field in the mutation.
+func (m *EventImpactForecastMutation) Title() (r string, exists bool) {
+	v := m.title
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTitle returns the old "title" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldTitle(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTitle is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTitle requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTitle: %w", err)
+	}
+	return oldValue.Title, nil
+}
+
+// ResetTitle resets all changes to the "title" field.
+func (m *EventImpactForecastMutation) ResetTitle() {
+	m.title = nil
+}
+
+// SetDigest sets the "digest" field.
+func (m *EventImpactForecastMutation) SetDigest(s string) {
+	m.digest = &s
+}
+
+// Digest returns the value of the "digest" field in the mutation.
+func (m *EventImpactForecastMutation) Digest() (r string, exists bool) {
+	v := m.digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDigest returns the old "digest" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDigest: %w", err)
+	}
+	return oldValue.Digest, nil
+}
+
+// ResetDigest resets all changes to the "digest" field.
+func (m *EventImpactForecastMutation) ResetDigest() {
+	m.digest = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *EventImpactForecastMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *EventImpactForecastMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the EventImpactForecast entity.
+// If the EventImpactForecast object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactForecastMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *EventImpactForecastMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the EventImpactForecastMutation builder.
+func (m *EventImpactForecastMutation) Where(ps ...predicate.EventImpactForecast) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the EventImpactForecastMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *EventImpactForecastMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.EventImpactForecast, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *EventImpactForecastMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *EventImpactForecastMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (EventImpactForecast).
+func (m *EventImpactForecastMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *EventImpactForecastMutation) Fields() []string {
+	fields := make([]string, 0, 18)
+	if m.forecast_id != nil {
+		fields = append(fields, eventimpactforecast.FieldForecastID)
+	}
+	if m.event_id != nil {
+		fields = append(fields, eventimpactforecast.FieldEventID)
+	}
+	if m.symbol != nil {
+		fields = append(fields, eventimpactforecast.FieldSymbol)
+	}
+	if m.type_path != nil {
+		fields = append(fields, eventimpactforecast.FieldTypePath)
+	}
+	if m.coef_version != nil {
+		fields = append(fields, eventimpactforecast.FieldCoefVersion)
+	}
+	if m.issued_at != nil {
+		fields = append(fields, eventimpactforecast.FieldIssuedAt)
+	}
+	if m.horizon != nil {
+		fields = append(fields, eventimpactforecast.FieldHorizon)
+	}
+	if m.due_at != nil {
+		fields = append(fields, eventimpactforecast.FieldDueAt)
+	}
+	if m.side != nil {
+		fields = append(fields, eventimpactforecast.FieldSide)
+	}
+	if m.point_bp != nil {
+		fields = append(fields, eventimpactforecast.FieldPointBp)
+	}
+	if m.lo80_bp != nil {
+		fields = append(fields, eventimpactforecast.FieldLo80Bp)
+	}
+	if m.hi80_bp != nil {
+		fields = append(fields, eventimpactforecast.FieldHi80Bp)
+	}
+	if m.prob_positive != nil {
+		fields = append(fields, eventimpactforecast.FieldProbPositive)
+	}
+	if m.action != nil {
+		fields = append(fields, eventimpactforecast.FieldAction)
+	}
+	if m.grade != nil {
+		fields = append(fields, eventimpactforecast.FieldGrade)
+	}
+	if m.title != nil {
+		fields = append(fields, eventimpactforecast.FieldTitle)
+	}
+	if m.digest != nil {
+		fields = append(fields, eventimpactforecast.FieldDigest)
+	}
+	if m.created_at != nil {
+		fields = append(fields, eventimpactforecast.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *EventImpactForecastMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case eventimpactforecast.FieldForecastID:
+		return m.ForecastID()
+	case eventimpactforecast.FieldEventID:
+		return m.EventID()
+	case eventimpactforecast.FieldSymbol:
+		return m.Symbol()
+	case eventimpactforecast.FieldTypePath:
+		return m.TypePath()
+	case eventimpactforecast.FieldCoefVersion:
+		return m.CoefVersion()
+	case eventimpactforecast.FieldIssuedAt:
+		return m.IssuedAt()
+	case eventimpactforecast.FieldHorizon:
+		return m.Horizon()
+	case eventimpactforecast.FieldDueAt:
+		return m.DueAt()
+	case eventimpactforecast.FieldSide:
+		return m.Side()
+	case eventimpactforecast.FieldPointBp:
+		return m.PointBp()
+	case eventimpactforecast.FieldLo80Bp:
+		return m.Lo80Bp()
+	case eventimpactforecast.FieldHi80Bp:
+		return m.Hi80Bp()
+	case eventimpactforecast.FieldProbPositive:
+		return m.ProbPositive()
+	case eventimpactforecast.FieldAction:
+		return m.Action()
+	case eventimpactforecast.FieldGrade:
+		return m.Grade()
+	case eventimpactforecast.FieldTitle:
+		return m.Title()
+	case eventimpactforecast.FieldDigest:
+		return m.Digest()
+	case eventimpactforecast.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *EventImpactForecastMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case eventimpactforecast.FieldForecastID:
+		return m.OldForecastID(ctx)
+	case eventimpactforecast.FieldEventID:
+		return m.OldEventID(ctx)
+	case eventimpactforecast.FieldSymbol:
+		return m.OldSymbol(ctx)
+	case eventimpactforecast.FieldTypePath:
+		return m.OldTypePath(ctx)
+	case eventimpactforecast.FieldCoefVersion:
+		return m.OldCoefVersion(ctx)
+	case eventimpactforecast.FieldIssuedAt:
+		return m.OldIssuedAt(ctx)
+	case eventimpactforecast.FieldHorizon:
+		return m.OldHorizon(ctx)
+	case eventimpactforecast.FieldDueAt:
+		return m.OldDueAt(ctx)
+	case eventimpactforecast.FieldSide:
+		return m.OldSide(ctx)
+	case eventimpactforecast.FieldPointBp:
+		return m.OldPointBp(ctx)
+	case eventimpactforecast.FieldLo80Bp:
+		return m.OldLo80Bp(ctx)
+	case eventimpactforecast.FieldHi80Bp:
+		return m.OldHi80Bp(ctx)
+	case eventimpactforecast.FieldProbPositive:
+		return m.OldProbPositive(ctx)
+	case eventimpactforecast.FieldAction:
+		return m.OldAction(ctx)
+	case eventimpactforecast.FieldGrade:
+		return m.OldGrade(ctx)
+	case eventimpactforecast.FieldTitle:
+		return m.OldTitle(ctx)
+	case eventimpactforecast.FieldDigest:
+		return m.OldDigest(ctx)
+	case eventimpactforecast.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown EventImpactForecast field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventImpactForecastMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case eventimpactforecast.FieldForecastID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetForecastID(v)
+		return nil
+	case eventimpactforecast.FieldEventID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEventID(v)
+		return nil
+	case eventimpactforecast.FieldSymbol:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSymbol(v)
+		return nil
+	case eventimpactforecast.FieldTypePath:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTypePath(v)
+		return nil
+	case eventimpactforecast.FieldCoefVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCoefVersion(v)
+		return nil
+	case eventimpactforecast.FieldIssuedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssuedAt(v)
+		return nil
+	case eventimpactforecast.FieldHorizon:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHorizon(v)
+		return nil
+	case eventimpactforecast.FieldDueAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDueAt(v)
+		return nil
+	case eventimpactforecast.FieldSide:
+		v, ok := value.(int8)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSide(v)
+		return nil
+	case eventimpactforecast.FieldPointBp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPointBp(v)
+		return nil
+	case eventimpactforecast.FieldLo80Bp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLo80Bp(v)
+		return nil
+	case eventimpactforecast.FieldHi80Bp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHi80Bp(v)
+		return nil
+	case eventimpactforecast.FieldProbPositive:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProbPositive(v)
+		return nil
+	case eventimpactforecast.FieldAction:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAction(v)
+		return nil
+	case eventimpactforecast.FieldGrade:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrade(v)
+		return nil
+	case eventimpactforecast.FieldTitle:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTitle(v)
+		return nil
+	case eventimpactforecast.FieldDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDigest(v)
+		return nil
+	case eventimpactforecast.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactForecast field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *EventImpactForecastMutation) AddedFields() []string {
+	var fields []string
+	if m.addhorizon != nil {
+		fields = append(fields, eventimpactforecast.FieldHorizon)
+	}
+	if m.addside != nil {
+		fields = append(fields, eventimpactforecast.FieldSide)
+	}
+	if m.addpoint_bp != nil {
+		fields = append(fields, eventimpactforecast.FieldPointBp)
+	}
+	if m.addlo80_bp != nil {
+		fields = append(fields, eventimpactforecast.FieldLo80Bp)
+	}
+	if m.addhi80_bp != nil {
+		fields = append(fields, eventimpactforecast.FieldHi80Bp)
+	}
+	if m.addprob_positive != nil {
+		fields = append(fields, eventimpactforecast.FieldProbPositive)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *EventImpactForecastMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case eventimpactforecast.FieldHorizon:
+		return m.AddedHorizon()
+	case eventimpactforecast.FieldSide:
+		return m.AddedSide()
+	case eventimpactforecast.FieldPointBp:
+		return m.AddedPointBp()
+	case eventimpactforecast.FieldLo80Bp:
+		return m.AddedLo80Bp()
+	case eventimpactforecast.FieldHi80Bp:
+		return m.AddedHi80Bp()
+	case eventimpactforecast.FieldProbPositive:
+		return m.AddedProbPositive()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventImpactForecastMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case eventimpactforecast.FieldHorizon:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHorizon(v)
+		return nil
+	case eventimpactforecast.FieldSide:
+		v, ok := value.(int8)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSide(v)
+		return nil
+	case eventimpactforecast.FieldPointBp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPointBp(v)
+		return nil
+	case eventimpactforecast.FieldLo80Bp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddLo80Bp(v)
+		return nil
+	case eventimpactforecast.FieldHi80Bp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHi80Bp(v)
+		return nil
+	case eventimpactforecast.FieldProbPositive:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddProbPositive(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactForecast numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *EventImpactForecastMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *EventImpactForecastMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *EventImpactForecastMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown EventImpactForecast nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *EventImpactForecastMutation) ResetField(name string) error {
+	switch name {
+	case eventimpactforecast.FieldForecastID:
+		m.ResetForecastID()
+		return nil
+	case eventimpactforecast.FieldEventID:
+		m.ResetEventID()
+		return nil
+	case eventimpactforecast.FieldSymbol:
+		m.ResetSymbol()
+		return nil
+	case eventimpactforecast.FieldTypePath:
+		m.ResetTypePath()
+		return nil
+	case eventimpactforecast.FieldCoefVersion:
+		m.ResetCoefVersion()
+		return nil
+	case eventimpactforecast.FieldIssuedAt:
+		m.ResetIssuedAt()
+		return nil
+	case eventimpactforecast.FieldHorizon:
+		m.ResetHorizon()
+		return nil
+	case eventimpactforecast.FieldDueAt:
+		m.ResetDueAt()
+		return nil
+	case eventimpactforecast.FieldSide:
+		m.ResetSide()
+		return nil
+	case eventimpactforecast.FieldPointBp:
+		m.ResetPointBp()
+		return nil
+	case eventimpactforecast.FieldLo80Bp:
+		m.ResetLo80Bp()
+		return nil
+	case eventimpactforecast.FieldHi80Bp:
+		m.ResetHi80Bp()
+		return nil
+	case eventimpactforecast.FieldProbPositive:
+		m.ResetProbPositive()
+		return nil
+	case eventimpactforecast.FieldAction:
+		m.ResetAction()
+		return nil
+	case eventimpactforecast.FieldGrade:
+		m.ResetGrade()
+		return nil
+	case eventimpactforecast.FieldTitle:
+		m.ResetTitle()
+		return nil
+	case eventimpactforecast.FieldDigest:
+		m.ResetDigest()
+		return nil
+	case eventimpactforecast.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactForecast field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *EventImpactForecastMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *EventImpactForecastMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *EventImpactForecastMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *EventImpactForecastMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *EventImpactForecastMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *EventImpactForecastMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *EventImpactForecastMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown EventImpactForecast unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *EventImpactForecastMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown EventImpactForecast edge %s", name)
 }
 
 // EventImpactProfileMutation represents an operation that mutates the EventImpactProfile nodes in the graph.
@@ -27862,6 +33792,553 @@ func (m *EventImpactProfileMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *EventImpactProfileMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown EventImpactProfile edge %s", name)
+}
+
+// EventImpactSettlementMutation represents an operation that mutates the EventImpactSettlement nodes in the graph.
+type EventImpactSettlementMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *int
+	forecast_id    *string
+	status         *string
+	realized_bp    *float64
+	addrealized_bp *float64
+	settled_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*EventImpactSettlement, error)
+	predicates     []predicate.EventImpactSettlement
+}
+
+var _ ent.Mutation = (*EventImpactSettlementMutation)(nil)
+
+// eventimpactsettlementOption allows management of the mutation configuration using functional options.
+type eventimpactsettlementOption func(*EventImpactSettlementMutation)
+
+// newEventImpactSettlementMutation creates new mutation for the EventImpactSettlement entity.
+func newEventImpactSettlementMutation(c config, op Op, opts ...eventimpactsettlementOption) *EventImpactSettlementMutation {
+	m := &EventImpactSettlementMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeEventImpactSettlement,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withEventImpactSettlementID sets the ID field of the mutation.
+func withEventImpactSettlementID(id int) eventimpactsettlementOption {
+	return func(m *EventImpactSettlementMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *EventImpactSettlement
+		)
+		m.oldValue = func(ctx context.Context) (*EventImpactSettlement, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().EventImpactSettlement.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withEventImpactSettlement sets the old EventImpactSettlement of the mutation.
+func withEventImpactSettlement(node *EventImpactSettlement) eventimpactsettlementOption {
+	return func(m *EventImpactSettlementMutation) {
+		m.oldValue = func(context.Context) (*EventImpactSettlement, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m EventImpactSettlementMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m EventImpactSettlementMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *EventImpactSettlementMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *EventImpactSettlementMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().EventImpactSettlement.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetForecastID sets the "forecast_id" field.
+func (m *EventImpactSettlementMutation) SetForecastID(s string) {
+	m.forecast_id = &s
+}
+
+// ForecastID returns the value of the "forecast_id" field in the mutation.
+func (m *EventImpactSettlementMutation) ForecastID() (r string, exists bool) {
+	v := m.forecast_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldForecastID returns the old "forecast_id" field's value of the EventImpactSettlement entity.
+// If the EventImpactSettlement object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactSettlementMutation) OldForecastID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldForecastID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldForecastID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldForecastID: %w", err)
+	}
+	return oldValue.ForecastID, nil
+}
+
+// ResetForecastID resets all changes to the "forecast_id" field.
+func (m *EventImpactSettlementMutation) ResetForecastID() {
+	m.forecast_id = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *EventImpactSettlementMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *EventImpactSettlementMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the EventImpactSettlement entity.
+// If the EventImpactSettlement object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactSettlementMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *EventImpactSettlementMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetRealizedBp sets the "realized_bp" field.
+func (m *EventImpactSettlementMutation) SetRealizedBp(f float64) {
+	m.realized_bp = &f
+	m.addrealized_bp = nil
+}
+
+// RealizedBp returns the value of the "realized_bp" field in the mutation.
+func (m *EventImpactSettlementMutation) RealizedBp() (r float64, exists bool) {
+	v := m.realized_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRealizedBp returns the old "realized_bp" field's value of the EventImpactSettlement entity.
+// If the EventImpactSettlement object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactSettlementMutation) OldRealizedBp(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRealizedBp is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRealizedBp requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRealizedBp: %w", err)
+	}
+	return oldValue.RealizedBp, nil
+}
+
+// AddRealizedBp adds f to the "realized_bp" field.
+func (m *EventImpactSettlementMutation) AddRealizedBp(f float64) {
+	if m.addrealized_bp != nil {
+		*m.addrealized_bp += f
+	} else {
+		m.addrealized_bp = &f
+	}
+}
+
+// AddedRealizedBp returns the value that was added to the "realized_bp" field in this mutation.
+func (m *EventImpactSettlementMutation) AddedRealizedBp() (r float64, exists bool) {
+	v := m.addrealized_bp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearRealizedBp clears the value of the "realized_bp" field.
+func (m *EventImpactSettlementMutation) ClearRealizedBp() {
+	m.realized_bp = nil
+	m.addrealized_bp = nil
+	m.clearedFields[eventimpactsettlement.FieldRealizedBp] = struct{}{}
+}
+
+// RealizedBpCleared returns if the "realized_bp" field was cleared in this mutation.
+func (m *EventImpactSettlementMutation) RealizedBpCleared() bool {
+	_, ok := m.clearedFields[eventimpactsettlement.FieldRealizedBp]
+	return ok
+}
+
+// ResetRealizedBp resets all changes to the "realized_bp" field.
+func (m *EventImpactSettlementMutation) ResetRealizedBp() {
+	m.realized_bp = nil
+	m.addrealized_bp = nil
+	delete(m.clearedFields, eventimpactsettlement.FieldRealizedBp)
+}
+
+// SetSettledAt sets the "settled_at" field.
+func (m *EventImpactSettlementMutation) SetSettledAt(t time.Time) {
+	m.settled_at = &t
+}
+
+// SettledAt returns the value of the "settled_at" field in the mutation.
+func (m *EventImpactSettlementMutation) SettledAt() (r time.Time, exists bool) {
+	v := m.settled_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSettledAt returns the old "settled_at" field's value of the EventImpactSettlement entity.
+// If the EventImpactSettlement object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *EventImpactSettlementMutation) OldSettledAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSettledAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSettledAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSettledAt: %w", err)
+	}
+	return oldValue.SettledAt, nil
+}
+
+// ResetSettledAt resets all changes to the "settled_at" field.
+func (m *EventImpactSettlementMutation) ResetSettledAt() {
+	m.settled_at = nil
+}
+
+// Where appends a list predicates to the EventImpactSettlementMutation builder.
+func (m *EventImpactSettlementMutation) Where(ps ...predicate.EventImpactSettlement) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the EventImpactSettlementMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *EventImpactSettlementMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.EventImpactSettlement, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *EventImpactSettlementMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *EventImpactSettlementMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (EventImpactSettlement).
+func (m *EventImpactSettlementMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *EventImpactSettlementMutation) Fields() []string {
+	fields := make([]string, 0, 4)
+	if m.forecast_id != nil {
+		fields = append(fields, eventimpactsettlement.FieldForecastID)
+	}
+	if m.status != nil {
+		fields = append(fields, eventimpactsettlement.FieldStatus)
+	}
+	if m.realized_bp != nil {
+		fields = append(fields, eventimpactsettlement.FieldRealizedBp)
+	}
+	if m.settled_at != nil {
+		fields = append(fields, eventimpactsettlement.FieldSettledAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *EventImpactSettlementMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case eventimpactsettlement.FieldForecastID:
+		return m.ForecastID()
+	case eventimpactsettlement.FieldStatus:
+		return m.Status()
+	case eventimpactsettlement.FieldRealizedBp:
+		return m.RealizedBp()
+	case eventimpactsettlement.FieldSettledAt:
+		return m.SettledAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *EventImpactSettlementMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case eventimpactsettlement.FieldForecastID:
+		return m.OldForecastID(ctx)
+	case eventimpactsettlement.FieldStatus:
+		return m.OldStatus(ctx)
+	case eventimpactsettlement.FieldRealizedBp:
+		return m.OldRealizedBp(ctx)
+	case eventimpactsettlement.FieldSettledAt:
+		return m.OldSettledAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown EventImpactSettlement field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventImpactSettlementMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case eventimpactsettlement.FieldForecastID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetForecastID(v)
+		return nil
+	case eventimpactsettlement.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case eventimpactsettlement.FieldRealizedBp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRealizedBp(v)
+		return nil
+	case eventimpactsettlement.FieldSettledAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSettledAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactSettlement field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *EventImpactSettlementMutation) AddedFields() []string {
+	var fields []string
+	if m.addrealized_bp != nil {
+		fields = append(fields, eventimpactsettlement.FieldRealizedBp)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *EventImpactSettlementMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case eventimpactsettlement.FieldRealizedBp:
+		return m.AddedRealizedBp()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *EventImpactSettlementMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case eventimpactsettlement.FieldRealizedBp:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRealizedBp(v)
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactSettlement numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *EventImpactSettlementMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(eventimpactsettlement.FieldRealizedBp) {
+		fields = append(fields, eventimpactsettlement.FieldRealizedBp)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *EventImpactSettlementMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *EventImpactSettlementMutation) ClearField(name string) error {
+	switch name {
+	case eventimpactsettlement.FieldRealizedBp:
+		m.ClearRealizedBp()
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactSettlement nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *EventImpactSettlementMutation) ResetField(name string) error {
+	switch name {
+	case eventimpactsettlement.FieldForecastID:
+		m.ResetForecastID()
+		return nil
+	case eventimpactsettlement.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case eventimpactsettlement.FieldRealizedBp:
+		m.ResetRealizedBp()
+		return nil
+	case eventimpactsettlement.FieldSettledAt:
+		m.ResetSettledAt()
+		return nil
+	}
+	return fmt.Errorf("unknown EventImpactSettlement field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *EventImpactSettlementMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *EventImpactSettlementMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *EventImpactSettlementMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *EventImpactSettlementMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *EventImpactSettlementMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *EventImpactSettlementMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *EventImpactSettlementMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown EventImpactSettlement unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *EventImpactSettlementMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown EventImpactSettlement edge %s", name)
 }
 
 // EventPropagationHitMutation represents an operation that mutates the EventPropagationHit nodes in the graph.
@@ -69880,8 +76357,8 @@ func (m *PaperRunSampleMutation) ResetObservedAt() {
 }
 
 // SetObservation sets the "observation" field.
-func (m *PaperRunSampleMutation) SetObservation(jm json.RawMessage) {
-	m.observation = &jm
+func (m *PaperRunSampleMutation) SetObservation(j json.RawMessage) {
+	m.observation = &j
 	m.appendobservation = nil
 }
 
@@ -69911,9 +76388,9 @@ func (m *PaperRunSampleMutation) OldObservation(ctx context.Context) (v json.Raw
 	return oldValue.Observation, nil
 }
 
-// AppendObservation adds jm to the "observation" field.
-func (m *PaperRunSampleMutation) AppendObservation(jm json.RawMessage) {
-	m.appendobservation = append(m.appendobservation, jm...)
+// AppendObservation adds j to the "observation" field.
+func (m *PaperRunSampleMutation) AppendObservation(j json.RawMessage) {
+	m.appendobservation = append(m.appendobservation, j...)
 }
 
 // AppendedObservation returns the list of values that were appended to the "observation" field in this mutation.
@@ -70607,8 +77084,8 @@ func (m *ParamProposalMutation) ResetTaskID() {
 }
 
 // SetBaseMetrics sets the "base_metrics" field.
-func (m *ParamProposalMutation) SetBaseMetrics(jm json.RawMessage) {
-	m.base_metrics = &jm
+func (m *ParamProposalMutation) SetBaseMetrics(j json.RawMessage) {
+	m.base_metrics = &j
 	m.appendbase_metrics = nil
 }
 
@@ -70638,9 +77115,9 @@ func (m *ParamProposalMutation) OldBaseMetrics(ctx context.Context) (v json.RawM
 	return oldValue.BaseMetrics, nil
 }
 
-// AppendBaseMetrics adds jm to the "base_metrics" field.
-func (m *ParamProposalMutation) AppendBaseMetrics(jm json.RawMessage) {
-	m.appendbase_metrics = append(m.appendbase_metrics, jm...)
+// AppendBaseMetrics adds j to the "base_metrics" field.
+func (m *ParamProposalMutation) AppendBaseMetrics(j json.RawMessage) {
+	m.appendbase_metrics = append(m.appendbase_metrics, j...)
 }
 
 // AppendedBaseMetrics returns the list of values that were appended to the "base_metrics" field in this mutation.
@@ -70672,8 +77149,8 @@ func (m *ParamProposalMutation) ResetBaseMetrics() {
 }
 
 // SetNewMetrics sets the "new_metrics" field.
-func (m *ParamProposalMutation) SetNewMetrics(jm json.RawMessage) {
-	m.new_metrics = &jm
+func (m *ParamProposalMutation) SetNewMetrics(j json.RawMessage) {
+	m.new_metrics = &j
 	m.appendnew_metrics = nil
 }
 
@@ -70703,9 +77180,9 @@ func (m *ParamProposalMutation) OldNewMetrics(ctx context.Context) (v json.RawMe
 	return oldValue.NewMetrics, nil
 }
 
-// AppendNewMetrics adds jm to the "new_metrics" field.
-func (m *ParamProposalMutation) AppendNewMetrics(jm json.RawMessage) {
-	m.appendnew_metrics = append(m.appendnew_metrics, jm...)
+// AppendNewMetrics adds j to the "new_metrics" field.
+func (m *ParamProposalMutation) AppendNewMetrics(j json.RawMessage) {
+	m.appendnew_metrics = append(m.appendnew_metrics, j...)
 }
 
 // AppendedNewMetrics returns the list of values that were appended to the "new_metrics" field in this mutation.
@@ -79338,8 +85815,8 @@ func (m *RiskCheckMutation) ResetReason() {
 }
 
 // SetResults sets the "results" field.
-func (m *RiskCheckMutation) SetResults(jm json.RawMessage) {
-	m.results = &jm
+func (m *RiskCheckMutation) SetResults(j json.RawMessage) {
+	m.results = &j
 	m.appendresults = nil
 }
 
@@ -79369,9 +85846,9 @@ func (m *RiskCheckMutation) OldResults(ctx context.Context) (v json.RawMessage, 
 	return oldValue.Results, nil
 }
 
-// AppendResults adds jm to the "results" field.
-func (m *RiskCheckMutation) AppendResults(jm json.RawMessage) {
-	m.appendresults = append(m.appendresults, jm...)
+// AppendResults adds j to the "results" field.
+func (m *RiskCheckMutation) AppendResults(j json.RawMessage) {
+	m.appendresults = append(m.appendresults, j...)
 }
 
 // AppendedResults returns the list of values that were appended to the "results" field in this mutation.
@@ -79389,8 +85866,8 @@ func (m *RiskCheckMutation) ResetResults() {
 }
 
 // SetInput sets the "input" field.
-func (m *RiskCheckMutation) SetInput(jm json.RawMessage) {
-	m.input = &jm
+func (m *RiskCheckMutation) SetInput(j json.RawMessage) {
+	m.input = &j
 	m.appendinput = nil
 }
 
@@ -79420,9 +85897,9 @@ func (m *RiskCheckMutation) OldInput(ctx context.Context) (v json.RawMessage, er
 	return oldValue.Input, nil
 }
 
-// AppendInput adds jm to the "input" field.
-func (m *RiskCheckMutation) AppendInput(jm json.RawMessage) {
-	m.appendinput = append(m.appendinput, jm...)
+// AppendInput adds j to the "input" field.
+func (m *RiskCheckMutation) AppendInput(j json.RawMessage) {
+	m.appendinput = append(m.appendinput, j...)
 }
 
 // AppendedInput returns the list of values that were appended to the "input" field in this mutation.

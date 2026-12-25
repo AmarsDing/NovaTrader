@@ -737,7 +737,9 @@ GLOBAL_INDEXES = (
     ("美元指数", "UDI"),
     ("路透CRB商品指数", "CRB"),
 )
-GLOBAL_DAYS = 5
+# 平时回写 5 天。首次部署可临时设为 600 回补一次：外围影响系数要至少 60 个交易日的外盘收盘才估得出来。
+# 上限 700：再多会超过 PostgreSQL 单条语句的参数个数。
+GLOBAL_DAYS = min(700, max(5, int(os.environ.get("PYWORKER_GLOBAL_DAYS", "5") or 5)))
 GLOBAL_GAP = 1.5  # 秒，东财 hist 接口连续请求的间隔
 
 
