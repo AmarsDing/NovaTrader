@@ -1282,6 +1282,8 @@ var (
 		{Name: "actual_pnl_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "actual_pnl_t20", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "override_alpha_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "ledger_json", Type: field.TypeJSON, Nullable: true},
+		{Name: "ledger_settled_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 	}
 	// HumanOverrideLogTable holds the schema information for the "human_override_log" table.
@@ -1293,17 +1295,17 @@ var (
 			{
 				Name:    "humanoverridelog_target_type_target_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{HumanOverrideLogColumns[1], HumanOverrideLogColumns[2], HumanOverrideLogColumns[15]},
+				Columns: []*schema.Column{HumanOverrideLogColumns[1], HumanOverrideLogColumns[2], HumanOverrideLogColumns[17]},
 			},
 			{
 				Name:    "humanoverridelog_actor_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{HumanOverrideLogColumns[3], HumanOverrideLogColumns[15]},
+				Columns: []*schema.Column{HumanOverrideLogColumns[3], HumanOverrideLogColumns[17]},
 			},
 			{
 				Name:    "humanoverridelog_reason_code_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{HumanOverrideLogColumns[5], HumanOverrideLogColumns[15]},
+				Columns: []*schema.Column{HumanOverrideLogColumns[5], HumanOverrideLogColumns[17]},
 			},
 		},
 	}
@@ -2285,6 +2287,22 @@ var (
 				Columns: []*schema.Column{NotifyMessageColumns[13], NotifyMessageColumns[21]},
 			},
 		},
+	}
+	// NotifyTierPrefColumns holds the columns for the "notify_tier_pref" table.
+	NotifyTierPrefColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "kind", Type: field.TypeString, Unique: true, Size: 96},
+		{Name: "tier", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "int_value", Type: field.TypeInt, Nullable: true},
+		{Name: "dismissed_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "updated_by", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// NotifyTierPrefTable holds the schema information for the "notify_tier_pref" table.
+	NotifyTierPrefTable = &schema.Table{
+		Name:       "notify_tier_pref",
+		Columns:    NotifyTierPrefColumns,
+		PrimaryKey: []*schema.Column{NotifyTierPrefColumns[0]},
 	}
 	// OrderTrailColumns holds the columns for the "order_trail" table.
 	OrderTrailColumns = []*schema.Column{
@@ -3703,6 +3721,7 @@ var (
 		NarrativeThreadTable,
 		NewsSentimentTable,
 		NotifyMessageTable,
+		NotifyTierPrefTable,
 		OrderTrailTable,
 		OutboxTable,
 		OverseasMappingTable,
@@ -3936,6 +3955,9 @@ func init() {
 	}
 	NotifyMessageTable.Annotation = &entsql.Annotation{
 		Table: "notify_message",
+	}
+	NotifyTierPrefTable.Annotation = &entsql.Annotation{
+		Table: "notify_tier_pref",
 	}
 	OrderTrailTable.Annotation = &entsql.Annotation{
 		Table: "order_trail",

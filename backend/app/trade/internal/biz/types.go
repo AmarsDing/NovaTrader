@@ -124,13 +124,14 @@ type PlaceRequest struct {
 	ForceExit         bool // true 允许风控/强平单突破 BaseLockedQty 底仓锁
 	// inheritedConfirm 仅由引擎内部的追价重报置位（不导出，接口层无法伪造）。
 	inheritedConfirm bool
-	Volume            int
-	Source            string
-	Operator          string
-	SignalID          string
-	StrategyVersion   string
-	Sector            string // 可选：用于 HITL 行业软禁买检查
-	Quote             *Quote
+	confirmNote      string // inheritedConfirm 时写进委托的说明，空则按追价处理
+	Volume           int
+	Source           string
+	Operator         string
+	SignalID         string
+	StrategyVersion  string
+	Sector           string // 可选：用于 HITL 行业软禁买检查
+	Quote            *Quote
 }
 
 // Quote 是撮合用的一根不复权 K 线（可选携带 L1 盘口买一/卖一用于价格笼子基准）。

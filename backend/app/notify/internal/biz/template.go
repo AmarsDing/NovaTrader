@@ -16,6 +16,13 @@ func Render(tmpl string, msg Message) string {
 	for k, v := range msg.Fields {
 		fields[k] = v
 	}
+	if b := BriefOf(msg); b != nil && strings.TrimSpace(tmpl) == defaultTemplate {
+		text := msg.Title + "\n" + b.Text()
+		if msg.Category == "digest" {
+			text += "\n" + msg.Body
+		}
+		return clip(strings.TrimSpace(text), 4000)
+	}
 	fields["title"] = msg.Title
 	fields["body"] = msg.Body
 	fields["category"] = msg.Category

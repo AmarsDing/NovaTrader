@@ -9,9 +9,9 @@ import { asList, num, pick, type RawRecord } from '@/utils/format'
 
 export type AutonomyLevel = 'L0' | 'L1' | 'L2' | 'L3'
 
-export type HitlDecisionAction = 'approve' | 'halve' | 'veto'
+export type HitlDecisionAction = 'approve' | 'halve' | 'adjust' | 'veto'
 
-export type HitlTicketStatus = 'pending' | 'approved' | 'halved' | 'vetoed' | 'expired_cancelled'
+export type HitlTicketStatus = 'pending' | 'approved' | 'halved' | 'adjusted' | 'vetoed' | 'expired_cancelled'
 
 export interface HitlGateHit {
   code: string
@@ -21,7 +21,16 @@ export interface HitlGateHit {
   threshold: number | null
 }
 
+/** 审批时可小幅修改的范围；null 表示这张单只能批准或否决。后端下单前会按同一范围再校验。 */
+export interface HitlAdjustBounds {
+  minVolume: number
+  maxVolume: number
+  minPrice: number
+  maxPrice: number
+}
+
 export interface HitlTicket {
+  bounds?: HitlAdjustBounds | null
   id: string
   signalId: string
   shadowDecisionId: number | null
@@ -48,6 +57,9 @@ export interface HitlTicket {
 
 export interface HitlDecideRequest {
   action: HitlDecisionAction
+  /** adjust 必填：改后限价与数量 */
+  price?: number
+  volume?: number
   actor?: string
   reason_code: string
   note?: string
@@ -64,6 +76,9 @@ export interface AutonomyConfig {
   largeOrderNotional: number | null
   concentratedPosPct: number | null
   timeoutSeconds: number | null
+  adjustVolumePct?: number | null
+  adjustPricePct?: number | null
+  adjustEffectiveAt?: string
   updatedBy: string
   updatedAt: string
 }
@@ -79,6 +94,8 @@ export interface UpdateAutonomyRequest {
   large_order_notional?: number
   concentrated_pos_pct?: number
   timeout_seconds?: number
+  adjust_volume_pct?: number
+  adjust_price_pct?: number
   actor?: string
   reason_code?: string
 }
@@ -166,10 +183,21 @@ function normalizeGateHit(raw: RawRecord): HitlGateHit {
   }
 }
 
+function normalizeBounds(v: unknown): HitlAdjustBounds | null {
+  const raw = asRecord(v)
+  const minVolume = num(raw.min_volume)
+  const maxVolume = num(raw.max_volume)
+  const minPrice = num(raw.min_price)
+  const maxPrice = num(raw.max_price)
+  if (minVolume == null || maxVolume == null || minPrice == null || maxPrice == null) return null
+  return { minVolume, maxVolume, minPrice, maxPrice }
+}
+
 export function normalizeHitlTicket(raw: RawRecord): HitlTicket {
   const decidedAt = pick<string>(raw, 'decidedAt', 'decided_at')
   return {
     id: pick<string>(raw, 'id') || '',
+    bounds: normalizeBounds(raw.bounds),
     signalId: pick<string>(raw, 'signalId', 'signal_id') || '',
     shadowDecisionId: num(pick(raw, 'shadowDecisionId', 'shadow_decision_id')),
     clientOrderId: pick<string>(raw, 'clientOrderId', 'client_order_id') || '',
@@ -206,6 +234,9 @@ export function normalizeAutonomyConfig(raw: RawRecord): AutonomyConfig {
     largeOrderNotional: num(pick(raw, 'largeOrderNotional', 'large_order_notional')),
     concentratedPosPct: num(pick(raw, 'concentratedPosPct', 'concentrated_pos_pct')),
     timeoutSeconds: num(pick(raw, 'timeoutSeconds', 'timeout_seconds')),
+    adjustVolumePct: num(raw.adjust_volume_pct),
+    adjustPricePct: num(raw.adjust_price_pct),
+    adjustEffectiveAt: pick<string>(raw, 'adjust_effective_at') || '',
     updatedBy: pick<string>(raw, 'updatedBy', 'updated_by') || '',
     updatedAt: pick<string>(raw, 'updatedAt', 'updated_at') || '',
   }
@@ -298,6 +329,146 @@ export async function getAutonomyConfig(): Promise<AutonomyConfig> {
 export async function updateAutonomyConfig(req: UpdateAutonomyRequest): Promise<AutonomyConfig> {
   const data = asRecord(await request('/api/trade/hitl/autonomy', { method: 'POST', json: req }))
   return normalizeAutonomyConfig(data)
+}
+
+export interface LedgerLine {
+  volume: number | null
+  fillPrice: number | null
+  exitPrice: number | null
+  cost: number | null
+  pnl: number | null
+  basis: string
+  note: string
+}
+
+export interface LedgerRow {
+  id: string
+  at: string
+  symbol: string
+  side: string
+  action: string
+  reasonCode: string
+  machinePrice: number | null
+  machineVolume: number | null
+  decidedPrice: number | null
+  decidedVolume: number | null
+  statusText: string
+  status: string
+  machine: LedgerLine | null
+  actual: LedgerLine | null
+  nothing: LedgerLine | null
+  net: number | null
+}
+
+/** 干预账本：三条线与净贡献全部由后端结算，前端只展示，不再自己算。 */
+export interface InterventionLedger {
+  horizonDays: number | null
+  minSamples: number | null
+  interventions: number | null
+  settled: number | null
+  pending: number | null
+  unresolved: number | null
+  approvals: number | null
+  timeouts: number | null
+  timeoutNet: number | null
+  machine: number | null
+  actual: number | null
+  nothing: number | null
+  net: number | null
+  netLow: number | null
+  netHigh: number | null
+  verdict: string
+  verdictText: string
+  rows: LedgerRow[]
+}
+
+function ledgerLine(v: unknown): LedgerLine | null {
+  if (!v || typeof v !== 'object') return null
+  const r = asRecord(v)
+  return {
+    volume: num(r.volume),
+    fillPrice: num(r.fill_price),
+    exitPrice: num(r.exit_price),
+    cost: num(r.cost),
+    pnl: num(r.pnl),
+    basis: String(r.basis ?? ''),
+    note: String(r.note ?? ''),
+  }
+}
+
+export async function getInterventionLedger(account: 'SIM' | 'LIVE'): Promise<InterventionLedger> {
+  const d = asRecord(await request('/api/trade/hitl/ledger', { query: { account } }))
+  return {
+    horizonDays: num(d.horizon_days),
+    minSamples: num(d.min_samples),
+    interventions: num(d.interventions),
+    settled: num(d.settled),
+    pending: num(d.pending),
+    unresolved: num(d.unresolved),
+    approvals: num(d.approvals),
+    timeouts: num(d.timeouts),
+    timeoutNet: num(d.timeout_net),
+    machine: num(d.machine),
+    actual: num(d.actual),
+    nothing: num(d.nothing),
+    net: num(d.net),
+    netLow: num(d.net_low),
+    netHigh: num(d.net_high),
+    verdict: String(d.verdict ?? ''),
+    verdictText: String(d.verdict_text ?? ''),
+    rows: asList<RawRecord>(d, 'rows').map((r) => {
+      const res = asRecord(r.result)
+      return {
+        id: String(r.id ?? ''),
+        at: String(r.at ?? ''),
+        symbol: String(r.symbol ?? ''),
+        side: String(r.side ?? ''),
+        action: String(r.action ?? ''),
+        reasonCode: String(r.reason_code ?? ''),
+        machinePrice: num(r.machine_price),
+        machineVolume: num(r.machine_volume),
+        decidedPrice: num(r.decided_price),
+        decidedVolume: num(r.decided_volume),
+        status: String(r.status ?? ''),
+        statusText: String(r.status_text ?? ''),
+        machine: ledgerLine(res.machine),
+        actual: ledgerLine(res.actual),
+        nothing: ledgerLine(res.nothing),
+        net: num(res.net),
+      }
+    }),
+  }
+}
+
+export interface SignalCaseItem {
+  text: string
+  source: string
+}
+
+export interface SignalCase {
+  support: SignalCaseItem[]
+  oppose: SignalCaseItem[]
+  supportNote: string
+  opposeNote: string
+  wrongIf: string[]
+  winRateText: string
+  missing: string[]
+}
+
+/** 信号的正反证据。内容由后端按已落库事实给出，前端不补写、不改写。 */
+export async function getSignalCase(signalId: string): Promise<SignalCase> {
+  const d = asRecord(await request('/api/trade/hitl/case', { query: { signal_id: signalId } }))
+  const items = (key: string) =>
+    asList<RawRecord>(d, key).map((r) => ({ text: String(r.text ?? ''), source: String(r.source ?? '') }))
+  return {
+    support: items('support').slice(0, 3),
+    oppose: items('oppose').slice(0, 3),
+    supportNote: String(d.support_note ?? ''),
+    opposeNote: String(d.oppose_note ?? ''),
+    wrongIf: stringList(d.wrong_if),
+    winRateText: String(asRecord(d.win_rate).text ?? ''),
+    missing: stringList(d.missing),
+  }
 }
 
 /** 预览 14:52–15:25 尾盘国债逆回购出借计划（只读干跑）。 */

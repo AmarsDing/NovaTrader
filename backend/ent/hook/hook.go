@@ -800,6 +800,18 @@ func (f NotifyMessageFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NotifyMessageMutation", m)
 }
 
+// The NotifyTierPrefFunc type is an adapter to allow the use of ordinary
+// function as NotifyTierPref mutator.
+type NotifyTierPrefFunc func(context.Context, *ent.NotifyTierPrefMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f NotifyTierPrefFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.NotifyTierPrefMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NotifyTierPrefMutation", m)
+}
+
 // The OrderTrailFunc type is an adapter to allow the use of ordinary
 // function as OrderTrail mutator.
 type OrderTrailFunc func(context.Context, *ent.OrderTrailMutation) (ent.Value, error)

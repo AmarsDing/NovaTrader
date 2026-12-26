@@ -8,6 +8,7 @@
  * 5 相似案例：同模板、同情绪阶段的历史案例及结果。
  * 各格独立取数，失败只影响本格。
  */
+import SignalCasePanel from './SignalCasePanel.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getScoreVsPnl, getSignalEvents, getStrategyPerformance, type ScorePnlPoint, type SignalEventItem, type StrategyPerformance } from '@/api/strategy'
 import { similarCases } from '@/api/kb'
@@ -189,7 +190,9 @@ function signedPct(v: number | null, digits = 1): string {
     </div>
   </div>
 
-  <div v-else class="evi" aria-label="信号证据">
+  <template v-else>
+  <SignalCasePanel v-if="!offline" :signal-id="ticket.id" />
+  <div class="evi" aria-label="信号证据">
     <!-- 1 模板成绩 -->
     <section class="evi__cell">
       <h3 class="evi__t">
@@ -305,6 +308,7 @@ function signedPct(v: number | null, digits = 1): string {
       </div>
     </section>
   </div>
+  </template>
 </template>
 
 <style scoped>

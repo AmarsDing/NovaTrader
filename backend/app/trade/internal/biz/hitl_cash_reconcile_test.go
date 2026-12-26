@@ -255,10 +255,10 @@ func TestHITLAutonomyLevelsFiveGatesTimeoutAndOverrideAlpha(t *testing.T) {
 	gated, err := mgr.SubmitForGate(ctx, HITLContext{
 		TicketID: "t-5gates", SignalID: "sig-101", ShadowDecisionID: 501,
 		Account: "LIVE", Symbol: "600519.SH", Side: "buy", Price: 100, Volume: 3000, // 300k >= 200k (G4)
-		GeoPolicyShockScore: f64Ptr(85),                                             // G1 >= 80
-		TechScore:           f64Ptr(90), NewsScore: f64Ptr(50),                      // G2 spread 40 > 25
-		ConfidenceScore:     f64Ptr(68),                                             // G3 grey zone [60,75]
-		LogicInvalidated:    true, InvalidationReason: "龙头炸板证伪",                     // G5
+		GeoPolicyShockScore: f64Ptr(85),                        // G1 >= 80
+		TechScore:           f64Ptr(90), NewsScore: f64Ptr(50), // G2 spread 40 > 25
+		ConfidenceScore:  f64Ptr(68),                         // G3 grey zone [60,75]
+		LogicInvalidated: true, InvalidationReason: "龙头炸板证伪", // G5
 	})
 	if err != nil || gated.Outcome != HITLOutcomeQueueHITL || len(gated.TriggeredGates) != 5 {
 		t.Fatalf("expected 5 gates queued, got %+v err=%v", gated, err)

@@ -38,6 +38,8 @@ func (HumanOverrideLog) Fields() []ent.Field {
 		field.Float("actual_pnl_t5").Optional().Nillable().SchemaType(numericRatio).Comment("人工干预后实际收益率 T+5，NULL=未到期"),
 		field.Float("actual_pnl_t20").Optional().Nillable().SchemaType(numericRatio).Comment("人工干预后实际收益率 T+20，NULL=未到期"),
 		field.Float("override_alpha_t5").Optional().Nillable().SchemaType(numericRatio).Comment("T+5 人机干预超额收益（actual_pnl_t5 - shadow_pnl_t5），NULL=未到期"),
+		field.JSON("ledger_json", map[string]any{}).Optional().Comment("干预成绩：照机器 / 实际 / 不做 三条线的结算结果，NULL=未结算"),
+		field.Time("ledger_settled_at").Optional().Nillable().SchemaType(pgTimestamptz).Comment("三条线结算时刻；结算后不再改写"),
 		field.Time("created_at").Default(time.Now).Immutable().SchemaType(pgTimestamptz),
 	}
 }

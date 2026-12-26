@@ -108,6 +108,27 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 		}
 		return ctx.Result(http.StatusOK, rep)
 	})
+	r.GET("/api/trade/hitl/ledger", func(ctx khttp.Context) error {
+		q := ctx.Query()
+		account := q.Get("account")
+		if account == "" {
+			account = "SIM"
+		}
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		rep, err := svc.InterventionLedger(ctx, account, limit)
+		if err != nil {
+			return tradeErr(err)
+		}
+		return ctx.Result(http.StatusOK, rep)
+	})
+	r.GET("/api/trade/hitl/case", func(ctx khttp.Context) error {
+		id, _ := strconv.Atoi(ctx.Query().Get("signal_id"))
+		out, err := svc.SignalCase(ctx, id)
+		if err != nil {
+			return tradeErr(err)
+		}
+		return ctx.Result(http.StatusOK, out)
+	})
 	r.GET("/api/trade/hitl/autonomy", func(ctx khttp.Context) error {
 		cfg, err := svc.HITLAutonomy()
 		if err != nil {
@@ -127,6 +148,8 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 			LargeOrderNotional    float64           `json:"large_order_notional"`
 			ConcentratedPosPct    float64           `json:"concentrated_pos_pct"`
 			TimeoutSeconds        int               `json:"timeout_seconds"`
+			AdjustVolumePct       *float64          `json:"adjust_volume_pct"`
+			AdjustPricePct        *float64          `json:"adjust_price_pct"`
 			Actor                 string            `json:"actor"`
 			ReasonCode            string            `json:"reason_code"`
 		}
@@ -166,6 +189,12 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 		}
 		if body.TimeoutSeconds > 0 {
 			cur.TimeoutSeconds = body.TimeoutSeconds
+		}
+		if body.AdjustVolumePct != nil {
+			cur.AdjustVolumePct = body.AdjustVolumePct
+		}
+		if body.AdjustPricePct != nil {
+			cur.AdjustPricePct = body.AdjustPricePct
 		}
 		updated, err := svc.SetHITLAutonomy(ctx, cur, body.Actor, body.ReasonCode)
 		if err != nil {

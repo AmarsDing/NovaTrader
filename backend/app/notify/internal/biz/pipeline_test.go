@@ -146,8 +146,9 @@ func TestMarketMergeWindow(t *testing.T) {
 	p.session = func(time.Time) (tradecal.Session, error) {
 		return tradecal.Session{Phase: tradecal.AMTrading, Trading: true}, nil
 	}
+	pct := 3.5
 	mk := func() events.Envelope {
-		return mustEnv(t, "market", events.SubjectMarketAlert, map[string]any{"symbol": "600519.SH", "kind": "surge", "pct": 3.5})
+		return mustEnv(t, "market", events.SubjectMarketAlert, map[string]any{"symbol": "600519.SH", "kind": "surge", "pct": pct})
 	}
 	if err := p.Handle(context.Background(), mk()); err != nil {
 		t.Fatal(err)
@@ -163,13 +164,14 @@ func TestMarketMergeWindow(t *testing.T) {
 	if d.n.Load() != 1 || st.byID(2).Status != StatusMerged || st.byID(1).MergeCount != 1 {
 		t.Fatalf("4min alert must merge: desk=%d row2=%s count=%d", d.n.Load(), st.byID(2).Status, st.byID(1).MergeCount)
 	}
-	// 6 分钟后出了 300s 桶，新推送。
+	// 旧规则是出了 300s 桶就再推；提醒分级后，同一原因当天只有升级、反转、影响翻倍才再打扰。
 	at = now.Add(6 * time.Minute)
+	pct = 7
 	if err := p.Handle(context.Background(), mk()); err != nil {
 		t.Fatal(err)
 	}
 	if d.n.Load() != 2 || st.byID(3).Status != StatusSent {
-		t.Fatalf("6min alert must deliver: desk=%d row3=%s", d.n.Load(), st.byID(3).Status)
+		t.Fatalf("doubled move must deliver: desk=%d row3=%s", d.n.Load(), st.byID(3).Status)
 	}
 	// 非 market 类别不吃 300s 档：risk 用默认 60s，80 秒后仍算新。
 	if err := p.Handle(context.Background(), mustEnv(t, "risk", events.SubjectRiskAlert, map[string]any{"kind": "breaker", "message": "熔断"})); err != nil {

@@ -13,6 +13,7 @@
 import { reactive } from 'vue'
 import { healthz } from '@/api/system'
 import { askConfirm } from '@/stores/confirm'
+import { briefOf } from '@/ui/alert-levels'
 import { wsUrl } from '@/utils/endpoint'
 import { deskNotify } from '@/utils/notify'
 import type { AlertEventView } from '@/ui/alert-levels'
@@ -591,6 +592,8 @@ export function createWsHub(deps: HubDeps): WsHub {
           body: body ? String(body) : undefined,
           dedupKey: typeof record.dedup_key === 'string' ? record.dedup_key : undefined,
           at: Date.now(),
+          tier: typeof record.tier === 'string' ? record.tier : undefined,
+          brief: briefOf(record.brief),
         }),
       )
     }

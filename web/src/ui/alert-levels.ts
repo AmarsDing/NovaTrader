@@ -22,6 +22,33 @@ export interface AlertEventView {
   body?: string
   dedupKey?: string
   at?: number
+  /** 后端提醒分级 must / today / fyi / ledger；有它就以它为准。 */
+  tier?: string
+  /** 后端给的五句话。 */
+  brief?: AlertBrief
+}
+
+/** 每条提醒固定五句；缺依据时后端会直说没有。 */
+export interface AlertBrief {
+  what: string
+  holding: string
+  size: string
+  confidence: string
+  action: string
+}
+
+export const TIER_LABEL: Record<string, string> = {
+  must: '必须处理',
+  today: '今天要看',
+  fyi: '顺带知道',
+  ledger: '只记账',
+}
+
+export function briefOf(raw: unknown): AlertBrief | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const r = raw as Record<string, unknown>
+  const s = (k: string) => (typeof r[k] === 'string' ? (r[k] as string) : '')
+  return s('what') ? { what: s('what'), holding: s('holding'), size: s('size'), confidence: s('confidence'), action: s('action') } : undefined
 }
 
 /** L4 kind 白名单（§8.1）：风控最紧急四事。 */
@@ -32,13 +59,16 @@ const L3_KINDS = new Set(['alert-rule', 'surge', 'limit_up', 'break', 'drawdown'
 
 /** 归级：critical 判定优先于一切 kind 白名单。 */
 export function levelOf(e: AlertEventView): AlertLevel {
+  // 后端已经结合持仓定过级，不再按类别另猜；must 仍区分是否需要全屏。
+  if (e.tier === 'today') return 'L2'
+  if (e.tier === 'fyi' || e.tier === 'ledger') return 'L1'
   if (e.level === 'critical') return 'L4'
   if (e.kind && L4_KINDS.has(e.kind)) return 'L4'
   if (e.kind && L3_KINDS.has(e.kind)) return 'L3'
   if (e.level === 'warn' || e.level === 'warning') return 'L2'
   if (e.category === 'datahub' || e.category === 'quality') return 'L2'
   if (e.kind === 'scan_zero_hit') return 'L2'
-  return 'L1'
+  return e.tier === 'must' ? 'L3' : 'L1'
 }
 
 /** 同因键：dedupKey 按冒号截前两段（防后端去重计数尾段漂移），否则 kind:symbol 回落，再兜底「系统」。 */

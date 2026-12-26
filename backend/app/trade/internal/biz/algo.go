@@ -58,12 +58,12 @@ type AlgoPlanRequest struct {
 	LimitPrice         float64   `json:"limit_price,omitempty"`
 	Urgency            float64   `json:"urgency,omitempty"`
 	SliceIntervalSec   int       `json:"slice_interval_sec,omitempty"`
-	ParticipationCap   float64   `json:"participation_cap,omitempty"`   // POV 最大参与率 (<=0.05)
-	DisplayQty         int       `json:"display_qty,omitempty"`         // ICEBERG 可见冰山尖端股数
-	AggressionTicks    int       `json:"aggression_ticks,omitempty"`    // 价格激进跳数
-	MaxReprices        int       `json:"max_reprices,omitempty"`        // LIMIT_SWEEP 残单最大重报价次数
-	RepriceIntervalSec int       `json:"reprice_interval_sec,omitempty"`// LIMIT_SWEEP 重报价间隔（秒）
-	SweepPriceType     string    `json:"sweep_price_type,omitempty"`    // best5_cancel / opponent / limit
+	ParticipationCap   float64   `json:"participation_cap,omitempty"`    // POV 最大参与率 (<=0.05)
+	DisplayQty         int       `json:"display_qty,omitempty"`          // ICEBERG 可见冰山尖端股数
+	AggressionTicks    int       `json:"aggression_ticks,omitempty"`     // 价格激进跳数
+	MaxReprices        int       `json:"max_reprices,omitempty"`         // LIMIT_SWEEP 残单最大重报价次数
+	RepriceIntervalSec int       `json:"reprice_interval_sec,omitempty"` // LIMIT_SWEEP 重报价间隔（秒）
+	SweepPriceType     string    `json:"sweep_price_type,omitempty"`     // best5_cancel / opponent / limit
 	StartTime          time.Time `json:"start_time,omitempty"`
 	EndTime            time.Time `json:"end_time,omitempty"`
 	DecisionPrice      float64   `json:"decision_price,omitempty"`

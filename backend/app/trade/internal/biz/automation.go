@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 	"server/pkg/accountstate"
-	"server/pkg/ashare"
 	"server/pkg/decision"
 	"server/pkg/market"
 	"server/pkg/observe"
@@ -185,6 +184,17 @@ func (e *Engine) AuthorizePlan(ctx context.Context, id string, revision int, mod
 		if err = store.SetPlanState(c, id, revision, out.State, state, mode, operator, reason); err != nil {
 			return err
 		}
+		if mode == "revoke" {
+			volume, err := e.planVolumeNow(c, out)
+			if err != nil {
+				return err
+			}
+			if volume > 0 {
+				if err := e.notePlanDecision(c, out, volume, nil, "veto", operator); err != nil {
+					return err
+				}
+			}
+		}
 		out.State = state
 		out.Mode = mode
 		out.Operator = operator
@@ -210,6 +220,10 @@ func (e *Engine) validatePlan(ctx context.Context, r PlanRecord, f PlanFacts, tr
 	return decision.Eligible(r.Plan, r.Snapshot, actual, quote, f.SignalHash, f.ConfigRevision, e.clock())
 }
 func (e *Engine) ExecutePlan(ctx context.Context, id string, revision int, operator string) (out Order, err error) {
+	return e.executePlan(ctx, id, revision, operator, nil)
+}
+
+func (e *Engine) executePlan(ctx context.Context, id string, revision int, operator string, tweak *planTweak) (out Order, err error) {
 	finish := observe.ForService("trade").Op("plan_execute").Begin()
 	defer func() { finish(executionOutcome(out, err)) }()
 	claimedID := ""
@@ -237,28 +251,26 @@ func (e *Engine) ExecutePlan(ctx context.Context, id string, revision int, opera
 		if err = e.validatePlan(c, r, f, true); err != nil {
 			return err
 		}
-		volume := 0
-		if r.Plan.Side == "buy" {
-			volume, err = ashare.RoundBuy(r.Plan.Symbol, int(r.Plan.MaxNotional/r.Plan.LimitPrice))
-		} else {
-			for _, h := range f.Account.Holdings {
-				if h.Symbol == r.Plan.Symbol {
-					volume = h.Available - h.FrozenSell
-				}
+		available := 0
+		for _, h := range f.Account.Holdings {
+			if h.Symbol == r.Plan.Symbol {
+				available = h.Available - h.FrozenSell
 			}
 		}
-		if r.Plan.Side == "buy" {
-			volume = afford(e.set.Fee, r.Plan.MaxNotional, r.Plan.Symbol, volume, r.Plan.LimitPrice)
-		}
-		if err != nil || volume <= 0 {
+		machineVolume, err := e.planVolume(r, available)
+		if err != nil || machineVolume <= 0 {
 			return fmt.Errorf("%w: 预算不足一手或T+1无可卖数量", ErrInvalid)
+		}
+		price, volume, err := e.resolveTweak(tweak, r, machineVolume)
+		if err != nil {
+			return err
 		}
 		clientID := "plan-" + decision.Hash(struct {
 			Book   string
 			Signal int
 		}{BookPaper, r.Plan.SignalID})[:40]
 		claimedID = clientID
-		out, err = e.placeDurable(c, PlaceRequest{ExpectedConfigRevision: &r.Snapshot.ConfigRevision, ClientOrderID: clientID, BusinessKey: "signal:SIM:default:" + strconv.Itoa(r.Plan.SignalID), PlanID: id, PlanRevision: revision, Account: "SIM", Symbol: r.Plan.Symbol, Side: r.Plan.Side, Price: r.Plan.LimitPrice, Volume: volume, Source: "auto", Operator: r.Operator, SignalID: strconv.Itoa(r.Plan.SignalID), StrategyVersion: strconv.Itoa(r.Snapshot.StrategyRevision), FinalCheck: func(cc context.Context) error {
+		out, err = e.placeDurable(c, PlaceRequest{ExpectedConfigRevision: &r.Snapshot.ConfigRevision, ClientOrderID: clientID, BusinessKey: "signal:SIM:default:" + strconv.Itoa(r.Plan.SignalID), PlanID: id, PlanRevision: revision, Account: "SIM", Symbol: r.Plan.Symbol, Side: r.Plan.Side, Price: price, Volume: volume, Source: "auto", Operator: r.Operator, SignalID: strconv.Itoa(r.Plan.SignalID), StrategyVersion: strconv.Itoa(r.Snapshot.StrategyRevision), FinalCheck: func(cc context.Context) error {
 			latest, err := store.PlanFacts(cc, r.Plan.SignalID, BookPaper)
 			if err != nil {
 				return err
@@ -267,6 +279,14 @@ func (e *Engine) ExecutePlan(ctx context.Context, id string, revision int, opera
 		}})
 		if err != nil {
 			return err
+		}
+		if tweak != nil && out.Status == StatusRejected {
+			return fmt.Errorf("%w: 改后的委托没有通过：%s", ErrInvalid, out.Reason)
+		}
+		if r.Mode == "sim_confirm" {
+			if err := e.notePlanDecision(c, r, machineVolume, &out, "approve", operator); err != nil {
+				return err
+			}
 		}
 		return store.SetPlanState(c, id, revision, "authorized", "executed", r.Mode, r.Operator, "原订单 "+out.ClientOrderID+"："+out.Status)
 	})
@@ -285,13 +305,24 @@ func (e *Engine) TickPlans(ctx context.Context) error {
 		return err
 	}
 	for _, r := range rows {
-		if r.Mode != "sim_auto" {
+		if r.Mode != "sim_auto" && r.Mode != "sim_confirm" {
 			continue
 		}
 		if !e.clock().Before(r.Plan.ValidUntil) {
 			_ = e.withLedger(ctx, "global", func(c context.Context) error {
-				return store.SetPlanState(c, r.Plan.PlanID, r.Plan.Revision, "authorized", "expired", r.Mode, r.Operator, "有效期结束")
+				if err := store.SetPlanState(c, r.Plan.PlanID, r.Plan.Revision, "authorized", "expired", r.Mode, r.Operator, "有效期结束"); err != nil || r.Mode != "sim_confirm" {
+					return err
+				}
+				// 等人确认等到过期：默认不下单，并记进账本。
+				volume, err := e.planVolumeNow(c, r)
+				if err != nil || volume <= 0 {
+					return err
+				}
+				return e.notePlanDecision(c, r, volume, nil, "timeout_cancel", "")
 			})
+			continue
+		}
+		if r.Mode == "sim_confirm" {
 			continue
 		}
 		// Non-triggered conditions are expected; current status remains visible.

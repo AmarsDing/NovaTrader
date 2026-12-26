@@ -17,6 +17,7 @@ import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import { withOfflineSettlement } from '@/utils/offline-guard'
+import InterventionLedger from './InterventionLedger.vue'
 import { clock, pnlClass, ratioPct } from '@/utils/format'
 
 const props = withDefaults(
@@ -190,6 +191,8 @@ onBeforeUnmount(() => {
       </div>
       <span class="oa__scope-meta mono">{{ props.book }} · {{ props.windowDays }}D</span>
     </div>
+
+    <InterventionLedger :book="props.book" />
 
     <div class="oa__body">
       <div v-if="error" class="oa__err" role="alert">

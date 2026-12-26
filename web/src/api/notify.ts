@@ -1,6 +1,6 @@
 import { request } from '@/api/http'
-import { asList, pick, type RawRecord } from '@/utils/format'
-import { causeKey } from '@/ui/alert-levels'
+import { asList, num, pick, type RawRecord } from '@/utils/format'
+import { briefOf, causeKey } from '@/ui/alert-levels'
 import type { NotifyMessage } from './types/notify'
 
 export type { NotifyMessage } from './types/notify'
@@ -23,7 +23,7 @@ export function normalizeNotifyDirection(raw: unknown): string | undefined {
 }
 
 export async function listMessages(query: Record<string, unknown> = {}): Promise<NotifyMessage[]> {
-  const data = await request('/api/notify/messages', { query })
+  const data = await request('/api/notify/inbox', { query })
   return asList(data, 'items', 'messages').map((row) => normalizeMessage(row))
 }
 
@@ -31,6 +31,52 @@ export async function getMessage(id: string): Promise<NotifyMessage> {
   const data = await request(`/api/notify/messages/${encodeURIComponent(id)}`)
   const raw = data && typeof data === 'object' ? (data as RawRecord) : {}
   return normalizeMessage(raw)
+}
+
+export interface TierHint {
+  kind: string
+  label: string
+  from: string
+  to: string
+  ignored: number
+}
+
+export interface TierStatus {
+  dailyCap: number | null
+  pushedToday: number | null
+  queued: number | null
+  hints: TierHint[]
+}
+
+function toTierStatus(data: unknown): TierStatus {
+  const d = data && typeof data === 'object' ? (data as RawRecord) : {}
+  return {
+    dailyCap: num(d.daily_cap),
+    pushedToday: num(d.pushed_today),
+    queued: num(d.queued),
+    hints: asList<RawRecord>(d, 'hints').map((h) => ({
+      kind: String(h.kind ?? ''),
+      label: String(h.label ?? h.kind ?? ''),
+      from: String(h.from ?? ''),
+      to: String(h.to ?? ''),
+      ignored: num(h.ignored) ?? 0,
+    })),
+  }
+}
+
+export async function getTierStatus(): Promise<TierStatus> {
+  return toTierStatus(await request('/api/notify/tiering'))
+}
+
+/** 改每日上限、确认降级（tier）或拒绝建议（dismiss）。资金安全与急停类后端会拒绝降级。 */
+export async function updateTier(req: {
+  daily_cap?: number
+  kind?: string
+  tier?: string
+  dismiss?: boolean
+  actor?: string
+}): Promise<TierStatus> {
+  return toTierStatus(await request('/api/notify/tiering', { method: 'POST', json: req }))
 }
 
 /**
@@ -70,6 +116,9 @@ export function normalizeMessage(raw: RawRecord, overrides: Partial<NotifyMessag
     side: normalizeNotifyDirection(raw.side),
     direction: normalizeNotifyDirection(raw.direction),
     causeKey: causeKey({ dedupKey }),
+    tier: pick<string>(raw, 'tier') || undefined,
+    fold: pick<string>(raw, 'fold') || undefined,
+    brief: briefOf(raw.brief),
   }
   const merged = { ...base, ...overrides }
   return {

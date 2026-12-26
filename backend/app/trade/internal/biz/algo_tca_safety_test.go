@@ -413,7 +413,7 @@ func TestPlaybook3_SevereAnomalyHeadroomList(t *testing.T) {
 		Holdings: []PlaybookHoldingState{
 			{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, CumReturn10DPct: f64p(30.0), CumReturn30DPct: f64p(50.0), RegNextUpHeadroomPct: f64p(70.0)},
 			{Symbol: "600111.SH", Quantity: 1000, Available: 1000, CumReturn10DPct: f64p(97.5), CumReturn30DPct: f64p(140.0), RegNextUpHeadroomPct: f64p(2.5)},
-			{Symbol: "300750.SZ", Quantity: 500, Available: 500}, // missing anomaly data -> nil headroom, unverified
+			{Symbol: "300750.SZ", Quantity: 500, Available: 500},                              // missing anomaly data -> nil headroom, unverified
 			{Symbol: "688981.SH", Quantity: 600, Available: 600, CumReturn10DPct: f64p(94.0)}, // derived headroom = 6.0% (armed)
 		},
 	})

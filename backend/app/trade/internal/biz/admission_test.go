@@ -118,12 +118,12 @@ var errSave = errors.New("live grant persist failed")
 
 type fakeLiveGrantStore struct {
 	*syntheticAdmissionStore
-	raw     string
-	hasRaw  bool
-	saves   int
-	clears  int
+	raw               string
+	hasRaw            bool
+	saves             int
+	clears            int
 	saveErr, clearErr error
-	audits  map[string]bool
+	audits            map[string]bool
 }
 
 func (f *fakeLiveGrantStore) LoadLiveGrant(context.Context) (LiveGrant, bool, error) {

@@ -204,6 +204,9 @@ type NewsSentiment func(*sql.Selector)
 // NotifyMessage is the predicate function for notifymessage builders.
 type NotifyMessage func(*sql.Selector)
 
+// NotifyTierPref is the predicate function for notifytierpref builders.
+type NotifyTierPref func(*sql.Selector)
+
 // OrderTrail is the predicate function for ordertrail builders.
 type OrderTrail func(*sql.Selector)
 

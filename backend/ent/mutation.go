@@ -73,6 +73,7 @@ import (
 	"server/ent/narrativethread"
 	"server/ent/newssentiment"
 	"server/ent/notifymessage"
+	"server/ent/notifytierpref"
 	"server/ent/ordertrail"
 	"server/ent/outbox"
 	"server/ent/overseasmapping"
@@ -203,6 +204,7 @@ const (
 	TypeNarrativeThread        = "NarrativeThread"
 	TypeNewsSentiment          = "NewsSentiment"
 	TypeNotifyMessage          = "NotifyMessage"
+	TypeNotifyTierPref         = "NotifyTierPref"
 	TypeOrderTrail             = "OrderTrail"
 	TypeOutbox                 = "Outbox"
 	TypeOverseasMapping        = "OverseasMapping"
@@ -40716,6 +40718,8 @@ type HumanOverrideLogMutation struct {
 	addactual_pnl_t20    *float64
 	override_alpha_t5    *float64
 	addoverride_alpha_t5 *float64
+	ledger_json          *map[string]interface{}
+	ledger_settled_at    *time.Time
 	created_at           *time.Time
 	clearedFields        map[string]struct{}
 	done                 bool
@@ -41589,6 +41593,104 @@ func (m *HumanOverrideLogMutation) ResetOverrideAlphaT5() {
 	delete(m.clearedFields, humanoverridelog.FieldOverrideAlphaT5)
 }
 
+// SetLedgerJSON sets the "ledger_json" field.
+func (m *HumanOverrideLogMutation) SetLedgerJSON(value map[string]interface{}) {
+	m.ledger_json = &value
+}
+
+// LedgerJSON returns the value of the "ledger_json" field in the mutation.
+func (m *HumanOverrideLogMutation) LedgerJSON() (r map[string]interface{}, exists bool) {
+	v := m.ledger_json
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLedgerJSON returns the old "ledger_json" field's value of the HumanOverrideLog entity.
+// If the HumanOverrideLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HumanOverrideLogMutation) OldLedgerJSON(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLedgerJSON is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLedgerJSON requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLedgerJSON: %w", err)
+	}
+	return oldValue.LedgerJSON, nil
+}
+
+// ClearLedgerJSON clears the value of the "ledger_json" field.
+func (m *HumanOverrideLogMutation) ClearLedgerJSON() {
+	m.ledger_json = nil
+	m.clearedFields[humanoverridelog.FieldLedgerJSON] = struct{}{}
+}
+
+// LedgerJSONCleared returns if the "ledger_json" field was cleared in this mutation.
+func (m *HumanOverrideLogMutation) LedgerJSONCleared() bool {
+	_, ok := m.clearedFields[humanoverridelog.FieldLedgerJSON]
+	return ok
+}
+
+// ResetLedgerJSON resets all changes to the "ledger_json" field.
+func (m *HumanOverrideLogMutation) ResetLedgerJSON() {
+	m.ledger_json = nil
+	delete(m.clearedFields, humanoverridelog.FieldLedgerJSON)
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (m *HumanOverrideLogMutation) SetLedgerSettledAt(t time.Time) {
+	m.ledger_settled_at = &t
+}
+
+// LedgerSettledAt returns the value of the "ledger_settled_at" field in the mutation.
+func (m *HumanOverrideLogMutation) LedgerSettledAt() (r time.Time, exists bool) {
+	v := m.ledger_settled_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLedgerSettledAt returns the old "ledger_settled_at" field's value of the HumanOverrideLog entity.
+// If the HumanOverrideLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HumanOverrideLogMutation) OldLedgerSettledAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLedgerSettledAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLedgerSettledAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLedgerSettledAt: %w", err)
+	}
+	return oldValue.LedgerSettledAt, nil
+}
+
+// ClearLedgerSettledAt clears the value of the "ledger_settled_at" field.
+func (m *HumanOverrideLogMutation) ClearLedgerSettledAt() {
+	m.ledger_settled_at = nil
+	m.clearedFields[humanoverridelog.FieldLedgerSettledAt] = struct{}{}
+}
+
+// LedgerSettledAtCleared returns if the "ledger_settled_at" field was cleared in this mutation.
+func (m *HumanOverrideLogMutation) LedgerSettledAtCleared() bool {
+	_, ok := m.clearedFields[humanoverridelog.FieldLedgerSettledAt]
+	return ok
+}
+
+// ResetLedgerSettledAt resets all changes to the "ledger_settled_at" field.
+func (m *HumanOverrideLogMutation) ResetLedgerSettledAt() {
+	m.ledger_settled_at = nil
+	delete(m.clearedFields, humanoverridelog.FieldLedgerSettledAt)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *HumanOverrideLogMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -41659,7 +41761,7 @@ func (m *HumanOverrideLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *HumanOverrideLogMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 17)
 	if m.target_type != nil {
 		fields = append(fields, humanoverridelog.FieldTargetType)
 	}
@@ -41702,6 +41804,12 @@ func (m *HumanOverrideLogMutation) Fields() []string {
 	if m.override_alpha_t5 != nil {
 		fields = append(fields, humanoverridelog.FieldOverrideAlphaT5)
 	}
+	if m.ledger_json != nil {
+		fields = append(fields, humanoverridelog.FieldLedgerJSON)
+	}
+	if m.ledger_settled_at != nil {
+		fields = append(fields, humanoverridelog.FieldLedgerSettledAt)
+	}
 	if m.created_at != nil {
 		fields = append(fields, humanoverridelog.FieldCreatedAt)
 	}
@@ -41741,6 +41849,10 @@ func (m *HumanOverrideLogMutation) Field(name string) (ent.Value, bool) {
 		return m.ActualPnlT20()
 	case humanoverridelog.FieldOverrideAlphaT5:
 		return m.OverrideAlphaT5()
+	case humanoverridelog.FieldLedgerJSON:
+		return m.LedgerJSON()
+	case humanoverridelog.FieldLedgerSettledAt:
+		return m.LedgerSettledAt()
 	case humanoverridelog.FieldCreatedAt:
 		return m.CreatedAt()
 	}
@@ -41780,6 +41892,10 @@ func (m *HumanOverrideLogMutation) OldField(ctx context.Context, name string) (e
 		return m.OldActualPnlT20(ctx)
 	case humanoverridelog.FieldOverrideAlphaT5:
 		return m.OldOverrideAlphaT5(ctx)
+	case humanoverridelog.FieldLedgerJSON:
+		return m.OldLedgerJSON(ctx)
+	case humanoverridelog.FieldLedgerSettledAt:
+		return m.OldLedgerSettledAt(ctx)
 	case humanoverridelog.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	}
@@ -41888,6 +42004,20 @@ func (m *HumanOverrideLogMutation) SetField(name string, value ent.Value) error 
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetOverrideAlphaT5(v)
+		return nil
+	case humanoverridelog.FieldLedgerJSON:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLedgerJSON(v)
+		return nil
+	case humanoverridelog.FieldLedgerSettledAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLedgerSettledAt(v)
 		return nil
 	case humanoverridelog.FieldCreatedAt:
 		v, ok := value.(time.Time)
@@ -42040,6 +42170,12 @@ func (m *HumanOverrideLogMutation) ClearedFields() []string {
 	if m.FieldCleared(humanoverridelog.FieldOverrideAlphaT5) {
 		fields = append(fields, humanoverridelog.FieldOverrideAlphaT5)
 	}
+	if m.FieldCleared(humanoverridelog.FieldLedgerJSON) {
+		fields = append(fields, humanoverridelog.FieldLedgerJSON)
+	}
+	if m.FieldCleared(humanoverridelog.FieldLedgerSettledAt) {
+		fields = append(fields, humanoverridelog.FieldLedgerSettledAt)
+	}
 	return fields
 }
 
@@ -42080,6 +42216,12 @@ func (m *HumanOverrideLogMutation) ClearField(name string) error {
 		return nil
 	case humanoverridelog.FieldOverrideAlphaT5:
 		m.ClearOverrideAlphaT5()
+		return nil
+	case humanoverridelog.FieldLedgerJSON:
+		m.ClearLedgerJSON()
+		return nil
+	case humanoverridelog.FieldLedgerSettledAt:
+		m.ClearLedgerSettledAt()
 		return nil
 	}
 	return fmt.Errorf("unknown HumanOverrideLog nullable field %s", name)
@@ -42130,6 +42272,12 @@ func (m *HumanOverrideLogMutation) ResetField(name string) error {
 		return nil
 	case humanoverridelog.FieldOverrideAlphaT5:
 		m.ResetOverrideAlphaT5()
+		return nil
+	case humanoverridelog.FieldLedgerJSON:
+		m.ResetLedgerJSON()
+		return nil
+	case humanoverridelog.FieldLedgerSettledAt:
+		m.ResetLedgerSettledAt()
 		return nil
 	case humanoverridelog.FieldCreatedAt:
 		m.ResetCreatedAt()
@@ -73010,6 +73158,680 @@ func (m *NotifyMessageMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *NotifyMessageMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown NotifyMessage edge %s", name)
+}
+
+// NotifyTierPrefMutation represents an operation that mutates the NotifyTierPref nodes in the graph.
+type NotifyTierPrefMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *int
+	kind          *string
+	tier          *string
+	int_value     *int
+	addint_value  *int
+	dismissed_at  *time.Time
+	updated_by    *string
+	updated_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*NotifyTierPref, error)
+	predicates    []predicate.NotifyTierPref
+}
+
+var _ ent.Mutation = (*NotifyTierPrefMutation)(nil)
+
+// notifytierprefOption allows management of the mutation configuration using functional options.
+type notifytierprefOption func(*NotifyTierPrefMutation)
+
+// newNotifyTierPrefMutation creates new mutation for the NotifyTierPref entity.
+func newNotifyTierPrefMutation(c config, op Op, opts ...notifytierprefOption) *NotifyTierPrefMutation {
+	m := &NotifyTierPrefMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeNotifyTierPref,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withNotifyTierPrefID sets the ID field of the mutation.
+func withNotifyTierPrefID(id int) notifytierprefOption {
+	return func(m *NotifyTierPrefMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *NotifyTierPref
+		)
+		m.oldValue = func(ctx context.Context) (*NotifyTierPref, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().NotifyTierPref.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withNotifyTierPref sets the old NotifyTierPref of the mutation.
+func withNotifyTierPref(node *NotifyTierPref) notifytierprefOption {
+	return func(m *NotifyTierPrefMutation) {
+		m.oldValue = func(context.Context) (*NotifyTierPref, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m NotifyTierPrefMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m NotifyTierPrefMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *NotifyTierPrefMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *NotifyTierPrefMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().NotifyTierPref.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetKind sets the "kind" field.
+func (m *NotifyTierPrefMutation) SetKind(s string) {
+	m.kind = &s
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *NotifyTierPrefMutation) Kind() (r string, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the NotifyTierPref entity.
+// If the NotifyTierPref object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotifyTierPrefMutation) OldKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *NotifyTierPrefMutation) ResetKind() {
+	m.kind = nil
+}
+
+// SetTier sets the "tier" field.
+func (m *NotifyTierPrefMutation) SetTier(s string) {
+	m.tier = &s
+}
+
+// Tier returns the value of the "tier" field in the mutation.
+func (m *NotifyTierPrefMutation) Tier() (r string, exists bool) {
+	v := m.tier
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTier returns the old "tier" field's value of the NotifyTierPref entity.
+// If the NotifyTierPref object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotifyTierPrefMutation) OldTier(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTier is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTier requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTier: %w", err)
+	}
+	return oldValue.Tier, nil
+}
+
+// ResetTier resets all changes to the "tier" field.
+func (m *NotifyTierPrefMutation) ResetTier() {
+	m.tier = nil
+}
+
+// SetIntValue sets the "int_value" field.
+func (m *NotifyTierPrefMutation) SetIntValue(i int) {
+	m.int_value = &i
+	m.addint_value = nil
+}
+
+// IntValue returns the value of the "int_value" field in the mutation.
+func (m *NotifyTierPrefMutation) IntValue() (r int, exists bool) {
+	v := m.int_value
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIntValue returns the old "int_value" field's value of the NotifyTierPref entity.
+// If the NotifyTierPref object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotifyTierPrefMutation) OldIntValue(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIntValue is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIntValue requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIntValue: %w", err)
+	}
+	return oldValue.IntValue, nil
+}
+
+// AddIntValue adds i to the "int_value" field.
+func (m *NotifyTierPrefMutation) AddIntValue(i int) {
+	if m.addint_value != nil {
+		*m.addint_value += i
+	} else {
+		m.addint_value = &i
+	}
+}
+
+// AddedIntValue returns the value that was added to the "int_value" field in this mutation.
+func (m *NotifyTierPrefMutation) AddedIntValue() (r int, exists bool) {
+	v := m.addint_value
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearIntValue clears the value of the "int_value" field.
+func (m *NotifyTierPrefMutation) ClearIntValue() {
+	m.int_value = nil
+	m.addint_value = nil
+	m.clearedFields[notifytierpref.FieldIntValue] = struct{}{}
+}
+
+// IntValueCleared returns if the "int_value" field was cleared in this mutation.
+func (m *NotifyTierPrefMutation) IntValueCleared() bool {
+	_, ok := m.clearedFields[notifytierpref.FieldIntValue]
+	return ok
+}
+
+// ResetIntValue resets all changes to the "int_value" field.
+func (m *NotifyTierPrefMutation) ResetIntValue() {
+	m.int_value = nil
+	m.addint_value = nil
+	delete(m.clearedFields, notifytierpref.FieldIntValue)
+}
+
+// SetDismissedAt sets the "dismissed_at" field.
+func (m *NotifyTierPrefMutation) SetDismissedAt(t time.Time) {
+	m.dismissed_at = &t
+}
+
+// DismissedAt returns the value of the "dismissed_at" field in the mutation.
+func (m *NotifyTierPrefMutation) DismissedAt() (r time.Time, exists bool) {
+	v := m.dismissed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDismissedAt returns the old "dismissed_at" field's value of the NotifyTierPref entity.
+// If the NotifyTierPref object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotifyTierPrefMutation) OldDismissedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDismissedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDismissedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDismissedAt: %w", err)
+	}
+	return oldValue.DismissedAt, nil
+}
+
+// ClearDismissedAt clears the value of the "dismissed_at" field.
+func (m *NotifyTierPrefMutation) ClearDismissedAt() {
+	m.dismissed_at = nil
+	m.clearedFields[notifytierpref.FieldDismissedAt] = struct{}{}
+}
+
+// DismissedAtCleared returns if the "dismissed_at" field was cleared in this mutation.
+func (m *NotifyTierPrefMutation) DismissedAtCleared() bool {
+	_, ok := m.clearedFields[notifytierpref.FieldDismissedAt]
+	return ok
+}
+
+// ResetDismissedAt resets all changes to the "dismissed_at" field.
+func (m *NotifyTierPrefMutation) ResetDismissedAt() {
+	m.dismissed_at = nil
+	delete(m.clearedFields, notifytierpref.FieldDismissedAt)
+}
+
+// SetUpdatedBy sets the "updated_by" field.
+func (m *NotifyTierPrefMutation) SetUpdatedBy(s string) {
+	m.updated_by = &s
+}
+
+// UpdatedBy returns the value of the "updated_by" field in the mutation.
+func (m *NotifyTierPrefMutation) UpdatedBy() (r string, exists bool) {
+	v := m.updated_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedBy returns the old "updated_by" field's value of the NotifyTierPref entity.
+// If the NotifyTierPref object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotifyTierPrefMutation) OldUpdatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedBy: %w", err)
+	}
+	return oldValue.UpdatedBy, nil
+}
+
+// ResetUpdatedBy resets all changes to the "updated_by" field.
+func (m *NotifyTierPrefMutation) ResetUpdatedBy() {
+	m.updated_by = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *NotifyTierPrefMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *NotifyTierPrefMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the NotifyTierPref entity.
+// If the NotifyTierPref object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotifyTierPrefMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *NotifyTierPrefMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the NotifyTierPrefMutation builder.
+func (m *NotifyTierPrefMutation) Where(ps ...predicate.NotifyTierPref) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the NotifyTierPrefMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *NotifyTierPrefMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.NotifyTierPref, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *NotifyTierPrefMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *NotifyTierPrefMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (NotifyTierPref).
+func (m *NotifyTierPrefMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *NotifyTierPrefMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.kind != nil {
+		fields = append(fields, notifytierpref.FieldKind)
+	}
+	if m.tier != nil {
+		fields = append(fields, notifytierpref.FieldTier)
+	}
+	if m.int_value != nil {
+		fields = append(fields, notifytierpref.FieldIntValue)
+	}
+	if m.dismissed_at != nil {
+		fields = append(fields, notifytierpref.FieldDismissedAt)
+	}
+	if m.updated_by != nil {
+		fields = append(fields, notifytierpref.FieldUpdatedBy)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, notifytierpref.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *NotifyTierPrefMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case notifytierpref.FieldKind:
+		return m.Kind()
+	case notifytierpref.FieldTier:
+		return m.Tier()
+	case notifytierpref.FieldIntValue:
+		return m.IntValue()
+	case notifytierpref.FieldDismissedAt:
+		return m.DismissedAt()
+	case notifytierpref.FieldUpdatedBy:
+		return m.UpdatedBy()
+	case notifytierpref.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *NotifyTierPrefMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case notifytierpref.FieldKind:
+		return m.OldKind(ctx)
+	case notifytierpref.FieldTier:
+		return m.OldTier(ctx)
+	case notifytierpref.FieldIntValue:
+		return m.OldIntValue(ctx)
+	case notifytierpref.FieldDismissedAt:
+		return m.OldDismissedAt(ctx)
+	case notifytierpref.FieldUpdatedBy:
+		return m.OldUpdatedBy(ctx)
+	case notifytierpref.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown NotifyTierPref field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *NotifyTierPrefMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case notifytierpref.FieldKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
+		return nil
+	case notifytierpref.FieldTier:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTier(v)
+		return nil
+	case notifytierpref.FieldIntValue:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIntValue(v)
+		return nil
+	case notifytierpref.FieldDismissedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDismissedAt(v)
+		return nil
+	case notifytierpref.FieldUpdatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedBy(v)
+		return nil
+	case notifytierpref.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown NotifyTierPref field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *NotifyTierPrefMutation) AddedFields() []string {
+	var fields []string
+	if m.addint_value != nil {
+		fields = append(fields, notifytierpref.FieldIntValue)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *NotifyTierPrefMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case notifytierpref.FieldIntValue:
+		return m.AddedIntValue()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *NotifyTierPrefMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case notifytierpref.FieldIntValue:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIntValue(v)
+		return nil
+	}
+	return fmt.Errorf("unknown NotifyTierPref numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *NotifyTierPrefMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(notifytierpref.FieldIntValue) {
+		fields = append(fields, notifytierpref.FieldIntValue)
+	}
+	if m.FieldCleared(notifytierpref.FieldDismissedAt) {
+		fields = append(fields, notifytierpref.FieldDismissedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *NotifyTierPrefMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *NotifyTierPrefMutation) ClearField(name string) error {
+	switch name {
+	case notifytierpref.FieldIntValue:
+		m.ClearIntValue()
+		return nil
+	case notifytierpref.FieldDismissedAt:
+		m.ClearDismissedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown NotifyTierPref nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *NotifyTierPrefMutation) ResetField(name string) error {
+	switch name {
+	case notifytierpref.FieldKind:
+		m.ResetKind()
+		return nil
+	case notifytierpref.FieldTier:
+		m.ResetTier()
+		return nil
+	case notifytierpref.FieldIntValue:
+		m.ResetIntValue()
+		return nil
+	case notifytierpref.FieldDismissedAt:
+		m.ResetDismissedAt()
+		return nil
+	case notifytierpref.FieldUpdatedBy:
+		m.ResetUpdatedBy()
+		return nil
+	case notifytierpref.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown NotifyTierPref field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *NotifyTierPrefMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *NotifyTierPrefMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *NotifyTierPrefMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *NotifyTierPrefMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *NotifyTierPrefMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *NotifyTierPrefMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *NotifyTierPrefMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown NotifyTierPref unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *NotifyTierPrefMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown NotifyTierPref edge %s", name)
 }
 
 // OrderTrailMutation represents an operation that mutates the OrderTrail nodes in the graph.

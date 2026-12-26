@@ -109,7 +109,7 @@ func fromIntel(m map[string]any) (Message, bool) {
 	return Message{
 		Category: "intel", Priority: pri, Title: str(m, "title"), Body: str(m, "reason", "body"),
 		DedupKey: key,
-		Fields:   map[string]string{"level": level, "symbol": firstStock(m)},
+		Fields:   impactFields(m, map[string]string{"level": level, "symbol": firstStock(m), "kind": str(m, "event_type"), "direction": sentimentDirection(m)}),
 	}, true
 }
 
@@ -149,7 +149,7 @@ func fromMarket(m map[string]any) (Message, bool) {
 		Category: "market", Priority: marketPriority(kind, strings.ToLower(str(m, "severity", "level"))),
 		Title: title, Body: body,
 		DedupKey: "market:" + sym + ":" + kind,
-		Fields:   map[string]string{"symbol": sym, "kind": kind, "level": strings.ToLower(str(m, "severity", "level"))},
+		Fields:   map[string]string{"symbol": sym, "kind": kind, "level": strings.ToLower(str(m, "severity", "level")), "pct": num(m, "pct"), "magnitude": num(m, "pct")},
 	}, true
 }
 
@@ -241,8 +241,43 @@ func fromRequest(m map[string]any) (Message, bool) {
 	return Message{
 		Category: cat, Priority: priorityForRequest(cat, level),
 		Title: title, Body: str(m, "body"), DedupKey: key,
-		Fields: map[string]string{"level": level},
+		Fields: impactFields(m, map[string]string{"level": level, "symbol": str(m, "symbol"), "kind": str(m, "kind")}),
 	}, title != "" || str(m, "body") != ""
+}
+
+// impactFields 透传生产方已有的影响估计；没给就不写，由五句话说明「没有估计」。
+func impactFields(m map[string]any, out map[string]string) map[string]string {
+	for _, k := range []string{"impact_low_bp", "impact_high_bp", "samples"} {
+		if v := num(m, k); v != "" {
+			out[k] = v
+		}
+	}
+	if v := num(m, "magnitude", "importance"); v != "" {
+		out["magnitude"] = v
+	}
+	if v := str(m, "action"); v != "" {
+		out["action"] = clip(v, 120)
+	}
+	if v := strings.ToLower(str(m, "direction")); v != "" {
+		out["direction"] = v
+	}
+	for k, v := range out {
+		if v == "" {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+func sentimentDirection(m map[string]any) string {
+	v, ok := m["sentiment"].(float64)
+	switch {
+	case !ok || v == 0:
+		return ""
+	case v > 0:
+		return "up"
+	}
+	return "down"
 }
 
 func priorityForRequest(cat, level string) string {

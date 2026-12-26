@@ -67,9 +67,9 @@ type ExitRule struct {
 
 // ExitRuleInput 是新建卖出条件的入参。
 type ExitRuleInput struct {
-	Account  string
-	Symbol   string
-	Kind     string
+	Account    string
+	Symbol     string
+	Kind       string
 	TrailPct   float64
 	AtTime     string
 	Price      float64

@@ -147,20 +147,20 @@ func ComputeOrderTCA(order Order, orderFills []Fill, closePrice float64, at time
 	fillRate := float64(filledQty) / float64(order.Volume)
 
 	rec := LiveTCAOrder{
-		ClientOrderID: order.ClientOrderID,
-		ParentOrderID: order.ParentOrderID,
-		Algo:          order.Algo,
-		Symbol:        order.Symbol,
-		Side:          side,
-		Status:        order.Status,
-		TargetQty:     order.Volume,
-		FilledQty:     filledQty,
-		FillRate:      tcaPtr(tcaRound4(fillRate)),
-		DecisionPrice: tcaPtr(tcaRound4(pd)),
-		PaperNotional: tcaRound2(paperNotional),
-		ExplicitFees:  tcaRound2(totalFees),
+		ClientOrderID:  order.ClientOrderID,
+		ParentOrderID:  order.ParentOrderID,
+		Algo:           order.Algo,
+		Symbol:         order.Symbol,
+		Side:           side,
+		Status:         order.Status,
+		TargetQty:      order.Volume,
+		FilledQty:      filledQty,
+		FillRate:       tcaPtr(tcaRound4(fillRate)),
+		DecisionPrice:  tcaPtr(tcaRound4(pd)),
+		PaperNotional:  tcaRound2(paperNotional),
+		ExplicitFees:   tcaRound2(totalFees),
 		ExplicitFeeBps: tcaPtr(tcaRound2(totalFees / paperNotional * 10000.0)),
-		EvaluatedAt:   at,
+		EvaluatedAt:    at,
 	}
 
 	if arrivalKnown {

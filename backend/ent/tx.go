@@ -144,6 +144,8 @@ type Tx struct {
 	NewsSentiment *NewsSentimentClient
 	// NotifyMessage is the client for interacting with the NotifyMessage builders.
 	NotifyMessage *NotifyMessageClient
+	// NotifyTierPref is the client for interacting with the NotifyTierPref builders.
+	NotifyTierPref *NotifyTierPrefClient
 	// OrderTrail is the client for interacting with the OrderTrail builders.
 	OrderTrail *OrderTrailClient
 	// Outbox is the client for interacting with the Outbox builders.
@@ -431,6 +433,7 @@ func (tx *Tx) init() {
 	tx.NarrativeThread = NewNarrativeThreadClient(tx.config)
 	tx.NewsSentiment = NewNewsSentimentClient(tx.config)
 	tx.NotifyMessage = NewNotifyMessageClient(tx.config)
+	tx.NotifyTierPref = NewNotifyTierPrefClient(tx.config)
 	tx.OrderTrail = NewOrderTrailClient(tx.config)
 	tx.Outbox = NewOutboxClient(tx.config)
 	tx.OverseasMapping = NewOverseasMappingClient(tx.config)

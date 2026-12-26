@@ -12,7 +12,8 @@ import { listMessages, markRead as markReadServer, normalizeMessage, normalizeNo
 import NtAdminScaffold from '@/display/NtAdminScaffold.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
-import { causeKey, levelOf, type AlertLevel } from '@/ui/alert-levels'
+import { causeKey, levelOf, type AlertLevel, TIER_LABEL, type AlertBrief } from '@/ui/alert-levels'
+import NotifyTierBar from './NotifyTierBar.vue'
 import { createModalFocus } from '@/ui/modal-focus'
 import { useNotifyStore, type FeedEntry } from '@/stores/notify'
 import { useSymbolStore } from '@/stores/symbol'
@@ -70,6 +71,8 @@ interface CenterRow {
   /** 方向字段：只认来源明确给出的 side/direction，不从正文猜。 */
   side?: string
   direction?: string
+  tier?: string
+  brief?: AlertBrief
 }
 
 const FEED_ID_PREFIX = 'feed-'
@@ -102,6 +105,8 @@ function feedRow(f: FeedEntry): CenterRow {
     silenced: f.silenced,
     causeKey: f.causeKey,
     count: f.count,
+    tier: f.tier,
+    brief: f.brief,
   }
 }
 
@@ -111,7 +116,7 @@ function apiRow(m: NotifyMessage): CenterRow {
   const cause = typeof extra.causeKey === 'string' && extra.causeKey ? extra.causeKey : undefined
   return {
     id: m.id,
-    level: levelOf({ kind: m.kind, level: m.level, category, symbol: m.symbol }),
+    level: levelOf({ kind: m.kind, level: m.level, category, symbol: m.symbol, tier: m.tier }),
     kind: m.kind,
     symbol: normalizeNotifySymbol(m.symbol),
     title: m.title || '（无标题）',
@@ -122,6 +127,8 @@ function apiRow(m: NotifyMessage): CenterRow {
     causeKey: cause,
     side: typeof extra.side === 'string' ? extra.side : undefined,
     direction: typeof extra.direction === 'string' ? extra.direction : undefined,
+    tier: m.tier,
+    brief: m.brief,
   }
 }
 
@@ -488,6 +495,7 @@ onBeforeUnmount(() => {
     </template>
 
     <div class="nc-body">
+      <NotifyTierBar />
       <NtErrorGuide :error="error" />
       <div v-if="newCount > 0" class="nc-newbanner" role="status">
         <button type="button" @click="jumpToTop">{{ newCount }} 条新消息 · 点击回到顶部</button>
@@ -518,7 +526,7 @@ onBeforeUnmount(() => {
                 @keydown.esc="closeSummary"
               >
                 <time class="nc-row__time">{{ row.time }}</time>
-                <span class="nc-row__level" :data-level="row.level">{{ row.level }}</span>
+                <span class="nc-row__level" :data-level="row.level">{{ TIER_LABEL[row.tier ?? ''] ?? row.level }}</span>
                 <span class="nc-row__emo" :data-tone="emotionOf(row)" :title="EMOTION[emotionOf(row)].label">{{ EMOTION[emotionOf(row)].symbol }}</span>
                 <span class="nc-row__main">
                   <span class="nc-row__title">{{ row.title }}</span>
@@ -572,7 +580,14 @@ onBeforeUnmount(() => {
           <button type="button" class="nc-modal__close" @click="closeDetail">关闭</button>
         </header>
         <div class="nc-modal__body" data-scroll="y">
-          <p class="nc-modal__text">{{ detailRow.summary || '—' }}</p>
+          <dl v-if="detailRow.brief" class="nc-modal__meta" data-testid="notify-brief">
+            <div><dt>发生了什么</dt><dd>{{ detailRow.brief.what }}</dd></div>
+            <div><dt>影响哪只持仓</dt><dd>{{ detailRow.brief.holding }}</dd></div>
+            <div><dt>大概多大</dt><dd>{{ detailRow.brief.size }}</dd></div>
+            <div><dt>把握多少</dt><dd>{{ detailRow.brief.confidence }}</dd></div>
+            <div><dt>现在能做什么</dt><dd>{{ detailRow.brief.action }}</dd></div>
+          </dl>
+          <p v-else class="nc-modal__text">{{ detailRow.summary || '—' }}</p>
           <dl class="nc-modal__meta">
             <div><dt>时间</dt><dd>{{ detailRow.time }}</dd></div>
             <div><dt>重要度</dt><dd>{{ detailRow.level }}</dd></div>
