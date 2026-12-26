@@ -41,6 +41,10 @@ const (
 	FieldActualPnlT20 = "actual_pnl_t20"
 	// FieldOverrideAlphaT5 holds the string denoting the override_alpha_t5 field in the database.
 	FieldOverrideAlphaT5 = "override_alpha_t5"
+	// FieldLedgerJSON holds the string denoting the ledger_json field in the database.
+	FieldLedgerJSON = "ledger_json"
+	// FieldLedgerSettledAt holds the string denoting the ledger_settled_at field in the database.
+	FieldLedgerSettledAt = "ledger_settled_at"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// Table holds the table name of the humanoverridelog in the database.
@@ -64,6 +68,8 @@ var Columns = []string{
 	FieldActualPnlT5,
 	FieldActualPnlT20,
 	FieldOverrideAlphaT5,
+	FieldLedgerJSON,
+	FieldLedgerSettledAt,
 	FieldCreatedAt,
 }
 
@@ -160,6 +166,11 @@ func ByActualPnlT20(opts ...sql.OrderTermOption) OrderOption {
 // ByOverrideAlphaT5 orders the results by the override_alpha_t5 field.
 func ByOverrideAlphaT5(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOverrideAlphaT5, opts...).ToFunc()
+}
+
+// ByLedgerSettledAt orders the results by the ledger_settled_at field.
+func ByLedgerSettledAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldLedgerSettledAt, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

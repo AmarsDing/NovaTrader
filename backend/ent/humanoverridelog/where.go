@@ -114,6 +114,11 @@ func OverrideAlphaT5(v float64) predicate.HumanOverrideLog {
 	return predicate.HumanOverrideLog(sql.FieldEQ(FieldOverrideAlphaT5, v))
 }
 
+// LedgerSettledAt applies equality check predicate on the "ledger_settled_at" field. It's identical to LedgerSettledAtEQ.
+func LedgerSettledAt(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldEQ(FieldLedgerSettledAt, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.HumanOverrideLog {
 	return predicate.HumanOverrideLog(sql.FieldEQ(FieldCreatedAt, v))
@@ -812,6 +817,66 @@ func OverrideAlphaT5IsNil() predicate.HumanOverrideLog {
 // OverrideAlphaT5NotNil applies the NotNil predicate on the "override_alpha_t5" field.
 func OverrideAlphaT5NotNil() predicate.HumanOverrideLog {
 	return predicate.HumanOverrideLog(sql.FieldNotNull(FieldOverrideAlphaT5))
+}
+
+// LedgerJSONIsNil applies the IsNil predicate on the "ledger_json" field.
+func LedgerJSONIsNil() predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldIsNull(FieldLedgerJSON))
+}
+
+// LedgerJSONNotNil applies the NotNil predicate on the "ledger_json" field.
+func LedgerJSONNotNil() predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldNotNull(FieldLedgerJSON))
+}
+
+// LedgerSettledAtEQ applies the EQ predicate on the "ledger_settled_at" field.
+func LedgerSettledAtEQ(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldEQ(FieldLedgerSettledAt, v))
+}
+
+// LedgerSettledAtNEQ applies the NEQ predicate on the "ledger_settled_at" field.
+func LedgerSettledAtNEQ(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldNEQ(FieldLedgerSettledAt, v))
+}
+
+// LedgerSettledAtIn applies the In predicate on the "ledger_settled_at" field.
+func LedgerSettledAtIn(vs ...time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldIn(FieldLedgerSettledAt, vs...))
+}
+
+// LedgerSettledAtNotIn applies the NotIn predicate on the "ledger_settled_at" field.
+func LedgerSettledAtNotIn(vs ...time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldNotIn(FieldLedgerSettledAt, vs...))
+}
+
+// LedgerSettledAtGT applies the GT predicate on the "ledger_settled_at" field.
+func LedgerSettledAtGT(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldGT(FieldLedgerSettledAt, v))
+}
+
+// LedgerSettledAtGTE applies the GTE predicate on the "ledger_settled_at" field.
+func LedgerSettledAtGTE(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldGTE(FieldLedgerSettledAt, v))
+}
+
+// LedgerSettledAtLT applies the LT predicate on the "ledger_settled_at" field.
+func LedgerSettledAtLT(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldLT(FieldLedgerSettledAt, v))
+}
+
+// LedgerSettledAtLTE applies the LTE predicate on the "ledger_settled_at" field.
+func LedgerSettledAtLTE(v time.Time) predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldLTE(FieldLedgerSettledAt, v))
+}
+
+// LedgerSettledAtIsNil applies the IsNil predicate on the "ledger_settled_at" field.
+func LedgerSettledAtIsNil() predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldIsNull(FieldLedgerSettledAt))
+}
+
+// LedgerSettledAtNotNil applies the NotNil predicate on the "ledger_settled_at" field.
+func LedgerSettledAtNotNil() predicate.HumanOverrideLog {
+	return predicate.HumanOverrideLog(sql.FieldNotNull(FieldLedgerSettledAt))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

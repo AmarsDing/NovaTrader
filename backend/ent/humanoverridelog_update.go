@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"server/ent/humanoverridelog"
 	"server/ent/predicate"
+	"time"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
@@ -310,6 +311,38 @@ func (_u *HumanOverrideLogUpdate) ClearOverrideAlphaT5() *HumanOverrideLogUpdate
 	return _u
 }
 
+// SetLedgerJSON sets the "ledger_json" field.
+func (_u *HumanOverrideLogUpdate) SetLedgerJSON(v map[string]interface{}) *HumanOverrideLogUpdate {
+	_u.mutation.SetLedgerJSON(v)
+	return _u
+}
+
+// ClearLedgerJSON clears the value of the "ledger_json" field.
+func (_u *HumanOverrideLogUpdate) ClearLedgerJSON() *HumanOverrideLogUpdate {
+	_u.mutation.ClearLedgerJSON()
+	return _u
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (_u *HumanOverrideLogUpdate) SetLedgerSettledAt(v time.Time) *HumanOverrideLogUpdate {
+	_u.mutation.SetLedgerSettledAt(v)
+	return _u
+}
+
+// SetNillableLedgerSettledAt sets the "ledger_settled_at" field if the given value is not nil.
+func (_u *HumanOverrideLogUpdate) SetNillableLedgerSettledAt(v *time.Time) *HumanOverrideLogUpdate {
+	if v != nil {
+		_u.SetLedgerSettledAt(*v)
+	}
+	return _u
+}
+
+// ClearLedgerSettledAt clears the value of the "ledger_settled_at" field.
+func (_u *HumanOverrideLogUpdate) ClearLedgerSettledAt() *HumanOverrideLogUpdate {
+	_u.mutation.ClearLedgerSettledAt()
+	return _u
+}
+
 // Mutation returns the HumanOverrideLogMutation object of the builder.
 func (_u *HumanOverrideLogUpdate) Mutation() *HumanOverrideLogMutation {
 	return _u.mutation
@@ -473,6 +506,18 @@ func (_u *HumanOverrideLogUpdate) sqlSave(ctx context.Context) (_node int, err e
 	}
 	if _u.mutation.OverrideAlphaT5Cleared() {
 		_spec.ClearField(humanoverridelog.FieldOverrideAlphaT5, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.LedgerJSON(); ok {
+		_spec.SetField(humanoverridelog.FieldLedgerJSON, field.TypeJSON, value)
+	}
+	if _u.mutation.LedgerJSONCleared() {
+		_spec.ClearField(humanoverridelog.FieldLedgerJSON, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.LedgerSettledAt(); ok {
+		_spec.SetField(humanoverridelog.FieldLedgerSettledAt, field.TypeTime, value)
+	}
+	if _u.mutation.LedgerSettledAtCleared() {
+		_spec.ClearField(humanoverridelog.FieldLedgerSettledAt, field.TypeTime)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -777,6 +822,38 @@ func (_u *HumanOverrideLogUpdateOne) ClearOverrideAlphaT5() *HumanOverrideLogUpd
 	return _u
 }
 
+// SetLedgerJSON sets the "ledger_json" field.
+func (_u *HumanOverrideLogUpdateOne) SetLedgerJSON(v map[string]interface{}) *HumanOverrideLogUpdateOne {
+	_u.mutation.SetLedgerJSON(v)
+	return _u
+}
+
+// ClearLedgerJSON clears the value of the "ledger_json" field.
+func (_u *HumanOverrideLogUpdateOne) ClearLedgerJSON() *HumanOverrideLogUpdateOne {
+	_u.mutation.ClearLedgerJSON()
+	return _u
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (_u *HumanOverrideLogUpdateOne) SetLedgerSettledAt(v time.Time) *HumanOverrideLogUpdateOne {
+	_u.mutation.SetLedgerSettledAt(v)
+	return _u
+}
+
+// SetNillableLedgerSettledAt sets the "ledger_settled_at" field if the given value is not nil.
+func (_u *HumanOverrideLogUpdateOne) SetNillableLedgerSettledAt(v *time.Time) *HumanOverrideLogUpdateOne {
+	if v != nil {
+		_u.SetLedgerSettledAt(*v)
+	}
+	return _u
+}
+
+// ClearLedgerSettledAt clears the value of the "ledger_settled_at" field.
+func (_u *HumanOverrideLogUpdateOne) ClearLedgerSettledAt() *HumanOverrideLogUpdateOne {
+	_u.mutation.ClearLedgerSettledAt()
+	return _u
+}
+
 // Mutation returns the HumanOverrideLogMutation object of the builder.
 func (_u *HumanOverrideLogUpdateOne) Mutation() *HumanOverrideLogMutation {
 	return _u.mutation
@@ -970,6 +1047,18 @@ func (_u *HumanOverrideLogUpdateOne) sqlSave(ctx context.Context) (_node *HumanO
 	}
 	if _u.mutation.OverrideAlphaT5Cleared() {
 		_spec.ClearField(humanoverridelog.FieldOverrideAlphaT5, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.LedgerJSON(); ok {
+		_spec.SetField(humanoverridelog.FieldLedgerJSON, field.TypeJSON, value)
+	}
+	if _u.mutation.LedgerJSONCleared() {
+		_spec.ClearField(humanoverridelog.FieldLedgerJSON, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.LedgerSettledAt(); ok {
+		_spec.SetField(humanoverridelog.FieldLedgerSettledAt, field.TypeTime, value)
+	}
+	if _u.mutation.LedgerSettledAtCleared() {
+		_spec.ClearField(humanoverridelog.FieldLedgerSettledAt, field.TypeTime)
 	}
 	_node = &HumanOverrideLog{config: _u.config}
 	_spec.Assign = _node.assignValues

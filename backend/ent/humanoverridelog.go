@@ -46,6 +46,10 @@ type HumanOverrideLog struct {
 	ActualPnlT20 *float64 `json:"actual_pnl_t20,omitempty"`
 	// T+5 人机干预超额收益（actual_pnl_t5 - shadow_pnl_t5），NULL=未到期
 	OverrideAlphaT5 *float64 `json:"override_alpha_t5,omitempty"`
+	// 干预成绩：照机器 / 实际 / 不做 三条线的结算结果，NULL=未结算
+	LedgerJSON map[string]interface{} `json:"ledger_json,omitempty"`
+	// 三条线结算时刻；结算后不再改写
+	LedgerSettledAt *time.Time `json:"ledger_settled_at,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt    time.Time `json:"created_at,omitempty"`
 	selectValues sql.SelectValues
@@ -56,7 +60,7 @@ func (*HumanOverrideLog) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case humanoverridelog.FieldBeforeJSON, humanoverridelog.FieldAfterJSON:
+		case humanoverridelog.FieldBeforeJSON, humanoverridelog.FieldAfterJSON, humanoverridelog.FieldLedgerJSON:
 			values[i] = new([]byte)
 		case humanoverridelog.FieldShadowPnlT1, humanoverridelog.FieldShadowPnlT5, humanoverridelog.FieldShadowPnlT20, humanoverridelog.FieldActualPnlT1, humanoverridelog.FieldActualPnlT5, humanoverridelog.FieldActualPnlT20, humanoverridelog.FieldOverrideAlphaT5:
 			values[i] = new(sql.NullFloat64)
@@ -64,7 +68,7 @@ func (*HumanOverrideLog) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case humanoverridelog.FieldTargetType, humanoverridelog.FieldTargetID, humanoverridelog.FieldActor, humanoverridelog.FieldAction, humanoverridelog.FieldReasonCode:
 			values[i] = new(sql.NullString)
-		case humanoverridelog.FieldCreatedAt:
+		case humanoverridelog.FieldLedgerSettledAt, humanoverridelog.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -182,6 +186,21 @@ func (_m *HumanOverrideLog) assignValues(columns []string, values []any) error {
 				_m.OverrideAlphaT5 = new(float64)
 				*_m.OverrideAlphaT5 = value.Float64
 			}
+		case humanoverridelog.FieldLedgerJSON:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field ledger_json", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.LedgerJSON); err != nil {
+					return fmt.Errorf("unmarshal field ledger_json: %w", err)
+				}
+			}
+		case humanoverridelog.FieldLedgerSettledAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field ledger_settled_at", values[i])
+			} else if value.Valid {
+				_m.LedgerSettledAt = new(time.Time)
+				*_m.LedgerSettledAt = value.Time
+			}
 		case humanoverridelog.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created_at", values[i])
@@ -278,6 +297,14 @@ func (_m *HumanOverrideLog) String() string {
 	if v := _m.OverrideAlphaT5; v != nil {
 		builder.WriteString("override_alpha_t5=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("ledger_json=")
+	builder.WriteString(fmt.Sprintf("%v", _m.LedgerJSON))
+	builder.WriteString(", ")
+	if v := _m.LedgerSettledAt; v != nil {
+		builder.WriteString("ledger_settled_at=")
+		builder.WriteString(v.Format(time.ANSIC))
 	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")

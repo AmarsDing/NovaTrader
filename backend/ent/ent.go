@@ -73,6 +73,7 @@ import (
 	"server/ent/narrativethread"
 	"server/ent/newssentiment"
 	"server/ent/notifymessage"
+	"server/ent/notifytierpref"
 	"server/ent/ordertrail"
 	"server/ent/outbox"
 	"server/ent/overseasmapping"
@@ -249,6 +250,7 @@ func checkColumn(t, c string) error {
 			narrativethread.Table:        narrativethread.ValidColumn,
 			newssentiment.Table:          newssentiment.ValidColumn,
 			notifymessage.Table:          notifymessage.ValidColumn,
+			notifytierpref.Table:         notifytierpref.ValidColumn,
 			ordertrail.Table:             ordertrail.ValidColumn,
 			outbox.Table:                 outbox.ValidColumn,
 			overseasmapping.Table:        overseasmapping.ValidColumn,

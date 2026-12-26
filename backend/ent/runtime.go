@@ -69,6 +69,7 @@ import (
 	"server/ent/narrativethread"
 	"server/ent/newssentiment"
 	"server/ent/notifymessage"
+	"server/ent/notifytierpref"
 	"server/ent/ordertrail"
 	"server/ent/outbox"
 	"server/ent/overseasmapping"
@@ -2419,7 +2420,7 @@ func init() {
 	// humanoverridelog.ReasonCodeValidator is a validator for the "reason_code" field. It is called by the builders before save.
 	humanoverridelog.ReasonCodeValidator = humanoverridelogDescReasonCode.Validators[0].(func(string) error)
 	// humanoverridelogDescCreatedAt is the schema descriptor for created_at field.
-	humanoverridelogDescCreatedAt := humanoverridelogFields[14].Descriptor()
+	humanoverridelogDescCreatedAt := humanoverridelogFields[16].Descriptor()
 	// humanoverridelog.DefaultCreatedAt holds the default value on creation for the created_at field.
 	humanoverridelog.DefaultCreatedAt = humanoverridelogDescCreatedAt.Default.(func() time.Time)
 	intelclusterFields := schema.IntelCluster{}.Fields()
@@ -3862,6 +3863,44 @@ func init() {
 	notifymessageDescCreatedAt := notifymessageFields[20].Descriptor()
 	// notifymessage.DefaultCreatedAt holds the default value on creation for the created_at field.
 	notifymessage.DefaultCreatedAt = notifymessageDescCreatedAt.Default.(func() time.Time)
+	notifytierprefFields := schema.NotifyTierPref{}.Fields()
+	_ = notifytierprefFields
+	// notifytierprefDescKind is the schema descriptor for kind field.
+	notifytierprefDescKind := notifytierprefFields[0].Descriptor()
+	// notifytierpref.KindValidator is a validator for the "kind" field. It is called by the builders before save.
+	notifytierpref.KindValidator = func() func(string) error {
+		validators := notifytierprefDescKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(kind string) error {
+			for _, fn := range fns {
+				if err := fn(kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// notifytierprefDescTier is the schema descriptor for tier field.
+	notifytierprefDescTier := notifytierprefFields[1].Descriptor()
+	// notifytierpref.DefaultTier holds the default value on creation for the tier field.
+	notifytierpref.DefaultTier = notifytierprefDescTier.Default.(string)
+	// notifytierpref.TierValidator is a validator for the "tier" field. It is called by the builders before save.
+	notifytierpref.TierValidator = notifytierprefDescTier.Validators[0].(func(string) error)
+	// notifytierprefDescUpdatedBy is the schema descriptor for updated_by field.
+	notifytierprefDescUpdatedBy := notifytierprefFields[4].Descriptor()
+	// notifytierpref.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	notifytierpref.DefaultUpdatedBy = notifytierprefDescUpdatedBy.Default.(string)
+	// notifytierpref.UpdatedByValidator is a validator for the "updated_by" field. It is called by the builders before save.
+	notifytierpref.UpdatedByValidator = notifytierprefDescUpdatedBy.Validators[0].(func(string) error)
+	// notifytierprefDescUpdatedAt is the schema descriptor for updated_at field.
+	notifytierprefDescUpdatedAt := notifytierprefFields[5].Descriptor()
+	// notifytierpref.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	notifytierpref.DefaultUpdatedAt = notifytierprefDescUpdatedAt.Default.(func() time.Time)
+	// notifytierpref.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	notifytierpref.UpdateDefaultUpdatedAt = notifytierprefDescUpdatedAt.UpdateDefault.(func() time.Time)
 	ordertrailFields := schema.OrderTrail{}.Fields()
 	_ = ordertrailFields
 	// ordertrailDescClientOrderID is the schema descriptor for client_order_id field.

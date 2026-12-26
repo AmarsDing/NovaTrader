@@ -170,6 +170,26 @@ func (_c *HumanOverrideLogCreate) SetNillableOverrideAlphaT5(v *float64) *HumanO
 	return _c
 }
 
+// SetLedgerJSON sets the "ledger_json" field.
+func (_c *HumanOverrideLogCreate) SetLedgerJSON(v map[string]interface{}) *HumanOverrideLogCreate {
+	_c.mutation.SetLedgerJSON(v)
+	return _c
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (_c *HumanOverrideLogCreate) SetLedgerSettledAt(v time.Time) *HumanOverrideLogCreate {
+	_c.mutation.SetLedgerSettledAt(v)
+	return _c
+}
+
+// SetNillableLedgerSettledAt sets the "ledger_settled_at" field if the given value is not nil.
+func (_c *HumanOverrideLogCreate) SetNillableLedgerSettledAt(v *time.Time) *HumanOverrideLogCreate {
+	if v != nil {
+		_c.SetLedgerSettledAt(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *HumanOverrideLogCreate) SetCreatedAt(v time.Time) *HumanOverrideLogCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -356,6 +376,14 @@ func (_c *HumanOverrideLogCreate) createSpec() (*HumanOverrideLog, *sqlgraph.Cre
 	if value, ok := _c.mutation.OverrideAlphaT5(); ok {
 		_spec.SetField(humanoverridelog.FieldOverrideAlphaT5, field.TypeFloat64, value)
 		_node.OverrideAlphaT5 = &value
+	}
+	if value, ok := _c.mutation.LedgerJSON(); ok {
+		_spec.SetField(humanoverridelog.FieldLedgerJSON, field.TypeJSON, value)
+		_node.LedgerJSON = value
+	}
+	if value, ok := _c.mutation.LedgerSettledAt(); ok {
+		_spec.SetField(humanoverridelog.FieldLedgerSettledAt, field.TypeTime, value)
+		_node.LedgerSettledAt = &value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(humanoverridelog.FieldCreatedAt, field.TypeTime, value)
@@ -674,6 +702,42 @@ func (u *HumanOverrideLogUpsert) AddOverrideAlphaT5(v float64) *HumanOverrideLog
 // ClearOverrideAlphaT5 clears the value of the "override_alpha_t5" field.
 func (u *HumanOverrideLogUpsert) ClearOverrideAlphaT5() *HumanOverrideLogUpsert {
 	u.SetNull(humanoverridelog.FieldOverrideAlphaT5)
+	return u
+}
+
+// SetLedgerJSON sets the "ledger_json" field.
+func (u *HumanOverrideLogUpsert) SetLedgerJSON(v map[string]interface{}) *HumanOverrideLogUpsert {
+	u.Set(humanoverridelog.FieldLedgerJSON, v)
+	return u
+}
+
+// UpdateLedgerJSON sets the "ledger_json" field to the value that was provided on create.
+func (u *HumanOverrideLogUpsert) UpdateLedgerJSON() *HumanOverrideLogUpsert {
+	u.SetExcluded(humanoverridelog.FieldLedgerJSON)
+	return u
+}
+
+// ClearLedgerJSON clears the value of the "ledger_json" field.
+func (u *HumanOverrideLogUpsert) ClearLedgerJSON() *HumanOverrideLogUpsert {
+	u.SetNull(humanoverridelog.FieldLedgerJSON)
+	return u
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (u *HumanOverrideLogUpsert) SetLedgerSettledAt(v time.Time) *HumanOverrideLogUpsert {
+	u.Set(humanoverridelog.FieldLedgerSettledAt, v)
+	return u
+}
+
+// UpdateLedgerSettledAt sets the "ledger_settled_at" field to the value that was provided on create.
+func (u *HumanOverrideLogUpsert) UpdateLedgerSettledAt() *HumanOverrideLogUpsert {
+	u.SetExcluded(humanoverridelog.FieldLedgerSettledAt)
+	return u
+}
+
+// ClearLedgerSettledAt clears the value of the "ledger_settled_at" field.
+func (u *HumanOverrideLogUpsert) ClearLedgerSettledAt() *HumanOverrideLogUpsert {
+	u.SetNull(humanoverridelog.FieldLedgerSettledAt)
 	return u
 }
 
@@ -1027,6 +1091,48 @@ func (u *HumanOverrideLogUpsertOne) UpdateOverrideAlphaT5() *HumanOverrideLogUps
 func (u *HumanOverrideLogUpsertOne) ClearOverrideAlphaT5() *HumanOverrideLogUpsertOne {
 	return u.Update(func(s *HumanOverrideLogUpsert) {
 		s.ClearOverrideAlphaT5()
+	})
+}
+
+// SetLedgerJSON sets the "ledger_json" field.
+func (u *HumanOverrideLogUpsertOne) SetLedgerJSON(v map[string]interface{}) *HumanOverrideLogUpsertOne {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.SetLedgerJSON(v)
+	})
+}
+
+// UpdateLedgerJSON sets the "ledger_json" field to the value that was provided on create.
+func (u *HumanOverrideLogUpsertOne) UpdateLedgerJSON() *HumanOverrideLogUpsertOne {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.UpdateLedgerJSON()
+	})
+}
+
+// ClearLedgerJSON clears the value of the "ledger_json" field.
+func (u *HumanOverrideLogUpsertOne) ClearLedgerJSON() *HumanOverrideLogUpsertOne {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.ClearLedgerJSON()
+	})
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (u *HumanOverrideLogUpsertOne) SetLedgerSettledAt(v time.Time) *HumanOverrideLogUpsertOne {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.SetLedgerSettledAt(v)
+	})
+}
+
+// UpdateLedgerSettledAt sets the "ledger_settled_at" field to the value that was provided on create.
+func (u *HumanOverrideLogUpsertOne) UpdateLedgerSettledAt() *HumanOverrideLogUpsertOne {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.UpdateLedgerSettledAt()
+	})
+}
+
+// ClearLedgerSettledAt clears the value of the "ledger_settled_at" field.
+func (u *HumanOverrideLogUpsertOne) ClearLedgerSettledAt() *HumanOverrideLogUpsertOne {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.ClearLedgerSettledAt()
 	})
 }
 
@@ -1546,6 +1652,48 @@ func (u *HumanOverrideLogUpsertBulk) UpdateOverrideAlphaT5() *HumanOverrideLogUp
 func (u *HumanOverrideLogUpsertBulk) ClearOverrideAlphaT5() *HumanOverrideLogUpsertBulk {
 	return u.Update(func(s *HumanOverrideLogUpsert) {
 		s.ClearOverrideAlphaT5()
+	})
+}
+
+// SetLedgerJSON sets the "ledger_json" field.
+func (u *HumanOverrideLogUpsertBulk) SetLedgerJSON(v map[string]interface{}) *HumanOverrideLogUpsertBulk {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.SetLedgerJSON(v)
+	})
+}
+
+// UpdateLedgerJSON sets the "ledger_json" field to the value that was provided on create.
+func (u *HumanOverrideLogUpsertBulk) UpdateLedgerJSON() *HumanOverrideLogUpsertBulk {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.UpdateLedgerJSON()
+	})
+}
+
+// ClearLedgerJSON clears the value of the "ledger_json" field.
+func (u *HumanOverrideLogUpsertBulk) ClearLedgerJSON() *HumanOverrideLogUpsertBulk {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.ClearLedgerJSON()
+	})
+}
+
+// SetLedgerSettledAt sets the "ledger_settled_at" field.
+func (u *HumanOverrideLogUpsertBulk) SetLedgerSettledAt(v time.Time) *HumanOverrideLogUpsertBulk {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.SetLedgerSettledAt(v)
+	})
+}
+
+// UpdateLedgerSettledAt sets the "ledger_settled_at" field to the value that was provided on create.
+func (u *HumanOverrideLogUpsertBulk) UpdateLedgerSettledAt() *HumanOverrideLogUpsertBulk {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.UpdateLedgerSettledAt()
+	})
+}
+
+// ClearLedgerSettledAt clears the value of the "ledger_settled_at" field.
+func (u *HumanOverrideLogUpsertBulk) ClearLedgerSettledAt() *HumanOverrideLogUpsertBulk {
+	return u.Update(func(s *HumanOverrideLogUpsert) {
+		s.ClearLedgerSettledAt()
 	})
 }
 
