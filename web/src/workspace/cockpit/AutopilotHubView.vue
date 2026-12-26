@@ -54,7 +54,12 @@ import { planStatusEntry } from '@/ui/status-map'
 import { useToast } from '@/ui/useToast'
 import { openDeeplink } from '@/utils/deeplink'
 import { canCancelOrder, clock, messageOf, missLabel, orderStatusLabel, price, ratioPct, sideLabel } from '@/utils/format'
-import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
+import {
+  WRITE_SETTLEMENT_TIMEOUT_MS,
+  useBackendReachability,
+  withOfflineSettlement,
+  writeFailureText,
+} from '@/utils/offline-guard'
 import { blockingGaps, gateItems, PLAN_AUTH_GATES } from '@/utils/preflight'
 import { buildMissed, groupMissed, PAPER_DAYS_REQUIRED } from '@/view/decision-desk'
 import LiveChannelNotice from '@/widgets/LiveChannelNotice.vue'
@@ -68,6 +73,7 @@ import {
 } from '@/view/risk-scenario'
 import KillSwitchBar from '@/widgets/KillSwitchBar.vue'
 import AutoExitRules from '@/workspace/cockpit/AutoExitRules.vue'
+import OpenHaltBar from '@/workspace/cockpit/autopilot/OpenHaltBar.vue'
 import AutoRiskChain from '@/workspace/cockpit/AutoRiskChain.vue'
 import AutoStress from '@/workspace/cockpit/AutoStress.vue'
 import ExtremePlaybooksCard from '@/workspace/cockpit/autopilot/ExtremePlaybooksCard.vue'
@@ -153,6 +159,8 @@ const channels = ref<ChannelStatus[]>([])
 const missedCount = ref<number | null>(null)
 const missedGroups = ref<ReturnType<typeof groupMissed>>([])
 const missWindowLabel = ref('今日')
+/** 各清单的读取失败原因；空串 = 读到了。没读到时不许写「没有」。 */
+const listErrors = ref({ plans: '', orders: '', intents: '', missed: '', channels: '' })
 const historyFunnelDays = ref<MissFunnelDayItem[]>([])
 const limits = ref<RiskLimitItem[]>([])
 const limitsReady = ref(false)
@@ -478,6 +486,14 @@ async function loadAll(forceRetry = false) {
   historyFunnelDays.value = funnelRes.ok ? funnelRes.data : []
   channels.value = chanRes.ok ? chanRes.data : []
 
+  listErrors.value = {
+    plans: planRes.ok ? '' : planRes.reason,
+    orders: orderRes.ok ? '' : orderRes.reason,
+    intents: intentRes.ok ? '' : intentRes.reason,
+    channels: chanRes.ok ? '' : chanRes.reason,
+    missed: candRes.ok || funnelRes.ok ? '' : candRes.reason,
+  }
+
   limits.value = limRes.ok ? limRes.data : []
   limitsReady.value = limRes.ok
   rejectTrend.value = trendRes.ok ? trendRes.data : null
@@ -643,14 +659,14 @@ async function confirmPlanAuth() {
   try {
     const res = await withOfflineSettlement(
       () => authorizePlan(t.plan, t.mode, auth.operatorName),
-      { timeoutMs: 3500, fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (res.ok) {
       planAuthOpen.value = false
       toast.success('计划授权已更新', `${t.plan.plan.symbol} → ${planModeLabel(t.mode)}`)
       await loadAll(false)
     } else {
-      planAuthError.value = res.reason
+      planAuthError.value = writeFailureText(res)
     }
   } catch (err) {
     planAuthError.value = messageOf(err)
@@ -671,13 +687,13 @@ async function revokePlan(rec: PlanRecord) {
   try {
     const res = await withOfflineSettlement(
       () => authorizePlan(rec, 'revoke', auth.operatorName),
-      { timeoutMs: 3500, fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (res.ok) {
       toast.success('条件单已撤权', rec.plan.symbol)
       await loadAll(false)
     } else {
-      error.value = res.reason
+      error.value = writeFailureText(res)
     }
   } catch (err) {
     error.value = messageOf(err)
@@ -692,14 +708,14 @@ async function cancelOneOrder(orderId: string) {
   error.value = ''
   try {
     const res = await withOfflineSettlement(() => cancelOrder(orderId), {
-      timeoutMs: 3500,
+      timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS,
       fastFailIfOffline: false,
     })
     if (res.ok) {
       toast.success('撤单请求已发送', orderId)
       await loadAll(false)
     } else {
-      error.value = res.reason
+      error.value = writeFailureText(res)
     }
   } catch (err) {
     error.value = messageOf(err)
@@ -721,7 +737,7 @@ async function decideTicket(ticket: HitlTicket, action: HitlDecisionAction) {
           reason_code: hitlReasonCode.value,
           note: hitlNote.value.trim() || undefined,
         }),
-      { timeoutMs: 3500, fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (res.ok) {
       const label = action === 'approve' ? '已放行' : action === 'halve' ? '已减半放行' : '已否决'
@@ -729,7 +745,7 @@ async function decideTicket(ticket: HitlTicket, action: HitlDecisionAction) {
       hitlNote.value = ''
       await regime.refreshAutonomy()
     } else {
-      toast.error('裁决没有提交成功', res.reason)
+      toast.error(res.offline ? '裁决结果未知' : '裁决没有提交成功', writeFailureText(res))
     }
   } finally {
     hitlBusyId.value = ''
@@ -744,7 +760,7 @@ async function submitBlacklistAdd() {
   try {
     const res = await withOfflineSettlement(
       () => addBlacklist({ symbol: sym, reason: blReason.value.trim() || '人工禁买', operator: auth.operatorName }),
-      { timeoutMs: 3500, fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (res.ok) {
       if (!managedBlacklist.value.includes(sym)) managedBlacklist.value = [sym, ...managedBlacklist.value]
@@ -752,7 +768,7 @@ async function submitBlacklistAdd() {
       blReason.value = ''
       toast.success('已加入策略黑名单', sym)
     } else {
-      toast.error('加入黑名单失败', res.reason)
+      toast.error(res.offline ? '加入黑名单结果未知' : '加入黑名单失败', writeFailureText(res))
     }
   } finally {
     blBusy.value = false
@@ -764,14 +780,14 @@ async function submitBlacklistRemove(sym: string) {
   blBusy.value = true
   try {
     const res = await withOfflineSettlement(() => removeBlacklist(sym), {
-      timeoutMs: 3500,
+      timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS,
       fastFailIfOffline: false,
     })
     if (res.ok) {
       managedBlacklist.value = managedBlacklist.value.filter((s) => s !== sym)
       toast.success('已移出策略黑名单', sym)
     } else {
-      toast.error('移出黑名单失败', res.reason)
+      toast.error(res.offline ? '移出黑名单结果未知' : '移出黑名单失败', writeFailureText(res))
     }
   } finally {
     blBusy.value = false
@@ -807,6 +823,8 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 唯一统一精简离线状态条（管辖全部子卡，零重复虚线离线墙） -->
+    <OpenHaltBar />
+
     <div v-if="isOffline" class="ap-offline-bar" role="status" aria-live="polite">
       <div class="ap-offline-bar__left">
         <NtBadge tone="warn" dot>后端离线</NtBadge>
@@ -840,7 +858,7 @@ onBeforeUnmount(() => {
                 :class="{ 'is-hot': regime.pendingCount > 0 }"
                 @click="hitlModalOpen = true"
               >
-                待裁决 {{ regime.autonomy != null ? regime.pendingCount : '—' }}
+                待裁决 {{ regime.pendingOk ? regime.pendingCount : '—' }}
               </button>
               <KillSwitchBar />
             </div>
@@ -933,7 +951,7 @@ onBeforeUnmount(() => {
               </li>
             </ul>
             <span v-else class="ap-band__muted">
-              {{ isOffline ? '通道灯：—（离线）' : '无活跃柜台（不影响 SIM）' }}
+              {{ isOffline ? '通道灯：—（离线）' : listErrors.channels ? '通道状态没读到' : '无活跃柜台（不影响 SIM）' }}
             </span>
             <span v-if="blockedBuySymbols.length" class="ap-blocked-pill nt-tabular" :title="`剧本禁买标的：${blockedBuySymbols.join('、')}`">
               禁买 {{ blockedBuySymbols.length }}
@@ -1162,6 +1180,7 @@ onBeforeUnmount(() => {
                 </tbody>
               </table>
             </div>
+            <p v-else-if="listErrors.plans" class="card-blank" role="alert">条件单没读到：{{ listErrors.plans }}</p>
             <p v-else class="card-blank">
               {{ plans.length ? '当前筛选状态下无条件单。' : '没有活跃条件单。在「作战中枢」选中信号后点「转 L2」创建。' }}
             </p>
@@ -1257,6 +1276,7 @@ onBeforeUnmount(() => {
                   {{ showAllOrders ? '收起到 10 条' : `展开全部 ${orders.length} 条` }}
                 </button>
               </p>
+              <p v-else-if="listErrors.orders" class="card-blank" role="alert">委托没读到：{{ listErrors.orders }}</p>
               <p v-else-if="!orders.length" class="card-blank">当前账本无委托记录。</p>
             </template>
 
@@ -1289,6 +1309,7 @@ onBeforeUnmount(() => {
                   {{ showAllIntents ? '收起到 8 条' : `展开全部 ${intents.length} 条` }}
                 </button>
               </p>
+              <p v-else-if="listErrors.intents" class="card-blank" role="alert">执行意图没读到：{{ listErrors.intents }}</p>
               <p v-else-if="!intents.length" class="card-blank">无执行意图记录。</p>
             </template>
           </div>
@@ -1400,6 +1421,7 @@ onBeforeUnmount(() => {
                 </div>
               </li>
             </ul>
+            <p v-else-if="listErrors.missed" class="card-blank" role="alert">漏选归因没读到：{{ listErrors.missed }}</p>
             <p v-else class="card-blank">当前无漏选归因记录。</p>
           </div>
         </section>
@@ -1518,6 +1540,7 @@ onBeforeUnmount(() => {
             </div>
           </article>
         </div>
+        <p v-else-if="!regime.pendingOk" class="card-blank" role="alert">待裁决工单没读到，请刷新重试；不代表没有工单。</p>
         <p v-else class="card-blank">当前无挂起等待人工裁决的 L2 异常工单（超时自动 Fail-Safe 放弃）。</p>
       </div>
       <template #footer>

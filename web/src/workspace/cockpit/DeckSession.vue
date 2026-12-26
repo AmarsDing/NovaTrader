@@ -88,11 +88,11 @@ const account = useAccountStore()
 const trade = useTradeStore()
 const signals = useSignalsStore()
 const closeout = computed(() => {
-  const fills = trade.fills
+  const fills = trade.todayFills
   const buys = fills.filter((f) => f.side === 'buy')
   const sells = fills.filter((f) => f.side === 'sell')
   const sum = (xs: typeof fills) => xs.reduce((s, f) => s + (f.amount ?? (f.price ?? 0) * (f.qty ?? 0)), 0)
-  const orders = trade.orders
+  const orders = trade.todayOrders
   const rejected = orders.filter((o) => /reject|拒/i.test(o.status)).length
   const items = signals.items
   const executed = items.filter((s) => ['done', 'closed', 'executing'].includes(s.status)).length

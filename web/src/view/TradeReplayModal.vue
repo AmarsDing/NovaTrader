@@ -31,6 +31,7 @@ import {
   navStep,
   tradeCostLines,
   tradeMarkers,
+  tradeSideShort,
   tradeWindow,
   type JournalReplayRefs,
   type ReplayFreq,
@@ -137,7 +138,7 @@ const sideLabel = computed(() => {
     return currentTrip.value?.status === 'open' ? '持仓中' : '回合闭环'
   }
   const side = currentTrade.value?.side
-  return side === 'buy' ? '买' : side === 'sell' ? '卖' : '方向未知'
+  return tradeSideShort(side || '') === '·' ? '方向未知' : tradeSideShort(side || '')
 })
 const sideClass = computed(() => {
   if (isTripMode.value) {

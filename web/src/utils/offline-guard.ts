@@ -22,6 +22,10 @@ export type ReachabilityState = 'unknown' | 'online' | 'offline'
 export const DEFAULT_SETTLEMENT_TIMEOUT_MS = 3500
 /** 主动 /healthz 快速探活上限（ms），确保冷启动无后端时 <1.5s 立即落入 offline 态。 */
 export const FAST_PROBE_TIMEOUT_MS = 1200
+/** 后端确认活着时，单次读取至少等这么久（与 http 默认超时一致）。 */
+export const ALIVE_MIN_TIMEOUT_MS = 8000
+/** 写操作的超时上限：后端要过风控、落库，比读接口慢。 */
+export const WRITE_SETTLEMENT_TIMEOUT_MS = 10_000
 /** 确认离线后的快速熔断窗口（ms），避免同屏 N 个面板重复排队等超时。 */
 export const OFFLINE_FAST_FAIL_WINDOW_MS = 8000
 
@@ -292,6 +296,21 @@ function isFastFailOfflineActive(): boolean {
   return link.health === 'down'
 }
 
+/** 后端近期确实可达：健康心跳正常，或刚有请求成功。 */
+function isBackendRecentlyAlive(): boolean {
+  if (link.health === 'ok') return true
+  return (
+    sharedState.value === 'online' &&
+    sharedLastOnlineAt.value !== null &&
+    Date.now() - sharedLastOnlineAt.value < OFFLINE_FAST_FAIL_WINDOW_MS
+  )
+}
+
+/** 写操作失败的说明：超时或断连时请求可能已经生效，不能说成「没有成功」，否则用户会重复操作。 */
+export function writeFailureText(res: { offline: boolean; timedOut: boolean; reason: string }): string {
+  return res.timedOut || res.offline ? `${res.reason}；请求可能已经生效，请刷新核对后再决定是否重做` : res.reason
+}
+
 async function defaultHealthProbe(signal: AbortSignal): Promise<boolean> {
   const res = await fetch(`${httpBase()}/healthz`, {
     method: 'GET',
@@ -389,8 +408,17 @@ export async function withOfflineSettlement<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMsOrOptions: number | OfflineSettlementOptions = DEFAULT_SETTLEMENT_TIMEOUT_MS,
 ): Promise<OfflineSettlementResult<T>> {
-  const { timeoutMs, fastFailIfOffline, signal: upstream, onOffline } =
-    normalizeSettlementOptions(timeoutMsOrOptions)
+  const {
+    timeoutMs: requestedTimeoutMs,
+    fastFailIfOffline,
+    signal: upstream,
+    onOffline,
+  } = normalizeSettlementOptions(timeoutMsOrOptions)
+  // 短超时只为后端不在时尽快收敛；后端活着就给足时间，不然复盘这类 1.2 秒的上限会把慢查询说成离线。
+  const aliveAtStart = isBackendRecentlyAlive()
+  const timeoutMs = aliveAtStart
+    ? Math.max(requestedTimeoutMs, ALIVE_MIN_TIMEOUT_MS)
+    : requestedTimeoutMs
 
   if (upstream?.aborted) {
     return {
@@ -485,8 +513,11 @@ export async function withOfflineSettlement<T>(
     if (timedOut || isBackendOfflineError(err)) {
       const reason = formatOfflineReason(err)
       // 仅 admin 级传输/网络/超时故障触发全局熔断；单路由上游 502/503/504 只就地收敛为 offline，不连坐其他健康面板
-      if (timedOut || isAdminTransportOfflineError(err)) {
-        markBackendOffline(reason)
+      if (isAdminTransportOfflineError(err)) {
+        // 超时只说明这一个接口慢。后端刚刚还通时先探活再下结论，否则一张慢报表会让账户、持仓等全部面板假离线 8 秒。
+        const slow = timedOut || /超时/.test(err instanceof Error ? err.message : '')
+        if (slow && (aliveAtStart || isBackendRecentlyAlive())) void probeBackendReachability()
+        else markBackendOffline(reason)
       }
       onOffline?.(reason)
       return {

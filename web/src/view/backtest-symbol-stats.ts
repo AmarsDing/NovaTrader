@@ -46,7 +46,7 @@ export function aggregateSymbolStats(trades: readonly BacktestTrade[]): SymbolSt
     }
     acc.fills += 1
     if (trade.side === 'buy') acc.buys += 1
-    else if (trade.side === 'sell') acc.sells += 1
+    else if (trade.side === 'sell' || trade.side === 'delist') acc.sells += 1
     if (trade.pnl != null && Number.isFinite(trade.pnl)) {
       acc.closedPnl += trade.pnl
       acc.closedLegs += 1
@@ -88,6 +88,7 @@ export interface ExitBucketStat {
 }
 
 const EXIT_BUCKETS: ReadonlyArray<{ bucket: string; pattern: RegExp }> = [
+  { bucket: '摘牌结清', pattern: /(摘牌|退市)/ },
   { bucket: '止损出场', pattern: /(止损|stop[\s_-]?loss|sl\b|跌破|硬止损|移动止损|trailing)/i },
   { bucket: '止盈出场', pattern: /(止盈|take[\s_-]?profit|tp\b|目标价|获利了结|达标)/i },
   { bucket: '时间/尾盘出场', pattern: /(尾盘|收盘|超时|到期|隔日|持有期|time[\s_-]?exit|eod|timeout)/i },
@@ -110,7 +111,7 @@ export function classifyExitReasonText(reason: string): string {
  * - 胜率与均盈亏分母为带有限 pnl 的笔数，分母 0 保持 null（没取到 ≠ 0）。
  */
 export function classifyExitReasons(trades: readonly BacktestTrade[]): ExitBucketStat[] {
-  const exits = trades.filter((t) => t.side === 'sell' || (t.pnl != null && Number.isFinite(t.pnl)))
+  const exits = trades.filter((t) => t.side === 'sell' || t.side === 'delist' || (t.pnl != null && Number.isFinite(t.pnl)))
   if (!exits.length) return []
 
   interface Acc {

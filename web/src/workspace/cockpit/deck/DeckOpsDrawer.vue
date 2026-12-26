@@ -49,6 +49,7 @@ import {
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
 import { shanghaiParts } from '@/utils/time'
+import { isToday } from '@/utils/trade-calendar'
 import type { HoldingRow } from '@/view/deck-pulse'
 import { extractPb3Headroom, type SevereAnomalyHeadroomView } from '@/view/risk-scenario'
 import { isCancellingOrderStatus, isNonTerminalOrderStatus, normalizeBook } from '@/view/trade-draft'
@@ -411,15 +412,19 @@ const closeout = computed(() => {
       t1FrozenShares: null as number | null,
     }
   }
-  const buys = props.fills.filter((f) => f.side === 'buy')
-  const sells = props.fills.filter((f) => f.side === 'sell')
+  // 收盘清点只算当天：接口给的是最近几百笔，跨很多天。
+  const fills = props.fills.filter((f) => isToday(f.time))
+  const orders = scopedOrders.value.filter((o) => isToday(o.createdAt))
+  const buys = fills.filter((f) => f.side === 'buy')
+  const sells = fills.filter((f) => f.side === 'sell')
   const sum = (xs: Fill[]) => xs.reduce((acc, f) => acc + (f.amount ?? (f.price ?? 0) * (f.qty ?? 0)), 0)
-  const rejected = scopedOrders.value.filter((o) => /reject|拒/i.test(o.status)).length
+  const rejected = orders.filter((o) => /reject|拒/i.test(o.status)).length
   const uncancelled = scopedOrders.value.filter((o) => isNonTerminalOrderStatus(o.status)).length
 
   // 费用汇总：严守「没取到 ≠ 0」——有成交但全部缺失 fee 时返回 null
-  const knownFees = props.fills.filter((f) => f.fee != null && Number.isFinite(f.fee))
-  const fees = props.fills.length === 0 ? 0 : knownFees.length > 0 ? knownFees.reduce((acc, f) => acc + (f.fee ?? 0), 0) : null
+  const knownFees = fills.filter((f) => f.fee != null && Number.isFinite(f.fee))
+  // 有一笔费用没取到，合计就不是真合计。
+  const fees = fills.length === 0 ? 0 : knownFees.length === fills.length ? knownFees.reduce((acc, f) => acc + (f.fee ?? 0), 0) : null
 
   // T+0 回转次数（优先使用后端 fetchIntradayT0 权威值，否则按同日同标的双边成交推导）
   let t0Trips: number | null = t0Status.value?.totalRoundTripsToday ?? null
@@ -445,7 +450,7 @@ const closeout = computed(() => {
     buyAmt: sum(buys),
     sellAmt: sum(sells),
     fees,
-    orders: scopedOrders.value.length,
+    orders: orders.length,
     rejected,
     uncancelled,
     t0Trips,
@@ -600,7 +605,7 @@ onBeforeUnmount(() => {
             :class="{ 'is-on': ledgerSub === 'fills' }"
             @click="ledgerSub = 'fills'"
           >
-            成交 <em class="mono">{{ tradeVerified ? fills.length : '—' }}</em>
+            成交 <em class="mono" title="最近的成交，含往日">{{ tradeVerified ? fills.length : '—' }}</em>
           </button>
           <button
             type="button"
@@ -848,7 +853,7 @@ onBeforeUnmount(() => {
               </tr>
             </tbody>
           </table>
-          <div v-else class="ops-blank">今日暂无成交回报</div>
+          <div v-else class="ops-blank">最近没有成交回报</div>
         </template>
 
         <!-- Wave 2A 活跃算法母单跟踪器（含实时撤母单） -->

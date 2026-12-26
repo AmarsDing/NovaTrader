@@ -191,14 +191,14 @@ const equityTradePins = computed<EquityTradePin[]>(() =>
   enrichedTrades.value
     .map((t, idx): EquityTradePin | null => {
       const day = formatDate(t.time)
-      if (!day) return null
+      // 除权入账、摘牌结清不是场内买卖，不画成「买入」点。
+      if (!day || (t.side !== 'buy' && t.side !== 'sell')) return null
       return {
         id: String(idx),
         day,
         symbol: t.symbol,
-        side: t.side === 'sell' ? 'sell' : 'buy',
+        side: t.side,
         price: t.price,
-        pnlPct: t.pnl,
         label: `${t.symbol} #${t.seq ?? idx + 1}`,
       }
     })

@@ -23,7 +23,11 @@ import NtMissing from '@/ui/NtMissing.vue'
 import { getShellBridge } from '@/ui/shell-bridge'
 import { useToast } from '@/ui/useToast'
 import { num, pick, price, type RawRecord } from '@/utils/format'
-import { withOfflineSettlement } from '@/utils/offline-guard'
+import {
+  WRITE_SETTLEMENT_TIMEOUT_MS,
+  withOfflineSettlement,
+  writeFailureText,
+} from '@/utils/offline-guard'
 import { normalizeCode } from '@/utils/symbol'
 import { getWorkbench } from '@/workspace/inject'
 
@@ -214,10 +218,10 @@ async function handleDirectArmAlert() {
   try {
     const settled = await withOfflineSettlement(
       () => createAlertRule(draft, auth.operatorName),
-      { fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (!settled.ok) {
-      alertErr.value = settled.reason || '写入告警规则失败'
+      alertErr.value = writeFailureText(settled) || '写入告警规则失败'
       return
     }
     armedAlert.value = true
@@ -239,9 +243,12 @@ async function handleAddWatchlist() {
       (signal) => getWatchlist(owner, { signal }),
       { fastFailIfOffline: false },
     )
-    const currentSymbols = existing.ok
-      ? existing.data.find((l) => l.owner === owner)?.symbols.map(normalizeCode) ?? []
-      : []
+    // 写入是整份覆盖：原名单没读到就写，会把用户的自选冲成只剩这一只。
+    if (!existing.ok) {
+      watchlistErr.value = `原自选没读到，未改动：${existing.reason}`
+      return
+    }
+    const currentSymbols = existing.data.find((l) => l.owner === owner)?.symbols.map(normalizeCode) ?? []
     const nextSymbols = [...new Set([...currentSymbols, sym])]
     const saved = await withOfflineSettlement(
       (signal) => setWatchlist(owner, nextSymbols, { signal }),
@@ -292,10 +299,10 @@ async function handleCreateDraftPlan() {
     const book = account.book === 'LIVE' ? 'LIVE' : 'SIM'
     const settled = await withOfflineSettlement(
       () => createPlan(Math.round(sigId), book),
-      { fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (!settled.ok) {
-      planErr.value = settled.reason || '创建条件计划草稿失败'
+      planErr.value = writeFailureText(settled) || '创建条件计划草稿失败'
       return
     }
     createdPlanId.value = settled.data.plan.plan_id

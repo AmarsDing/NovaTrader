@@ -284,7 +284,15 @@ const fillSummary = computed(() => {
   return { count: fills.value.length, buy, sell, net: sell - buy }
 })
 
-const pnlDay = computed(() => accountSnapshot.value?.dayPnl ?? null)
+// 账户 REST 不带当日盈亏，值来自推送；只在同一账本时借用。
+const pnlDay = computed(
+  () =>
+    accountSnapshot.value?.dayPnl ??
+    (accountSnapshot.value?.account?.toUpperCase() === accountStore.book ? accountStore.dayPnl : null),
+)
+const dailyBuyLimit = computed(
+  () => riskStore.params?.['risk.max_daily_buys'] ?? riskStore.params?.['max_daily_buys'] ?? '—',
+)
 const pnlRealized = computed(() => accountSnapshot.value?.realized ?? null)
 const pnlUnrealized = computed(() => accountSnapshot.value?.unrealized ?? null)
 
@@ -755,7 +763,7 @@ onBeforeUnmount(() => {
           text="Alt+B 买入 · Alt+S 卖出 · Shift+K 急停 · 持仓行双击预填反向卖单 · 活动委托右键撤单/改价/F10/导出 CSV。所有实盘单均走 M08 试算与 30s 倒计时确认。"
         />
         <NtBadge v-if="riskStore.buysToday != null" tone="neutral">
-          今日买入 <span class="mono">{{ riskStore.buysToday }}/5</span>
+          今日买入 <span class="mono">{{ riskStore.buysToday }}/{{ dailyBuyLimit }}</span>
         </NtBadge>
         <NtBadge :tone="channelPill.tone" :title="channelPill.title">{{ channelPill.text }}</NtBadge>
         <div class="pnl-strip mono" title="当日盈亏分解：已实现 / 浮动 / 当日口径">

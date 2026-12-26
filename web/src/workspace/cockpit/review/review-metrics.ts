@@ -335,12 +335,10 @@ export function buildInstitutionalSnapshot(src: InstitutionalRawSources): Instit
     m28Val(m28, 'slippage_bps') ??
     num(pick(rawTca, 'slippage_bps', 'slippageBps')) ??
     src.tca?.slippageBps ??
-    src.trustBar?.slippageBps ??
-    null
+    null // 不回退 trustBar.slippageBps：那是回测假设的滑点，不是实测成交
   const tcaFeeBps =
     num(pick(rawTca, 'explicit_fee_bps', 'explicitFeeBps', 'fee_bps', 'feeBps')) ??
     src.tca?.feesBps ??
-    src.trustBar?.feeBps ??
     null
   const exitEffVal =
     m28Val(m28, 'exit_efficiency') ??
@@ -1715,6 +1713,8 @@ export interface PostTradeWaterfallStep {
   status: 'ok' | 'missing'
   category: 'brinson' | 'execution' | 'hitl' | 'residual' | 'net'
   note: string
+  /** 只作参考、不进加总：分母与净收益不同（TCA 按成交额、干预 Alpha 按每次决策），相加没有意义。 */
+  memo?: boolean
 }
 
 export interface PostTradeWaterfallInput {
@@ -1728,9 +1728,10 @@ export interface PostTradeWaterfallInput {
 }
 
 /**
- * 构建盘后全链路 P&L 归因瀑布（统一期间分母 + 显式 Residual 残差对平）：
- * Brinson 配置 / 选股 / 交互 → 执行滑点 & 显性税费 (TCA / Journal) → HITL 干预 Alpha → Residual 残差 → 净主动/组合收益。
- * 恒等对平：已就绪组件之和 + residual === netReturn（组件全缺或 netReturn 为 null 时 residual 为 null）。
+ * 构建盘后全链路 P&L 归因瀑布：只加总分母与净收益相同的组件，其余标 memo 只作参考。
+ * - 净值取自 Brinson / 基准超额：组合收益本身已扣费，只加配置、选股、交互；
+ * - 净值取自交易日志：滑点与费用同以期间分母折算，可以加总。
+ * 恒等：非 memo 组件之和 + residual === netReturn（组件全缺或 netReturn 为 null 时 residual 为 null）。
  */
 export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTradeWaterfallStep[] {
   const closedTrips = (input.trips ?? []).filter((t) => t.status === 'closed' && t.pnl != null)
@@ -1743,28 +1744,35 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
         : null
   const pnlAttr = closedTrips.length ? attributePnl(closedTrips) : null
 
-  const slipFromTca = input.tca?.slippageBps != null ? -Math.abs(input.tca.slippageBps) / 10_000 : null
+  const slipFromTca = input.tca?.slippageBps != null ? -input.tca.slippageBps / 10_000 : null
   const slipFromJournal =
     pnlAttr && periodDenom != null && pnlAttr.trades > 0 ? pnlAttr.slippage / periodDenom : null
-  const slippageImpact = slipFromTca ?? slipFromJournal
 
-  const feesFromTca = input.tca?.feesBps != null ? -Math.abs(input.tca.feesBps) / 10_000 : null
+  const feesFromTca = input.tca?.feesBps != null ? -input.tca.feesBps / 10_000 : null
   const feesFromJournal =
     pnlAttr && periodDenom != null && pnlAttr.trades > 0 ? pnlAttr.fees / periodDenom : null
-  const feesImpact = feesFromTca ?? feesFromJournal
 
   const overrideImpact = input.overrideAlpha?.meanOverrideAlphaT5 ?? null
-  const netReturn =
-    input.brinson?.activeReturn ??
-    input.benchmark?.excessAlpha ??
-    input.brinson?.portfolioReturn ??
-    (pnlAttr && periodDenom != null ? pnlAttr.net / periodDenom : null)
+  const benchmarkBased =
+    input.brinson?.activeReturn ?? input.benchmark?.excessAlpha ?? input.brinson?.portfolioReturn ?? null
+  const netReturn = benchmarkBased ?? (pnlAttr && periodDenom != null ? pnlAttr.net / periodDenom : null)
+  const costsAddUp = benchmarkBased == null
+  const slippageImpact = costsAddUp ? (slipFromJournal ?? slipFromTca) : (slipFromTca ?? slipFromJournal)
+  const feesImpact = costsAddUp ? (feesFromJournal ?? feesFromTca) : (feesFromTca ?? feesFromJournal)
+  const slippageMemo = !(costsAddUp && slipFromJournal != null)
+  const feesMemo = !(costsAddUp && feesFromJournal != null)
 
   const alloc = input.brinson?.totalAllocation ?? null
   const sel = input.brinson?.totalSelection ?? null
   const inter = input.brinson?.totalInteraction ?? null
 
-  const componentVals = [alloc, sel, inter, slippageImpact, feesImpact, overrideImpact].filter(
+  const componentVals = [
+    alloc,
+    sel,
+    inter,
+    slippageMemo ? null : slippageImpact,
+    feesMemo ? null : feesImpact,
+  ].filter(
     (v): v is number => v != null && Number.isFinite(v),
   )
   const residualVal =
@@ -1778,13 +1786,15 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
     value: number | null,
     category: PostTradeWaterfallStep['category'],
     note: string,
+    memo = false,
   ): PostTradeWaterfallStep => ({
     key,
-    label,
+    label: memo && value != null ? `${label} · 参考` : label,
     value: value != null && Number.isFinite(value) ? value : null,
     status: value != null && Number.isFinite(value) ? 'ok' : 'missing',
     category,
-    note,
+    note: memo && value != null ? `${note}；分母不同，不计入加总` : note,
+    ...(memo ? { memo: true } : {}),
   })
 
   return [
@@ -1814,14 +1824,16 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
       '执行冲击滑点 (TCA)',
       slippageImpact,
       'execution',
-      slipFromTca != null ? '源自 TCA 盘口滑点 bps' : slipFromJournal != null ? '源自交易日志信号滑点（统一期间分母）' : '需成交滑点样本',
+      slippageImpact == null ? '需成交滑点样本' : slippageImpact === slipFromTca ? '源自 TCA 盘口滑点 bps' : '源自交易日志信号滑点（统一期间分母）',
+      slippageMemo,
     ),
     makeStep(
       'tca_fees',
       '显性税费与佣金',
       feesImpact,
       'execution',
-      feesFromTca != null ? '源自 TCA 双边税费 bps' : feesFromJournal != null ? '源自交易日志实付费用（统一期间分母）' : '需实盘/仿真费用样本',
+      feesImpact == null ? '需实盘/仿真费用样本' : feesImpact === feesFromTca ? '源自 TCA 双边税费 bps' : '源自交易日志实付费用（统一期间分母）',
+      feesMemo,
     ),
     makeStep(
       'hitl_override',
@@ -1829,6 +1841,7 @@ export function buildPostTradeWaterfall(input: PostTradeWaterfallInput): PostTra
       overrideImpact,
       'hitl',
       overrideImpact != null ? '人工否决/放行相对影子原单均值超额' : '待 T+5 影子对照评估',
+      true,
     ),
     makeStep(
       'residual',

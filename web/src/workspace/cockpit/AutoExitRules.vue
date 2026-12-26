@@ -28,7 +28,11 @@ import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime } from '@/utils/time'
 import { messageOf, price } from '@/utils/format'
-import { withOfflineSettlement } from '@/utils/offline-guard'
+import {
+  WRITE_SETTLEMENT_TIMEOUT_MS,
+  withOfflineSettlement,
+  writeFailureText,
+} from '@/utils/offline-guard'
 
 const props = withDefaults(
   defineProps<{
@@ -231,7 +235,7 @@ async function confirmCreate(): Promise<void> {
           openMinPct: draft.openMinPct,
           operator: auth.operatorName,
         }),
-      { timeoutMs: 3500, fastFailIfOffline: false },
+      { timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS, fastFailIfOffline: false },
     )
     if (res.ok) {
       rules.value = [res.data, ...rules.value]
@@ -243,7 +247,8 @@ async function confirmCreate(): Promise<void> {
       state.value = 'offline'
       offlineReason.value = res.reason
       confirmCreateOpen.value = false
-      toast.warn('后端离线，卖出条件未提交', res.reason)
+      toast.warn('卖出条件是否挂上还不确定', writeFailureText(res))
+      void load(true)
     } else {
       toast.error('操作没有成功', res.reason)
     }
@@ -266,7 +271,7 @@ async function confirmCancel(): Promise<void> {
   cancelId.value = r.id
   try {
     const res = await withOfflineSettlement(() => cancelExitRule(r.id, auth.operatorName), {
-      timeoutMs: 3500,
+      timeoutMs: WRITE_SETTLEMENT_TIMEOUT_MS,
       fastFailIfOffline: false,
     })
     if (res.ok) {
@@ -275,7 +280,8 @@ async function confirmCancel(): Promise<void> {
       pendingCancel.value = null
       toast.success('卖出条件已撤销', `${r.symbol} · ${EXIT_KIND_LABEL[r.kind] || r.kind}`)
     } else if (res.offline) {
-      toast.warn('后端离线，撤单未提交', res.reason)
+      toast.warn('是否撤销还不确定', writeFailureText(res))
+      void load(true)
     } else {
       toast.error('撤单未成功', res.reason)
     }

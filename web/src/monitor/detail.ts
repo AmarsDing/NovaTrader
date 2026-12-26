@@ -20,6 +20,7 @@ import {
   missLabel,
   ppText,
   ratioPct,
+  sideLabel,
   signalStatusLabel,
   signed,
   strategyLabel,
@@ -410,8 +411,8 @@ function accountSections(input: MonitorInput, extra: DetailExtra): DetailSection
     foot: '滑点 = (成交均价−委托价)/委托价×10000，买入正为劣、卖出正也为劣（卖单取反后同口径）。没成交的委托没有滑点。',
   }
 
-  /* 成交：最近 20 条 */
-  const fillRows = fills.slice(-20).reverse().map((fill) => [nameCell(fill.symbol), fill.symbol, fill.time || '—', fill.side || '—', amount(fill.price), intText(fill.qty)])
+  /* 成交：接口按时间倒序，前 20 条才是最近的 */
+  const fillRows = fills.slice(0, 20).map((fill) => [nameCell(fill.symbol), fill.symbol, fill.time || '—', sideLabel(fill.side), amount(fill.price), intText(fill.qty)])
   const fillSection: DetailSection = {
     key: 'fills',
     title: '成交',

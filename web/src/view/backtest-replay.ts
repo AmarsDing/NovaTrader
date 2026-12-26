@@ -34,6 +34,11 @@ function toneColor(tone: FillSideTone, colors: ReplayColors): string {
   return tone === 'up' ? colors.up : tone === 'down' ? colors.down : colors.neutral
 }
 
+/** 成交方向单字；除权入账与摘牌结清不是场内买卖，单独标出。未知返回「·」。 */
+export function tradeSideShort(side: string): string {
+  return { buy: '买', sell: '卖', dividend: '息', delist: '退' }[side] ?? '·'
+}
+
 /** 图表窗口：被点交易日 ±before/after 个自然日 → {start,end}（'YYYY-MM-DD'，含两端）；日期非法 → null。 */
 export function tradeWindow(date: string, before = 45, after = 20): { start: string; end: string } | null {
   // 形如之外还要语义合法：'2026-02-30' 这类伪日期会被 Date.parse 归一化成 3/2，必须回读拦截（评审 P2-2）。
@@ -93,7 +98,6 @@ export function tradeMarkers(
     if (hit) hit.count += 1
     else groups.set(key, { time: date, side: trade.side, count: 1 })
   }
-  const label = (side: string) => (side === 'buy' ? '买' : side === 'sell' ? '卖' : '·')
   return [...groups.values()]
     .sort((a, b) => (a.time === b.time ? a.side.localeCompare(b.side) : a.time.localeCompare(b.time)))
     .map((g) => {
@@ -105,7 +109,7 @@ export function tradeMarkers(
         position: isSell ? 'aboveBar' : isBuy ? 'belowBar' : 'inBar',
         color: toneColor(tone, opts.colors),
         shape: isSell ? 'arrowDown' : isBuy ? 'arrowUp' : 'circle',
-        text: g.count > 1 ? `${label(g.side)} ×${g.count}` : label(g.side),
+        text: g.count > 1 ? `${tradeSideShort(g.side)} ×${g.count}` : tradeSideShort(g.side),
       }
     })
 }
@@ -114,7 +118,7 @@ export function tradeMarkers(
 export function tradeCostLines(trade: BacktestTrade, colors: ReplayColors): KlineLevel[] {
   const p = trade.price
   if (p == null || !Number.isFinite(p) || p <= 0) return []
-  const title = trade.side === 'buy' ? '买价' : trade.side === 'sell' ? '卖价' : '成交价'
+  const title = trade.side === 'buy' ? '买价' : trade.side === 'sell' ? '卖价' : trade.side === 'delist' ? '摘牌结清价' : '成交价'
   return [{ price: p, color: toneColor(fillSideTone(trade.side), colors), title, lineStyle: 'dashed' }]
 }
 

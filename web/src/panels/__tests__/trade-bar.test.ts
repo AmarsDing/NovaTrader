@@ -533,8 +533,8 @@ describe('trade bar W5c（Alt+B/Alt+S 安全热键 · 板块手数/余股 · R �
     expect((wrapper!.find('input[aria-label="委托价格"]').element as HTMLInputElement).value).toBe('118.50')
     expect((wrapper!.find('input[aria-label="委托数量"]').element as HTMLInputElement).value).toBe('200')
     expect(wrapper!.text()).toContain('反手卖单已受理；买单已预填（同价同量），请核对后提交')
-    // 卖单失败 → 不落预填，错误进 submitError。
-    mock.place.mockRejectedValueOnce(new Error('柜台拒单'))
+    // 卖单被后端明确拒绝（带 4xx 状态码）→ 不落预填，错误进 submitError。没有状态码的错误算「结果未知」，要先核对原单。
+    mock.place.mockRejectedValueOnce(Object.assign(new Error('柜台拒单'), { status: 400 }))
     const reverseBtn2 = buttonWith('反手')!
     reverseBtn2.vm.$emit('click')
     await flushPromises()

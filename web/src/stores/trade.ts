@@ -1,14 +1,18 @@
 /** 委托与成交流水。SIM/LIVE 切换随 account.book。 */
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { cancelOrder, confirmOrder, listFills, listOrders, placeOrder } from '@/api/trade'
 import type { Fill, Order, OrderDraft } from '@/api/trade'
 import { quiet } from '@/utils/async'
 import { createRefreshQueue } from '@/utils/refresh-queue'
+import { isToday } from '@/utils/trade-calendar'
 
 export const useTradeStore = defineStore('trade', () => {
   const orders = ref<Order[]>([])
   const fills = ref<Fill[]>([])
+  /** 上海当天的委托与成交；orders / fills 本身跨多日。 */
+  const todayOrders = computed(() => orders.value.filter((o) => isToday(o.createdAt)))
+  const todayFills = computed(() => fills.value.filter((f) => isToday(f.time)))
   const loading = ref(false)
   const ready = ref(false)
   const book = ref('')
@@ -53,5 +57,5 @@ export const useTradeStore = defineStore('trade', () => {
     await refresh(account)
   }
 
-  return { orders, fills, loading, ready, book, refresh, place, cancel, confirm }
+  return { orders, fills, todayOrders, todayFills, loading, ready, book, refresh, place, cancel, confirm }
 })

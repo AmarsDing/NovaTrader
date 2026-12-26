@@ -7,6 +7,7 @@ import type { WsEventMetadata } from '@/ws/topics'
 import { quiet } from '@/utils/async'
 import { createRefreshQueue } from '@/utils/refresh-queue'
 import { serverNow } from '@/utils/server-clock'
+import { formatDate } from '@/utils/time'
 
 export const useAccountStore = defineStore('account', () => {
   const book = ref('SIM')
@@ -29,6 +30,19 @@ export const useAccountStore = defineStore('account', () => {
   let appliedGeneration = 0
   /** 推送增量应用次数：慢 REST 响应的栅栏（飞过期间不许覆盖推送字段）。 */
   let applications = 0
+  /** dayPnl 所属的上海交易日。 */
+  let dayPnlDate = ''
+
+  /** 记当日盈亏。新值缺失时同一天内沿用旧值；跨日必须清空，否则第二天开盘前显示的是昨天的盈亏。 */
+  function setDayPnl(value: number | null, at: unknown) {
+    const day = formatDate(at)
+    if (value != null) {
+      dayPnl.value = value
+      dayPnlDate = day
+    } else if (day !== dayPnlDate) {
+      dayPnl.value = null
+    }
+  }
 
   const queuedRefresh = createRefreshQueue(async (b) => {
     if (b !== (book.value || 'SIM')) return false
@@ -58,8 +72,8 @@ export const useAccountStore = defineStore('account', () => {
       cash.value = acc.cash
       unrealized.value = acc.unrealized
       realized.value = acc.realized
-      // REST 无当日盈亏口径时常为 null：不清掉推送推导出的口径。
-      if (acc.dayPnl != null) dayPnl.value = acc.dayPnl
+      // REST 无当日盈亏口径时常为 null：同一天内不清掉推送推导出的口径。
+      setDayPnl(acc.dayPnl, serverNow())
       paperDays.value = acc.paperDays
       openHalted.value = acc.openHalted
       haltReason.value = acc.haltReason
@@ -86,7 +100,7 @@ export const useAccountStore = defineStore('account', () => {
     equity.value = parsed.equity
     cash.value = parsed.cash
     unrealized.value = parsed.unrealized
-    if (parsed.dayPnl != null) dayPnl.value = parsed.dayPnl
+    setDayPnl(parsed.dayPnl, parsed.asOf)
     positions.value = parsed.positions
     accountOk.value = true
     positionsOk.value = true

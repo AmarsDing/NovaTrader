@@ -173,6 +173,10 @@ const ORDER_STATUS: Record<string, string> = {
   submitted: '已报',
   pending_confirm: '待人工确认',
   partial: '部成',
+  cancelling: '撤单中',
+  active: '执行中',
+  completed: '已完成',
+  failed: '失败',
   filled: '已成',
   cancelled: '已撤',
   canceled: '已撤',
@@ -185,6 +189,8 @@ export function sideLabel(side: unknown): string {
   const key = String(side || '').toLowerCase()
   if (key === 'buy') return '买入'
   if (key === 'sell') return '卖出'
+  if (key === 'dividend') return '除权入账'
+  if (key === 'delist') return '摘牌结清'
   return key || '—'
 }
 

@@ -6,7 +6,7 @@
  * - getReport：assumptions/warnings 清单归一（非数组 → 空清单，不伪造）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getReport, getTask, normalizeTrustBar } from '../backtest'
+import { getReport, getTask, listTrades, normalizeTrustBar } from '../backtest'
 
 vi.mock('@/api/http', () => ({ request: vi.fn() }))
 
@@ -236,5 +236,32 @@ describe('getReport 假设/警告清单', () => {
       stitchedDsr: 0.96,
     })
     expect(rep.walkForward?.windows[0].pbo).toBeNull()
+  })
+})
+
+describe('listTrades 盈亏口径与分页', () => {
+  it('只有清仓腿带盈亏：买入、部分卖出、除权入账的 0 还原为缺', async () => {
+    ;(await mockedRequest()).mockResolvedValue({
+      trades: [
+        { seq: 1, symbol: 'A', side: 'buy', pnl: 0 },
+        { seq: 2, symbol: 'A', side: 'dividend', pnl: 0 },
+        { seq: 3, symbol: 'A', side: 'sell', pnl: 0 },
+        { seq: 4, symbol: 'A', side: 'sell', pnl: 120 },
+        { seq: 5, symbol: 'B', side: 'delist', pnl: -5000 },
+      ],
+    })
+    const rows = await listTrades('1')
+    expect(rows.map((r) => r.pnl)).toEqual([null, null, null, 120, -5000])
+    const { aggregateSymbolStats, classifyExitReasons } = await import('@/view/backtest-symbol-stats')
+    expect(aggregateSymbolStats(rows)[0]).toMatchObject({ symbol: 'A', winRate: 1, avgPnl: 120 })
+    expect(classifyExitReasons(rows).reduce((n, b) => n + b.count, 0)).toBe(3)
+  })
+
+  it('超过一页继续取，不再停在前 200 笔', async () => {
+    const req = await mockedRequest()
+    const page = (n: number) => ({ trades: Array.from({ length: n }, (_, i) => ({ seq: i, symbol: 'A', side: 'buy' })) })
+    req.mockResolvedValueOnce(page(1000)).mockResolvedValueOnce(page(3))
+    expect(await listTrades('1')).toHaveLength(1003)
+    expect(req.mock.calls[1]![1]).toMatchObject({ query: { limit: 1000, offset: 1000 } })
   })
 })

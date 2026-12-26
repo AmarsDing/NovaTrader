@@ -48,6 +48,8 @@ export const useRegimeStore = defineStore('regime', () => {
 
   const autonomy = ref<AutonomyConfig | null>(null)
   const pendingTickets = ref<HitlTicket[]>([])
+  /** 最近一次待裁决队列有没有读到；false 时界面不能写「没有工单」（工单会超时作废）。 */
+  const pendingOk = ref(false)
   const savingAutonomy = ref(false)
 
   /* ---------- 双轴 Regime 派生只读视图 ---------- */
@@ -94,6 +96,7 @@ export const useRegimeStore = defineStore('regime', () => {
   async function refreshAutonomy(): Promise<boolean> {
     const [cfg, pending] = await Promise.all([quiet(() => getAutonomyConfig()), quiet(() => listHitlPending())])
     if (cfg) autonomy.value = cfg
+    pendingOk.value = pending != null
     if (pending) pendingTickets.value = pending
     return cfg != null
   }
@@ -258,6 +261,7 @@ export const useRegimeStore = defineStore('regime', () => {
     bannedSectors,
     pendingTickets,
     pendingCount,
+    pendingOk,
     savingAutonomy,
     refresh,
     refreshRegime,

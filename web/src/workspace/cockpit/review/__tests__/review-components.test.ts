@@ -591,9 +591,12 @@ describe('W3-T2 回归锁定：复盘基准对齐 / 瀑布残差对平 / slippag
     expect(netStep.status).toBe('ok')
     expect(residualStep.status).toBe('ok')
     const sumOfParts = waterfall
-      .filter((s) => s.category !== 'net' && s.status === 'ok')
+      .filter((s) => s.category !== 'net' && s.status === 'ok' && !s.memo)
       .reduce((acc, s) => acc + (s.value ?? 0), 0)
     expect(sumOfParts).toBeCloseTo(netStep.value!, 10)
+    // 配置+选股+交互已等于主动收益；TCA 与干预 Alpha 分母不同，只列参考，不再挤出一个假残差。
+    expect(residualStep.value).toBeCloseTo(0, 10)
+    expect(waterfall.filter((s) => s.memo).map((s) => s.key)).toEqual(['tca_slippage', 'tca_fees', 'hitl_override'])
 
     // 全部组件缺失时残差与净收益均为 missing（null），绝不伪造 0
     const emptyWf = buildPostTradeWaterfall({})

@@ -202,10 +202,10 @@ async function loadWatchlistState() {
     (signal) => getWatchlist(ownerName.value, { signal }),
     { fastFailIfOffline: false },
   )
+  watchlistLoaded.value = settled.ok
   if (settled.ok) {
     const mine = settled.data.find((l) => l.owner === ownerName.value)
     watchlistSymbols.value = (mine?.symbols ?? []).map(normalizeCode).filter(Boolean)
-    watchlistLoaded.value = true
   }
 }
 
@@ -215,7 +215,14 @@ async function toggleWatchlist() {
   watchlistBusy.value = true
   try {
     const norm = normalizeCode(sym)
-    const next = isWatched.value
+    // 写入是整份覆盖：先读最新名单，读不到就不写，避免把原有自选冲掉。
+    const removing = isWatched.value
+    await loadWatchlistState()
+    if (!watchlistLoaded.value) {
+      toast.warn('自选没读到，未改动', '请稍后重试')
+      return
+    }
+    const next = removing
       ? watchlistSymbols.value.filter((s) => !sameSymbol(s, norm))
       : [...new Set([...watchlistSymbols.value, norm])]
     const settled = await withOfflineSettlement(
@@ -229,7 +236,7 @@ async function toggleWatchlist() {
     watchlistSymbols.value = next
     watchlistLoaded.value = true
     window.dispatchEvent(new CustomEvent('nt:watchlist-updated', { detail: { owner: ownerName.value, symbols: next, symbol: norm } }))
-    toast.success(isWatched.value ? '已加入自选' : '已移出自选', norm)
+    toast.success(removing ? '已移出自选' : '已加入自选', norm)
   } finally {
     watchlistBusy.value = false
   }

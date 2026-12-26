@@ -223,8 +223,12 @@ const r17Meta = computed<{ label: string; capText: string; tone: BadgeTone; tier
   if (tier == null) {
     return { label: props.offline ? '离线' : '未核对', capText: '—', tone: 'neutral', tier: null }
   }
+  const pb5 = props.playbookPosture?.playbooks.find((p) => p.code.toUpperCase() === 'PB5')
+  if (tier === 0 && pb5?.status === 'degraded_unverified') {
+    return { label: '危机档未核', capText: '—', tone: 'warn', tier: null }
+  }
   // 90-8-2：Lv0 常态走中性静默，仅 Lv1/Lv2/Lv3 危机降仓点亮
-  if (tier === 0) return { label: 'Lv0 常态', capText: cap != null ? ratioPct(cap, 0) : '100%', tone: 'neutral', tier: 0 }
+  if (tier === 0) return { label: 'Lv0 常态', capText: cap != null ? ratioPct(cap, 0) : '—', tone: 'neutral', tier: 0 }
   if (tier === 1) return { label: 'Lv1 警戒', capText: cap != null ? ratioPct(cap, 0) : '60%', tone: 'warn', tier: 1 }
   if (tier === 2) return { label: 'Lv2 收缩', capText: cap != null ? ratioPct(cap, 0) : '40%', tone: 'danger', tier: 2 }
   return { label: `Lv${tier} 防御`, capText: cap != null ? ratioPct(cap, 0) : '≤20%', tone: 'danger', tier: 3 }
@@ -259,6 +263,15 @@ const corpActionMeta = computed<{ label: string; tone: BadgeTone; blockedCount: 
       tone: 'warn',
       blockedCount: cnt,
       detail: pb4.reasons[0] || '存在临近股权登记/解禁标的',
+    }
+  }
+  // 只有明确待命才算安全；缺数据（degraded_unverified）写成「均安全」会让人带着配股、解禁过夜。
+  if (st !== 'standby') {
+    return {
+      label: '缺数据未核',
+      tone: 'warn',
+      blockedCount: null,
+      detail: pb4.reasons[0] || '公司行动数据没取到，配股、红利税、解禁均未核对',
     }
   }
   return {

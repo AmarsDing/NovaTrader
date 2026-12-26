@@ -15,6 +15,7 @@ import {
   resetReachabilityState,
   useBackendReachability,
   withOfflineSettlement,
+  writeFailureText,
 } from '../offline-guard'
 
 describe('offline-guard', () => {
@@ -175,6 +176,28 @@ describe('offline-guard', () => {
       expect(second.ok).toBe(true)
       expect(second.status).toBe('ready')
       expect(second.data).toEqual({ portfolio: 'ok' })
+    })
+
+    it('后端刚通过时，一个慢接口只影响自己：给足时间，超时也不连坐其他面板', async () => {
+      const probe = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }))
+      await withOfflineSettlement(async () => 1)
+      const slow = withOfflineSettlement(() => new Promise((r) => setTimeout(() => r('报表'), 1500)), { timeoutMs: 1200 })
+      await vi.advanceTimersByTimeAsync(1600)
+      expect((await slow).ok).toBe(true)
+
+      const hung = withOfflineSettlement(() => new Promise(() => {}), { timeoutMs: 1200 })
+      await vi.advanceTimersByTimeAsync(8100)
+      const res = await hung
+      expect(res.timedOut).toBe(true)
+      const other = vi.fn(async () => '账户')
+      expect((await withOfflineSettlement(other)).ok).toBe(true)
+      expect(other).toHaveBeenCalledTimes(1)
+      expect(probe).toHaveBeenCalled()
+    })
+
+    it('写操作超时说成「结果未知」，业务拒绝保留原因', () => {
+      expect(writeFailureText({ offline: true, timedOut: true, reason: '响应超时' })).toContain('可能已经生效')
+      expect(writeFailureText({ offline: false, timedOut: false, reason: '无权限' })).toBe('无权限')
     })
   })
 
