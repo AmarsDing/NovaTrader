@@ -26,6 +26,7 @@ const labels: Record<string, string> = {
   intel_process_returned_success_not_broker_ack: '情报处理完成；总线确认另计',
   outbox_dispatch_returned_success: '本轮事件投递完成',
   dictionary_reload_returned_success: '词典重新加载完成',
+  impact_job_returned_success_not_prediction_accuracy: '影响因子收盘任务执行完成（不代表预测准确）',
   local_symbol_queue_only_not_scan: '证券已进入本地扫描队列',
   local_kill_switch_state_applied_not_order_result: '本地急停状态已应用；订单处置另计',
   strategy_scan_returned_success_not_trade: '本轮策略扫描完成；执行另计',

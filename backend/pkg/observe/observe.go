@@ -66,6 +66,7 @@ var definitions = map[string][]definition{
 		{"raw", "business", "intel.raw.>", "intel_process_returned_success_not_broker_ack"},
 		{"outbox", "infrastructure", "dispatch_timer", "outbox_dispatch_returned_success"},
 		{"dictionary", "infrastructure", "dictionary_timer", "dictionary_reload_returned_success"},
+		{"impact", "infrastructure", "impact_close_timer", "impact_job_returned_success_not_prediction_accuracy"},
 	},
 	"risk": {
 		{"account_restore", "business", "startup", "authoritative_account_restore_returned_success_not_broker_connectivity"},
