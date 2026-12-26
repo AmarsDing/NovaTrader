@@ -71,6 +71,11 @@ type MarginMktSource interface {
 	MarginMkts(ctx context.Context, day time.Time) ([]MarginMkt, error)
 }
 
+// DailyBasicSource 拉全市场某日的股本、市值与换手。
+type DailyBasicSource interface {
+	DailyBasics(ctx context.Context, day time.Time) ([]DailyBasic, error)
+}
+
 type HsgtSource interface {
 	HsgtTop10(ctx context.Context, day time.Time) ([]HsgtTop, error)
 }
@@ -153,6 +158,9 @@ func Supports(domain string, s Source) bool {
 		return ok
 	case DomainMarginMkt:
 		_, ok := s.(MarginMktSource)
+		return ok
+	case DomainDailyBasic:
+		_, ok := s.(DailyBasicSource)
 		return ok
 	case DomainHsgtTop10:
 		_, ok := s.(HsgtSource)

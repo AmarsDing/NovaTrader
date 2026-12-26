@@ -33,6 +33,11 @@ func (c *Collector) ScanGaps(ctx context.Context) (CollectSummary, error) {
 	if err != nil {
 		return CollectSummary{}, err
 	}
+	// 东财只有当天的市值；没有能查历史的源时登记补数只会天天失败。
+	basicHistory := false
+	c.p.EachSource(func(name string, _ Source, enabled bool, _ SourceConfig) {
+		basicHistory = basicHistory || name == SourceTushare && enabled
+	})
 	found := 0
 	submit := func(domain string, day time.Time, why string) {
 		key := domain + day.Format("20060102")
@@ -69,6 +74,11 @@ func (c *Collector) ScanGaps(ctx context.Context) (CollectSummary, error) {
 		}
 		if n, err := c.repo.DomainRows(ctx, DomainLimitPool, day, day); err == nil && n == 0 {
 			submit(DomainLimitPool, day, "涨跌停池整天无记录")
+		}
+		if basicHistory && len(expect) > 0 {
+			if n, err := c.repo.DomainRows(ctx, DomainDailyBasic, day, day); err == nil && n == 0 {
+				submit(DomainDailyBasic, day, "股本与市值整天无记录")
+			}
 		}
 		if day, err = c.cal.PrevOpen(day); err != nil {
 			break

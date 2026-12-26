@@ -65,7 +65,7 @@ type sourceBookRow struct {
 var catalogDomains = []string{
 	DomainSecurity, DomainDailyBar, DomainAdjFactor, DomainMinuteBar, DomainSnapshot,
 	DomainLimitPool, DomainMoneyFlow, DomainLhb, DomainUnlock, DomainBlockTrade, DomainMargin, DomainMarginMkt,
-	DomainHsgtTop10, DomainSector, DomainSectorQuote, DomainFinance,
+	DomainHsgtTop10, DomainDailyBasic, DomainSector, DomainSectorQuote, DomainFinance,
 	DomainFlash, DomainNews, DomainAnnouncement, DomainReport, DomainGuba,
 	DomainOverseas, DomainMacro, DomainHotRank,
 }
@@ -107,7 +107,7 @@ var sourceBook = []sourceBookRow{
 	},
 	{
 		Name:    SourceTushare,
-		Domains: []string{DomainAdjFactor, DomainDailyBar, DomainFinance, DomainHsgtTop10, DomainLhb, DomainMargin, DomainMarginMkt, DomainMoneyFlow, DomainSecurity},
+		Domains: []string{DomainAdjFactor, DomainDailyBar, DomainDailyBasic, DomainFinance, DomainHsgtTop10, DomainLhb, DomainMargin, DomainMarginMkt, DomainMoneyFlow, DomainSecurity},
 		FeeTier: FeeFreemium, FeeNote: "免费档起步；核心≈2000 积分（约 200 元/年）",
 		Official: true, Requires: RequiresToken, Via: ViaGoDirect,
 		Notes:    "覆盖面最广的合规付费入口（§1.2）",
@@ -115,7 +115,7 @@ var sourceBook = []sourceBookRow{
 	},
 	{
 		Name: SourceEastmoney,
-		Domains: []string{DomainAnnouncement, DomainBlockTrade, DomainDailyBar, DomainFinance, DomainFlash, DomainGuba,
+		Domains: []string{DomainAnnouncement, DomainBlockTrade, DomainDailyBar, DomainDailyBasic, DomainFinance, DomainFlash, DomainGuba,
 			DomainHotRank, DomainHsgtTop10, DomainLhb, DomainLimitPool, DomainMargin, DomainMoneyFlow,
 			DomainNews, DomainReport, DomainSector, DomainSectorQuote, DomainSecurity, DomainSnapshot, DomainUnlock},
 		FeeTier:  FeeFree,

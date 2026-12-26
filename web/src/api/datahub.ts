@@ -221,6 +221,7 @@ export const BACKFILL_DOMAINS: { value: string; label: string }[] = [
   { value: 'lhb', label: '龙虎榜' },
   { value: 'margin', label: '两融' },
   { value: 'hsgt_top10', label: '沪深股通十大' },
+  { value: 'daily_basic', label: '每日市值与换手' },
   { value: 'limit_pool', label: '涨跌停池' },
   { value: 'finance', label: '财务' },
   { value: 'security', label: '证券基础信息' },

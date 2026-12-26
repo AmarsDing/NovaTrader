@@ -1178,6 +1178,71 @@ var (
 			},
 		},
 	}
+	// FactorShadowRunColumns holds the columns for the "factor_shadow_run" table.
+	FactorShadowRunColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "trade_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "variant", Type: field.TypeString, Size: 24},
+		{Name: "weight_id", Type: field.TypeString, Size: 64},
+		{Name: "weight_hash", Type: field.TypeString, Size: 64},
+		{Name: "scored_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "universe", Type: field.TypeInt},
+		{Name: "scored", Type: field.TypeInt},
+		{Name: "notes", Type: field.TypeJSON, Nullable: true},
+		{Name: "settled_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "samples", Type: field.TypeInt, Nullable: true},
+		{Name: "blocked", Type: field.TypeInt, Nullable: true},
+		{Name: "ic", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "pool_ret", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "low_ret", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "high_ret", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+	}
+	// FactorShadowRunTable holds the schema information for the "factor_shadow_run" table.
+	FactorShadowRunTable = &schema.Table{
+		Name:       "factor_shadow_run",
+		Columns:    FactorShadowRunColumns,
+		PrimaryKey: []*schema.Column{FactorShadowRunColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "factorshadowrun_trade_date_variant_weight_id",
+				Unique:  true,
+				Columns: []*schema.Column{FactorShadowRunColumns[1], FactorShadowRunColumns[2], FactorShadowRunColumns[3]},
+			},
+			{
+				Name:    "factorshadowrun_variant_settled_at",
+				Unique:  false,
+				Columns: []*schema.Column{FactorShadowRunColumns[2], FactorShadowRunColumns[9]},
+			},
+		},
+	}
+	// FactorShadowScoreColumns holds the columns for the "factor_shadow_score" table.
+	FactorShadowScoreColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "run_id", Type: field.TypeInt},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "score", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "pct", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "bucket", Type: field.TypeInt},
+		{Name: "contrib", Type: field.TypeJSON},
+	}
+	// FactorShadowScoreTable holds the schema information for the "factor_shadow_score" table.
+	FactorShadowScoreTable = &schema.Table{
+		Name:       "factor_shadow_score",
+		Columns:    FactorShadowScoreColumns,
+		PrimaryKey: []*schema.Column{FactorShadowScoreColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "factorshadowscore_run_id_symbol",
+				Unique:  true,
+				Columns: []*schema.Column{FactorShadowScoreColumns[1], FactorShadowScoreColumns[2]},
+			},
+			{
+				Name:    "factorshadowscore_symbol_run_id",
+				Unique:  false,
+				Columns: []*schema.Column{FactorShadowScoreColumns[2], FactorShadowScoreColumns[1]},
+			},
+		},
+	}
 	// FinanceReportColumns holds the columns for the "finance_report" table.
 	FinanceReportColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -3145,6 +3210,41 @@ var (
 			},
 		},
 	}
+	// StockDailyBasicColumns holds the columns for the "stock_daily_basic" table.
+	StockDailyBasicColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "trade_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "turnover", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "turnover_free", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "total_share", Type: field.TypeInt64, Nullable: true},
+		{Name: "float_share", Type: field.TypeInt64, Nullable: true},
+		{Name: "free_share", Type: field.TypeInt64, Nullable: true},
+		{Name: "total_mv", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "circ_mv", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "available_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "available_inferred", Type: field.TypeBool, Default: false},
+		{Name: "collected_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "source", Type: field.TypeString, Size: 16},
+	}
+	// StockDailyBasicTable holds the schema information for the "stock_daily_basic" table.
+	StockDailyBasicTable = &schema.Table{
+		Name:       "stock_daily_basic",
+		Columns:    StockDailyBasicColumns,
+		PrimaryKey: []*schema.Column{StockDailyBasicColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "stockdailybasic_trade_date_symbol_source_available_at",
+				Unique:  true,
+				Columns: []*schema.Column{StockDailyBasicColumns[1], StockDailyBasicColumns[2], StockDailyBasicColumns[13], StockDailyBasicColumns[10]},
+			},
+			{
+				Name:    "stockdailybasic_symbol_trade_date",
+				Unique:  false,
+				Columns: []*schema.Column{StockDailyBasicColumns[2], StockDailyBasicColumns[1]},
+			},
+		},
+	}
 	// StockDriverAttributionsColumns holds the columns for the "stock_driver_attributions" table.
 	StockDriverAttributionsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -3672,6 +3772,8 @@ var (
 		EventPropagationHitTable,
 		ExecutionIntentsTable,
 		ExitRuleTable,
+		FactorShadowRunTable,
+		FactorShadowScoreTable,
 		FinanceReportTable,
 		HotRankTable,
 		HsgtTop10Table,
@@ -3731,6 +3833,7 @@ var (
 		StockAliasTable,
 		StockBasicTable,
 		StockBlacklistTable,
+		StockDailyBasicTable,
 		StockDriverAttributionsTable,
 		StockFactorTable,
 		StockNameHistoryTable,
@@ -3841,6 +3944,12 @@ func init() {
 	}
 	ExitRuleTable.Annotation = &entsql.Annotation{
 		Table: "exit_rule",
+	}
+	FactorShadowRunTable.Annotation = &entsql.Annotation{
+		Table: "factor_shadow_run",
+	}
+	FactorShadowScoreTable.Annotation = &entsql.Annotation{
+		Table: "factor_shadow_score",
 	}
 	FinanceReportTable.Annotation = &entsql.Annotation{
 		Table: "finance_report",
@@ -4020,6 +4129,9 @@ func init() {
 	}
 	StockBlacklistTable.Annotation = &entsql.Annotation{
 		Table: "stock_blacklist",
+	}
+	StockDailyBasicTable.Annotation = &entsql.Annotation{
+		Table: "stock_daily_basic",
 	}
 	StockDriverAttributionsTable.Annotation = &entsql.Annotation{
 		Table: "stock_driver_attributions",

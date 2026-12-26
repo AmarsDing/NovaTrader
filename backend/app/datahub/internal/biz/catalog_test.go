@@ -14,11 +14,11 @@ var allSourceConstants = []string{
 	SourceTdxArchive, SourceOpenBBFred, SourceSina7x24, SourceBaostock,
 }
 
-// 24 个 Domain* 常量（model.go 单一事实源；catalogDomains 全集必须与其一一对应）。
+// 25 个 Domain* 常量（model.go 单一事实源；catalogDomains 全集必须与其一一对应）。
 var allDomainConstants = []string{
 	DomainSecurity, DomainDailyBar, DomainAdjFactor, DomainMinuteBar, DomainSnapshot,
 	DomainLimitPool, DomainMoneyFlow, DomainLhb, DomainUnlock, DomainBlockTrade, DomainMargin, DomainMarginMkt,
-	DomainHsgtTop10, DomainSector, DomainSectorQuote, DomainFinance,
+	DomainHsgtTop10, DomainDailyBasic, DomainSector, DomainSectorQuote, DomainFinance,
 	DomainFlash, DomainNews, DomainAnnouncement, DomainReport, DomainGuba,
 	DomainOverseas, DomainMacro, DomainHotRank,
 }

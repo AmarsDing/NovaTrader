@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -1341,4 +1342,46 @@ func (e *Eastmoney) dcPage(ctx context.Context, report, filter string) ([]map[st
 		return nil, fmt.Errorf("eastmoney %s: %d %s", report, out.Code, out.Message)
 	}
 	return out.Result.Data, nil
+}
+
+// DailyBasics 只能取当日收盘后的值，历史日期不支持。没有自由流通股本，留空。
+// f8 换手率 %，f38/f39 总股本与流通股本（股），f20/f21 总市值与流通市值（元）。
+func (e *Eastmoney) DailyBasics(ctx context.Context, d time.Time) ([]biz.DailyBasic, error) {
+	now := time.Now().In(shanghaiLoc())
+	if ymd(d) != ymd(now) || now.Hour() < 15 {
+		return nil, biz.ErrUnsupported
+	}
+	rows, err := e.clist(ctx, emAShares, "f2,f8,f12,f13,f20,f21,f38,f39,f124")
+	if err != nil {
+		return nil, err
+	}
+	positive := func(r emRow, k string) *float64 {
+		if v := r[k].ptr(); v != nil && *v > 0 {
+			return v
+		}
+		return nil
+	}
+	shares := func(r emRow, k string) *int64 {
+		if v := positive(r, k); v != nil {
+			n := int64(math.Round(*v))
+			return &n
+		}
+		return nil
+	}
+	items := make([]biz.DailyBasic, 0, len(rows))
+	for _, r := range rows {
+		sym := emSymbol(r.str("f12"), r.f("f13"))
+		// 停牌股的报价时间停在停牌前，当天没有成交也就没有当日截面。
+		if sym == "" || !r.has("f124") || ymd(time.Unix(int64(r.f("f124")), 0).In(shanghaiLoc())) != ymd(d) {
+			continue
+		}
+		b := biz.DailyBasic{Symbol: sym, Close: positive(r, "f2"),
+			TotalShare: shares(r, "f38"), FloatShare: shares(r, "f39"), TotalMv: positive(r, "f20"), CircMv: positive(r, "f21")}
+		if v := r["f8"].ptr(); v != nil && *v >= 0 {
+			x := *v / 100
+			b.Turnover = &x
+		}
+		items = append(items, b)
+	}
+	return items, nil
 }

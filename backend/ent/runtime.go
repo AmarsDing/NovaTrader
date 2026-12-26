@@ -38,6 +38,8 @@ import (
 	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
 	"server/ent/exitrule"
+	"server/ent/factorshadowrun"
+	"server/ent/factorshadowscore"
 	"server/ent/financereport"
 	"server/ent/hotrank"
 	"server/ent/hsgttop10"
@@ -98,6 +100,7 @@ import (
 	"server/ent/stockalias"
 	"server/ent/stockbasic"
 	"server/ent/stockblacklist"
+	"server/ent/stockdailybasic"
 	"server/ent/stockdriverattribution"
 	"server/ent/stockfactor"
 	"server/ent/stocknamehistory"
@@ -2182,6 +2185,82 @@ func init() {
 	exitrule.DefaultUpdatedAt = exitruleDescUpdatedAt.Default.(func() time.Time)
 	// exitrule.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	exitrule.UpdateDefaultUpdatedAt = exitruleDescUpdatedAt.UpdateDefault.(func() time.Time)
+	factorshadowrunFields := schema.FactorShadowRun{}.Fields()
+	_ = factorshadowrunFields
+	// factorshadowrunDescVariant is the schema descriptor for variant field.
+	factorshadowrunDescVariant := factorshadowrunFields[1].Descriptor()
+	// factorshadowrun.VariantValidator is a validator for the "variant" field. It is called by the builders before save.
+	factorshadowrun.VariantValidator = func() func(string) error {
+		validators := factorshadowrunDescVariant.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(variant string) error {
+			for _, fn := range fns {
+				if err := fn(variant); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// factorshadowrunDescWeightID is the schema descriptor for weight_id field.
+	factorshadowrunDescWeightID := factorshadowrunFields[2].Descriptor()
+	// factorshadowrun.WeightIDValidator is a validator for the "weight_id" field. It is called by the builders before save.
+	factorshadowrun.WeightIDValidator = func() func(string) error {
+		validators := factorshadowrunDescWeightID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(weight_id string) error {
+			for _, fn := range fns {
+				if err := fn(weight_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// factorshadowrunDescWeightHash is the schema descriptor for weight_hash field.
+	factorshadowrunDescWeightHash := factorshadowrunFields[3].Descriptor()
+	// factorshadowrun.WeightHashValidator is a validator for the "weight_hash" field. It is called by the builders before save.
+	factorshadowrun.WeightHashValidator = func() func(string) error {
+		validators := factorshadowrunDescWeightHash.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(weight_hash string) error {
+			for _, fn := range fns {
+				if err := fn(weight_hash); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	factorshadowscoreFields := schema.FactorShadowScore{}.Fields()
+	_ = factorshadowscoreFields
+	// factorshadowscoreDescSymbol is the schema descriptor for symbol field.
+	factorshadowscoreDescSymbol := factorshadowscoreFields[1].Descriptor()
+	// factorshadowscore.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	factorshadowscore.SymbolValidator = func() func(string) error {
+		validators := factorshadowscoreDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	financereportFields := schema.FinanceReport{}.Fields()
 	_ = financereportFields
 	// financereportDescSymbol is the schema descriptor for symbol field.
@@ -5458,6 +5537,48 @@ func init() {
 	stockblacklistDescCreatedAt := stockblacklistFields[4].Descriptor()
 	// stockblacklist.DefaultCreatedAt holds the default value on creation for the created_at field.
 	stockblacklist.DefaultCreatedAt = stockblacklistDescCreatedAt.Default.(func() time.Time)
+	stockdailybasicFields := schema.StockDailyBasic{}.Fields()
+	_ = stockdailybasicFields
+	// stockdailybasicDescSymbol is the schema descriptor for symbol field.
+	stockdailybasicDescSymbol := stockdailybasicFields[1].Descriptor()
+	// stockdailybasic.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	stockdailybasic.SymbolValidator = func() func(string) error {
+		validators := stockdailybasicDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// stockdailybasicDescAvailableInferred is the schema descriptor for available_inferred field.
+	stockdailybasicDescAvailableInferred := stockdailybasicFields[10].Descriptor()
+	// stockdailybasic.DefaultAvailableInferred holds the default value on creation for the available_inferred field.
+	stockdailybasic.DefaultAvailableInferred = stockdailybasicDescAvailableInferred.Default.(bool)
+	// stockdailybasicDescSource is the schema descriptor for source field.
+	stockdailybasicDescSource := stockdailybasicFields[12].Descriptor()
+	// stockdailybasic.SourceValidator is a validator for the "source" field. It is called by the builders before save.
+	stockdailybasic.SourceValidator = func() func(string) error {
+		validators := stockdailybasicDescSource.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(source string) error {
+			for _, fn := range fns {
+				if err := fn(source); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	stockdriverattributionFields := schema.StockDriverAttribution{}.Fields()
 	_ = stockdriverattributionFields
 	// stockdriverattributionDescSymbol is the schema descriptor for symbol field.

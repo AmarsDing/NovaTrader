@@ -148,12 +148,12 @@ describe('NtPipelineTopology 多源数据管线拓扑', () => {
     expect(w.findAll('.edge.active').length).toBeGreaterThan(0)
   })
 
-  it('全量 DataHub 24 个数据域均映射为中文业务名', () => {
+  it('全量 DataHub 25 个数据域均映射为中文业务名', () => {
     const domains = [
       'security', 'daily_bar', 'adj_factor', 'minute_bar', 'snapshot', 'limit_pool',
       'money_flow', 'lhb', 'unlock', 'block_trade', 'margin', 'margin_mkt', 'hsgt_top10',
       'sector', 'sector_quote', 'finance', 'flash', 'news', 'announcement', 'report',
-      'guba', 'overseas', 'macro', 'hot_rank',
+      'guba', 'overseas', 'macro', 'hot_rank', 'daily_basic',
     ]
     for (const d of domains) {
       const label = datahubDomainLabel(d)

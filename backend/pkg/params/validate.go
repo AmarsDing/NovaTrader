@@ -230,14 +230,14 @@ var dsSourceNames = []string{
 	"sina7x24", "baostock",
 }
 
-// dsDomainNames 数据域白名单：biz/model.go 的 24 个 Domain* 常量（含本批落地的
+// dsDomainNames 数据域白名单：biz/model.go 的 25 个 Domain* 常量（含本批落地的
 // block_trade、guba）。params 不能 import biz（见头部环注解），故保持字符串字面量；
 // app/datahub/internal/data/params_conformance_test.go 已收紧为与 biz 常量纯等值比对。
 var dsDomainNames = []string{
 	"security", "daily_bar", "adj_factor", "minute_bar", "snapshot", "limit_pool", "money_flow",
 	"lhb", "unlock", "margin", "margin_mkt", "hsgt_top10", "sector", "sector_quote", "finance",
 	"flash", "news", "announcement", "report", "overseas", "macro", "hot_rank",
-	"block_trade", "guba",
+	"block_trade", "guba", "daily_basic",
 }
 
 // dsCapability 源 → 声明支持的数据域，按接口实现逐源对齐 biz.Supports：
@@ -248,8 +248,8 @@ var dsCapability = map[string][]string{
 	"tdx_file":         {"daily_bar", "minute_bar", "sector"},
 	"tdx_tcp":          {"adj_factor", "daily_bar", "minute_bar", "security", "snapshot"},
 	"akshare":          {"limit_pool", "macro", "minute_bar", "overseas"},
-	"tushare":          {"adj_factor", "daily_bar", "finance", "hsgt_top10", "lhb", "margin", "margin_mkt", "money_flow", "security"},
-	"eastmoney":        {"announcement", "block_trade", "daily_bar", "finance", "flash", "guba", "hot_rank", "hsgt_top10", "lhb", "limit_pool", "margin", "money_flow", "news", "report", "sector", "sector_quote", "security", "snapshot", "unlock"},
+	"tushare":          {"adj_factor", "daily_bar", "daily_basic", "finance", "hsgt_top10", "lhb", "margin", "margin_mkt", "money_flow", "security"},
+	"eastmoney":        {"announcement", "block_trade", "daily_bar", "daily_basic", "finance", "flash", "guba", "hot_rank", "hsgt_top10", "lhb", "limit_pool", "margin", "money_flow", "news", "report", "sector", "sector_quote", "security", "snapshot", "unlock"},
 	"sina":             {"snapshot"},
 	"tencent":          {"snapshot"},
 	"cninfo":           {"announcement", "flash", "guba", "news", "report"},

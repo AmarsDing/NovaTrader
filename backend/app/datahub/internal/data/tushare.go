@@ -522,3 +522,49 @@ func (t *Tushare) FinanceRange(ctx context.Context, from, to time.Time) ([]biz.F
 	}
 	return items, nil
 }
+
+// DailyBasics 取某日全市场 daily_basic。源头单位：股本万股、市值万元、换手率 %，这里换成股、元、小数。
+func (t *Tushare) DailyBasics(ctx context.Context, d time.Time) ([]biz.DailyBasic, error) {
+	rows, err := t.query(ctx, "daily_basic", map[string]any{"trade_date": tsDate(d)},
+		"ts_code,trade_date,close,turnover_rate,turnover_rate_f,total_share,float_share,free_share,total_mv,circ_mv")
+	if err != nil {
+		return nil, err
+	}
+	const wan = 10000
+	shares := func(v any) *int64 {
+		f, ok := anyNum(v)
+		if !ok || f <= 0 {
+			return nil
+		}
+		n := int64(math.Round(f * wan))
+		return &n
+	}
+	scaled := func(v any, k float64) *float64 {
+		f, ok := anyNum(v)
+		if !ok || f < 0 {
+			return nil
+		}
+		f *= k
+		return &f
+	}
+	positive := func(v any, k float64) *float64 {
+		if f := scaled(v, k); f != nil && *f > 0 {
+			return f
+		}
+		return nil
+	}
+	items := make([]biz.DailyBasic, 0, len(rows))
+	for _, r := range rows {
+		sym := tsSymbol(r["ts_code"])
+		if sym == "" || anyStr(r["trade_date"]) != tsDate(d) {
+			continue
+		}
+		items = append(items, biz.DailyBasic{
+			Symbol: sym, Close: positive(r["close"], 1),
+			Turnover: scaled(r["turnover_rate"], 0.01), TurnoverFree: scaled(r["turnover_rate_f"], 0.01),
+			TotalShare: shares(r["total_share"]), FloatShare: shares(r["float_share"]), FreeShare: shares(r["free_share"]),
+			TotalMv: positive(r["total_mv"], wan), CircMv: positive(r["circ_mv"], wan),
+		})
+	}
+	return items, nil
+}
