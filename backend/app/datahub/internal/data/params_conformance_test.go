@@ -12,7 +12,7 @@ import (
 // biz 常量集及 biz.Supports 真值表一致。params 不能 import biz（biz→appcfg→params 成环），
 // 三处（model.go / pkg/params / 本文件）靠本测试防漂移：新增源/域漏改任一处即红。
 
-// conformanceDomains 与 biz/model.go 现存 24 个域常量纯等值比对（含本批落地的
+// conformanceDomains 与 biz/model.go 现存 25 个域常量纯等值比对（含本批落地的
 // block_trade、guba——前向声明例外已随域常量落地删除）。
 var conformanceDomains = []string{
 	biz.DomainSecurity, biz.DomainDailyBar, biz.DomainAdjFactor, biz.DomainMinuteBar,
@@ -20,7 +20,7 @@ var conformanceDomains = []string{
 	biz.DomainUnlock, biz.DomainBlockTrade, biz.DomainMargin, biz.DomainMarginMkt,
 	biz.DomainHsgtTop10, biz.DomainSector, biz.DomainSectorQuote, biz.DomainFinance,
 	biz.DomainFlash, biz.DomainNews, biz.DomainAnnouncement, biz.DomainReport,
-	biz.DomainGuba, biz.DomainOverseas, biz.DomainMacro, biz.DomainHotRank,
+	biz.DomainGuba, biz.DomainOverseas, biz.DomainMacro, biz.DomainHotRank, biz.DomainDailyBasic,
 }
 
 var conformanceSourceNames = []string{

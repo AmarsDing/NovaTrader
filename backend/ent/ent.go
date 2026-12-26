@@ -42,6 +42,8 @@ import (
 	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
 	"server/ent/exitrule"
+	"server/ent/factorshadowrun"
+	"server/ent/factorshadowscore"
 	"server/ent/financereport"
 	"server/ent/hotrank"
 	"server/ent/hsgttop10"
@@ -102,6 +104,7 @@ import (
 	"server/ent/stockalias"
 	"server/ent/stockbasic"
 	"server/ent/stockblacklist"
+	"server/ent/stockdailybasic"
 	"server/ent/stockdriverattribution"
 	"server/ent/stockfactor"
 	"server/ent/stocknamehistory"
@@ -219,6 +222,8 @@ func checkColumn(t, c string) error {
 			eventpropagationhit.Table:    eventpropagationhit.ValidColumn,
 			executionintent.Table:        executionintent.ValidColumn,
 			exitrule.Table:               exitrule.ValidColumn,
+			factorshadowrun.Table:        factorshadowrun.ValidColumn,
+			factorshadowscore.Table:      factorshadowscore.ValidColumn,
 			financereport.Table:          financereport.ValidColumn,
 			hotrank.Table:                hotrank.ValidColumn,
 			hsgttop10.Table:              hsgttop10.ValidColumn,
@@ -279,6 +284,7 @@ func checkColumn(t, c string) error {
 			stockalias.Table:             stockalias.ValidColumn,
 			stockbasic.Table:             stockbasic.ValidColumn,
 			stockblacklist.Table:         stockblacklist.ValidColumn,
+			stockdailybasic.Table:        stockdailybasic.ValidColumn,
 			stockdriverattribution.Table: stockdriverattribution.ValidColumn,
 			stockfactor.Table:            stockfactor.ValidColumn,
 			stocknamehistory.Table:       stocknamehistory.ValidColumn,

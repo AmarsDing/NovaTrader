@@ -16,6 +16,7 @@ import (
 //   - GET      /v1/backtest/arena/leaderboard
 //   - GET      /v1/backtest/arena/entry/{id}
 //   - POST     /v1/backtest/what-if
+//   - GET      /v1/backtest/factor-shadow、/v1/backtest/factor-shadow/stock?symbol=（影子评分，只读）
 //   - GET/POST /v1/backtest/lifecycle  (+ /api/backtest/lifecycle)
 //   - GET/POST /v1/backtest/tca        (+ /api/backtest/tca)
 //   - GET/POST /v1/backtest/metrics28  (+ /api/backtest/metrics28)
@@ -23,6 +24,9 @@ func (s *BacktestService) RegisterExtraHTTP(handle func(pattern string, h func(h
 	handle("/v1/backtest/arena/leaderboard", s.handleArenaLeaderboard)
 	handle("/v1/backtest/arena/entry/", s.handleArenaEntry)
 	handle("/v1/backtest/what-if", s.handleWhatIf)
+
+	handle("/v1/backtest/factor-shadow", s.handleFactorShadow)
+	handle("/v1/backtest/factor-shadow/stock", s.handleStockFactorShadow)
 
 	handle("/v1/backtest/lifecycle", s.handleLifecycle)
 	handle("/api/backtest/lifecycle", s.handleLifecycle)

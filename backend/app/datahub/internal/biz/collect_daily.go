@@ -618,3 +618,62 @@ func head(s []string, n int) []string {
 	}
 	return s[:n]
 }
+
+// CollectDailyBasic 采某日全市场的换手、股本和市值。
+func (c *Collector) CollectDailyBasic(ctx context.Context, day time.Time, only string) (CollectSummary, error) {
+	day = dateOf(day)
+	items, src, err := Run(ctx, c.p, DomainDailyBasic, RunOptions{Only: only},
+		func(ctx context.Context, s Source) ([]DailyBasic, error) {
+			return s.(DailyBasicSource).DailyBasics(ctx, day)
+		}, checkDailyBasicUnits)
+	if err != nil {
+		return CollectSummary{Domain: DomainDailyBasic}, err
+	}
+	n, err := c.repo.AppendDailyBasics(ctx, day, items, src, c.now(), ready(DomainDailyBasic, day, len(items), src, false))
+	if err != nil {
+		return CollectSummary{Domain: DomainDailyBasic, Source: src}, err
+	}
+	if bars, berr := c.repo.BarSymbols(ctx, day, "1d"); berr == nil && len(bars) > 0 {
+		got := make([]string, len(items))
+		for i := range items {
+			got[i] = items[i].Symbol
+		}
+		cov, _ := Completeness(got, bars)
+		if v, ok := cov.Value(); ok && v < c.opt.CompletenessPartial {
+			c.saveIssues(ctx, DomainDailyBasic, src, day, []Issue{{Check: CheckCompleteness, Severity: "warn",
+				Message: fmt.Sprintf("股本与市值只覆盖当日有日线股票的 %.1f%%", v*100)}})
+		}
+	}
+	return CollectSummary{Domain: DomainDailyBasic, Source: src, Rows: n}, nil
+}
+
+// checkDailyBasicUnits 用 总市值 ≈ 总股本×收盘价、换手不超过 100% 核对单位。
+// 源头的万股、万元一旦漏换算，市值会差一万倍而排序仍然正常，不核对就发现不了。
+func checkDailyBasicUnits(v []DailyBasic) error {
+	if len(v) == 0 {
+		return fmt.Errorf("股本与市值为空")
+	}
+	var ratios, turns []float64
+	for _, b := range v {
+		if b.TotalMv != nil && b.TotalShare != nil && b.Close != nil && *b.TotalShare > 0 && *b.Close > 0 {
+			ratios = append(ratios, *b.TotalMv/(float64(*b.TotalShare)**b.Close))
+		}
+		if b.Turnover != nil {
+			turns = append(turns, *b.Turnover)
+		}
+	}
+	if len(ratios) == 0 {
+		return fmt.Errorf("没有一行同时给出市值、股本和收盘价，无法核对单位")
+	}
+	sort.Float64s(ratios)
+	if m := ratios[len(ratios)/2]; m < 0.95 || m > 1.05 {
+		return fmt.Errorf("单位对不上：市值与 股本×收盘价 之比的中位数为 %.4g，应约为 1", m)
+	}
+	if len(turns) > 0 {
+		sort.Float64s(turns)
+		if m := turns[len(turns)/2]; m < 0 || m > 0.5 {
+			return fmt.Errorf("单位对不上：换手率中位数 %.4g，应为小数", m)
+		}
+	}
+	return nil
+}

@@ -59,7 +59,8 @@ func TestPublicModeClosesAdviceAndTradingAPIs(t *testing.T) {
 		"GET /api/market/auction/board", "GET /api/market/microstructure/600519.SH", "GET /api/market/watchlist",
 		"GET /api/intel/holding-shock", "GET /api/intel/impact/today", "GET /api/intel/narratives",
 		"GET /api/trade/orders", "POST /api/trade/orders", "GET /api/trade/positions", "POST /api/trade/algo/orders", "GET /api/trade/hitl/pending",
-		"GET /api/risk/state", "GET /api/notify/messages", "GET /api/backtest/arena/leaderboard", "GET /api/backtest/strategies",
+		"GET /api/risk/state", "GET /api/notify/messages", "GET /api/backtest/arena/leaderboard",
+		"GET /api/backtest/factor-shadow", "GET /api/backtest/factor-shadow/stock?symbol=600519.SH", "GET /api/backtest/strategies",
 		"GET /api/market/quote/", "DELETE /api/market/quote", "GET /api/market/some-new-endpoint",
 	}
 	_, call, hits := productGate(t, productmode.PublicResearch, `{}`, "application/json")
@@ -74,13 +75,13 @@ func TestPublicModeClosesAdviceAndTradingAPIs(t *testing.T) {
 		t.Fatalf("受限请求到了上游：%v", *hits)
 	}
 	_, call, hits = productGate(t, productmode.SelfUse, `{"stop_loss":1}`, "application/json")
-	for _, line := range blocked[:28] {
+	for _, line := range blocked[:30] {
 		method, path, _ := strings.Cut(line, " ")
 		if w := call("owner", method, path); w.Code != http.StatusOK || w.Body.String() != `{"stop_loss":1}` {
 			t.Errorf("自用模式不应受影响 %s：%d %s", line, w.Code, w.Body)
 		}
 	}
-	if len(*hits) != 28 {
+	if len(*hits) != 30 {
 		t.Fatalf("自用模式应全部转发：%d", len(*hits))
 	}
 }
@@ -107,13 +108,13 @@ func TestPublicModeAllowsResearchAndKillSwitch(t *testing.T) {
 }
 
 func TestPublicModeScrubsFields(t *testing.T) {
-	const body = `{"phase":"warm","position_scale":0.8,"amount":12345678901234567.89,"rows":[{"symbol":"600519.SH","targetPrice":2000,"close":1500,"nested":{"up_prob":0.7,"kronosUpProb":0.7,"ok":true}}]}`
+	const body = `{"phase":"warm","position_scale":0.8,"amount":12345678901234567.89,"rows":[{"symbol":"600519.SH","targetPrice":2000,"close":1500,"nested":{"up_prob":0.7,"kronosUpProb":0.7,"factor_shadow":{"bucket":1},"ok":true}}]}`
 	_, call, _ := productGate(t, productmode.PublicResearch, body, "application/json")
 	w := call("viewer", "GET", "/api/market/sentiment")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body)
 	}
-	for _, bad := range []string{"position_scale", "targetPrice", "up_prob", "kronos"} {
+	for _, bad := range []string{"position_scale", "targetPrice", "up_prob", "kronos", "factor_shadow"} {
 		if strings.Contains(w.Body.String(), bad) {
 			t.Errorf("%s 未剔除：%s", bad, w.Body)
 		}

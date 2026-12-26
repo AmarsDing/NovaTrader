@@ -46,6 +46,8 @@ type Repo interface {
 	// UpsertReportEstimates 写 report_estimate（info_code+est_year 幂等，PIT 多券商分歧各自成行；
 	// 披露列 SetNillable：缺披露保持 NULL，不冒充 0）。
 	UpsertReportEstimates(ctx context.Context, items []EstimateRow, source string, ready Ready) (int, error)
+	// AppendDailyBasics 追加股本与市值：与同源最近一行内容相同的不写，内容变了另写一行。返回新增行数。
+	AppendDailyBasics(ctx context.Context, day time.Time, items []DailyBasic, source string, collectedAt time.Time, ready Ready) (int, error)
 	UpsertHsgtTop10(ctx context.Context, day time.Time, items []HsgtTop, source string, ready Ready) (int, error)
 	SyncSectors(ctx context.Context, day time.Time, items []Sector, source string, ready Ready) (int, error)
 	UpsertFinance(ctx context.Context, items []FinanceItem, source string, ready Ready) (int, error)

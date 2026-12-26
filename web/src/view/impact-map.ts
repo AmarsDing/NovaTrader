@@ -34,6 +34,7 @@ export const IMPACT_MAP: ImpactEntry[] = [
   { domain: 'money_flow', templates: [], blocks: ['个股全景 · 资金'], brain: '资金面' },
   { domain: 'lhb', templates: [], blocks: ['情报与追踪 · 席位追踪'], brain: '资金面' },
   { domain: 'hsgt_top10', templates: [], blocks: ['个股全景 · 资金', '情报与追踪 · 席位追踪'], brain: '资金面' },
+  { domain: 'daily_basic', templates: [], blocks: ['复盘与绩效 · 影子评分（中性化对照）'], brain: '' },
   { domain: 'block_trade', templates: [], blocks: ['个股全景 · 资金'], brain: '资金面' },
   { domain: 'margin', templates: [], blocks: ['个股全景 · 资金'], brain: '资金面' },
   { domain: 'margin_mkt', templates: [], blocks: ['作战中枢 · 盘面温度（融资余额）'], brain: '资金面' },

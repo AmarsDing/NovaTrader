@@ -428,6 +428,30 @@ func (f ExitRuleFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, er
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ExitRuleMutation", m)
 }
 
+// The FactorShadowRunFunc type is an adapter to allow the use of ordinary
+// function as FactorShadowRun mutator.
+type FactorShadowRunFunc func(context.Context, *ent.FactorShadowRunMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f FactorShadowRunFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.FactorShadowRunMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.FactorShadowRunMutation", m)
+}
+
+// The FactorShadowScoreFunc type is an adapter to allow the use of ordinary
+// function as FactorShadowScore mutator.
+type FactorShadowScoreFunc func(context.Context, *ent.FactorShadowScoreMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f FactorShadowScoreFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.FactorShadowScoreMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.FactorShadowScoreMutation", m)
+}
+
 // The FinanceReportFunc type is an adapter to allow the use of ordinary
 // function as FinanceReport mutator.
 type FinanceReportFunc func(context.Context, *ent.FinanceReportMutation) (ent.Value, error)
@@ -1146,6 +1170,18 @@ func (f StockBlacklistFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Val
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.StockBlacklistMutation", m)
+}
+
+// The StockDailyBasicFunc type is an adapter to allow the use of ordinary
+// function as StockDailyBasic mutator.
+type StockDailyBasicFunc func(context.Context, *ent.StockDailyBasicMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f StockDailyBasicFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.StockDailyBasicMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.StockDailyBasicMutation", m)
 }
 
 // The StockDriverAttributionFunc type is an adapter to allow the use of ordinary

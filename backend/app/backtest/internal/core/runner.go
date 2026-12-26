@@ -1,4 +1,4 @@
-// Package core 是 backtest 的常驻部分：认领任务的工作协程，以及 15:30 自省、16:00 影子补记。
+// Package core 是 backtest 的常驻部分：认领任务的工作协程，以及 15:30 自省、16:00 影子补记、18:40 日线影子评分。
 package core
 
 import (
@@ -26,6 +26,7 @@ const (
 	beatEvery  = 15 * time.Second
 	jobIntro   = "m07-introspect"
 	jobShadow  = "m07-shadow"
+	jobFactor  = "m07-factor-shadow"
 )
 
 // Runner 实现 kratos transport.Server。
@@ -79,6 +80,16 @@ func NewRunner(uc *biz.Usecase, store scheduler.Store, beat *registry.Beater, cf
 			Run: func(ctx context.Context) error {
 				added, updated, err := uc.SyncShadow(ctx)
 				r.log.Infof("shadow added=%d updated=%d err=%v", added, updated, err)
+				return err
+			},
+		},
+		// 日线 16:00、每日市值 17:10、对账 18:00 之后。没到齐会报错重试，最晚补到次日开盘前，过后不补记。
+		scheduler.Job{
+			Name: jobFactor, Spec: "40 18 * * *", TradingDayOnly: true,
+			Timeout: 15 * time.Minute, Retry: 0, MaxDelay: 14 * time.Hour,
+			Run: func(ctx context.Context) error {
+				scored, settled, err := uc.RunFactorShadow(ctx)
+				r.log.Infof("factor shadow scored=%d settled=%d err=%v", scored, settled, err)
 				return err
 			},
 		},

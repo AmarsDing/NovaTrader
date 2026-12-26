@@ -46,6 +46,8 @@ import (
 	"server/ent/eventpropagationhit"
 	"server/ent/executionintent"
 	"server/ent/exitrule"
+	"server/ent/factorshadowrun"
+	"server/ent/factorshadowscore"
 	"server/ent/financereport"
 	"server/ent/hotrank"
 	"server/ent/hsgttop10"
@@ -106,6 +108,7 @@ import (
 	"server/ent/stockalias"
 	"server/ent/stockbasic"
 	"server/ent/stockblacklist"
+	"server/ent/stockdailybasic"
 	"server/ent/stockdriverattribution"
 	"server/ent/stockfactor"
 	"server/ent/stocknamehistory"
@@ -205,6 +208,10 @@ type Client struct {
 	ExecutionIntent *ExecutionIntentClient
 	// ExitRule is the client for interacting with the ExitRule builders.
 	ExitRule *ExitRuleClient
+	// FactorShadowRun is the client for interacting with the FactorShadowRun builders.
+	FactorShadowRun *FactorShadowRunClient
+	// FactorShadowScore is the client for interacting with the FactorShadowScore builders.
+	FactorShadowScore *FactorShadowScoreClient
 	// FinanceReport is the client for interacting with the FinanceReport builders.
 	FinanceReport *FinanceReportClient
 	// HotRank is the client for interacting with the HotRank builders.
@@ -325,6 +332,8 @@ type Client struct {
 	StockBasic *StockBasicClient
 	// StockBlacklist is the client for interacting with the StockBlacklist builders.
 	StockBlacklist *StockBlacklistClient
+	// StockDailyBasic is the client for interacting with the StockDailyBasic builders.
+	StockDailyBasic *StockDailyBasicClient
 	// StockDriverAttribution is the client for interacting with the StockDriverAttribution builders.
 	StockDriverAttribution *StockDriverAttributionClient
 	// StockFactor is the client for interacting with the StockFactor builders.
@@ -405,6 +414,8 @@ func (c *Client) init() {
 	c.EventPropagationHit = NewEventPropagationHitClient(c.config)
 	c.ExecutionIntent = NewExecutionIntentClient(c.config)
 	c.ExitRule = NewExitRuleClient(c.config)
+	c.FactorShadowRun = NewFactorShadowRunClient(c.config)
+	c.FactorShadowScore = NewFactorShadowScoreClient(c.config)
 	c.FinanceReport = NewFinanceReportClient(c.config)
 	c.HotRank = NewHotRankClient(c.config)
 	c.HsgtTop10 = NewHsgtTop10Client(c.config)
@@ -465,6 +476,7 @@ func (c *Client) init() {
 	c.StockAlias = NewStockAliasClient(c.config)
 	c.StockBasic = NewStockBasicClient(c.config)
 	c.StockBlacklist = NewStockBlacklistClient(c.config)
+	c.StockDailyBasic = NewStockDailyBasicClient(c.config)
 	c.StockDriverAttribution = NewStockDriverAttributionClient(c.config)
 	c.StockFactor = NewStockFactorClient(c.config)
 	c.StockNameHistory = NewStockNameHistoryClient(c.config)
@@ -609,6 +621,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		EventPropagationHit:    NewEventPropagationHitClient(cfg),
 		ExecutionIntent:        NewExecutionIntentClient(cfg),
 		ExitRule:               NewExitRuleClient(cfg),
+		FactorShadowRun:        NewFactorShadowRunClient(cfg),
+		FactorShadowScore:      NewFactorShadowScoreClient(cfg),
 		FinanceReport:          NewFinanceReportClient(cfg),
 		HotRank:                NewHotRankClient(cfg),
 		HsgtTop10:              NewHsgtTop10Client(cfg),
@@ -669,6 +683,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		StockAlias:             NewStockAliasClient(cfg),
 		StockBasic:             NewStockBasicClient(cfg),
 		StockBlacklist:         NewStockBlacklistClient(cfg),
+		StockDailyBasic:        NewStockDailyBasicClient(cfg),
 		StockDriverAttribution: NewStockDriverAttributionClient(cfg),
 		StockFactor:            NewStockFactorClient(cfg),
 		StockNameHistory:       NewStockNameHistoryClient(cfg),
@@ -740,6 +755,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		EventPropagationHit:    NewEventPropagationHitClient(cfg),
 		ExecutionIntent:        NewExecutionIntentClient(cfg),
 		ExitRule:               NewExitRuleClient(cfg),
+		FactorShadowRun:        NewFactorShadowRunClient(cfg),
+		FactorShadowScore:      NewFactorShadowScoreClient(cfg),
 		FinanceReport:          NewFinanceReportClient(cfg),
 		HotRank:                NewHotRankClient(cfg),
 		HsgtTop10:              NewHsgtTop10Client(cfg),
@@ -800,6 +817,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		StockAlias:             NewStockAliasClient(cfg),
 		StockBasic:             NewStockBasicClient(cfg),
 		StockBlacklist:         NewStockBlacklistClient(cfg),
+		StockDailyBasic:        NewStockDailyBasicClient(cfg),
 		StockDriverAttribution: NewStockDriverAttributionClient(cfg),
 		StockFactor:            NewStockFactorClient(cfg),
 		StockNameHistory:       NewStockNameHistoryClient(cfg),
@@ -854,21 +872,21 @@ func (c *Client) Use(hooks ...Hook) {
 		c.DecisionPlan, c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare,
 		c.EventAbnormalReturn, c.EventCalendar, c.EventDisposition, c.EventImpactCoef,
 		c.EventImpactForecast, c.EventImpactProfile, c.EventImpactSettlement,
-		c.EventPropagationHit, c.ExecutionIntent, c.ExitRule, c.FinanceReport,
-		c.HotRank, c.HsgtTop10, c.HumanOverrideLog, c.IntelCluster, c.IntelFact,
-		c.IntelLink, c.IntradayAlert, c.Introspection, c.KbCase, c.KbChunk,
-		c.KbDocument, c.LhbSeat, c.LhbSeatProfile, c.LimitBoard, c.LimitPool,
-		c.LimitPremium, c.LimitReason, c.LlmCallLog, c.MacroSeries, c.MarginDetail,
-		c.MarginMarket, c.MarketBreadth, c.MarketData, c.MarketRegimeSnapshot,
-		c.MarketSentiment, c.MoneyFlow, c.MorningBriefing, c.NarrativeThread,
-		c.NewsSentiment, c.NotifyMessage, c.NotifyTierPref, c.OrderTrail, c.Outbox,
-		c.OverseasMapping, c.OverseasQuote, c.PaperRunSample, c.ParamProposal,
-		c.PolicyDiffRecord, c.Position, c.PredictionCheck, c.RawResponse,
-		c.ReportEstimate, c.ResearchJob, c.RiskCheck, c.RiskEvent, c.SeatStats,
-		c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember, c.ServiceInstance,
-		c.ShadowSignal, c.SignalEvent, c.SimBarCursor, c.SourceHealth,
-		c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
-		c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
+		c.EventPropagationHit, c.ExecutionIntent, c.ExitRule, c.FactorShadowRun,
+		c.FactorShadowScore, c.FinanceReport, c.HotRank, c.HsgtTop10,
+		c.HumanOverrideLog, c.IntelCluster, c.IntelFact, c.IntelLink, c.IntradayAlert,
+		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LhbSeat,
+		c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium, c.LimitReason,
+		c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket, c.MarketBreadth,
+		c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment, c.MoneyFlow,
+		c.MorningBriefing, c.NarrativeThread, c.NewsSentiment, c.NotifyMessage,
+		c.NotifyTierPref, c.OrderTrail, c.Outbox, c.OverseasMapping, c.OverseasQuote,
+		c.PaperRunSample, c.ParamProposal, c.PolicyDiffRecord, c.Position,
+		c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck,
+		c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
+		c.ServiceInstance, c.ShadowSignal, c.SignalEvent, c.SimBarCursor,
+		c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
+		c.StockDailyBasic, c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
 		c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback, c.StrategyLibrary,
 		c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash, c.TradeFill,
 		c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
@@ -890,21 +908,21 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.DecisionPlan, c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare,
 		c.EventAbnormalReturn, c.EventCalendar, c.EventDisposition, c.EventImpactCoef,
 		c.EventImpactForecast, c.EventImpactProfile, c.EventImpactSettlement,
-		c.EventPropagationHit, c.ExecutionIntent, c.ExitRule, c.FinanceReport,
-		c.HotRank, c.HsgtTop10, c.HumanOverrideLog, c.IntelCluster, c.IntelFact,
-		c.IntelLink, c.IntradayAlert, c.Introspection, c.KbCase, c.KbChunk,
-		c.KbDocument, c.LhbSeat, c.LhbSeatProfile, c.LimitBoard, c.LimitPool,
-		c.LimitPremium, c.LimitReason, c.LlmCallLog, c.MacroSeries, c.MarginDetail,
-		c.MarginMarket, c.MarketBreadth, c.MarketData, c.MarketRegimeSnapshot,
-		c.MarketSentiment, c.MoneyFlow, c.MorningBriefing, c.NarrativeThread,
-		c.NewsSentiment, c.NotifyMessage, c.NotifyTierPref, c.OrderTrail, c.Outbox,
-		c.OverseasMapping, c.OverseasQuote, c.PaperRunSample, c.ParamProposal,
-		c.PolicyDiffRecord, c.Position, c.PredictionCheck, c.RawResponse,
-		c.ReportEstimate, c.ResearchJob, c.RiskCheck, c.RiskEvent, c.SeatStats,
-		c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember, c.ServiceInstance,
-		c.ShadowSignal, c.SignalEvent, c.SimBarCursor, c.SourceHealth,
-		c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
-		c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
+		c.EventPropagationHit, c.ExecutionIntent, c.ExitRule, c.FactorShadowRun,
+		c.FactorShadowScore, c.FinanceReport, c.HotRank, c.HsgtTop10,
+		c.HumanOverrideLog, c.IntelCluster, c.IntelFact, c.IntelLink, c.IntradayAlert,
+		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LhbSeat,
+		c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium, c.LimitReason,
+		c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket, c.MarketBreadth,
+		c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment, c.MoneyFlow,
+		c.MorningBriefing, c.NarrativeThread, c.NewsSentiment, c.NotifyMessage,
+		c.NotifyTierPref, c.OrderTrail, c.Outbox, c.OverseasMapping, c.OverseasQuote,
+		c.PaperRunSample, c.ParamProposal, c.PolicyDiffRecord, c.Position,
+		c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck,
+		c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
+		c.ServiceInstance, c.ShadowSignal, c.SignalEvent, c.SimBarCursor,
+		c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
+		c.StockDailyBasic, c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
 		c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback, c.StrategyLibrary,
 		c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash, c.TradeFill,
 		c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
@@ -987,6 +1005,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ExecutionIntent.mutate(ctx, m)
 	case *ExitRuleMutation:
 		return c.ExitRule.mutate(ctx, m)
+	case *FactorShadowRunMutation:
+		return c.FactorShadowRun.mutate(ctx, m)
+	case *FactorShadowScoreMutation:
+		return c.FactorShadowScore.mutate(ctx, m)
 	case *FinanceReportMutation:
 		return c.FinanceReport.mutate(ctx, m)
 	case *HotRankMutation:
@@ -1107,6 +1129,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.StockBasic.mutate(ctx, m)
 	case *StockBlacklistMutation:
 		return c.StockBlacklist.mutate(ctx, m)
+	case *StockDailyBasicMutation:
+		return c.StockDailyBasic.mutate(ctx, m)
 	case *StockDriverAttributionMutation:
 		return c.StockDriverAttribution.mutate(ctx, m)
 	case *StockFactorMutation:
@@ -5798,6 +5822,272 @@ func (c *ExitRuleClient) mutate(ctx context.Context, m *ExitRuleMutation) (Value
 		return (&ExitRuleDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ExitRule mutation op: %q", m.Op())
+	}
+}
+
+// FactorShadowRunClient is a client for the FactorShadowRun schema.
+type FactorShadowRunClient struct {
+	config
+}
+
+// NewFactorShadowRunClient returns a client for the FactorShadowRun from the given config.
+func NewFactorShadowRunClient(c config) *FactorShadowRunClient {
+	return &FactorShadowRunClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `factorshadowrun.Hooks(f(g(h())))`.
+func (c *FactorShadowRunClient) Use(hooks ...Hook) {
+	c.hooks.FactorShadowRun = append(c.hooks.FactorShadowRun, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `factorshadowrun.Intercept(f(g(h())))`.
+func (c *FactorShadowRunClient) Intercept(interceptors ...Interceptor) {
+	c.inters.FactorShadowRun = append(c.inters.FactorShadowRun, interceptors...)
+}
+
+// Create returns a builder for creating a FactorShadowRun entity.
+func (c *FactorShadowRunClient) Create() *FactorShadowRunCreate {
+	mutation := newFactorShadowRunMutation(c.config, OpCreate)
+	return &FactorShadowRunCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of FactorShadowRun entities.
+func (c *FactorShadowRunClient) CreateBulk(builders ...*FactorShadowRunCreate) *FactorShadowRunCreateBulk {
+	return &FactorShadowRunCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *FactorShadowRunClient) MapCreateBulk(slice any, setFunc func(*FactorShadowRunCreate, int)) *FactorShadowRunCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &FactorShadowRunCreateBulk{err: fmt.Errorf("calling to FactorShadowRunClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*FactorShadowRunCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &FactorShadowRunCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for FactorShadowRun.
+func (c *FactorShadowRunClient) Update() *FactorShadowRunUpdate {
+	mutation := newFactorShadowRunMutation(c.config, OpUpdate)
+	return &FactorShadowRunUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *FactorShadowRunClient) UpdateOne(_m *FactorShadowRun) *FactorShadowRunUpdateOne {
+	mutation := newFactorShadowRunMutation(c.config, OpUpdateOne, withFactorShadowRun(_m))
+	return &FactorShadowRunUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *FactorShadowRunClient) UpdateOneID(id int) *FactorShadowRunUpdateOne {
+	mutation := newFactorShadowRunMutation(c.config, OpUpdateOne, withFactorShadowRunID(id))
+	return &FactorShadowRunUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for FactorShadowRun.
+func (c *FactorShadowRunClient) Delete() *FactorShadowRunDelete {
+	mutation := newFactorShadowRunMutation(c.config, OpDelete)
+	return &FactorShadowRunDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *FactorShadowRunClient) DeleteOne(_m *FactorShadowRun) *FactorShadowRunDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *FactorShadowRunClient) DeleteOneID(id int) *FactorShadowRunDeleteOne {
+	builder := c.Delete().Where(factorshadowrun.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &FactorShadowRunDeleteOne{builder}
+}
+
+// Query returns a query builder for FactorShadowRun.
+func (c *FactorShadowRunClient) Query() *FactorShadowRunQuery {
+	return &FactorShadowRunQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeFactorShadowRun},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a FactorShadowRun entity by its id.
+func (c *FactorShadowRunClient) Get(ctx context.Context, id int) (*FactorShadowRun, error) {
+	return c.Query().Where(factorshadowrun.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *FactorShadowRunClient) GetX(ctx context.Context, id int) *FactorShadowRun {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *FactorShadowRunClient) Hooks() []Hook {
+	return c.hooks.FactorShadowRun
+}
+
+// Interceptors returns the client interceptors.
+func (c *FactorShadowRunClient) Interceptors() []Interceptor {
+	return c.inters.FactorShadowRun
+}
+
+func (c *FactorShadowRunClient) mutate(ctx context.Context, m *FactorShadowRunMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&FactorShadowRunCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&FactorShadowRunUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&FactorShadowRunUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&FactorShadowRunDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown FactorShadowRun mutation op: %q", m.Op())
+	}
+}
+
+// FactorShadowScoreClient is a client for the FactorShadowScore schema.
+type FactorShadowScoreClient struct {
+	config
+}
+
+// NewFactorShadowScoreClient returns a client for the FactorShadowScore from the given config.
+func NewFactorShadowScoreClient(c config) *FactorShadowScoreClient {
+	return &FactorShadowScoreClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `factorshadowscore.Hooks(f(g(h())))`.
+func (c *FactorShadowScoreClient) Use(hooks ...Hook) {
+	c.hooks.FactorShadowScore = append(c.hooks.FactorShadowScore, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `factorshadowscore.Intercept(f(g(h())))`.
+func (c *FactorShadowScoreClient) Intercept(interceptors ...Interceptor) {
+	c.inters.FactorShadowScore = append(c.inters.FactorShadowScore, interceptors...)
+}
+
+// Create returns a builder for creating a FactorShadowScore entity.
+func (c *FactorShadowScoreClient) Create() *FactorShadowScoreCreate {
+	mutation := newFactorShadowScoreMutation(c.config, OpCreate)
+	return &FactorShadowScoreCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of FactorShadowScore entities.
+func (c *FactorShadowScoreClient) CreateBulk(builders ...*FactorShadowScoreCreate) *FactorShadowScoreCreateBulk {
+	return &FactorShadowScoreCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *FactorShadowScoreClient) MapCreateBulk(slice any, setFunc func(*FactorShadowScoreCreate, int)) *FactorShadowScoreCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &FactorShadowScoreCreateBulk{err: fmt.Errorf("calling to FactorShadowScoreClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*FactorShadowScoreCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &FactorShadowScoreCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for FactorShadowScore.
+func (c *FactorShadowScoreClient) Update() *FactorShadowScoreUpdate {
+	mutation := newFactorShadowScoreMutation(c.config, OpUpdate)
+	return &FactorShadowScoreUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *FactorShadowScoreClient) UpdateOne(_m *FactorShadowScore) *FactorShadowScoreUpdateOne {
+	mutation := newFactorShadowScoreMutation(c.config, OpUpdateOne, withFactorShadowScore(_m))
+	return &FactorShadowScoreUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *FactorShadowScoreClient) UpdateOneID(id int) *FactorShadowScoreUpdateOne {
+	mutation := newFactorShadowScoreMutation(c.config, OpUpdateOne, withFactorShadowScoreID(id))
+	return &FactorShadowScoreUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for FactorShadowScore.
+func (c *FactorShadowScoreClient) Delete() *FactorShadowScoreDelete {
+	mutation := newFactorShadowScoreMutation(c.config, OpDelete)
+	return &FactorShadowScoreDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *FactorShadowScoreClient) DeleteOne(_m *FactorShadowScore) *FactorShadowScoreDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *FactorShadowScoreClient) DeleteOneID(id int) *FactorShadowScoreDeleteOne {
+	builder := c.Delete().Where(factorshadowscore.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &FactorShadowScoreDeleteOne{builder}
+}
+
+// Query returns a query builder for FactorShadowScore.
+func (c *FactorShadowScoreClient) Query() *FactorShadowScoreQuery {
+	return &FactorShadowScoreQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeFactorShadowScore},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a FactorShadowScore entity by its id.
+func (c *FactorShadowScoreClient) Get(ctx context.Context, id int) (*FactorShadowScore, error) {
+	return c.Query().Where(factorshadowscore.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *FactorShadowScoreClient) GetX(ctx context.Context, id int) *FactorShadowScore {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *FactorShadowScoreClient) Hooks() []Hook {
+	return c.hooks.FactorShadowScore
+}
+
+// Interceptors returns the client interceptors.
+func (c *FactorShadowScoreClient) Interceptors() []Interceptor {
+	return c.inters.FactorShadowScore
+}
+
+func (c *FactorShadowScoreClient) mutate(ctx context.Context, m *FactorShadowScoreMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&FactorShadowScoreCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&FactorShadowScoreUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&FactorShadowScoreUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&FactorShadowScoreDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown FactorShadowScore mutation op: %q", m.Op())
 	}
 }
 
@@ -13845,6 +14135,139 @@ func (c *StockBlacklistClient) mutate(ctx context.Context, m *StockBlacklistMuta
 	}
 }
 
+// StockDailyBasicClient is a client for the StockDailyBasic schema.
+type StockDailyBasicClient struct {
+	config
+}
+
+// NewStockDailyBasicClient returns a client for the StockDailyBasic from the given config.
+func NewStockDailyBasicClient(c config) *StockDailyBasicClient {
+	return &StockDailyBasicClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `stockdailybasic.Hooks(f(g(h())))`.
+func (c *StockDailyBasicClient) Use(hooks ...Hook) {
+	c.hooks.StockDailyBasic = append(c.hooks.StockDailyBasic, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `stockdailybasic.Intercept(f(g(h())))`.
+func (c *StockDailyBasicClient) Intercept(interceptors ...Interceptor) {
+	c.inters.StockDailyBasic = append(c.inters.StockDailyBasic, interceptors...)
+}
+
+// Create returns a builder for creating a StockDailyBasic entity.
+func (c *StockDailyBasicClient) Create() *StockDailyBasicCreate {
+	mutation := newStockDailyBasicMutation(c.config, OpCreate)
+	return &StockDailyBasicCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of StockDailyBasic entities.
+func (c *StockDailyBasicClient) CreateBulk(builders ...*StockDailyBasicCreate) *StockDailyBasicCreateBulk {
+	return &StockDailyBasicCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *StockDailyBasicClient) MapCreateBulk(slice any, setFunc func(*StockDailyBasicCreate, int)) *StockDailyBasicCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &StockDailyBasicCreateBulk{err: fmt.Errorf("calling to StockDailyBasicClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*StockDailyBasicCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &StockDailyBasicCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for StockDailyBasic.
+func (c *StockDailyBasicClient) Update() *StockDailyBasicUpdate {
+	mutation := newStockDailyBasicMutation(c.config, OpUpdate)
+	return &StockDailyBasicUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *StockDailyBasicClient) UpdateOne(_m *StockDailyBasic) *StockDailyBasicUpdateOne {
+	mutation := newStockDailyBasicMutation(c.config, OpUpdateOne, withStockDailyBasic(_m))
+	return &StockDailyBasicUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *StockDailyBasicClient) UpdateOneID(id int) *StockDailyBasicUpdateOne {
+	mutation := newStockDailyBasicMutation(c.config, OpUpdateOne, withStockDailyBasicID(id))
+	return &StockDailyBasicUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for StockDailyBasic.
+func (c *StockDailyBasicClient) Delete() *StockDailyBasicDelete {
+	mutation := newStockDailyBasicMutation(c.config, OpDelete)
+	return &StockDailyBasicDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *StockDailyBasicClient) DeleteOne(_m *StockDailyBasic) *StockDailyBasicDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *StockDailyBasicClient) DeleteOneID(id int) *StockDailyBasicDeleteOne {
+	builder := c.Delete().Where(stockdailybasic.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &StockDailyBasicDeleteOne{builder}
+}
+
+// Query returns a query builder for StockDailyBasic.
+func (c *StockDailyBasicClient) Query() *StockDailyBasicQuery {
+	return &StockDailyBasicQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeStockDailyBasic},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a StockDailyBasic entity by its id.
+func (c *StockDailyBasicClient) Get(ctx context.Context, id int) (*StockDailyBasic, error) {
+	return c.Query().Where(stockdailybasic.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *StockDailyBasicClient) GetX(ctx context.Context, id int) *StockDailyBasic {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *StockDailyBasicClient) Hooks() []Hook {
+	return c.hooks.StockDailyBasic
+}
+
+// Interceptors returns the client interceptors.
+func (c *StockDailyBasicClient) Interceptors() []Interceptor {
+	return c.inters.StockDailyBasic
+}
+
+func (c *StockDailyBasicClient) mutate(ctx context.Context, m *StockDailyBasicMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&StockDailyBasicCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&StockDailyBasicUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&StockDailyBasicUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&StockDailyBasicDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown StockDailyBasic mutation op: %q", m.Op())
+	}
+}
+
 // StockDriverAttributionClient is a client for the StockDriverAttribution schema.
 type StockDriverAttributionClient struct {
 	config
@@ -16116,21 +16539,22 @@ type (
 		DayPlan, DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare,
 		EventAbnormalReturn, EventCalendar, EventDisposition, EventImpactCoef,
 		EventImpactForecast, EventImpactProfile, EventImpactSettlement,
-		EventPropagationHit, ExecutionIntent, ExitRule, FinanceReport, HotRank,
-		HsgtTop10, HumanOverrideLog, IntelCluster, IntelFact, IntelLink, IntradayAlert,
-		Introspection, KbCase, KbChunk, KbDocument, LhbSeat, LhbSeatProfile,
-		LimitBoard, LimitPool, LimitPremium, LimitReason, LlmCallLog, MacroSeries,
-		MarginDetail, MarginMarket, MarketBreadth, MarketData, MarketRegimeSnapshot,
-		MarketSentiment, MoneyFlow, MorningBriefing, NarrativeThread, NewsSentiment,
-		NotifyMessage, NotifyTierPref, OrderTrail, Outbox, OverseasMapping,
-		OverseasQuote, PaperRunSample, ParamProposal, PolicyDiffRecord, Position,
-		PredictionCheck, RawResponse, ReportEstimate, ResearchJob, RiskCheck,
-		RiskEvent, SeatStats, SeatTag, Sector, SectorHeat, SectorMember,
-		ServiceInstance, ShadowSignal, SignalEvent, SimBarCursor, SourceHealth,
-		SourceStateLog, StockAlias, StockBasic, StockBlacklist, StockDriverAttribution,
-		StockFactor, StockNameHistory, StrategyCandidate, StrategyConfig,
-		StrategyFeedback, StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar,
-		TradeCash, TradeFill, TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
+		EventPropagationHit, ExecutionIntent, ExitRule, FactorShadowRun,
+		FactorShadowScore, FinanceReport, HotRank, HsgtTop10, HumanOverrideLog,
+		IntelCluster, IntelFact, IntelLink, IntradayAlert, Introspection, KbCase,
+		KbChunk, KbDocument, LhbSeat, LhbSeatProfile, LimitBoard, LimitPool,
+		LimitPremium, LimitReason, LlmCallLog, MacroSeries, MarginDetail, MarginMarket,
+		MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment, MoneyFlow,
+		MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage, NotifyTierPref,
+		OrderTrail, Outbox, OverseasMapping, OverseasQuote, PaperRunSample,
+		ParamProposal, PolicyDiffRecord, Position, PredictionCheck, RawResponse,
+		ReportEstimate, ResearchJob, RiskCheck, RiskEvent, SeatStats, SeatTag, Sector,
+		SectorHeat, SectorMember, ServiceInstance, ShadowSignal, SignalEvent,
+		SimBarCursor, SourceHealth, SourceStateLog, StockAlias, StockBasic,
+		StockBlacklist, StockDailyBasic, StockDriverAttribution, StockFactor,
+		StockNameHistory, StrategyCandidate, StrategyConfig, StrategyFeedback,
+		StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar, TradeCash, TradeFill,
+		TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
 		WorkspaceUserPref []ent.Hook
 	}
 	inters struct {
@@ -16141,21 +16565,22 @@ type (
 		DayPlan, DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare,
 		EventAbnormalReturn, EventCalendar, EventDisposition, EventImpactCoef,
 		EventImpactForecast, EventImpactProfile, EventImpactSettlement,
-		EventPropagationHit, ExecutionIntent, ExitRule, FinanceReport, HotRank,
-		HsgtTop10, HumanOverrideLog, IntelCluster, IntelFact, IntelLink, IntradayAlert,
-		Introspection, KbCase, KbChunk, KbDocument, LhbSeat, LhbSeatProfile,
-		LimitBoard, LimitPool, LimitPremium, LimitReason, LlmCallLog, MacroSeries,
-		MarginDetail, MarginMarket, MarketBreadth, MarketData, MarketRegimeSnapshot,
-		MarketSentiment, MoneyFlow, MorningBriefing, NarrativeThread, NewsSentiment,
-		NotifyMessage, NotifyTierPref, OrderTrail, Outbox, OverseasMapping,
-		OverseasQuote, PaperRunSample, ParamProposal, PolicyDiffRecord, Position,
-		PredictionCheck, RawResponse, ReportEstimate, ResearchJob, RiskCheck,
-		RiskEvent, SeatStats, SeatTag, Sector, SectorHeat, SectorMember,
-		ServiceInstance, ShadowSignal, SignalEvent, SimBarCursor, SourceHealth,
-		SourceStateLog, StockAlias, StockBasic, StockBlacklist, StockDriverAttribution,
-		StockFactor, StockNameHistory, StrategyCandidate, StrategyConfig,
-		StrategyFeedback, StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar,
-		TradeCash, TradeFill, TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
+		EventPropagationHit, ExecutionIntent, ExitRule, FactorShadowRun,
+		FactorShadowScore, FinanceReport, HotRank, HsgtTop10, HumanOverrideLog,
+		IntelCluster, IntelFact, IntelLink, IntradayAlert, Introspection, KbCase,
+		KbChunk, KbDocument, LhbSeat, LhbSeatProfile, LimitBoard, LimitPool,
+		LimitPremium, LimitReason, LlmCallLog, MacroSeries, MarginDetail, MarginMarket,
+		MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment, MoneyFlow,
+		MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage, NotifyTierPref,
+		OrderTrail, Outbox, OverseasMapping, OverseasQuote, PaperRunSample,
+		ParamProposal, PolicyDiffRecord, Position, PredictionCheck, RawResponse,
+		ReportEstimate, ResearchJob, RiskCheck, RiskEvent, SeatStats, SeatTag, Sector,
+		SectorHeat, SectorMember, ServiceInstance, ShadowSignal, SignalEvent,
+		SimBarCursor, SourceHealth, SourceStateLog, StockAlias, StockBasic,
+		StockBlacklist, StockDailyBasic, StockDriverAttribution, StockFactor,
+		StockNameHistory, StrategyCandidate, StrategyConfig, StrategyFeedback,
+		StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar, TradeCash, TradeFill,
+		TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
 		WorkspaceUserPref []ent.Interceptor
 	}
 )

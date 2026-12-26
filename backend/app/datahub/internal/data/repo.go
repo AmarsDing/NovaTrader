@@ -33,6 +33,7 @@ import (
 	"server/ent/sectormember"
 	"server/ent/sourcehealth"
 	"server/ent/stockbasic"
+	"server/ent/stockdailybasic"
 	"server/ent/stocknamehistory"
 	"server/ent/tradesignal"
 	"server/pkg/dataset"
@@ -1152,6 +1153,9 @@ func (r *Repo) DomainRows(ctx context.Context, domain string, from, to time.Time
 		return r.client.DatasetRecord.Query().
 			Where(datasetrecord.DomainEQ("block_trade"),
 				datasetrecord.EventTimeGTE(day(from)), datasetrecord.EventTimeLTE(day(to))).Count(ctx)
+	case biz.DomainDailyBasic:
+		return r.client.StockDailyBasic.Query().
+			Where(stockdailybasic.TradeDateGTE(day(from)), stockdailybasic.TradeDateLTE(day(to))).Count(ctx)
 	case biz.DomainLimitPool:
 		// trade_date 由 UpsertLimitPool 用 day()（上海零点）写入，读侧同口径。
 		return r.client.LimitPool.Query().

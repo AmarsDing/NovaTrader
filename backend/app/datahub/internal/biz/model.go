@@ -24,6 +24,7 @@ const (
 	DomainMargin       = "margin"
 	DomainMarginMkt    = "margin_mkt"
 	DomainHsgtTop10    = "hsgt_top10"
+	DomainDailyBasic   = "daily_basic"
 	DomainSector       = "sector"
 	DomainSectorQuote  = "sector_quote"
 	DomainFinance      = "finance"
@@ -81,12 +82,12 @@ type Security struct {
 	FloatShare *int64
 	FreeShare  *int64 // 自由流通股本，股
 	// 估值四件套（东财 clist f115/f23/f21/f20，日级字典口径）；未采集=nil，UPSERT 可空覆盖只写有值。
-	PeTtm   *float64
-	Pb      *float64
-	CircMv  *float64
-	TotalMv *float64
-	ST         bool
-	Suspended  bool
+	PeTtm     *float64
+	Pb        *float64
+	CircMv    *float64
+	TotalMv   *float64
+	ST        bool
+	Suspended bool
 }
 
 // NameChange 是一段证券简称。回测按交易日取当时名称判定 ST，End 含当日，空表示至今。
@@ -241,6 +242,15 @@ type MarginMkt struct {
 	Rqye     *float64 // 融券余额，元
 	Rqmcl    *int64   // 融券卖出量，股
 	Rzrqye   *float64 // 融资融券余额，元
+}
+
+// DailyBasic 是一只股票某日的股本、市值与换手。源头没给的列为 nil。
+type DailyBasic struct {
+	Symbol                            string
+	Turnover, TurnoverFree            *float64 // 小数
+	TotalShare, FloatShare, FreeShare *int64   // 股
+	TotalMv, CircMv                   *float64 // 元
+	Close                             *float64 // 元，只用来核对单位，不入库
 }
 
 // HsgtTop 沪深股通十大成交股。

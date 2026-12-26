@@ -404,6 +404,7 @@ const DATAHUB_DOMAIN_LABEL: Record<string, string> = {
   margin: '融资融券',
   margin_mkt: '两融大盘',
   hsgt_top10: '北向十大成交',
+  daily_basic: '每日市值与换手',
   sector: '板块与成分',
   sector_quote: '板块行情',
   finance: '财务数据',
@@ -419,7 +420,7 @@ const DATAHUB_DOMAIN_LABEL: Record<string, string> = {
   index: '指数快照',
 }
 
-/** DataHub 数据域枚举 → 中文业务名（覆盖全 24 域，避免源卡与工单裸显 announcement / block_trade / finance 等英文键）。 */
+/** DataHub 数据域枚举 → 中文业务名（覆盖全 25 域，避免源卡与工单裸显 announcement / block_trade / finance 等英文键）。 */
 export function datahubDomainLabel(domain: unknown): string {
   const raw = String(domain || '').trim()
   if (!raw) return '—'

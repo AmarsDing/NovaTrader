@@ -111,6 +111,12 @@ type ExecutionIntent func(*sql.Selector)
 // ExitRule is the predicate function for exitrule builders.
 type ExitRule func(*sql.Selector)
 
+// FactorShadowRun is the predicate function for factorshadowrun builders.
+type FactorShadowRun func(*sql.Selector)
+
+// FactorShadowScore is the predicate function for factorshadowscore builders.
+type FactorShadowScore func(*sql.Selector)
+
 // FinanceReport is the predicate function for financereport builders.
 type FinanceReport func(*sql.Selector)
 
@@ -290,6 +296,9 @@ type StockBasic func(*sql.Selector)
 
 // StockBlacklist is the predicate function for stockblacklist builders.
 type StockBlacklist func(*sql.Selector)
+
+// StockDailyBasic is the predicate function for stockdailybasic builders.
+type StockDailyBasic func(*sql.Selector)
 
 // StockDriverAttribution is the predicate function for stockdriverattribution builders.
 type StockDriverAttribution func(*sql.Selector)

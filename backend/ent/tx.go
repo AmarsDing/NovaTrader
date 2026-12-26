@@ -82,6 +82,10 @@ type Tx struct {
 	ExecutionIntent *ExecutionIntentClient
 	// ExitRule is the client for interacting with the ExitRule builders.
 	ExitRule *ExitRuleClient
+	// FactorShadowRun is the client for interacting with the FactorShadowRun builders.
+	FactorShadowRun *FactorShadowRunClient
+	// FactorShadowScore is the client for interacting with the FactorShadowScore builders.
+	FactorShadowScore *FactorShadowScoreClient
 	// FinanceReport is the client for interacting with the FinanceReport builders.
 	FinanceReport *FinanceReportClient
 	// HotRank is the client for interacting with the HotRank builders.
@@ -202,6 +206,8 @@ type Tx struct {
 	StockBasic *StockBasicClient
 	// StockBlacklist is the client for interacting with the StockBlacklist builders.
 	StockBlacklist *StockBlacklistClient
+	// StockDailyBasic is the client for interacting with the StockDailyBasic builders.
+	StockDailyBasic *StockDailyBasicClient
 	// StockDriverAttribution is the client for interacting with the StockDriverAttribution builders.
 	StockDriverAttribution *StockDriverAttributionClient
 	// StockFactor is the client for interacting with the StockFactor builders.
@@ -402,6 +408,8 @@ func (tx *Tx) init() {
 	tx.EventPropagationHit = NewEventPropagationHitClient(tx.config)
 	tx.ExecutionIntent = NewExecutionIntentClient(tx.config)
 	tx.ExitRule = NewExitRuleClient(tx.config)
+	tx.FactorShadowRun = NewFactorShadowRunClient(tx.config)
+	tx.FactorShadowScore = NewFactorShadowScoreClient(tx.config)
 	tx.FinanceReport = NewFinanceReportClient(tx.config)
 	tx.HotRank = NewHotRankClient(tx.config)
 	tx.HsgtTop10 = NewHsgtTop10Client(tx.config)
@@ -462,6 +470,7 @@ func (tx *Tx) init() {
 	tx.StockAlias = NewStockAliasClient(tx.config)
 	tx.StockBasic = NewStockBasicClient(tx.config)
 	tx.StockBlacklist = NewStockBlacklistClient(tx.config)
+	tx.StockDailyBasic = NewStockDailyBasicClient(tx.config)
 	tx.StockDriverAttribution = NewStockDriverAttributionClient(tx.config)
 	tx.StockFactor = NewStockFactorClient(tx.config)
 	tx.StockNameHistory = NewStockNameHistoryClient(tx.config)

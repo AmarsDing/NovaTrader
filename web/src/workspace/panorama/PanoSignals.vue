@@ -17,6 +17,7 @@ import { useSymbolStore } from '@/stores/symbol'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import { useToast } from '@/ui/useToast'
+import PanoFactorShadow from '@/workspace/panorama/PanoFactorShadow.vue'
 import { rangeStart, sameSymbol, summarizeSignalHistory } from '@/view/panorama'
 import { caseSummary, OUTCOME_LABEL } from '@/view/signal-evidence'
 import { clock, pnlClass, price, ratioPct, sideLabel, signalStatusLabel, strategyLabel } from '@/utils/format'
@@ -196,6 +197,8 @@ function explainSignalWithAi(s: SignalItem) {
         </tbody>
       </table>
     </section>
+
+    <PanoFactorShadow :code="code" />
 
     <section class="pano-sec">
       <h3 class="pano-sec__t">

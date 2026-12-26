@@ -87,6 +87,8 @@ func (w *Worker) jobs() []scheduler.Job {
 		{Name: "datahub.money_flow", Spec: "30 16 * * *", TradingDayOnly: true, Timeout: 5 * time.Minute, Retry: 2, Run: day(biz.DomainMoneyFlow)},
 		{Name: "datahub.minute_bar", Spec: "40 16 * * *", TradingDayOnly: true, Timeout: 40 * time.Minute, Retry: 1, Run: day(biz.DomainMinuteBar)},
 		{Name: "datahub.hsgt", Spec: "50 16 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainHsgtTop10)},
+		// Tushare 在 15–17 点出当日股本与市值；影子评分的中性化版本 18:40 要用。
+		{Name: "datahub.daily_basic", Spec: "10 17 * * *", TradingDayOnly: true, Timeout: 5 * time.Minute, Retry: 2, Run: day(biz.DomainDailyBasic)},
 		{Name: "datahub.lhb", Spec: "30 17 * * *", TradingDayOnly: true, Timeout: 5 * time.Minute, Retry: 2, Run: day(biz.DomainLhb)},
 		// 大宗交易为盘后披露（东财 RPT_DATA_BLOCKTRADE 收盘后陆续出齐），排在龙虎榜之后入库。
 		{Name: "datahub.block_trade", Spec: "40 17 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: w.blockTradeDaily},

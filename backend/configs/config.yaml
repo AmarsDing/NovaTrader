@@ -266,6 +266,10 @@ datahub:
     hsgt_top10:
       enabled: true
       sources: [tushare, eastmoney]
+    # 每日换手、股本、市值历史。东财只有当天的值，历史回补只能靠 tushare（daily_basic 要 2000 积分）
+    daily_basic:
+      enabled: true
+      sources: [tushare, eastmoney]
     sector:
       enabled: true
       # 东财在前：通达信本地文件只有行业和用户自选板块，没有概念；两源板块代码也不同，频繁互换会让一只股票同时挂在两套行业下

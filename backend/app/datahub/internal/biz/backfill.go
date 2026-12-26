@@ -12,6 +12,7 @@ import (
 var BackfillDomains = map[string]bool{
 	DomainDailyBar: true, DomainAdjFactor: true, DomainMinuteBar: true, DomainMoneyFlow: true,
 	DomainLhb: true, DomainMargin: true, DomainMarginMkt: true, DomainHsgtTop10: true, DomainLimitPool: true,
+	DomainDailyBasic: true,
 	DomainFinance: true, DomainSecurity: true, DomainSector: true,
 	DomainUnlock: true, DomainBlockTrade: true,
 }
@@ -92,6 +93,8 @@ func (c *Collector) RunBackfill(ctx context.Context, job BackfillJob) BackfillJo
 			return c.CollectMargin(ctx, day, job.Source)
 		case DomainMarginMkt:
 			return c.CollectMarginMkt(ctx, day, job.Source)
+		case DomainDailyBasic:
+			return c.CollectDailyBasic(ctx, day, job.Source)
 		case DomainHsgtTop10:
 			return c.CollectHsgtTop10(ctx, day, job.Source)
 		case DomainLimitPool:
