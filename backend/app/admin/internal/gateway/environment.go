@@ -11,6 +11,7 @@ import (
 
 	v1 "server/api/admin/v1"
 	platform "server/api/platform/v1"
+	"server/pkg/internalhttp"
 	"server/pkg/observe"
 
 	"github.com/go-kratos/kratos/v2/errors"
@@ -105,7 +106,7 @@ func (g *Gate) collectEnvironment(ctx context.Context) *v1.GetEnvironmentReply {
 	out := &v1.GetEnvironmentReply{SchemaVersion: 1, Scope: "configured_service_processes", CacheSeconds: 5, ProbeTimeoutMs: int32(environmentTimeout / time.Millisecond), MaxParallelProbes: environmentParallel,
 		Services: make([]*v1.EnvironmentService, len(environmentServices)), Unsupported: []string{"unconfigured_hosts_and_processes", "load_balanced_sibling_instances", "broker_ack_confirmation", "cross_host_clock_skew", "end_to_end_latency", "host_cpu_and_disk_utilization", "unregistered_operations"},
 		Note: "固定配置服务的当前HTTP实例观测；收到消息、本地队列、业务完成分别计数。探针耗时仅为admin HTTP往返。未登记服务或操作保持未知，不等于故障或成功。"}
-	client := &http.Client{Timeout: environmentTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: environmentTimeout, Transport: internalhttp.Transport(nil), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	limit := make(chan struct{}, environmentParallel)
 	var wg sync.WaitGroup
 	for i, name := range environmentServices {

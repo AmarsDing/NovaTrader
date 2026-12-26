@@ -35,6 +35,7 @@ import (
 	"server/pkg/dbinit"
 	"server/pkg/llm"
 	"server/pkg/ntmcp"
+	"server/pkg/productmode"
 	alog "server/utils/log"
 )
 
@@ -67,6 +68,12 @@ func main() {
 	if !mc.Enabled {
 		// 默认关：进程无事可做，干净退出（部署窗口置 true + 配 token_ref 后再跑）。
 		logger.Log(log.LevelInfo, "msg", "nt-mcp disabled (ntmcp.enabled=false); exiting")
+		return
+	}
+
+	// 本进程直接读库里的信号与持仓，不经过网关的公开模式限制，所以公开模式下不提供。
+	if mode, _ := productmode.FromConfig(c); mode.Public() {
+		logger.Log(log.LevelWarn, "msg", "nt-mcp is not available when product.mode is public_research; exiting")
 		return
 	}
 

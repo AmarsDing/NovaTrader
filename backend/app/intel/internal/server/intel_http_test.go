@@ -12,6 +12,7 @@ import (
 	"server/app/intel/internal/biz"
 	"server/app/intel/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp/internalhttptest"
 
 	"github.com/go-kratos/kratos/v2/log"
 )
@@ -326,7 +327,7 @@ func TestIntelUpgradeHTTPEndpoints(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		req := httptest.NewRequest(method, path, &buf)
+		req := internalhttptest.NewRequest(method, path, &buf)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}

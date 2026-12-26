@@ -6,6 +6,7 @@
 import { computed, ref } from 'vue'
 import type { Briefing, EvidenceItem, NewsLineRow } from '@/api/brain'
 import SymbolName from '@/display/SymbolName.vue'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import { clock } from '@/utils/format'
 
 const props = defineProps<{
@@ -61,6 +62,7 @@ function verdictText(v: string): string {
         生成于 <span class="mono">{{ clock(briefing.createdAt) }}</span>
       </span>
       <div class="nd-sec__meta">
+        <NtAiLabel v-if="briefing && !briefing.degraded" />
         <span v-if="briefing?.degraded" class="nd-tag nd-tag--warn">模型降级</span>
         <span v-else-if="briefing" class="nd-tag nd-tag--ai">
           {{ briefing.omittedCount ? `略 ${briefing.omittedCount} 项无出处` : '三档核对通过' }}

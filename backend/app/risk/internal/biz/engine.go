@@ -740,7 +740,7 @@ func (e *Engine) OnOrderAction(p OrderActionPayload) {
 	r.RecordCancel(now)
 }
 
-// CheckCancel 执行独立撤单合规校验（R14 2025.07：速度上限 + 撤单率 ≤40% + 最小挂单留存 ≥3s）。
+// CheckCancel 执行独立撤单校验（R14 自设保守线：速度上限 + 撤单率 ≤40% + 最小挂单留存 ≥3s）。
 // 放行时计入 RecordCancel；保护性止损与 KillSwitch 显式豁免最小留存与撤单率拦截。
 func (e *Engine) CheckCancel(ctx context.Context, account risk.AccountType, placedAt time.Time, protectiveStop bool) (risk.Decision, time.Duration) {
 	start := time.Now()

@@ -9,6 +9,8 @@ import (
 	"server/app/admin/internal/gateway"
 	"server/app/admin/internal/server"
 	"server/conf"
+	"server/pkg/internalhttp"
+	"server/pkg/productmode"
 	cfgsecret "server/pkg/secret"
 	alog "server/utils/log"
 
@@ -64,6 +66,15 @@ func main() {
 		"trace.id", tracing.TraceID(),
 		"span.id", tracing.SpanID(),
 	)
+	// 令牌太短时网关带不出它，所有上游都会 401；不如启动就说清楚。
+	if _, err := internalhttp.Token(); err != nil {
+		panic(err)
+	}
+	mode, modeOK := productmode.FromConfig(c)
+	productmode.Set(mode)
+	if !modeOK {
+		log.NewHelper(logger).Errorf("product.mode 的值无法识别，已按 %s 处理（可选：%s、%s）", mode, productmode.SelfUse, productmode.PublicResearch)
+	}
 	secret := ""
 	if bc.GetAuth() != nil {
 		secret = bc.GetAuth().GetKey()
@@ -77,6 +88,7 @@ func main() {
 		log.NewHelper(logger).Warnf("读取网关账号：%v", err)
 	}
 	settings := gateway.BuildSettings(users, upstream, secret)
+	settings.Mode = mode
 	if bc.GetRedis() != nil {
 		settings.RedisAddr = bc.GetRedis().GetAddr()
 	}

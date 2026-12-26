@@ -9,6 +9,7 @@ import (
 	intv1 "server/api/intel/v1"
 	"server/app/brain/internal/biz"
 	"server/conf"
+	"server/pkg/internalhttp"
 
 	"github.com/go-kratos/kratos/v2/log"
 	khttp "github.com/go-kratos/kratos/v2/transport/http"
@@ -25,7 +26,7 @@ func NewKnowledgeClient(c *conf.Brain, logger log.Logger) (biz.KnowledgeClient, 
 		log.NewHelper(logger).Warn("brain: intel_addr is empty, kb case evidence will be kb_missing")
 		return nil, func() {}, nil
 	}
-	conn, err := khttp.NewClient(context.Background(), khttp.WithEndpoint(addr), khttp.WithTimeout(5*time.Second))
+	conn, err := khttp.NewClient(context.Background(), khttp.WithEndpoint(addr), khttp.WithTimeout(5*time.Second), khttp.WithTransport(internalhttp.Transport(nil)))
 	if err != nil {
 		return nil, nil, err
 	}

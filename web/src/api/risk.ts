@@ -67,9 +67,9 @@ export const RISK_RULE_CATALOG: readonly RiskRuleMeta[] = [
   { code: 'R13', name: '禁止自成交', effect: '阻断', summary: '同账户同代码反向活动挂单拦截' },
   {
     code: 'R14',
-    name: '2025 合规三红线',
+    name: '程序化交易保守线（自设）',
     effect: '阻断',
-    summary: '300笔/s·2万笔/日 + 撤单≤40% / 留存≥3s / 量比≤5%',
+    summary: '高频认定线 300笔/s·2万笔/日（交易所）；撤单≤40% / 留存≥3s / 量比≤5% 为本系统自设保守线',
     defaults: {
       maxCancelRatio: RISK_DEFAULTS.maxCancelRatio,
       minOrderRestSec: RISK_DEFAULTS.minOrderRestSec,

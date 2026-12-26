@@ -60,6 +60,7 @@ import CheckpointDropdown from './copilot/CheckpointDropdown.vue'
 import CopilotIdleWorkspace from './copilot/CopilotIdleWorkspace.vue'
 import CopilotTelemetryStrip from './copilot/CopilotTelemetryStrip.vue'
 import InlineActionCard from './copilot/InlineActionCard.vue'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import MissingTasksPopover from './copilot/MissingTasksPopover.vue'
 import {
   applyCompletedStages,
@@ -1738,6 +1739,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="report-toolbar__right">
+            <NtAiLabel v-if="latestAnalysis && !latestAnalysis.aiDegraded" :model="latestAnalysis.model" />
             <NtTooltip v-if="validatorPill" :text="validatorPill.tip" placement="bottom">
               <NtBadge :tone="validatorPill.tone">{{ validatorPill.label }}</NtBadge>
             </NtTooltip>
@@ -1863,8 +1865,9 @@ onBeforeUnmount(() => {
       <!-- 对话与追问流 -->
       <div v-if="messages.length" class="chat-stream" aria-label="追问对话流">
         <div v-for="m in messages" :key="m.id" class="msg" :class="`msg--${m.role}`">
-          <div v-if="m.role === 'ai' && m.validation" class="msg__head">
-            <NtBadge :tone="m.validation.passed && !m.validation.degraded ? 'success' : 'warn'">
+          <div v-if="m.role === 'ai'" class="msg__head">
+            <NtAiLabel />
+            <NtBadge v-if="m.validation" :tone="m.validation.passed && !m.validation.degraded ? 'success' : 'warn'">
               {{ m.validation.passed && !m.validation.degraded ? '数字校验通过' : '降级提示' }}
             </NtBadge>
           </div>

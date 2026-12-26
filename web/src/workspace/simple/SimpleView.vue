@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
             <NtTerm term="建议总仓位">股票最多占总资产</NtTerm>
             <strong class="mono">{{ maxPos != null ? ratioPct(maxPos, 0) : '没取到' }}</strong>
           </p>
-          <p v-if="briefing?.headline && !briefing.stale" class="mood__brief" :title="briefing.headline">晨报：{{ briefing.headline }}</p>
+          <p v-if="briefing?.headline && !briefing.stale" class="mood__brief" :title="briefing.headline">晨报{{ briefing.degraded ? '' : '（AI 生成）' }}：{{ briefing.headline }}</p>
           <p v-else-if="!loading" class="mood__brief mood__brief--none">{{ briefingFailed || offline ? '晨报没取到' : '今天的晨报还没生成' }}</p>
         </div>
       </div>

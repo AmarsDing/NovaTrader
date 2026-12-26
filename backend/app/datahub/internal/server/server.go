@@ -23,7 +23,7 @@ var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 func NewHTTPServer(c *conf.Datahub, svc *service.DatahubService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Filter(internalhttp.Protect),
 		khttp.Address("127.0.0.1:2011"),
 	}
 	if h := c.GetHttp(); h != nil {
@@ -59,6 +59,8 @@ func NewHTTPServer(c *conf.Datahub, svc *service.DatahubService, logger log.Logg
 func NewGRPCServer(c *conf.Datahub, svc *service.DatahubService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
+		grpc.UnaryInterceptor(internalhttp.UnaryServer),
+		grpc.StreamInterceptor(internalhttp.StreamServer),
 		grpc.Address("127.0.0.1:2012"),
 	}
 	if g := c.GetGrpc(); g != nil {

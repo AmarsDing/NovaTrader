@@ -37,6 +37,7 @@ import { useSymbolStore } from '@/stores/symbol'
 import { pnlClass, price } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
+import { can, type Capability } from '@/utils/product'
 import { serverNow } from '@/utils/server-clock'
 import { formatDate, formatDateTime } from '@/utils/time'
 import { boardLimitLabel, extractMinefieldPills, rangeStart, sameSymbol } from '@/view/panorama'
@@ -65,7 +66,8 @@ const switchError = ref('')
 
 const VALID_SYMBOL_RE = /^\d{6}\.(SH|SZ|BJ)$/
 
-const TABS: Array<{ value: Exclude<F10Tab, 'finance'>; label: string }> = [
+const TAB_NEEDS: Partial<Record<F10Tab, Capability>> = { signals: 'stock_signals', mine: 'trading', ai: 'ai_analysis' }
+const ALL_TABS: Array<{ value: Exclude<F10Tab, 'finance'>; label: string }> = [
   { value: 'quote', label: '盘面' },
   { value: 'chips', label: '资金' },
   { value: 'overview', label: '基本面' },
@@ -74,6 +76,11 @@ const TABS: Array<{ value: Exclude<F10Tab, 'finance'>; label: string }> = [
   { value: 'mine', label: '我的' },
   { value: 'ai', label: '智脑' },
 ]
+const TABS = ALL_TABS.filter((t) => {
+  const need = TAB_NEEDS[t.value]
+  return !need || can(need)
+})
+if (!TABS.some((t) => t.value === store.tab) && store.tab !== 'finance') store.tab = 'quote'
 
 const PANO_COMPONENTS: Partial<Record<F10Tab, Component>> = {
   quote: PanoQuote,
@@ -96,7 +103,7 @@ const activePanoComponent = computed<Component | null>(() => PANO_COMPONENTS[tab
 const PREFS_KEY = 'nt.prefs.f10.v2'
 const PREFS_ALLOW = { tab: ['quote', 'chips', 'overview', 'announce', 'signals', 'mine', 'ai'] } as const
 const savedTab = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW).tab
-if (savedTab && store.tab === 'quote') store.tab = savedTab as F10Tab
+if (savedTab && store.tab === 'quote' && (savedTab === 'finance' || TABS.some((t) => t.value === savedTab))) store.tab = savedTab as F10Tab
 watch(
   () => store.tab,
   (value) => {

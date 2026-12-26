@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"server/pkg/events"
+	"server/pkg/productmode"
 	"server/pkg/symbol"
 	"server/utils/websocket"
 
@@ -166,6 +167,7 @@ type clientSubscription struct {
 //   - marketMu: 保护 market 待合并槽、depthBySymbol 五档缓存
 //   - busMu: 保护 NATS bus 连接与 ui_lease 发布钩子
 type Hub struct {
+	mode  productmode.Mode // 公开研究模式下只推行情
 	log   *log.Helper
 	epoch string
 
@@ -192,6 +194,7 @@ type Hub struct {
 
 func NewHub(logger log.Logger) *Hub {
 	h := &Hub{
+		mode:          productmode.Current(),
 		log:           log.NewHelper(log.With(logger, "module", "admin/hub")),
 		seq:           map[string]int64{},
 		buf:           map[string][]frame{},
@@ -340,6 +343,16 @@ func (h *Hub) publish(topic, event string, raw json.RawMessage, metadata map[str
 	}
 	if _, ok := allowedTopics[topic]; !ok {
 		return
+	}
+	if h.mode.Public() {
+		if topic != "market" {
+			return
+		}
+		clean, err := scrubJSON(raw)
+		if err != nil {
+			return
+		}
+		raw = clean
 	}
 	if event == "" {
 		event = topic

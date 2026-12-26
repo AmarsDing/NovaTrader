@@ -20,6 +20,8 @@ networks:
 
 x-common-env: &common-env
   TZ: Asia/Shanghai
+  # 三个容器共用同一个服务间令牌；内部端口对容器网络开放，缺了它各服务会拒绝启动。
+  NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
   TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
   NT_CONFIG_KEY: ${NT_CONFIG_KEY:-}
   NT_CONFIG_KEY_FILE: ${NT_CONFIG_KEY_FILE:-}
@@ -33,6 +35,10 @@ x-core-auth-env: &core-auth-env
   NT_TOKEN_TTL_HOURS: ${NT_TOKEN_TTL_HOURS:-24}
   NT_TRUSTED_PROXIES: ${NT_TRUSTED_PROXIES:-}
   NT_ALLOW_DEFAULT_PASSWORD: ${NT_ALLOW_DEFAULT_PASSWORD:-}
+  # 实盘通道准入声明，两项缺一就不装配 MiniQMT/文件单（见 deploy/README.md）。
+  NT_PRODUCT_MODE: ${NT_PRODUCT_MODE:-}
+  NT_LIVE_CLIENT_TYPE: ${NT_LIVE_CLIENT_TYPE:-}
+  NT_LIVE_BROKER_CONFIRMED: ${NT_LIVE_BROKER_CONFIRMED:-}
 
 x-common-logging: &common-logging
   driver: json-file

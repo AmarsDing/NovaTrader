@@ -9,6 +9,7 @@ import (
 	"server/app/strategy/internal/biz"
 	"server/app/strategy/internal/service"
 	"server/conf"
+	"server/pkg/internalhttp/internalhttptest"
 	"server/pkg/observe"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -19,7 +20,7 @@ func TestHTTPObservationMountedWithClosedStrategyContract(t *testing.T) {
 	uc := biz.NewUsecase(biz.NewSettings(nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, log.DefaultLogger)
 	srv := NewHTTPServer(&conf.Strategy{}, service.NewStrategyService(uc), log.DefaultLogger)
 	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/observability", nil))
+	srv.ServeHTTP(w, internalhttptest.NewRequest(http.MethodGet, "/internal/observability", nil))
 	if w.Code != 200 {
 		t.Fatalf("HTTP %d %s", w.Code, w.Body)
 	}

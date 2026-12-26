@@ -6,6 +6,7 @@
 import { computed, onMounted, ref } from 'vue'
 import * as httpMod from '@/api/http'
 import { getBriefing, runBriefing, type Briefing, type EvidenceItem } from '@/api/brain'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -224,6 +225,7 @@ onMounted(() => void load())
           placement="bottom"
         />
         <span v-if="briefing?.createdAt" class="nt-card-head__meta">生成 {{ clock(briefing.createdAt) }}</span>
+        <NtAiLabel v-if="briefing && !briefing.degraded" :time="briefing.createdAt ? clock(briefing.createdAt) : ''" />
         <NtBadge v-if="briefing?.degraded" :tone="degradedModel.tone" dot>{{ degradedModel.text }}</NtBadge>
         <NtBadge
           v-if="briefing && (briefing.omittedCount == null || briefing.omittedCount > 0)"

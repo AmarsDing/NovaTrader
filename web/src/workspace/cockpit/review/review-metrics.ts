@@ -9,6 +9,7 @@
  *
  * 严守「没取到 ≠ 0」：所有缺席统计量均为 null，绝不用 0 或伪造占位值掩盖。
  */
+import { AI_DISCLOSURE } from '@/ui/NtAiLabel.vue'
 import type { ArenaEntry, WhatIfPositionImpact, WhatIfPositionInput, WhatIfRequest, WhatIfResult } from '@/api/arena'
 import type { FrozenEmotion, ProgramReview } from '@/api/brain'
 import type { OverrideAlphaReport } from '@/api/hitl'
@@ -2215,7 +2216,8 @@ export function buildReviewMarkdown(payload: ReviewExportPayload): string {
   }
 
   if (payload.review?.lessons?.length) {
-    lines.push('## 10. 明日纪律', '')
+    // 教训要点只有 AI 复盘才有；导出后看不到页面标识，写进正文。
+    lines.push('## 10. 明日纪律', '', `> ${AI_DISCLOSURE}`, '')
     payload.review.lessons.forEach((l, i) => lines.push(`${i + 1}. ${l}`))
     lines.push('')
   }

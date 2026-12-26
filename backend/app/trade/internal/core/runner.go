@@ -117,6 +117,9 @@ func NewRunner(c *conf.Trade, e *biz.Engine, ch *brokerif.Tracker, live *LiveCha
 				r.publishChannel("emfile", from, to, at)
 			})
 		}
+		if live.blocked != "" && e != nil {
+			e.SetLiveBlocked(live.blocked)
+		}
 		if broker := live.ActiveBroker(); broker != nil {
 			e.AttachLiveBroker(broker)
 		}

@@ -24,7 +24,7 @@ var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 func NewHTTPServer(c *conf.Risk, svc *service.RiskService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Filter(internalhttp.Protect),
 		khttp.Address("127.0.0.1:2081"),
 	}
 	if h := c.GetHttp(); h != nil {
@@ -55,6 +55,8 @@ func NewHTTPServer(c *conf.Risk, svc *service.RiskService, logger log.Logger) *k
 func NewGRPCServer(c *conf.Risk, svc *service.RiskService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
+		grpc.UnaryInterceptor(internalhttp.UnaryServer),
+		grpc.StreamInterceptor(internalhttp.StreamServer),
 		grpc.Address("127.0.0.1:2082"),
 	}
 	if g := c.GetGrpc(); g != nil {

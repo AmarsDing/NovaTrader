@@ -58,7 +58,7 @@ const PLAYBOOK_CATALOG: PlaybookCatalogItem[] = [
   {
     id: 'Playbook6_BrokerDisconnectGhostOrder',
     code: 'PB6',
-    title: 'MiniQMT 断线自愈',
+    title: '实盘通道断线自愈',
     guardRule: '三方对账锁仓 · 价格笼子废单自愈',
   },
 ]
@@ -233,7 +233,7 @@ defineExpose({ load })
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">6 大极端处置剧本</h2>
         <NtHint
-          text="覆盖 A 股实盘 6 大尾部极端场景（PB1 一字跌停、PB2 炸板天地板、PB3 严重异动停牌线、PB4 公司行动避雷、PB5 R17 流动性踩踏四级降仓、PB6 MiniQMT 断线幽灵单自愈）。所有剧本严格 Fail-Closed，命中高危立即收紧新开仓闸门与仓位上限，所有委托仍须过 R01–R19 风控链。"
+          text="覆盖 A 股实盘 6 大尾部极端场景（PB1 一字跌停、PB2 炸板天地板、PB3 严重异动停牌线、PB4 公司行动避雷、PB5 R17 流动性踩踏四级降仓、PB6 实盘通道断线幽灵单自愈）。所有剧本严格 Fail-Closed，命中高危立即收紧新开仓闸门与仓位上限，所有委托仍须过 R01–R19 风控链。"
         />
         <NtBadge
           v-if="posture?.triggeredCount != null && posture.triggeredCount > 0"

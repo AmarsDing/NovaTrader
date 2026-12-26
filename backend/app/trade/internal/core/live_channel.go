@@ -40,13 +40,21 @@ type LiveChannel struct {
 	Client   *remote.Client
 	Tracker  *brokerif.Tracker
 	interval time.Duration
+	// blocked 非空表示配置了通道但准入声明不满足：不建客户端、不发任何请求，状态停在 down。
+	blocked string
 }
 
 // NewLiveChannel 是 wire 提供者：
 //   - 同时读取 MiniQMT 环境变量（NT_QMT_URL / NT_QMT_ACCOUNT_ID）与 conf.Trade.BrokerFile；
 //   - 若两路均未配置则返回 nil（读面如实缺席）；
-//   - 任一路配置在但起不来，则对应 Tracker 如实停在 down。
+//   - 任一路配置在但起不来，则对应 Tracker 如实停在 down；
+//   - 准入声明（LiveAccess）不满足时一律不建客户端，见 blockedLiveChannel。
 func NewLiveChannel(c *conf.Trade, logger log.Logger) *LiveChannel {
+	hasQMT := strings.TrimSpace(os.Getenv("NT_QMT_URL")) != ""
+	hasFile := strings.TrimSpace(c.GetBrokerFile().GetUrl()) != ""
+	if access := LiveAccessFromEnv(); !access.Allowed {
+		return blockedLiveChannel(hasQMT, hasFile, access, logger)
+	}
 	var qmtCfg *qmt.Config
 	if rawURL := strings.TrimSpace(os.Getenv("NT_QMT_URL")); rawURL != "" {
 		cfg := qmt.Config{
@@ -72,6 +80,28 @@ func NewLiveChannel(c *conf.Trade, logger log.Logger) *LiveChannel {
 		emCfg = c.GetBrokerFile()
 	}
 	return NewDualLiveChannel(qmtCfg, emCfg, logger)
+}
+
+// blockedLiveChannel 在准入声明不满足时代替真实装配：配置过的通道以 down 现身，
+// 让界面看得见「配了但停用」，而不是悄悄消失。
+func blockedLiveChannel(hasQMT, hasFile bool, access LiveAccess, logger log.Logger) *LiveChannel {
+	if !hasQMT && !hasFile {
+		return nil
+	}
+	log.NewHelper(log.With(logger, "module", "trade/live-channel")).Errorf("live channel not assembled: %s。%s", access.Reason, access.Notice)
+	down := func() *brokerif.Tracker {
+		t := brokerif.NewTracker(time.Now())
+		_ = t.Transition(brokerif.Down, time.Now())
+		return t
+	}
+	lc := &LiveChannel{interval: defaultLiveProbe, blocked: access.Reason}
+	if hasQMT {
+		lc.QMTTracker = down()
+	}
+	if hasFile {
+		lc.Tracker = down()
+	}
+	return lc
 }
 
 // NewDualLiveChannel 按显式配置装配 MiniQMT（主）与 emfile（备）双通道。

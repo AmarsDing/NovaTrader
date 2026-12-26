@@ -736,7 +736,7 @@ func ruleSelfTrade(in *Input, p *Params, vol int) outcome {
 	return pass(vol)
 }
 
-// CancelInput 是独立撤单合规校验的入参（R14 2025.07 撤单率 + 最小挂单留存硬门禁）。
+// CancelInput 是独立撤单校验的入参（R14 2025.07 撤单率 + 最小挂单留存硬门禁）。
 type CancelInput struct {
 	Now            time.Time `json:"now"`
 	PlacedAt       time.Time `json:"placed_at"`
@@ -795,7 +795,7 @@ func checkCancelCompliance(in CancelInput, p *Params) outcome {
 		rest := in.Now.Sub(in.PlacedAt)
 		minRest := time.Duration(minRestSec) * time.Second
 		if rest < minRest {
-			return reject("挂单留存 %.2f 秒，不满最小留存 %d 秒（防幌骗合规拦截）", rest.Seconds(), minRestSec)
+			return reject("挂单留存 %.2f 秒，不满最小留存 %d 秒（本系统自设，防频繁瞬时撤单）", rest.Seconds(), minRestSec)
 		}
 	}
 
@@ -808,7 +808,7 @@ func checkCancelCompliance(in CancelInput, p *Params) outcome {
 		if dailyOrders >= CancelRatioMinOrders {
 			projectedRatio := float64(c.CancelsToday+1) / float64(dailyOrders)
 			if projectedRatio > p.MaxCancelRatio+1e-9 {
-				return reject("撤单后当日撤单率将达 %.1f%%（%d/%d），超过合规上限 %.1f%%",
+				return reject("撤单后当日撤单率将达 %.1f%%（%d/%d），超过本系统自设上限 %.1f%%",
 					projectedRatio*100, c.CancelsToday+1, dailyOrders, p.MaxCancelRatio*100)
 			}
 		}
@@ -824,7 +824,7 @@ func ruleRate(in *Input, p *Params, vol int) outcome {
 	c := in.Counters
 	perSec, perDay := p.MaxOrdersPerSec, p.MaxOrdersPerDay
 	// 用户配置的速度上限是内部限额，不能挡住止损和人工卖出（指数急跌时十几只持仓会同一秒触发）；
-	// 高频认定线是合规硬约束，照旧生效。
+	// 交易所高频认定线是硬约束，照旧生效。
 	if sell := in.Order.Side == Sell && !in.Order.IsCancel; sell && (protective(in.Order) || in.Order.Source == Manual) {
 		perSec, perDay = HFTPerSecond-1, HFTPerDay-1
 	}
@@ -853,7 +853,7 @@ func ruleRate(in *Input, p *Params, vol int) outcome {
 		}
 		ratio := float64(cancels) / float64(dailyOrders)
 		if ratio > p.MaxCancelRatio+1e-9 {
-			return reject("当日撤单率 %.1f%%（%d/%d），超过合规上限 %.1f%%",
+			return reject("当日撤单率 %.1f%%（%d/%d），超过本系统自设上限 %.1f%%",
 				ratio*100, cancels, dailyOrders, p.MaxCancelRatio*100)
 		}
 	}
@@ -877,7 +877,7 @@ func ruleRate(in *Input, p *Params, vol int) outcome {
 			rest := in.Now.Sub(*in.Order.CancelPlacedAt)
 			minRest := time.Duration(minRestSec) * time.Second
 			if rest < minRest {
-				return reject("挂单留存 %.2f 秒，不满最小留存 %d 秒（防幌骗合规拦截）", rest.Seconds(), minRestSec)
+				return reject("挂单留存 %.2f 秒，不满最小留存 %d 秒（本系统自设，防频繁瞬时撤单）", rest.Seconds(), minRestSec)
 			}
 		}
 	}
@@ -889,22 +889,22 @@ func ruleRate(in *Input, p *Params, vol int) outcome {
 		switch {
 		case q.MinuteVolume != nil:
 			if *q.MinuteVolume <= 0 {
-				return reject("近 1 分钟市场成交量为 0（Fail-Closed），无法满足 1 分钟量比 ≤ %.1f%% 合规红线", p.MaxMinuteParticipation*100)
+				return reject("近 1 分钟市场成交量为 0（Fail-Closed），无法满足 1 分钟量比 ≤ %.1f%% 的自设上限", p.MaxMinuteParticipation*100)
 			}
 			totalVol := float64(vol + c.SymbolMinuteVolume)
 			part := totalVol / float64(*q.MinuteVolume)
 			if part > p.MaxMinuteParticipation+1e-9 {
-				return reject("1 分钟成交量占比 %.2f%%（%d/%d 股），超过合规上限 %.1f%%",
+				return reject("1 分钟成交量占比 %.2f%%（%d/%d 股），超过本系统自设上限 %.1f%%",
 					part*100, vol+c.SymbolMinuteVolume, *q.MinuteVolume, p.MaxMinuteParticipation*100)
 			}
 		case q.MinuteAmount != nil:
 			if *q.MinuteAmount <= 0 {
-				return reject("近 1 分钟市场成交额为 0（Fail-Closed），无法满足 1 分钟量比 ≤ %.1f%% 合规红线", p.MaxMinuteParticipation*100)
+				return reject("近 1 分钟市场成交额为 0（Fail-Closed），无法满足 1 分钟量比 ≤ %.1f%% 的自设上限", p.MaxMinuteParticipation*100)
 			}
 			totalAmt := in.Order.Price*float64(vol) + c.SymbolMinuteAmount
 			part := totalAmt / *q.MinuteAmount
 			if part > p.MaxMinuteParticipation+1e-9 {
-				return reject("1 分钟成交额占比 %.2f%%（%.0f/%.0f 元），超过合规上限 %.1f%%",
+				return reject("1 分钟成交额占比 %.2f%%（%.0f/%.0f 元），超过本系统自设上限 %.1f%%",
 					part*100, totalAmt, *q.MinuteAmount, p.MaxMinuteParticipation*100)
 			}
 		}

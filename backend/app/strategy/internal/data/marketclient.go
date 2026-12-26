@@ -15,6 +15,7 @@ import (
 
 	marketv1 "server/api/market/v1"
 	"server/conf"
+	"server/pkg/internalhttp"
 	"server/pkg/rules"
 	"server/pkg/tradecal"
 
@@ -76,7 +77,7 @@ func NewMarketClient(c *conf.Strategy, logger log.Logger) *marketClient {
 	}
 	return &marketClient{
 		addr: addr,
-		http: &http.Client{Timeout: 10 * time.Second},
+		http: internalhttp.Client(10 * time.Second),
 		log:  log.NewHelper(log.With(logger, "module", "strategy/market-client")),
 	}
 }

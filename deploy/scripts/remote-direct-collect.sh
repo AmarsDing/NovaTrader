@@ -10,10 +10,12 @@ pgrep -af 'go build|remote-rebuild|docker build' | head -10 || true
 collect() {
   local domain="$1" timeout="${2:-120}" body="${3:-{}}"
   echo "---- collect $domain (timeout=${timeout}s) ----"
-  docker exec nt-app wget -qO- -T "$timeout" \
+  # 令牌从容器自己的环境里取，不经过宿主机命令行；没配时发空头，单机默认照样放行。
+  docker exec nt-app sh -c 'wget -qO- -T "$1" \
     --header="Content-Type: application/json" \
-    --post-data="$body" \
-    "http://127.0.0.1:2011/v1/datahub/collect/${domain}" 2>&1 | head -c 400
+    --header="X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" \
+    --post-data="$2" \
+    "http://127.0.0.1:2011/v1/datahub/collect/$3"' _ "$timeout" "$body" "$domain" 2>&1 | head -c 400
   echo
 }
 

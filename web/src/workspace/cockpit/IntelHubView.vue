@@ -89,6 +89,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useF10Store } from '@/stores/f10'
 import { useSymbolStore } from '@/stores/symbol'
 import { getShellBridge } from '@/ui/shell-bridge'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
@@ -2281,6 +2282,7 @@ onBeforeUnmount(() => {
               {{ briefing.date || '今日' }}<template v-if="briefing.createdAt"> · {{ clock(briefing.createdAt) }}</template>
             </span>
             <div class="nd-sec__meta">
+              <NtAiLabel v-if="briefing && !briefing.degraded" />
               <span v-if="briefing?.degraded" class="nd-tag nd-tag--warn">模型降级</span>
               <NtButton v-if="!auth.isViewer()" size="sm" :loading="briefingBusy" @click="generateBriefing">
                 生成今日简报

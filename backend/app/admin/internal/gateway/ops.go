@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/go-redis/redis/v8"
+
+	"server/pkg/internalhttp"
 )
 
 func (g *Gate) ops(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +29,8 @@ func (g *Gate) ops(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gate) httpClient() *http.Client {
-	return &http.Client{Timeout: 800 * time.Millisecond}
+	// 只用于访问内部服务（Upstreams），会附带内部令牌；不要拿去请求外部地址。
+	return internalhttp.Client(800 * time.Millisecond)
 }
 
 func (g *Gate) services(ctx context.Context, client *http.Client) []map[string]string {

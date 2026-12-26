@@ -15,6 +15,7 @@ import NtEmpty from '@/ui/NtEmpty.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtTabs, { type TabItem } from '@/ui/NtTabs.vue'
 
 export type DebateTabKey = 'bull' | 'bear' | 'judge'
@@ -314,6 +315,7 @@ const activeStreamText = computed(() => {
       </div>
 
       <div class="nt-debate__badges">
+        <NtAiLabel v-if="judge || bull || bear || hasAnyStream" />
         <NtBadge v-if="streaming && hasAnyStream" tone="ai">流式对抗中</NtBadge>
         <NtBadge v-if="validatorBadge" :tone="validatorBadge.tone">{{ validatorBadge.label }}</NtBadge>
       </div>

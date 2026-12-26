@@ -10,6 +10,7 @@ import { brainReasoning, type BrainReasoning } from '@/api/brain'
 import { request } from '@/api/http'
 import { getSignal } from '@/api/strategy'
 import SymbolName from '@/display/SymbolName.vue'
+import NtAiLabel from '@/ui/NtAiLabel.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtMissing from '@/ui/NtMissing.vue'
@@ -398,6 +399,7 @@ function signedPct(v: number | null | undefined): string {
       <section class="snap__block">
         <header class="snap__subhead">
           <span>规则与触发理由</span>
+          <NtAiLabel v-if="reasoning?.excerpt" :model="reasoning.model" />
           <span v-if="reasoning?.model" class="snap__meta mono">{{ reasoning.model }} · {{ reasoning.latencyMs }}ms</span>
         </header>
         <p v-if="seed.reason" class="snap__text">{{ seed.reason }}</p>

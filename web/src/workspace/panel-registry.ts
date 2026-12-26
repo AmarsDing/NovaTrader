@@ -8,6 +8,7 @@
  */
 import { reactive, type Component } from 'vue'
 import { SYMBOL_LINK_GROUPS, type SymbolLinkGroup } from '@/stores/symbol'
+import { panelAllowed } from '@/utils/product'
 
 const LINK_GROUPS_STORAGE_KEY = 'nt.panel.linkgroups.v1'
 const VALID_LINK_GROUPS = new Set<string>(SYMBOL_LINK_GROUPS)
@@ -611,9 +612,10 @@ const defs: PanelDef[] = [
 const byId = new Map(defs.map((d) => [d.id, d]))
 
 export function listPanels(): PanelDef[] {
-  return defs
+  return defs.filter((d) => panelAllowed(d.id))
 }
 
 export function getPanel(id: string): PanelDef | undefined {
-  return byId.get(id) ?? byId.get(basePanelId(id))
+  const def = byId.get(id) ?? byId.get(basePanelId(id))
+  return def && panelAllowed(def.id) ? def : undefined
 }

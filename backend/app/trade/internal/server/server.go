@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	v1 "server/api/trade/v1"
+	"server/app/trade/internal/core"
 	"server/app/trade/internal/service"
 	"server/conf"
 	"server/pkg/internalhttp"
@@ -23,7 +24,7 @@ var ProviderSet = wire.NewSet(NewHTTPServer, NewGRPCServer)
 func NewHTTPServer(c *conf.Trade, svc *service.TradeService, admission *service.AdmissionService, nav *service.NavService, logger log.Logger) *khttp.Server {
 	opts := []khttp.ServerOption{
 		khttp.Middleware(recovery.Recovery(), logging.Server(logger)),
-		khttp.Filter(internalhttp.RejectBrowser),
+		khttp.Filter(internalhttp.Protect),
 		khttp.Address("127.0.0.1:2091"),
 	}
 	if h := c.GetHttp(); h != nil {
@@ -53,12 +54,18 @@ func NewHTTPServer(c *conf.Trade, svc *service.TradeService, admission *service.
 	v1.RegisterAdmissionHTTPServer(srv, admission)
 	v1.RegisterNavHTTPServer(srv, nav)
 	mountDesk(srv, svc)
+	// 通道准入声明的只读说明，界面用它解释「为什么实盘通道停用」。
+	srv.Route("/").GET("/v1/trade/channel/policy", func(ctx khttp.Context) error {
+		return ctx.Result(http.StatusOK, core.LiveAccessFromEnv())
+	})
 	return srv
 }
 
 func NewGRPCServer(c *conf.Trade, svc *service.TradeService, admission *service.AdmissionService, nav *service.NavService, logger log.Logger) *grpc.Server {
 	opts := []grpc.ServerOption{
 		grpc.Middleware(recovery.Recovery(), logging.Server(logger)),
+		grpc.UnaryInterceptor(internalhttp.UnaryServer),
+		grpc.StreamInterceptor(internalhttp.StreamServer),
 		grpc.Address("127.0.0.1:2092"),
 	}
 	if g := c.GetGrpc(); g != nil {

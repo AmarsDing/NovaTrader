@@ -58,7 +58,7 @@ else
   echo "== 1/5 SKIP_SERVER=1，用已在跑的 risk =="
 fi
 for i in $(seq 1 60); do
-  curl -sf "http://$RISK_HTTP/risk/v1/rejects?days=1&limit=1" >/dev/null 2>&1 && break
+  curl -sf -H "X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" "http://$RISK_HTTP/risk/v1/rejects?days=1&limit=1" >/dev/null 2>&1 && break
   [ "$i" = 60 ] && { echo "risk 60s 未就绪"; exit 1; }
   sleep 1
 done
@@ -79,11 +79,11 @@ echo "插入完成"
 J='' # jq 可选；无 jq 用 grep 兜底
 command -v jq >/dev/null && J=1
 total_of() { # $1=query-string → 打印 total
-  local body; body=$(curl -sf "http://$RISK_HTTP/risk/v1/rejects?$1")
+  local body; body=$(curl -sf -H "X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" "http://$RISK_HTTP/risk/v1/rejects?$1")
   if [ -n "$J" ]; then echo "$body" | jq '.total'; else echo "$body" | grep -o '"total":[0-9]*' | cut -d: -f2; fi
 }
 assert_has() { # $1=query $2=期望包含的串
-  local body; body=$(curl -sf "http://$RISK_HTTP/risk/v1/rejects?$1")
+  local body; body=$(curl -sf -H "X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" "http://$RISK_HTTP/risk/v1/rejects?$1")
   echo "$body" | grep -q "$2" || { echo "FAIL: $1 未含 $2"; echo "$body"; exit 1; }
   echo "PASS: $1 含 $2"
 }
@@ -98,8 +98,8 @@ R=$(total_of "days=1&symbol=000001"); [ "$R" -ge 1 ] && echo "PASS: symbol total
 assert_has "days=1&reason=%E4%BB%93%E4%BD%8D" "e2e-rej-002"   # reason=仓位（URL 编码）
 
 echo "== 5/5 分页验证：limit=2 翻页 =="
-B1=$(curl -sf "http://$RISK_HTTP/risk/v1/rejects?days=1&rule=R05&limit=2&offset=0")
-B2=$(curl -sf "http://$RISK_HTTP/risk/v1/rejects?days=1&rule=R05&limit=2&offset=2")
+B1=$(curl -sf -H "X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" "http://$RISK_HTTP/risk/v1/rejects?days=1&rule=R05&limit=2&offset=0")
+B2=$(curl -sf -H "X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" "http://$RISK_HTTP/risk/v1/rejects?days=1&rule=R05&limit=2&offset=2")
 echo "$B1" | grep -q "e2e-rej-00" || { echo "FAIL: 第一页无数据"; exit 1; }
 if [ -n "$J" ]; then
   N1=$(echo "$B1" | jq '.items | length'); N2=$(echo "$B2" | jq '.items | length')
