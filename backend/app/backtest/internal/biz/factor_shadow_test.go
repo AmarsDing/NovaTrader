@@ -170,7 +170,7 @@ func TestFactorShadowScoresOnceThenSettles(t *testing.T) {
 	if c := v.Variants[0]; c.Status != ShadowCollecting || c.SettledDays != 1 || !strings.Contains(c.Conclusion, "不能下结论") || c.ICT != nil {
 		t.Fatalf("%+v", c)
 	}
-	if !strings.Contains(v.Verdict, "不显著") {
+	if !strings.Contains(v.Verdict, "不显著") || !strings.Contains(v.Headline, "没有显著跑赢等权市场") {
 		t.Fatalf("verdict must quote the evaluation: %s", v.Verdict)
 	}
 }

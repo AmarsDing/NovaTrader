@@ -25,6 +25,8 @@ type WeightTable struct {
 		Source   string `json:"source"`
 	} `json:"sample"`
 	Label string `json:"label"` // IC 对应的标签
+	// Headline 是样本外结论的一句话，凡是展示这张表的分数都要带上。
+	Headline string `json:"headline,omitempty"`
 	// Verdict 是样本外结论的原话，界面要和权重一起显示。
 	Verdict string        `json:"verdict"`
 	Factors []WeightEntry `json:"factors"`

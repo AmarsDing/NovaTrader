@@ -52,6 +52,7 @@ type ShadowVariantView struct {
 // FactorShadowView 是影子评分卡的内容。
 type FactorShadowView struct {
 	What         string              `json:"what"`
+	Headline     string              `json:"headline"`
 	Verdict      string              `json:"verdict"` // 权重表里的样本外结论原话
 	WeightID     string              `json:"weight_id"`
 	SampleFrom   string              `json:"sample_from"`
@@ -75,7 +76,7 @@ func (uc *Usecase) FactorShadow(ctx context.Context) (*FactorShadowView, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := &FactorShadowView{What: shadowWhat, Verdict: table.Verdict, WeightID: factor.DailyComposite,
+	out := &FactorShadowView{What: shadowWhat, Headline: table.Headline, Verdict: table.Verdict, WeightID: factor.DailyComposite,
 		SampleFrom: table.Sample.From, SampleTo: table.Sample.To,
 		RequiredDays: factor.ShadowMinDays, SettleDays: factor.ShadowHold + factor.ShadowRoll}
 	for _, v := range []ShadowVariantView{
@@ -152,16 +153,18 @@ type ShadowContribution struct {
 
 // StockFactorShadow 是个股最近一次影子分。Status：ok 有分；unscored 当日有打分但它不在范围内；none 还没有打过分。
 type StockFactorShadow struct {
-	Symbol  string               `json:"symbol"`
-	Status  string               `json:"status"`
-	Day     string               `json:"day"`
-	Score   *float64             `json:"score"`
-	Pct     *float64             `json:"pct"`
-	Bucket  int                  `json:"bucket"`
-	Buckets int                  `json:"buckets"`
-	Lowest  bool                 `json:"lowest"`
-	Text    string               `json:"text"`
-	Contrib []ShadowContribution `json:"contrib"`
+	Symbol  string   `json:"symbol"`
+	Status  string   `json:"status"`
+	Day     string   `json:"day"`
+	Score   *float64 `json:"score"`
+	Pct     *float64 `json:"pct"`
+	Bucket  int      `json:"bucket"`
+	Buckets int      `json:"buckets"`
+	Lowest  bool     `json:"lowest"`
+	Text    string   `json:"text"`
+	// Headline 是这套方案的样本外结论，和分数一起显示。
+	Headline string               `json:"headline"`
+	Contrib  []ShadowContribution `json:"contrib"`
 }
 
 // shadowStaleAfter 之前的分数不再展示：五个交易日的持有期早过了，拿出来只会误导。
@@ -180,7 +183,11 @@ func (uc *Usecase) StockFactorShadow(ctx context.Context, raw string) (*StockFac
 	if err != nil {
 		return nil, err
 	}
-	out := &StockFactorShadow{Symbol: sym.Tongdaxin(), Status: "none", Buckets: factor.ShadowBuckets, Contrib: []ShadowContribution{}, Text: "还没有影子评分。"}
+	table, err := factor.LoadWeights(factor.DailyComposite)
+	if err != nil {
+		return nil, err
+	}
+	out := &StockFactorShadow{Symbol: sym.Tongdaxin(), Headline: table.Headline, Status: "none", Buckets: factor.ShadowBuckets, Contrib: []ShadowContribution{}, Text: "还没有影子评分。"}
 	runs, err := repo.FactorShadowRuns(ctx, ShadowChampion, factor.DailyComposite, hash, 1)
 	if err != nil {
 		return nil, err

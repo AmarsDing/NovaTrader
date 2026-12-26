@@ -56,6 +56,7 @@ import ReviewJournal from '@/workspace/cockpit/ReviewJournal.vue'
 import ReviewReplay from '@/workspace/cockpit/ReviewReplay.vue'
 import BrinsonAttributionCard from '@/workspace/cockpit/review/BrinsonAttributionCard.vue'
 import InstitutionalMetricsStrip from '@/workspace/cockpit/review/InstitutionalMetricsStrip.vue'
+import FactorShadowCard from '@/workspace/cockpit/review/FactorShadowCard.vue'
 import LiveArenaBoard from '@/workspace/cockpit/review/LiveArenaBoard.vue'
 import OverrideAlphaCard from '@/workspace/cockpit/review/OverrideAlphaCard.vue'
 import RegimeMatrixCard from '@/workspace/cockpit/review/RegimeMatrixCard.vue'
@@ -87,6 +88,7 @@ import { useToast } from '@/ui/useToast'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
+import { can } from '@/utils/product'
 import { messageOf, pnlClass, ppText, ratioPct, type RawRecord } from '@/utils/format'
 import { formatDate } from '@/utils/time'
 
@@ -106,6 +108,10 @@ const selectedWindow = ref<ReviewWindowDays>(90)
 
 type ReviewSubTab = 'perf' | 'oos' | 'journal'
 const activeSubTab = ref<ReviewSubTab>('perf')
+const shadowOpened = ref(false)
+watch(activeSubTab, (tab) => {
+  if (tab === 'oos') shadowOpened.value = true
+})
 const subTabItems: TabItem[] = [
   { value: 'perf', label: '绩效与归因' },
   { value: 'oos', label: '样本外与演化' },
@@ -1218,6 +1224,9 @@ onBeforeUnmount(() => {
           />
         </div>
       </div>
+
+      <!-- 页签首次打开才请求；公开研究模式下接口关闭，不渲染 -->
+      <FactorShadowCard v-if="shadowOpened && can('stock_signals')" />
 
       <LiveArenaBoard
         :book="activeBook"
