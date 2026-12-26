@@ -39,6 +39,14 @@ func (s *TradeService) InterventionLedger(ctx context.Context, account string, l
 	return s.e.InterventionLedger(ctx, account, limit)
 }
 
+// SignalCase 返回一条信号的正反证据。
+func (s *TradeService) SignalCase(ctx context.Context, signalID int) (biz.SignalCase, error) {
+	if s.e == nil {
+		return biz.SignalCase{}, biz.ErrInvalid
+	}
+	return s.e.SignalCase(ctx, signalID)
+}
+
 // HITLAutonomy 返回当前 L0-L3 自主协同等级与宏观仓位旋钮配置。
 func (s *TradeService) HITLAutonomy() (biz.AutonomyConfig, error) {
 	if s.e == nil || s.e.HITL() == nil {

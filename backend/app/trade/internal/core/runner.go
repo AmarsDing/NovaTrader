@@ -64,21 +64,21 @@ type Runner struct {
 	lastQuotesMu    sync.RWMutex
 	lastQuotes      map[string]ems.Quote
 	beater          *registry.Beater
-	addr                string
-	id                  string
-	interval            time.Duration
-	log                 *log.Helper
-	sub                 *nats.Subscription
-	exitSub             *nats.Subscription
-	sigSub              *nats.Subscription
-	cancel              context.CancelFunc
-	watchOwner          string
-	lifecycle           sync.Mutex
-	runCtx              context.Context
-	started             bool
-	stopping            bool
-	done                chan struct{}
-	wg                  sync.WaitGroup
+	addr            string
+	id              string
+	interval        time.Duration
+	log             *log.Helper
+	sub             *nats.Subscription
+	exitSub         *nats.Subscription
+	sigSub          *nats.Subscription
+	cancel          context.CancelFunc
+	watchOwner      string
+	lifecycle       sync.Mutex
+	runCtx          context.Context
+	started         bool
+	stopping        bool
+	done            chan struct{}
+	wg              sync.WaitGroup
 }
 
 func NewRunner(c *conf.Trade, e *biz.Engine, ch *brokerif.Tracker, live *LiveChannel, beat *registry.Beater, bus *events.Bus, box *outbox.Dispatcher, logger log.Logger) *Runner {

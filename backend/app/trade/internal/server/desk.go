@@ -121,6 +121,14 @@ func mountDesk(srv *khttp.Server, svc *service.TradeService) {
 		}
 		return ctx.Result(http.StatusOK, rep)
 	})
+	r.GET("/api/trade/hitl/case", func(ctx khttp.Context) error {
+		id, _ := strconv.Atoi(ctx.Query().Get("signal_id"))
+		out, err := svc.SignalCase(ctx, id)
+		if err != nil {
+			return tradeErr(err)
+		}
+		return ctx.Result(http.StatusOK, out)
+	})
 	r.GET("/api/trade/hitl/autonomy", func(ctx khttp.Context) error {
 		cfg, err := svc.HITLAutonomy()
 		if err != nil {
