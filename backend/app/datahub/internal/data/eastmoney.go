@@ -42,6 +42,8 @@ type Eastmoney struct {
 	// gubaWatch 返回股吧低频扫描清单（持仓∪近 3 日信号股），装配处注入（对齐 Sina/Tencent
 	// 的 universe 注入先例）；nil 或空清单时 guba 返回 ErrUnsupported 计跳过不计失败。
 	gubaWatch func(ctx context.Context) ([]string, error)
+	// clock 只给测试换时间；nil 用真实时钟。
+	clock func() time.Time
 }
 
 // SetGubaWatch 注入股吧观察清单（装配处一行设置，见 data/sources.go build()）。
@@ -1347,7 +1349,11 @@ func (e *Eastmoney) dcPage(ctx context.Context, report, filter string) ([]map[st
 // DailyBasics 只能取当日收盘后的值，历史日期不支持。没有自由流通股本，留空。
 // f8 换手率 %，f38/f39 总股本与流通股本（股），f20/f21 总市值与流通市值（元）。
 func (e *Eastmoney) DailyBasics(ctx context.Context, d time.Time) ([]biz.DailyBasic, error) {
-	now := time.Now().In(shanghaiLoc())
+	now := time.Now()
+	if e.clock != nil {
+		now = e.clock()
+	}
+	now = now.In(shanghaiLoc())
 	if ymd(d) != ymd(now) || now.Hour() < 15 {
 		return nil, biz.ErrUnsupported
 	}

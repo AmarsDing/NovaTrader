@@ -64,10 +64,13 @@ func TestEastmoneyDailyBasicsOnlyToday(t *testing.T) {
 	if _, err := e.DailyBasics(context.Background(), time.Now().AddDate(0, 0, -1)); err != biz.ErrUnsupported {
 		t.Fatalf("history must be unsupported, got %v", err)
 	}
-	now := time.Now().In(shanghaiLoc())
-	if now.Hour() < 15 {
-		t.Skip("收盘前不取当日市值")
+	morning := time.Date(2026, 12, 24, 10, 0, 0, 0, shanghaiLoc())
+	e.clock = func() time.Time { return morning }
+	if _, err := e.DailyBasics(context.Background(), morning); err != biz.ErrUnsupported {
+		t.Fatalf("收盘前不取当日市值, got %v", err)
 	}
+	now := time.Date(2026, 12, 24, 17, 10, 0, 0, shanghaiLoc())
+	e.clock = func() time.Time { return now }
 	e.hc.hc.Transport = roundTrip(func(*http.Request) string {
 		return fmt.Sprintf(`{"data":{"total":3,"diff":[
 {"f2":20,"f8":1.5,"f12":"300001","f13":0,"f20":2000000000,"f21":1600000000,"f38":100000000,"f39":80000000,"f124":%d},
@@ -90,8 +93,11 @@ func TestEastmoneyDailyBasicsOnlyToday(t *testing.T) {
 func openBasicDB(t *testing.T) *ent.Client {
 	t.Helper()
 	dsn := os.Getenv("NT_TEST_PG_DSN")
+	if port := os.Getenv("NT_TEST_PG_PORT"); dsn == "" && port != "" {
+		dsn = "postgres://postgres:postgres@127.0.0.1:" + port + "/postgres?sslmode=disable"
+	}
 	if dsn == "" {
-		t.Skip("set NT_TEST_PG_DSN")
+		t.Skip("set NT_TEST_PG_DSN or NT_TEST_PG_PORT")
 	}
 	root, err := sql.Open("pgx", dsn)
 	if err != nil {

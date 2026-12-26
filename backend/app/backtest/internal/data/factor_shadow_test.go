@@ -26,8 +26,11 @@ import (
 func openShadowDB(t *testing.T) *ent.Client {
 	t.Helper()
 	dsn := os.Getenv("NT_TEST_PG_DSN")
+	if port := os.Getenv("NT_TEST_PG_PORT"); dsn == "" && port != "" {
+		dsn = "postgres://postgres:postgres@127.0.0.1:" + port + "/postgres?sslmode=disable"
+	}
 	if dsn == "" {
-		t.Skip("set NT_TEST_PG_DSN")
+		t.Skip("set NT_TEST_PG_DSN or NT_TEST_PG_PORT")
 	}
 	root, err := sql.Open("pgx", dsn)
 	if err != nil {
