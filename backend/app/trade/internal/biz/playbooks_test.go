@@ -280,9 +280,9 @@ func TestPlaybooks_ArmedAndConcurrentRace(t *testing.T) {
 		Now:     now,
 		Holdings: []PlaybookHoldingState{
 			{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, LastPrice: f64p(9.10), LimitDown: f64p(9.00)}, // 1.11% above limit down -> PB1 armed
-			{Symbol: "600111.SH", Quantity: 1000, Available: 1000, RegNextUpHeadroomPct: f64p(6.0)},             // <8% -> PB3 armed
+			{Symbol: "600111.SH", Quantity: 1000, Available: 1000, RegNextUpHeadroomPct: f64p(6.0)},              // <8% -> PB3 armed
 		},
-		Crisis: &risk.CrisisMetrics{LimitDownCount: ip(35)}, // >=30 -> PB5 armed
+		Crisis: &risk.CrisisMetrics{LimitDownCount: ip(35)},                                        // >=30 -> PB5 armed
 		Broker: &PlaybookBrokerHealth{Channel: "qmt", Connected: bp(true), HeartbeatLagSec: ip(7)}, // >=5s -> PB6 armed
 	})
 	if posture.ArmedCount != 4 || posture.TriggeredCount != 0 {

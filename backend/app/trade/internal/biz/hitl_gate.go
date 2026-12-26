@@ -60,8 +60,14 @@ type AutonomyConfig struct {
 	LargeOrderNotional    float64       `json:"large_order_notional"`
 	ConcentratedPosPct    float64       `json:"concentrated_pos_pct"`
 	TimeoutSeconds        int           `json:"timeout_seconds"`
-	UpdatedBy             string        `json:"updated_by,omitempty"`
-	UpdatedAt             time.Time     `json:"updated_at,omitempty"`
+	// 审批时可小幅修改的幅度（数量、价格）；nil=默认 20% / 0.5%。放宽要过冷静期，见 hitl_orders.go。
+	AdjustVolumePct     *float64   `json:"adjust_volume_pct,omitempty"`
+	AdjustPricePct      *float64   `json:"adjust_price_pct,omitempty"`
+	PrevAdjustVolumePct *float64   `json:"prev_adjust_volume_pct,omitempty"`
+	PrevAdjustPricePct  *float64   `json:"prev_adjust_price_pct,omitempty"`
+	AdjustEffectiveAt   *time.Time `json:"adjust_effective_at,omitempty"`
+	UpdatedBy           string     `json:"updated_by,omitempty"`
+	UpdatedAt           time.Time  `json:"updated_at,omitempty"`
 }
 
 // DefaultAutonomyConfig 返回安全默认配置（L1 领航确认，100% 宏观仓位旋钮直通风控，180s 倒计时）。
@@ -129,6 +135,9 @@ func (c AutonomyConfig) normalize() (AutonomyConfig, error) {
 	if c.ConcentratedPosPct == 0 {
 		c.ConcentratedPosPct = DefaultConcPct
 	}
+	if err := c.normalizeAdjust(); err != nil {
+		return AutonomyConfig{}, err
+	}
 	if c.TimeoutSeconds < 0 {
 		return AutonomyConfig{}, fmt.Errorf("%w: 超时倒计时不能为负", ErrInvalid)
 	}
@@ -178,6 +187,11 @@ type HITLContext struct {
 // HITLTicket 是挂起等待人类裁决的异常工单（默认 180 秒倒计时，超时 Fail-Safe 自动放弃）。
 type HITLTicket struct {
 	ID               string        `json:"id"`
+	Kind             string        `json:"kind,omitempty"` // order=LIVE 待确认委托 / plan=SIM 条件计划
+	Bounds           *AdjustBounds `json:"bounds,omitempty"`
+	DecidedPrice     *float64      `json:"decided_price,omitempty"`
+	OrderStatus      string        `json:"order_status,omitempty"`
+	OrderReason      string        `json:"order_reason,omitempty"`
 	SignalID         string        `json:"signal_id,omitempty"`
 	ShadowDecisionID int           `json:"shadow_decision_id,omitempty"`
 	ClientOrderID    string        `json:"client_order_id,omitempty"`
@@ -220,10 +234,12 @@ type HITLGateResult struct {
 
 // HITLDecideRequest 是人工裁决请求（批准 / 减半仓 / 否决 + 结构化归因标签）。
 type HITLDecideRequest struct {
-	Action     string `json:"action"`      // approve / halve / veto
-	Actor      string `json:"actor"`       // 操作人
-	ReasonCode string `json:"reason_code"` // 结构化归因码
-	Note       string `json:"note,omitempty"`
+	Action     string  `json:"action"`           // approve / halve / adjust / veto
+	Price      float64 `json:"price,omitempty"`  // adjust：改后限价
+	Volume     int     `json:"volume,omitempty"` // adjust：改后数量
+	Actor      string  `json:"actor"`            // 操作人
+	ReasonCode string  `json:"reason_code"`      // 结构化归因码
+	Note       string  `json:"note,omitempty"`
 }
 
 // OverrideLogEntry 对应 human_override_log 表的领域模型。
@@ -244,6 +260,8 @@ type OverrideLogEntry struct {
 	ActualPnlT5     *float64       `json:"actual_pnl_t5,omitempty"`
 	ActualPnlT20    *float64       `json:"actual_pnl_t20,omitempty"`
 	OverrideAlphaT5 *float64       `json:"override_alpha_t5,omitempty"`
+	Ledger          map[string]any `json:"ledger,omitempty"` // 三条线结算结果，见 override_ledger.go
+	LedgerSettledAt *time.Time     `json:"ledger_settled_at,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
 }
 
@@ -384,6 +402,9 @@ func (m *MemOverrideStore) SyncShadowReturns(_ context.Context) (int, error) {
 func ApplyShadowReturnToEntry(e *OverrideLogEntry, retT1, retT5 *float64) bool {
 	changed := false
 	scale := overrideExposureScale(e.Action)
+	if before := mapNum(e.BeforeJSON, "volume"); strings.EqualFold(e.Action, "adjust") && before > 0 {
+		scale = mapNum(e.AfterJSON, "decided_volume") / before
+	}
 	if retT1 != nil && e.ShadowPnlT1 == nil {
 		s1 := *retT1
 		a1 := s1 * scale
@@ -547,6 +568,7 @@ func (m *HITLManager) SetAutonomy(ctx context.Context, next AutonomyConfig, acto
 	m.mu.Lock()
 	prev := m.cfg
 	m.mu.Unlock()
+	norm = applyAdjustCooldown(prev, norm, now)
 
 	if reasonCode == "" {
 		reasonCode = "autonomy_knob_update"
@@ -559,7 +581,7 @@ func (m *HITLManager) SetAutonomy(ctx context.Context, next AutonomyConfig, acto
 		ReasonCode: reasonCode,
 		BeforeJSON: autonomyJSON(prev),
 		AfterJSON:  autonomyJSON(norm),
-		CreatedAt: now,
+		CreatedAt:  now,
 	}); err != nil {
 		return AutonomyConfig{}, fmt.Errorf("记录自主等级变更审计失败（已回滚）: %w", err)
 	}

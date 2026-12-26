@@ -1067,6 +1067,8 @@ func (r *Runner) Stop(ctx context.Context) error {
 func (r *Runner) loop(ctx context.Context) {
 	snap := time.NewTicker(r.interval)
 	dispatch := time.NewTicker(500 * time.Millisecond)
+	// 干预账本每半小时结算一次到期记录：分钟线有保留期，只等用户打开报表才结算会缺行情。
+	var ledgerAt time.Time
 	defer snap.Stop()
 	defer dispatch.Stop()
 	for {
@@ -1089,6 +1091,14 @@ func (r *Runner) loop(ctx context.Context) {
 				} else if c.Err() == nil {
 					r.channelOK()
 				}
+			}
+			if c.Err() == nil && time.Since(ledgerAt) >= 30*time.Minute {
+				ledgerAt = time.Now()
+				lc, stop := context.WithTimeout(ctx, 30*time.Second)
+				if _, err := r.e.SettleOverrides(lc); err != nil && ctx.Err() == nil {
+					r.log.Warnf("override ledger: %v", err)
+				}
+				stop()
 			}
 			cancel()
 		case <-dispatch.C:

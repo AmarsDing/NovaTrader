@@ -136,7 +136,7 @@ type PlaybookHoldingState struct {
 	Ask1AmountCNY        *float64                  `json:"ask1_amount_cny,omitempty"` // 跌停板卖一封单金额
 	SealedDownMinutes    *int                      `json:"sealed_down_minutes,omitempty"`
 	HitLimitUpIntraday   bool                      `json:"hit_limit_up_intraday,omitempty"`
-	SealDropRatio10s     *float64                  `json:"seal_drop_ratio_10s,omitempty"` // 封单 10s 骤降比例 [0,1]
+	SealDropRatio10s     *float64                  `json:"seal_drop_ratio_10s,omitempty"`      // 封单 10s 骤降比例 [0,1]
 	RegNextUpHeadroomPct *float64                  `json:"reg_next_up_headroom_pct,omitempty"` // 距 10日+100%/30日+200% 停牌剩余空间（百分点）
 	CumReturn10DPct      *float64                  `json:"cum_return_10d_pct,omitempty"`       // 10日偏离涨幅（百分点，如 96.5）
 	CumReturn30DPct      *float64                  `json:"cum_return_30d_pct,omitempty"`       // 30日偏离涨幅（百分点，如 194.0）
@@ -171,14 +171,14 @@ type PlaybookEvalInput struct {
 
 // PlaybookAction 描述剧本输出的一条确定性 Fail-Closed 处置指令。
 type PlaybookAction struct {
-	Code            string   `json:"code"`
-	TargetSymbol    string   `json:"target_symbol,omitempty"`
-	Direction       string   `json:"direction,omitempty"`        // sell / block_buy / halt_open / reconcile / rotate_defense
-	SuggestedShares *int     `json:"suggested_shares,omitempty"` // 若有具体减仓/止损股数
-	OrderType       string   `json:"order_type,omitempty"`       // limit_down_single / best5_cancel / call_auction_0920 / cage_clamped
-	ScheduleWindow  string   `json:"schedule_window,omitempty"`  // e.g. "IMMEDIATE", "NEXT_DAY_09:20", "LATE_SESSION_14:30"
-	Mandatory       bool     `json:"mandatory"`
-	Description     string   `json:"description"`
+	Code            string `json:"code"`
+	TargetSymbol    string `json:"target_symbol,omitempty"`
+	Direction       string `json:"direction,omitempty"`        // sell / block_buy / halt_open / reconcile / rotate_defense
+	SuggestedShares *int   `json:"suggested_shares,omitempty"` // 若有具体减仓/止损股数
+	OrderType       string `json:"order_type,omitempty"`       // limit_down_single / best5_cancel / call_auction_0920 / cage_clamped
+	ScheduleWindow  string `json:"schedule_window,omitempty"`  // e.g. "IMMEDIATE", "NEXT_DAY_09:20", "LATE_SESSION_14:30"
+	Mandatory       bool   `json:"mandatory"`
+	Description     string `json:"description"`
 }
 
 // SevereAnomalyHeadroomItem 描述单只持仓在 PB3 严重异动停牌线下的剩余空间与建议减仓股数。

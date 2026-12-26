@@ -12,7 +12,7 @@ func (s *TradeService) HITLPending(ctx context.Context) ([]biz.HITLTicket, error
 	if s.e == nil || s.e.HITL() == nil {
 		return nil, biz.ErrInvalid
 	}
-	return s.e.HITL().ListPending(ctx), nil
+	return s.e.PendingApprovals(ctx)
 }
 
 // HITLDecide 对挂起工单执行人工裁决（approve / halve / veto）并记录 human_override_log。
@@ -20,7 +20,7 @@ func (s *TradeService) HITLDecide(ctx context.Context, ticketID string, req biz.
 	if s.e == nil || s.e.HITL() == nil {
 		return biz.HITLTicket{}, biz.ErrInvalid
 	}
-	return s.e.HITL().Decide(ctx, ticketID, req)
+	return s.e.DecideApproval(ctx, ticketID, req)
 }
 
 // HITLOverrideAlpha 返回人机干预超额收益（Override Alpha）与四象限归因报表。
@@ -29,6 +29,14 @@ func (s *TradeService) HITLOverrideAlpha(ctx context.Context, filter biz.Overrid
 		return biz.OverrideAlphaReport{}, biz.ErrInvalid
 	}
 	return s.e.HITL().OverrideAlpha(ctx, filter)
+}
+
+// InterventionLedger 返回人工干预的三条线账本。
+func (s *TradeService) InterventionLedger(ctx context.Context, account string, limit int) (biz.InterventionLedger, error) {
+	if s.e == nil || s.e.HITL() == nil {
+		return biz.InterventionLedger{}, biz.ErrInvalid
+	}
+	return s.e.InterventionLedger(ctx, account, limit)
 }
 
 // HITLAutonomy 返回当前 L0-L3 自主协同等级与宏观仓位旋钮配置。

@@ -355,6 +355,9 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		// 追价子单沿用原单的人工确认（范围由 inheritsConfirm 限定），直接进入待发出态；
 		// 真正发往柜台仍在账本事务之外由调用方完成。
 		order.Reason = "沿用原单确认的保护性追价"
+		if req.confirmNote != "" {
+			order.Reason = req.confirmNote
+		}
 		if err := e.store.Commit(ctx, Batch{
 			Orders: []Order{order},
 			Trails: []Trail{{ClientOrderID: order.ClientOrderID, Status: order.Status, Note: order.Reason}},
@@ -673,7 +676,11 @@ func (e *Engine) cancelOrder(ctx context.Context, clientID string) (Order, error
 		return Order{}, ErrNotFound
 	}
 	if order.Status == StatusPending {
-		return e.void(ctx, order, "确认已放弃")
+		out, err := e.void(ctx, order, "确认已放弃")
+		if err != nil {
+			return out, err
+		}
+		return out, e.noteOrderDecision(ctx, order, nil, "veto")
 	}
 	// 实盘 cancelling 允许人工再撤：撤单请求可能丢失或被柜台拒绝，不能把人锁在外面。
 	recancel := order.Book == BookLive && order.Status == StatusCancelling
@@ -979,8 +986,13 @@ func (e *Engine) confirm(ctx context.Context, clientID string) (out Order, refus
 		}
 		return voided, fmt.Errorf("%w: %s", ErrInvalid, reason), nil
 	}
+	original := order
 	if confirmExpired(order, e.clock()) {
-		return voidWith("确认超时作废")
+		voided, err := e.expireOrder(ctx, order)
+		if err != nil {
+			return Order{}, nil, err
+		}
+		return voided, fmt.Errorf("%w: 确认超时作废", ErrInvalid), nil
 	}
 	if order.Book == BookLive {
 		// 下单时过了闸不等于现在还放行：30 秒确认窗内用户可能已收权、停开仓或降到 L0。
@@ -1019,7 +1031,7 @@ func (e *Engine) confirm(ctx context.Context, clientID string) (out Order, refus
 	}); err != nil {
 		return Order{}, nil, err
 	}
-	return order, nil, nil
+	return order, nil, e.noteOrderDecision(ctx, original, &order, "approve")
 }
 
 // ExpireConfirms 作废超过确认窗、或放行条件已被收回的实盘委托。
@@ -1037,7 +1049,10 @@ func (e *Engine) expireConfirms(ctx context.Context) error {
 	for _, order := range rows {
 		reason := ""
 		if confirmExpired(order, now) {
-			reason = "确认超时作废"
+			if _, err := e.expireOrder(ctx, order); err != nil {
+				return err
+			}
+			continue
 		} else if order.Book == BookLive {
 			if reason, err = e.liveGateRevoked(ctx, order); err != nil {
 				return err

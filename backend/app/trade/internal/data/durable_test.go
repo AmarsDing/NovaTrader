@@ -32,7 +32,7 @@ func TestPostgresHundredIntentClaimsAndLedgerSerialization(t *testing.T) {
 			defer wg.Done()
 			_, fresh, err := repo.ClaimIntent(ctx, biz.Intent{BusinessKey: id, ClientOrderID: id, RequestHash: "same", Book: book})
 			if err != nil {
-				t.Logf("ledger: %v",err)
+				t.Logf("ledger: %v", err)
 				bad.Add(1)
 			}
 			if fresh {

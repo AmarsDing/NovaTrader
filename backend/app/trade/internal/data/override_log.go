@@ -206,6 +206,8 @@ func overrideLogFrom(row *ent.HumanOverrideLog) biz.OverrideLogEntry {
 		ActualPnlT5:     row.ActualPnlT5,
 		ActualPnlT20:    row.ActualPnlT20,
 		OverrideAlphaT5: row.OverrideAlphaT5,
+		Ledger:          row.LedgerJSON,
+		LedgerSettledAt: row.LedgerSettledAt,
 		CreatedAt:       row.CreatedAt,
 	}
 }
