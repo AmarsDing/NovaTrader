@@ -92,6 +92,7 @@ var publicDenied = map[string]bool{
 	// 仓位与操作建议
 	"suggestedmaxpos": true, "positionscale": true, "scorecoef": true, "implication": true,
 	"advice": true, "recommendation": true, "recommendations": true, "suggestion": true, "verdict": true,
+	"factorshadow": true, "shadowscore": true,
 	// 对个股资讯的多空打分
 	"sentiment": true, "effectivesentiment": true, "compositesentiment": true,
 }
