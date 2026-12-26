@@ -8,7 +8,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { registerUnreadBaseline } from '@/stores/notify-sync'
 import { onPush, type WsPushMessage } from '@/ws/hub'
-import type { AlertLevel } from '@/ui/alert-levels'
+import type { AlertBrief, AlertLevel } from '@/ui/alert-levels'
 
 /** feed 条目：漏斗每一跳的留痕（含静默与冷却），同因 10s 窗内合并计数。 */
 export interface FeedEntry {
@@ -24,6 +24,8 @@ export interface FeedEntry {
   at: number
   /** 静默时段命中：只存账，未打扰用户。 */
   silenced?: boolean
+  tier?: string
+  brief?: AlertBrief
 }
 
 /** 页签角标状态：L2 静态章 / L3 脉冲章；面板激活即 clearAttention 清零。 */

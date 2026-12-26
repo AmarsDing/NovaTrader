@@ -650,20 +650,47 @@ function formatCountdown(sec: number | null): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
+/** 小幅修改草稿：切换工单时回到机器原建议；空值表示用户清空了输入框。 */
+const adjustPrice = ref<number | null>(null)
+const adjustVolume = ref<number | null>(null)
+watch(
+  () => activeHitl.value?.id,
+  () => {
+    adjustPrice.value = activeHitl.value?.price ?? null
+    adjustVolume.value = activeHitl.value?.originalVolume ?? null
+  },
+  { immediate: true },
+)
+
+/** 只做提示与禁用；是否放行以后端的范围校验和完整风控为准。 */
+const adjustBlock = computed<string>(() => {
+  const t = activeHitl.value
+  const b = t?.bounds
+  if (!t || !b) return '这张单只能批准或否决'
+  const p = Number(adjustPrice.value)
+  const v = Number(adjustVolume.value)
+  if (!(p > 0) || !Number.isInteger(v) || v <= 0) return '请填写改后的价格和数量'
+  if (p === t.price && v === t.originalVolume) return '和原建议一样，直接批准即可'
+  if (v < b.minVolume || v > b.maxVolume || p < b.minPrice || p > b.maxPrice) return '超出可调范围；要放宽请先到复盘页改设置，10 分钟后生效'
+  return ''
+})
+
 async function submitHitlDecision(action: HitlDecisionAction) {
   const ticket = activeHitl.value
   if (!ticket || auth.isViewer() || decidingAction.value || activeHitlExpired.value) return
   if (action === 'halve' && halveBlockedByMinLot.value) return
+  if (action === 'adjust' && adjustBlock.value) return
   decidingAction.value = action
   hitlError.value = ''
   try {
     const updated = await decideHitlTicket(ticket.id, {
       action,
+      ...(action === 'adjust' ? { price: Number(adjustPrice.value), volume: Number(adjustVolume.value) } : {}),
       actor: auth.operatorName,
       reason_code: selectedReason.value,
       note: decisionNote.value.trim() || undefined,
     })
-    const actionLabel = action === 'approve' ? '已批准放行' : action === 'halve' ? '已减半仓放行' : '已否决拦截'
+    const actionLabel = action === 'approve' ? '已批准放行' : action === 'halve' ? '已减半仓放行' : action === 'adjust' ? '已按修改后的价量放行' : '已否决拦截'
     void toast.success(`HITL 裁决完成：${actionLabel}`, `${ticket.symbol} · 归因 ${selectedReason.value}`)
     decisionNote.value = ''
     if (props.externalPending === null) {
@@ -955,6 +982,30 @@ onBeforeUnmount(() => {
               >
                 否决
               </NtButton>
+            </div>
+
+            <div v-if="activeHitl.bounds" class="hitl-adjust" data-testid="hitl-adjust">
+              <label>
+                <span>限价</span>
+                <input v-model.number="adjustPrice" type="number" step="0.01" class="hitl-note mono" :min="activeHitl.bounds.minPrice" :max="activeHitl.bounds.maxPrice" aria-label="改后限价" />
+              </label>
+              <label>
+                <span>数量</span>
+                <input v-model.number="adjustVolume" type="number" step="100" class="hitl-note mono" :min="activeHitl.bounds.minVolume" :max="activeHitl.bounds.maxVolume" aria-label="改后数量" />
+              </label>
+              <NtButton
+                variant="ghost"
+                size="md"
+                data-testid="hitl-adjust-btn"
+                :loading="decidingAction === 'adjust'"
+                :disabled="auth.isViewer() || Boolean(decidingAction) || activeHitlExpired || Boolean(adjustBlock)"
+                @click="submitHitlDecision('adjust')"
+              >
+                改后批准
+              </NtButton>
+              <p class="hitl-adjust__hint mono">
+                可调 {{ activeHitl.bounds.minVolume }}–{{ activeHitl.bounds.maxVolume }} 股，{{ price(activeHitl.bounds.minPrice, activeHitl.symbol) }}–{{ price(activeHitl.bounds.maxPrice, activeHitl.symbol) }}；改后重新过风控。{{ adjustBlock }}
+              </p>
             </div>
           </div>
         </template>
@@ -1326,5 +1377,28 @@ onBeforeUnmount(() => {
 
 .hitl-act {
   min-width: 0;
+}
+
+.hitl-adjust {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: end;
+  margin-top: 8px;
+}
+
+.hitl-adjust label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--nt-text-3);
+  font-size: var(--nt-fs-micro);
+}
+
+.hitl-adjust__hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--nt-text-3);
+  font-size: var(--nt-fs-micro);
 }
 </style>

@@ -101,6 +101,14 @@ async function funnelNotify(text: string, textBody: string, kind: unknown, event
       symbol: normalizeNotifySymbol(event.symbol),
       causeKey: key,
       at: Date.now(),
+      tier: event.tier,
+      brief: event.brief,
+    }
+    /* 只有「必须处理」弹窗出声；「今天要看」及以下进通知中心和角标，不打断正在做的事。 */
+    if (event.tier && event.tier !== 'must') {
+      notify.ingestFeed(feedBase)
+      if (event.tier === 'today' && !isQuietNow(level)) notify.pulseAttention('notify-center', 'L2')
+      return false
     }
     /* 静默窗内：无 toast/无声/无角标，仅落账。 */
     if (isQuietNow(level)) {
