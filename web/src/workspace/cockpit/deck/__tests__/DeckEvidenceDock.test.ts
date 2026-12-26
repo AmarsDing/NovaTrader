@@ -235,6 +235,26 @@ afterEach(() => {
 })
 
 describe('DeckEvidenceDock', () => {
+  it('改后批准只在预设范围内可点，并带上改后的价量', async () => {
+    const now = Date.now()
+    mock.listHitlPending.mockResolvedValue([
+      sampleHitlTicket(now, { price: 10, originalVolume: 1000, bounds: { minVolume: 100, maxVolume: 1200, minPrice: 9.95, maxPrice: 10.05 } }),
+    ])
+    wrapper = mount(DeckEvidenceDock, { props: { ticket: sampleDeskTicket(), symbol: '600519.SH', nowMs: now } })
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]')[2]!.trigger('click')
+    const volume = wrapper.get('[aria-label="改后数量"]')
+    const button = () => wrapper!.get('[data-testid="hitl-adjust-btn"]')
+    expect(button().attributes('disabled')).toBeDefined()
+    await volume.setValue(1500)
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="hitl-adjust"]').text()).toContain('超出可调范围')
+    await volume.setValue(800)
+    await button().trigger('click')
+    await flushPromises()
+    expect(mock.decideHitlTicket).toHaveBeenCalledWith('hitl-42', expect.objectContaining({ action: 'adjust', price: 10, volume: 800 }))
+  })
+
   it('renders real TreeSHAP from getDriverAttributions (base_prob -> final_prob, role_tag, invalidation_cond) and real RedFlagChecklist sources with missing-not-zero discipline', async () => {
     wrapper = mount(DeckEvidenceDock, {
       props: { ticket: sampleDeskTicket(), symbol: '600519.SH', quote: sampleQuote(), nowMs: Date.now() },
