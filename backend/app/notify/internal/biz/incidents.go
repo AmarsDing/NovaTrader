@@ -57,13 +57,13 @@ type AlertIncident struct {
 
 // IncidentEvent 是上游送入同源聚合与冷却判定的一条告警事件。
 type IncidentEvent struct {
-	Severity      string   `json:"severity"`
-	RootCauseType string   `json:"root_cause_type"`
-	SectorCode    string   `json:"sector_code"`
-	Symbols       []string `json:"symbols"`
-	BOCPDProb     *float64 `json:"bocpd_prob,omitempty"`
-	CUSUMZ        *float64 `json:"cusum_z,omitempty"`
-	CompositeR    *float64 `json:"composite_r,omitempty"`
+	Severity      string    `json:"severity"`
+	RootCauseType string    `json:"root_cause_type"`
+	SectorCode    string    `json:"sector_code"`
+	Symbols       []string  `json:"symbols"`
+	BOCPDProb     *float64  `json:"bocpd_prob,omitempty"`
+	CUSUMZ        *float64  `json:"cusum_z,omitempty"`
+	CompositeR    *float64  `json:"composite_r,omitempty"`
 	At            time.Time `json:"at,omitempty"`
 }
 

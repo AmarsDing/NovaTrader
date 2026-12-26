@@ -33,7 +33,7 @@ func TestEscalatedPriorityIsNotMerged(t *testing.T) {
 	p, _, desk, _ := newPipe(false)
 	at := time.Date(2026, 10, 9, 10, 0, 0, 0, time.UTC)
 	for i, level := range []string{"warning", "critical", "critical"} {
-		env := mustEnv(t, "intel", events.SubjectIntelAlert, map[string]any{"cluster_id": 9, "level": level, "title": "立案调查"})
+		env := mustEnv(t, "intel", events.SubjectIntelAlert, map[string]any{"cluster_id": 9, "level": level, "title": "立案调查", "stocks": []string{"600519.SH"}})
 		p.now = func() time.Time { return at.Add(time.Duration(i) * time.Second) }
 		if err := p.Handle(context.Background(), env); err != nil {
 			t.Fatal(err)

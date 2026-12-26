@@ -71,6 +71,10 @@ type DesktopNote struct {
 	At       time.Time `json:"at"`
 	DedupKey string    `json:"dedup_key,omitempty"`
 	TraceID  string    `json:"-"`
+	Tier     string    `json:"tier,omitempty"`
+	TierKind string    `json:"tier_kind,omitempty"`
+	Brief    *Brief    `json:"brief,omitempty"`
+	Repush   string    `json:"repush,omitempty"` // 同因再次推送的原因：升级 / 反转 / 翻倍
 }
 
 // Config 是运行参数。零值用默认。

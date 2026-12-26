@@ -17,6 +17,8 @@ func (s *NotifyService) RegisterExtraHTTP(handle func(pattern string, h func(htt
 	handle("/notify/v1/incidents", s.handleIncidentsRoot)
 	handle("/notify/v1/incidents/", s.handleIncidentsSub)
 	handle("/notify/v1/feishu/command", s.handleFeishuCommand)
+	handle("/notify/v1/inbox", s.handleInbox)
+	handle("/notify/v1/tiering", s.handleTiering)
 }
 
 func (s *NotifyService) handleIncidentsRoot(w http.ResponseWriter, r *http.Request) {

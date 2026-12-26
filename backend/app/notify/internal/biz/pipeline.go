@@ -23,6 +23,7 @@ type Pipeline struct {
 	session   func(time.Time) (tradecal.Session, error)
 	sleep     func(time.Duration)
 	mu        sync.Mutex
+	today     tierDay // 当天已推条数与同因状态，见 tiering.go
 }
 
 func NewPipeline(cfg Config, store Store, desktop Desktop, feishu Feishu) *Pipeline {
@@ -85,6 +86,10 @@ func (p *Pipeline) Handle(ctx context.Context, env events.Envelope) error {
 
 func (p *Pipeline) handle(ctx context.Context, msg Message) error {
 	msg.CreatedAt = p.now()
+	if err := p.loadDay(ctx, msg.CreatedAt); err != nil {
+		return err
+	}
+	p.enrich(ctx, &msg)
 	row, dup, err := p.store.Insert(ctx, msg)
 	if err != nil {
 		return err
@@ -95,29 +100,39 @@ func (p *Pipeline) handle(ctx context.Context, msg Message) error {
 		}
 		return nil
 	}
-	since := msg.CreatedAt.Add(-p.cfg.windowFor(msg.Category))
+	window := p.cfg.windowFor(msg.Category)
+	if !safetyAlert(row) {
+		window = max(window, sameCauseWindow)
+	}
+	since := msg.CreatedAt.Add(-window)
 	anchor, err := p.store.Recent(ctx, row.DedupKey, since, row.ID)
 	if err != nil {
 		return err
 	}
 	// 更紧急的一条不并进较轻的那条里，否则升级为严重的告警永远不会弹出来。
-	if anchor != nil && priorityRank(row.Priority) <= priorityRank(anchor.Priority) {
+	// 方向反转、影响翻倍同理：并进去就等于没告诉用户。
+	if anchor != nil && repushReason(*anchor, row) == "" {
 		return p.store.MarkMerged(ctx, row.ID, anchor.ID, msg)
 	}
 	quiet, err := p.quiet(msg.CreatedAt)
-	if err != nil && row.Priority != PriCritical {
-		return p.store.MarkHeld(ctx, row.ID)
+	push, rerr := p.routeTier(ctx, &row, quiet || err != nil)
+	if rerr != nil || !push {
+		return rerr
 	}
-	if quiet && row.Priority != PriCritical {
-		return p.store.MarkHeld(ctx, row.ID)
+	if err := p.deliver(ctx, row); err != nil {
+		return err
 	}
-	return p.deliver(ctx, row)
+	p.today.note(row)
+	return nil
 }
 
 // Flush 在放行时段把压住的通知发出去。同一 dedup_key 只发最新的一条。
 func (p *Pipeline) Flush(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if derr := p.digest(ctx, p.now()); derr != nil {
+		return derr
+	}
 	quiet, err := p.quiet(p.now())
 	if rerr := p.redeliver(ctx, err != nil || quiet); rerr != nil {
 		return rerr
@@ -173,7 +188,7 @@ func (p *Pipeline) redeliver(ctx context.Context, quiet bool) error {
 	sort.SliceStable(rows, func(i, j int) bool { return priorityRank(rows[i].Priority) > priorityRank(rows[j].Priority) })
 	n := 0
 	for _, row := range rows {
-		if quiet && row.Priority != PriCritical {
+		if quiet && !urgent(row) && row.Category != "digest" {
 			continue
 		}
 		// 越拖越久就隔得越开（距建立时间的一半），webhook 配错时半小时内也只多试十来次。
@@ -190,6 +205,14 @@ func (p *Pipeline) redeliver(ctx context.Context, quiet bool) error {
 		}
 	}
 	return nil
+}
+
+// urgent 是免打扰时段也要发的提醒。升级前写入的行没有级别，仍按优先级判断。
+func urgent(m Message) bool {
+	if t := m.Fields["tier"]; t != "" {
+		return t == TierMust
+	}
+	return m.Priority == PriCritical
 }
 
 func priorityRank(p string) int {
@@ -213,7 +236,7 @@ func (p *Pipeline) Recover(ctx context.Context) error {
 	}
 	quiet, qerr := p.quiet(p.now())
 	for _, row := range rows {
-		if (qerr != nil || quiet) && row.Priority != PriCritical {
+		if (qerr != nil || quiet) && !urgent(row) && row.Category != "digest" {
 			if err := p.store.MarkHeld(ctx, row.ID); err != nil {
 				return err
 			}
@@ -267,6 +290,7 @@ func (p *Pipeline) deliverTries(ctx context.Context, row Message, tries int) err
 		ID: fresh.ID, EventID: fresh.EventID, Priority: fresh.Priority,
 		Category: fresh.Category, Level: fresh.Fields["level"], Symbol: fresh.Fields["symbol"],
 		Title: fresh.Title, Body: text, At: p.now(), DedupKey: fresh.DedupKey, TraceID: fresh.TraceID,
+		Tier: fresh.Fields["tier"], TierKind: fresh.Fields["tier_kind"], Brief: BriefOf(fresh), Repush: fresh.Fields["repush"],
 	}
 	var deskErr, feiErr error
 	deskN, feiN := fresh.DesktopAttempts, fresh.FeishuAttempts
