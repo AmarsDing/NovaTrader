@@ -42,6 +42,9 @@ func (s *Source) freezePanel(ctx context.Context, cfg backtest.Config, from, sta
 	if mem.Phase, err = s.Phases(ctx, from, end.AddDate(0, 0, 1)); err != nil {
 		return nil, err
 	}
+	if mem.Seals, err = s.SealRatios(ctx, start, end); err != nil {
+		return nil, err
+	}
 	info := dataset.PanelInfo{Dropped: map[string]int{}}
 	cleanDaily(mem, cutoff, info.Dropped)
 	if len(mem.Daily) == 0 {

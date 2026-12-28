@@ -37,6 +37,7 @@ type panelMeta struct {
 	Remarks []string              `json:"remarks"`
 	Daily   []panelBlock          `json:"daily"`
 	Minute  []panelBlock          `json:"minute"`
+	Seals   []SealPoint           `json:"seals,omitempty"`
 }
 
 type panelBlock struct {
@@ -60,6 +61,10 @@ func EncodePanel(m *Memory) ([]byte, error) {
 	for _, p := range m.Phase {
 		p.AsOf = p.AsOf.UTC()
 		meta.Phase = append(meta.Phase, p)
+	}
+	for _, p := range m.Seals {
+		p.Day = p.Day.UTC()
+		meta.Seals = append(meta.Seals, p)
 	}
 	syms := sortedKeys(m.Daily)
 	for _, s := range syms {
@@ -157,6 +162,10 @@ func DecodePanel(p []byte) (*Memory, error) {
 	for _, x := range meta.Phase {
 		x.AsOf = x.AsOf.In(sh)
 		m.Phase = append(m.Phase, x)
+	}
+	for _, x := range meta.Seals {
+		x.Day = x.Day.In(sh)
+		m.Seals = append(m.Seals, x)
 	}
 	for _, b := range meta.Daily {
 		if b.N < 0 || b.N > 1<<20 {
