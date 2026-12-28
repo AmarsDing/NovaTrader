@@ -703,3 +703,50 @@ func TestLimitPricesNewListingByBoard(t *testing.T) {
 		t.Fatal("创业板新股第 3 日不设限")
 	}
 }
+
+func noteOf(d Decision, rule string) string {
+	for _, r := range d.Results {
+		if r.Rule == rule {
+			return r.Note
+		}
+	}
+	return "missing " + rule
+}
+
+// 没有数据的检查只能写「未核对」，不能和核对过的通过一个样；卖出不查这几项，也就不提示。
+func TestMissingDataIsReportedAsUnchecked(t *testing.T) {
+	d := check(t, base(), Defaults(), "")
+	if got := noteOf(d, "R03"); !strings.HasPrefix(got, Unchecked) || !strings.Contains(got, "公司行动") || !strings.Contains(got, "严重异动") {
+		t.Fatal(got)
+	}
+	if got := noteOf(d, "R17"); !strings.HasPrefix(got, Unchecked) {
+		t.Fatal(got)
+	}
+
+	in, p := base(), Defaults()
+	room := 0.5
+	p.SevereAnomaly = map[string]SevereAnomalyState{"000001.SZ": {Headroom10D: &room}}
+	in.CorporateAction = &CorporateActionInfo{Symbol: "000001.SZ", DataVerified: true}
+	g := NewCrisisLiquidityGuard(p.Crisis)
+	g.EvaluateIntraday(CrisisMetrics{}, now) // 空指标不算核对过
+	st := g.State()
+	in.Crisis = &st
+	if got := noteOf(check(t, in, p, ""), "R17"); !strings.HasPrefix(got, Unchecked) {
+		t.Fatal(got)
+	}
+	down := 3
+	st = g.EvaluateIntraday(CrisisMetrics{LimitDownCount: &down}, now)
+	in.Crisis = &st
+	d = check(t, in, p, "")
+	if a, b := noteOf(d, "R03"), noteOf(d, "R17"); strings.Contains(a+b, Unchecked) {
+		t.Fatal(a, b)
+	}
+
+	in = base()
+	in.Order.Side = Sell
+	in.Account.Holdings = map[string]Holding{"000001.SZ": {Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10, MarketValue: 10_000}}
+	d = check(t, in, Defaults(), "")
+	if a, b := noteOf(d, "R03"), noteOf(d, "R17"); strings.Contains(a+b, Unchecked) {
+		t.Fatal(a, b)
+	}
+}

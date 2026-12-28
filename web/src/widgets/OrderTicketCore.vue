@@ -1190,6 +1190,8 @@ watch(
 
 const previewBlocked = computed(() => (preview.value && !preview.value.approved ? preview.value : null))
 const previewFailedHits = computed(() => (preview.value?.hits ?? []).filter((h) => !h.pass))
+/** 放行但缺数据没核对的规则：不拦单，但要让人知道哪几条其实没查。 */
+const previewUnchecked = computed(() => (preview.value?.hits ?? []).filter((h) => h.unchecked))
 
 /* ---------- 阶段二：Fail-Closed 闸门 + ConfirmSheet 30s + 幂等落单 ---------- */
 
@@ -2513,6 +2515,9 @@ defineExpose({
           <span v-for="hit in previewFailedHits" :key="hit.code" class="otc__fail-item">
             {{ hit.code }} {{ hit.name }}<template v-if="hit.detail">：{{ hit.detail }}</template>
           </span>
+        </p>
+        <p v-if="previewUnchecked.length" class="otc__preview-reason">
+          <span v-for="hit in previewUnchecked" :key="hit.code">{{ hit.code }} {{ hit.detail }}；</span>
         </p>
       </template>
     </section>

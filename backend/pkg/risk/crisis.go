@@ -169,6 +169,13 @@ type CrisisState struct {
 	Recovering             bool       `json:"recovering"`
 	LastCloseDay           string     `json:"last_close_day,omitempty"`
 	UpdatedAt              time.Time  `json:"updated_at,omitempty"`
+	// Observed 表示至少收到过一项真实指标。为 false 时 Normal 只是初始值，不代表市场正常。
+	Observed bool `json:"observed"`
+}
+
+// observed 判断这组指标里有没有真实读数。
+func (m CrisisMetrics) observed() bool {
+	return m.LimitDownCount != nil || m.MicroVsCSI300Excess3D != nil || m.FuturesAnnualizedDiscount != nil || m.PortfolioDTL != nil
 }
 
 // EvaluateCrisisMetrics 按 4 项危机指标无状态评估当前瞬时危机等级与命中原因。
@@ -268,6 +275,7 @@ func (g *CrisisLiquidityGuard) EvaluateIntraday(m CrisisMetrics, now time.Time) 
 
 	rawTier, triggers := EvaluateCrisisMetrics(m, g.cfg)
 	g.state.UpdatedAt = now
+	g.state.Observed = g.state.Observed || m.observed()
 	if rawTier > g.state.Tier {
 		g.escalateLocked(rawTier, triggers)
 	} else if rawTier > CrisisNormal {
@@ -291,6 +299,7 @@ func (g *CrisisLiquidityGuard) EvaluateDayClose(tradingDay string, m CrisisMetri
 
 	rawTier, triggers := EvaluateCrisisMetrics(m, g.cfg)
 	g.state.UpdatedAt = now
+	g.state.Observed = g.state.Observed || m.observed()
 
 	// 同一交易日已结算过：仅允许突发恶化升级，不重复递增健康天数或重复提仓。
 	if tradingDay != "" && tradingDay == g.state.LastCloseDay {
@@ -455,9 +464,10 @@ func ruleCrisis(in *Input, p *Params, vol int) outcome {
 			Tier:            tier,
 			EffectiveMaxPos: tier.PositionCapWith(p.Crisis),
 			Triggers:        triggers,
+			Observed:        in.CrisisMetrics.observed(),
 		}
 	default:
-		return pass(vol)
+		return passNote(vol, Unchecked+"：危机流动性指标")
 	}
 
 	cfg := withCrisisDefaults(p.Crisis)
@@ -467,6 +477,9 @@ func ruleCrisis(in *Input, p *Params, vol int) outcome {
 		effCap = tierCap
 	}
 	if st.Tier == CrisisNormal && effCap >= 1.0-1e-9 {
+		if !st.Observed {
+			return passNote(vol, Unchecked+"：危机流动性指标")
+		}
 		return pass(vol)
 	}
 

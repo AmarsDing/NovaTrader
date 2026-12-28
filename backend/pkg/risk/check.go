@@ -20,6 +20,10 @@ type outcome struct {
 	note   string
 }
 
+// Unchecked 是「规则没有数据、实际没有核对」的备注前缀。结果仍是放行（没有数据不等于违规），
+// 但不能和核对过的「通过」混为一谈；前端按这个前缀显示「未核对」。
+const Unchecked = "未核对（缺数据）"
+
 func pass(vol int) outcome                  { return outcome{ok: true, volume: vol} }
 func passNote(vol int, note string) outcome { return outcome{ok: true, volume: vol, note: note} }
 func reject(format string, a ...any) outcome {
@@ -268,6 +272,10 @@ func ruleTradable(in *Input, p *Params, vol int) outcome {
 	if q.ListedDays > 0 && q.ListedDays <= p.MinListDays {
 		return reject("上市第 %d 个交易日，不满 %d 日不买入", q.ListedDays, p.MinListDays)
 	}
+	var missing []string
+	if in.CorporateAction == nil {
+		missing = append(missing, "公司行动")
+	}
 	if in.CorporateAction != nil {
 		var quoteLow10D *float64
 		if q != nil {
@@ -282,17 +290,19 @@ func ruleTradable(in *Input, p *Params, vol int) outcome {
 			return reject("%s", cd.Message)
 		}
 	}
-	if len(p.SevereAnomaly) > 0 {
-		if st, ok := lookupSevereAnomaly(p.SevereAnomaly, sym.Tongdaxin()); ok {
-			if okSA, reason := CheckSevereAnomaly(o.Side, st, p.MinSevereAnomalyHeadroom); !okSA {
-				return reject("%s", reason)
-			}
-		}
+	if st, ok := lookupSevereAnomaly(p.SevereAnomaly, sym.Tongdaxin()); !ok || st.MinHeadroom() == nil && !st.Triggered {
+		missing = append(missing, "严重异动")
+	} else if okSA, reason := CheckSevereAnomaly(o.Side, st, p.MinSevereAnomalyHeadroom); !okSA {
+		return reject("%s", reason)
+	}
+	var notes []string
+	if len(missing) > 0 {
+		notes = append(notes, Unchecked+"："+strings.Join(missing, "、"))
 	}
 	if q.ListedDays == 0 {
-		return passNote(vol, "上市日期未知")
+		notes = append(notes, "上市日期未知")
 	}
-	return pass(vol)
+	return passNote(vol, strings.Join(notes, "；"))
 }
 
 // SevereAnomalyState 表示 A 股严重异常波动（10 交易日 +100% / 30 交易日 +200%）监管余量快照。

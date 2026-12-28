@@ -81,12 +81,17 @@ func (e *Engine) limitsForBookLocked(book risk.AccountType) []LimitItem {
 	accountReady := ok && e.accountStates[book].Ready(now, p.AccountMaxAge)
 
 	var equity, usedTotal, usedSingleMax float64
-	var buysToday, lastSecond, ordersToday int
+	var buysToday, lastSecond, actionsToday, ordersToday, cancelsToday int
 	sectorUsed := map[string]float64{}
 
 	buysToday = e.buys[book]
 	if r := e.rates[book]; r != nil {
-		lastSecond, ordersToday, _, _ = r.ComplianceCounts(now)
+		lastSecond, actionsToday, ordersToday, cancelsToday = r.ComplianceCounts(now)
+	}
+	// 撤单率与 R14 同口径：撤单笔数 / 申报笔数。没有申报时算不出，不显示 0%。
+	cancelRatio := -1.0
+	if ordersToday > 0 {
+		cancelRatio = float64(cancelsToday) / float64(ordersToday)
 	}
 
 	var bookReservations []risk.Reservation
@@ -178,7 +183,7 @@ func (e *Engine) limitsForBookLocked(book risk.AccountType) []LimitItem {
 					book, tail.Method, *tail.VaR*100, tail.SampleDays)
 			}
 		} else {
-			cvarNote += "；缺少持仓历史收益或波动率数据"
+			cvarNote += "；" + risk.Unchecked + "：持仓历史收益与波动率"
 		}
 	}
 
@@ -203,8 +208,11 @@ func (e *Engine) limitsForBookLocked(book risk.AccountType) []LimitItem {
 			Limit: float64(p.MaxOrdersPerSec), Used: float64(lastSecond),
 			Note: fmt.Sprintf("R14 速度上限·每秒（%s）", bookTag)},
 		{Key: "risk.max_orders_per_day", Name: "当日下单", Unit: "笔",
-			Limit: float64(p.MaxOrdersPerDay), Used: float64(ordersToday),
+			Limit: float64(p.MaxOrdersPerDay), Used: float64(actionsToday),
 			Note: fmt.Sprintf("R14 速度上限·当日（%s）", bookTag)},
+		{Key: "risk.max_cancel_ratio", Name: "当日撤单率", Unit: "%",
+			Limit: p.MaxCancelRatio, Used: cancelRatio,
+			Note: fmt.Sprintf("R14 撤单率（撤 %d / 报 %d，满 %d 笔才校验；上限为本系统自设，%s）", cancelsToday, ordersToday, risk.CancelRatioMinOrders, bookTag)},
 		{Key: "risk.max_stock_hhi", Name: "个股集中度 HHI", Unit: "HHI",
 			Limit: stockHHILimit, Used: stockHHIUsed,
 			Note: fmt.Sprintf("R18 个股集中度 HHI（Σw_i^2，%s）", bookTag)},
