@@ -432,6 +432,7 @@ func (u *Usecase) headEvents(ctx context.Context, it *Item, s Score, links []Lin
 	}
 	out.Event = &env
 	if a := DecideAlert(it, s, links, shifts, u.cfg.AlertImportance, u.cfg.AlertShift); a != nil {
+		u.fillAlertImpact(ctx, a, it, s)
 		alert, err := events.NewWithContext(ctx, eventSource, events.SubjectIntelAlert, a)
 		if err != nil {
 			return err
