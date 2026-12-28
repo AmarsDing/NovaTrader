@@ -23,7 +23,7 @@ import SymbolName from '@/display/SymbolName.vue'
 import { linkStatus } from '@/ui/status-map'
 import { clock, compactAmount, intText, messageOf, num, ratioPct } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
-import { onPush, subscribe, type WsPushMessage } from '@/ws/hub'
+import { link, onPush, subscribe, type WsPushMessage } from '@/ws/hub'
 
 const brain = useBrainStore()
 
@@ -45,6 +45,11 @@ const analyzing = ref(false)
 const result = ref<Analysis | null>(null)
 const error = ref('')
 const progress = ref<TimelineEntry[]>([])
+/** 推送没连上时收不到进度，不能说成「没有推理在跑」。 */
+const progressEmpty = computed(() => {
+  if (link.ws !== 'open') return '实时推送没连上，收不到推理进度；研判可能仍在进行'
+  return analyzing.value ? '等待推理进度推送…' : '暂无推理进度'
+})
 /** 推理进度 done/total（WS brain 主题帧里带）。 */
 const progDone = ref<number | null>(null)
 const progTotal = ref<number | null>(null)
@@ -424,7 +429,7 @@ onBeforeUnmount(() => {
           <span class="stream-lane__time mono">{{ lane.updatedAt || '—' }}</span>
         </li>
       </ul>
-      <NtTimeline :items="progress" :empty="analyzing ? '等待推理进度推送…' : '暂无推理进度（WS brain 主题）'" />
+      <NtTimeline :items="progress" :empty="progressEmpty" />
     </section>
 
     <section v-if="result" class="nt-terminal-card bm-card">

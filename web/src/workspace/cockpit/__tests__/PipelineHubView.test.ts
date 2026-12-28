@@ -640,6 +640,16 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     expect(core122b.text()).toContain('50%')
   })
 
+  it('PipeBackfill：任务列表 500 时写没取到，不写暂无任务', async () => {
+    setupOnlineMocks()
+    mocks.listBackfills.mockRejectedValue(new ApiError('HTTP 500', 500))
+    const w = mount(PipeBackfill)
+    await flushPromises()
+    expect(w.text()).toContain('回补任务没取到')
+    expect(w.text()).not.toContain('暂无回补任务记录')
+    w.unmount()
+  })
+
   it('PipeBackfill：挂载水合 listBackfills + 进度条 + getKlineGaps 一键修复 + 完成触发 completed', async () => {
     setupOnlineMocks()
     mocks.startBackfill.mockResolvedValue({

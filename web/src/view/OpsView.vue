@@ -419,13 +419,13 @@ async function doBackup() {
           </div>
         </header>
         <div class="ops-table-body">
-          <NtSourceTable v-if="block.title === '数据源'" variant="ops" :ops="opsRows" empty="暂无数据源状态" />
+          <NtSourceTable v-if="block.title === '数据源'" variant="ops" :ops="opsRows" :empty="statusLoaded ? '暂无数据源状态' : loading ? '正在读取数据源状态…' : '数据源状态没取到，不代表数据源正常'" />
           <NtTable
             v-else
             :columns="block.extra ? modelColumns : baseColumns"
             :rows="block.rows as NodeRow[]"
             row-key="name"
-            empty="暂无节点记录"
+            :empty="statusLoaded ? '暂无节点记录' : loading ? '正在读取节点状态…' : '节点状态没取到，不代表节点正常；稍后会自动重试'"
           >
             <template #cell-name="{ value, row }">
               <span class="cell-name">

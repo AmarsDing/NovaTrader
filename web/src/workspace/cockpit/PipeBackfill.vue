@@ -467,6 +467,7 @@ function domainLabel(v: string): string {
           <span class="nd-mono">—</span>
           <span>等待连接 · DataHub 恢复后可触发按域回补</span>
         </template>
+        <span v-else-if="!jobsLoaded">{{ hydrating ? '正在读取回补任务…' : '回补任务没取到，不代表没有任务在跑；稍后刷新重试。仍可提交新的回补。' }}</span>
         <span v-else>暂无回补任务记录，选择数据域与日期区间或点击缺口修复即可触发。</span>
       </div>
     </div>

@@ -684,6 +684,18 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     expect(w.text()).toContain('已校准')
   })
 
+  it('接口 500 时四张卡都写没取到，不写暂无', async () => {
+    const e = Object.assign(new Error('HTTP 500'), { status: 500 })
+    for (const fn of [m.queryCausalGraph, m.listNarratives, m.listPolicyDiffs, m.getHoldingShock, m.listLhbSeatProfiles]) fn.mockRejectedValue(e)
+    const w = mount(IntelHubView, {
+      global: { stubs: { NtIntelPriceTrack: true, IntelMine: true, IntelLimitThemes: true, IntelCalendar: true, IntelSeats: true } },
+    })
+    await flushPromises()
+    for (const t of ['叙事线程没取到', '政策比对没取到', '龙虎榜席位没取到', '持仓冲击没取到']) expect(w.text()).toContain(t)
+    for (const t of ['暂无活跃叙事线程', '暂无政策语义比对', '暂无龙虎榜四维席位画像', '当前账户尚无持仓记录']) expect(w.text()).not.toContain(t)
+    w.unmount()
+  })
+
   it('后端离线时收口为顶栏 1 条统一状态与「全部重连」，零虚线 .nt-offline-state 框与零无限骨架屏', async () => {
     const netErr = new TypeError('Failed to fetch')
     m.listNarratives.mockRejectedValue(netErr)

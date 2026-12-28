@@ -58,6 +58,8 @@ const props = withDefaults(
     book?: string
     loading?: boolean
     offline?: boolean
+    /** 接口报错（非离线）。没有缓存时写「没取到」，不能写成「暂无」。 */
+    failed?: boolean
     offlineReason?: string
     minefieldBySymbol?: Record<string, HoldingMinefieldEntry>
     minefieldStatus?: 'idle' | 'loading' | 'ready' | 'offline' | 'error'
@@ -67,6 +69,7 @@ const props = withDefaults(
     book: '',
     loading: false,
     offline: false,
+    failed: false,
     offlineReason: '',
     minefieldBySymbol: () => ({}),
     minefieldStatus: 'idle',
@@ -325,6 +328,15 @@ function formatHop(hop: number | null | undefined): string {
     <div v-else-if="loading && !report" class="shock__loading">
       <NtSkeleton :rows="4" />
     </div>
+
+    <NtEmpty
+      v-else-if="failed && !report"
+      state="missing"
+      title="持仓冲击没取到"
+      hint="接口返回错误，不代表你没有持仓或持仓不受影响。"
+      action="重试"
+      @action="emit('refresh')"
+    />
 
     <NtEmpty
       v-else-if="!report || !report.items.length"

@@ -94,6 +94,8 @@ const props = withDefaults(
     nowMs?: number
     loading?: boolean
     offline?: boolean
+    /** 接口报错（非离线）。没有缓存时写「没取到」，不能写成「暂无」。 */
+    failed?: boolean
     offlineReason?: string
   }>(),
   {
@@ -103,6 +105,7 @@ const props = withDefaults(
     nowMs: undefined,
     loading: false,
     offline: false,
+    failed: false,
     offlineReason: '',
   },
 )
@@ -357,6 +360,15 @@ function winRateClass(val: number | null): string {
     <div v-else-if="loading && !items.length" class="lhb-card__loading">
       <NtSkeleton :rows="4" />
     </div>
+
+    <NtEmpty
+      v-else-if="failed && !items.length"
+      state="missing"
+      title="龙虎榜席位没取到"
+      hint="接口返回错误，不代表今天没有上榜席位。"
+      action="重试"
+      @action="emit('refresh')"
+    />
 
     <NtEmpty
       v-else-if="!tableRows.length"
