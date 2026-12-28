@@ -9,6 +9,8 @@ import (
 )
 
 // MoneyFlow 个股资金流向，由 M01 从 Tushare / 东财写入，M02 算资金因子（FR-02-06）。金额单位元，正为净流入。
+// 各源分档口径不同（Tushare 按主动买卖，东财按自家口径），source 不同的行不能拼成一段序列。
+// 数值列全部可空：源端缺列保持 NULL。
 type MoneyFlow struct {
 	ent.Schema
 }
@@ -21,11 +23,11 @@ func (MoneyFlow) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("symbol").MaxLen(16).NotEmpty(),
 		field.Time("trade_date").SchemaType(pgDate),
-		field.Float("main_net").Default(0).SchemaType(numericMoney).Comment("主力 = 超大单 + 大单"),
-		field.Float("super_net").Default(0).SchemaType(numericMoney),
-		field.Float("big_net").Default(0).SchemaType(numericMoney),
-		field.Float("mid_net").Default(0).SchemaType(numericMoney),
-		field.Float("small_net").Default(0).SchemaType(numericMoney),
+		field.Float("main_net").Optional().Nillable().SchemaType(numericMoney).Comment("主力 = 超大单 + 大单"),
+		field.Float("super_net").Optional().Nillable().SchemaType(numericMoney),
+		field.Float("big_net").Optional().Nillable().SchemaType(numericMoney),
+		field.Float("mid_net").Optional().Nillable().SchemaType(numericMoney),
+		field.Float("small_net").Optional().Nillable().SchemaType(numericMoney),
 		field.String("source").MaxLen(16).Default(""),
 	}
 }

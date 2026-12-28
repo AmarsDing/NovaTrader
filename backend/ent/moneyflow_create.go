@@ -153,26 +153,6 @@ func (_c *MoneyFlowCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *MoneyFlowCreate) defaults() {
-	if _, ok := _c.mutation.MainNet(); !ok {
-		v := moneyflow.DefaultMainNet
-		_c.mutation.SetMainNet(v)
-	}
-	if _, ok := _c.mutation.SuperNet(); !ok {
-		v := moneyflow.DefaultSuperNet
-		_c.mutation.SetSuperNet(v)
-	}
-	if _, ok := _c.mutation.BigNet(); !ok {
-		v := moneyflow.DefaultBigNet
-		_c.mutation.SetBigNet(v)
-	}
-	if _, ok := _c.mutation.MidNet(); !ok {
-		v := moneyflow.DefaultMidNet
-		_c.mutation.SetMidNet(v)
-	}
-	if _, ok := _c.mutation.SmallNet(); !ok {
-		v := moneyflow.DefaultSmallNet
-		_c.mutation.SetSmallNet(v)
-	}
 	if _, ok := _c.mutation.Source(); !ok {
 		v := moneyflow.DefaultSource
 		_c.mutation.SetSource(v)
@@ -191,21 +171,6 @@ func (_c *MoneyFlowCreate) check() error {
 	}
 	if _, ok := _c.mutation.TradeDate(); !ok {
 		return &ValidationError{Name: "trade_date", err: errors.New(`ent: missing required field "MoneyFlow.trade_date"`)}
-	}
-	if _, ok := _c.mutation.MainNet(); !ok {
-		return &ValidationError{Name: "main_net", err: errors.New(`ent: missing required field "MoneyFlow.main_net"`)}
-	}
-	if _, ok := _c.mutation.SuperNet(); !ok {
-		return &ValidationError{Name: "super_net", err: errors.New(`ent: missing required field "MoneyFlow.super_net"`)}
-	}
-	if _, ok := _c.mutation.BigNet(); !ok {
-		return &ValidationError{Name: "big_net", err: errors.New(`ent: missing required field "MoneyFlow.big_net"`)}
-	}
-	if _, ok := _c.mutation.MidNet(); !ok {
-		return &ValidationError{Name: "mid_net", err: errors.New(`ent: missing required field "MoneyFlow.mid_net"`)}
-	}
-	if _, ok := _c.mutation.SmallNet(); !ok {
-		return &ValidationError{Name: "small_net", err: errors.New(`ent: missing required field "MoneyFlow.small_net"`)}
 	}
 	if _, ok := _c.mutation.Source(); !ok {
 		return &ValidationError{Name: "source", err: errors.New(`ent: missing required field "MoneyFlow.source"`)}
@@ -252,23 +217,23 @@ func (_c *MoneyFlowCreate) createSpec() (*MoneyFlow, *sqlgraph.CreateSpec) {
 	}
 	if value, ok := _c.mutation.MainNet(); ok {
 		_spec.SetField(moneyflow.FieldMainNet, field.TypeFloat64, value)
-		_node.MainNet = value
+		_node.MainNet = &value
 	}
 	if value, ok := _c.mutation.SuperNet(); ok {
 		_spec.SetField(moneyflow.FieldSuperNet, field.TypeFloat64, value)
-		_node.SuperNet = value
+		_node.SuperNet = &value
 	}
 	if value, ok := _c.mutation.BigNet(); ok {
 		_spec.SetField(moneyflow.FieldBigNet, field.TypeFloat64, value)
-		_node.BigNet = value
+		_node.BigNet = &value
 	}
 	if value, ok := _c.mutation.MidNet(); ok {
 		_spec.SetField(moneyflow.FieldMidNet, field.TypeFloat64, value)
-		_node.MidNet = value
+		_node.MidNet = &value
 	}
 	if value, ok := _c.mutation.SmallNet(); ok {
 		_spec.SetField(moneyflow.FieldSmallNet, field.TypeFloat64, value)
-		_node.SmallNet = value
+		_node.SmallNet = &value
 	}
 	if value, ok := _c.mutation.Source(); ok {
 		_spec.SetField(moneyflow.FieldSource, field.TypeString, value)
@@ -368,6 +333,12 @@ func (u *MoneyFlowUpsert) AddMainNet(v float64) *MoneyFlowUpsert {
 	return u
 }
 
+// ClearMainNet clears the value of the "main_net" field.
+func (u *MoneyFlowUpsert) ClearMainNet() *MoneyFlowUpsert {
+	u.SetNull(moneyflow.FieldMainNet)
+	return u
+}
+
 // SetSuperNet sets the "super_net" field.
 func (u *MoneyFlowUpsert) SetSuperNet(v float64) *MoneyFlowUpsert {
 	u.Set(moneyflow.FieldSuperNet, v)
@@ -383,6 +354,12 @@ func (u *MoneyFlowUpsert) UpdateSuperNet() *MoneyFlowUpsert {
 // AddSuperNet adds v to the "super_net" field.
 func (u *MoneyFlowUpsert) AddSuperNet(v float64) *MoneyFlowUpsert {
 	u.Add(moneyflow.FieldSuperNet, v)
+	return u
+}
+
+// ClearSuperNet clears the value of the "super_net" field.
+func (u *MoneyFlowUpsert) ClearSuperNet() *MoneyFlowUpsert {
+	u.SetNull(moneyflow.FieldSuperNet)
 	return u
 }
 
@@ -404,6 +381,12 @@ func (u *MoneyFlowUpsert) AddBigNet(v float64) *MoneyFlowUpsert {
 	return u
 }
 
+// ClearBigNet clears the value of the "big_net" field.
+func (u *MoneyFlowUpsert) ClearBigNet() *MoneyFlowUpsert {
+	u.SetNull(moneyflow.FieldBigNet)
+	return u
+}
+
 // SetMidNet sets the "mid_net" field.
 func (u *MoneyFlowUpsert) SetMidNet(v float64) *MoneyFlowUpsert {
 	u.Set(moneyflow.FieldMidNet, v)
@@ -422,6 +405,12 @@ func (u *MoneyFlowUpsert) AddMidNet(v float64) *MoneyFlowUpsert {
 	return u
 }
 
+// ClearMidNet clears the value of the "mid_net" field.
+func (u *MoneyFlowUpsert) ClearMidNet() *MoneyFlowUpsert {
+	u.SetNull(moneyflow.FieldMidNet)
+	return u
+}
+
 // SetSmallNet sets the "small_net" field.
 func (u *MoneyFlowUpsert) SetSmallNet(v float64) *MoneyFlowUpsert {
 	u.Set(moneyflow.FieldSmallNet, v)
@@ -437,6 +426,12 @@ func (u *MoneyFlowUpsert) UpdateSmallNet() *MoneyFlowUpsert {
 // AddSmallNet adds v to the "small_net" field.
 func (u *MoneyFlowUpsert) AddSmallNet(v float64) *MoneyFlowUpsert {
 	u.Add(moneyflow.FieldSmallNet, v)
+	return u
+}
+
+// ClearSmallNet clears the value of the "small_net" field.
+func (u *MoneyFlowUpsert) ClearSmallNet() *MoneyFlowUpsert {
+	u.SetNull(moneyflow.FieldSmallNet)
 	return u
 }
 
@@ -541,6 +536,13 @@ func (u *MoneyFlowUpsertOne) UpdateMainNet() *MoneyFlowUpsertOne {
 	})
 }
 
+// ClearMainNet clears the value of the "main_net" field.
+func (u *MoneyFlowUpsertOne) ClearMainNet() *MoneyFlowUpsertOne {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearMainNet()
+	})
+}
+
 // SetSuperNet sets the "super_net" field.
 func (u *MoneyFlowUpsertOne) SetSuperNet(v float64) *MoneyFlowUpsertOne {
 	return u.Update(func(s *MoneyFlowUpsert) {
@@ -559,6 +561,13 @@ func (u *MoneyFlowUpsertOne) AddSuperNet(v float64) *MoneyFlowUpsertOne {
 func (u *MoneyFlowUpsertOne) UpdateSuperNet() *MoneyFlowUpsertOne {
 	return u.Update(func(s *MoneyFlowUpsert) {
 		s.UpdateSuperNet()
+	})
+}
+
+// ClearSuperNet clears the value of the "super_net" field.
+func (u *MoneyFlowUpsertOne) ClearSuperNet() *MoneyFlowUpsertOne {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearSuperNet()
 	})
 }
 
@@ -583,6 +592,13 @@ func (u *MoneyFlowUpsertOne) UpdateBigNet() *MoneyFlowUpsertOne {
 	})
 }
 
+// ClearBigNet clears the value of the "big_net" field.
+func (u *MoneyFlowUpsertOne) ClearBigNet() *MoneyFlowUpsertOne {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearBigNet()
+	})
+}
+
 // SetMidNet sets the "mid_net" field.
 func (u *MoneyFlowUpsertOne) SetMidNet(v float64) *MoneyFlowUpsertOne {
 	return u.Update(func(s *MoneyFlowUpsert) {
@@ -604,6 +620,13 @@ func (u *MoneyFlowUpsertOne) UpdateMidNet() *MoneyFlowUpsertOne {
 	})
 }
 
+// ClearMidNet clears the value of the "mid_net" field.
+func (u *MoneyFlowUpsertOne) ClearMidNet() *MoneyFlowUpsertOne {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearMidNet()
+	})
+}
+
 // SetSmallNet sets the "small_net" field.
 func (u *MoneyFlowUpsertOne) SetSmallNet(v float64) *MoneyFlowUpsertOne {
 	return u.Update(func(s *MoneyFlowUpsert) {
@@ -622,6 +645,13 @@ func (u *MoneyFlowUpsertOne) AddSmallNet(v float64) *MoneyFlowUpsertOne {
 func (u *MoneyFlowUpsertOne) UpdateSmallNet() *MoneyFlowUpsertOne {
 	return u.Update(func(s *MoneyFlowUpsert) {
 		s.UpdateSmallNet()
+	})
+}
+
+// ClearSmallNet clears the value of the "small_net" field.
+func (u *MoneyFlowUpsertOne) ClearSmallNet() *MoneyFlowUpsertOne {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearSmallNet()
 	})
 }
 
@@ -892,6 +922,13 @@ func (u *MoneyFlowUpsertBulk) UpdateMainNet() *MoneyFlowUpsertBulk {
 	})
 }
 
+// ClearMainNet clears the value of the "main_net" field.
+func (u *MoneyFlowUpsertBulk) ClearMainNet() *MoneyFlowUpsertBulk {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearMainNet()
+	})
+}
+
 // SetSuperNet sets the "super_net" field.
 func (u *MoneyFlowUpsertBulk) SetSuperNet(v float64) *MoneyFlowUpsertBulk {
 	return u.Update(func(s *MoneyFlowUpsert) {
@@ -910,6 +947,13 @@ func (u *MoneyFlowUpsertBulk) AddSuperNet(v float64) *MoneyFlowUpsertBulk {
 func (u *MoneyFlowUpsertBulk) UpdateSuperNet() *MoneyFlowUpsertBulk {
 	return u.Update(func(s *MoneyFlowUpsert) {
 		s.UpdateSuperNet()
+	})
+}
+
+// ClearSuperNet clears the value of the "super_net" field.
+func (u *MoneyFlowUpsertBulk) ClearSuperNet() *MoneyFlowUpsertBulk {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearSuperNet()
 	})
 }
 
@@ -934,6 +978,13 @@ func (u *MoneyFlowUpsertBulk) UpdateBigNet() *MoneyFlowUpsertBulk {
 	})
 }
 
+// ClearBigNet clears the value of the "big_net" field.
+func (u *MoneyFlowUpsertBulk) ClearBigNet() *MoneyFlowUpsertBulk {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearBigNet()
+	})
+}
+
 // SetMidNet sets the "mid_net" field.
 func (u *MoneyFlowUpsertBulk) SetMidNet(v float64) *MoneyFlowUpsertBulk {
 	return u.Update(func(s *MoneyFlowUpsert) {
@@ -955,6 +1006,13 @@ func (u *MoneyFlowUpsertBulk) UpdateMidNet() *MoneyFlowUpsertBulk {
 	})
 }
 
+// ClearMidNet clears the value of the "mid_net" field.
+func (u *MoneyFlowUpsertBulk) ClearMidNet() *MoneyFlowUpsertBulk {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearMidNet()
+	})
+}
+
 // SetSmallNet sets the "small_net" field.
 func (u *MoneyFlowUpsertBulk) SetSmallNet(v float64) *MoneyFlowUpsertBulk {
 	return u.Update(func(s *MoneyFlowUpsert) {
@@ -973,6 +1031,13 @@ func (u *MoneyFlowUpsertBulk) AddSmallNet(v float64) *MoneyFlowUpsertBulk {
 func (u *MoneyFlowUpsertBulk) UpdateSmallNet() *MoneyFlowUpsertBulk {
 	return u.Update(func(s *MoneyFlowUpsert) {
 		s.UpdateSmallNet()
+	})
+}
+
+// ClearSmallNet clears the value of the "small_net" field.
+func (u *MoneyFlowUpsertBulk) ClearSmallNet() *MoneyFlowUpsertBulk {
+	return u.Update(func(s *MoneyFlowUpsert) {
+		s.ClearSmallNet()
 	})
 }
 

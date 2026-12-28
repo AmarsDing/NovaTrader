@@ -388,17 +388,21 @@ func (r *Repo) UpsertMoneyFlows(ctx context.Context, d time.Time, items []biz.Mo
 			bulk = append(bulk, tx.MoneyFlow.Create().
 				SetSymbol(m.Symbol).
 				SetTradeDate(day(d)).
-				SetMainNet(m.MainNet).
-				SetSuperNet(m.SuperNet).
-				SetBigNet(m.BigNet).
-				SetMidNet(m.MidNet).
-				SetSmallNet(m.SmallNet).
+				SetNillableMainNet(m.MainNet).
+				SetNillableSuperNet(m.SuperNet).
+				SetNillableBigNet(m.BigNet).
+				SetNillableMidNet(m.MidNet).
+				SetNillableSmallNet(m.SmallNet).
 				SetSource(source))
 		}
 		err := chunks(bulk, func(part []*ent.MoneyFlowCreate) error {
 			return tx.MoneyFlow.CreateBulk(part...).
 				OnConflictColumns(moneyflow.FieldSymbol, moneyflow.FieldTradeDate).
-				UpdateNewValues().Exec(ctx)
+				UpdateNewValues().
+				// 整批都没有的列不会出现在 INSERT 里，不显式更新就会留下上一个源的值。
+				Update(func(u *ent.MoneyFlowUpsert) {
+					u.UpdateMainNet().UpdateSuperNet().UpdateBigNet().UpdateMidNet().UpdateSmallNet()
+				}).Exec(ctx)
 		})
 		return len(items), err
 	})
@@ -497,18 +501,21 @@ func (r *Repo) UpsertMargins(ctx context.Context, d time.Time, items []biz.Margi
 			bulk = append(bulk, tx.MarginDetail.Create().
 				SetSymbol(m.Symbol).
 				SetTradeDate(day(d)).
-				SetRzye(m.Rzye).
-				SetRzmre(m.Rzmre).
-				SetRzche(m.Rzche).
-				SetRqye(m.Rqye).
-				SetRqmcl(m.Rqmcl).
-				SetRzrqye(m.Rzrqye).
+				SetNillableRzye(m.Rzye).
+				SetNillableRzmre(m.Rzmre).
+				SetNillableRzche(m.Rzche).
+				SetNillableRqye(m.Rqye).
+				SetNillableRqmcl(m.Rqmcl).
+				SetNillableRzrqye(m.Rzrqye).
 				SetSource(source))
 		}
 		err := chunks(bulk, func(part []*ent.MarginDetailCreate) error {
 			return tx.MarginDetail.CreateBulk(part...).
 				OnConflictColumns(margindetail.FieldSymbol, margindetail.FieldTradeDate).
-				UpdateNewValues().Exec(ctx)
+				UpdateNewValues().
+				Update(func(u *ent.MarginDetailUpsert) { // 同 money_flow：新源缺的列要清空
+					u.UpdateRzye().UpdateRzmre().UpdateRzche().UpdateRqye().UpdateRqmcl().UpdateRzrqye()
+				}).Exec(ctx)
 		})
 		return len(items), err
 	})

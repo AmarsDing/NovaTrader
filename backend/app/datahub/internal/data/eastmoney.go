@@ -298,6 +298,15 @@ func (e *Eastmoney) Securities(ctx context.Context) ([]biz.Security, error) {
 	return items, nil
 }
 
+// p 取可空值，源没给到（东财用 "-"）返回 nil。
+func (r emRow) p(k string) *float64 {
+	if !r.has(k) {
+		return nil
+	}
+	v := r.f(k)
+	return &v
+}
+
 func (e *Eastmoney) flows(ctx context.Context) ([]biz.IntradayFlow, error) {
 	rows, err := e.clist(ctx, emAShares, "f12,f13,f62,f66,f72,f78,f84,f124")
 	if err != nil {
@@ -308,12 +317,12 @@ func (e *Eastmoney) flows(ctx context.Context) ([]biz.IntradayFlow, error) {
 	for _, r := range rows {
 		sym := emSymbol(r.str("f12"), r.f("f13"))
 		// 「没取到≠0」：主力净流入（f62）是该行的存在理由，缺失整行 skip；
-		// 分项（超大/大/中/小）与主力的分解源一次取齐，缺省按 0=无该项流向处理（哨兵）。
+		// 分项（超大/大/中/小）缺哪项就留哪项为空。
 		if sym == "" || !r.has("f62") {
 			continue
 		}
-		items = append(items, biz.IntradayFlow{Symbol: sym, MainNet: r.f("f62"), Super: r.f("f66"), Big: r.f("f72"),
-			Mid: r.f("f78"), Small: r.f("f84"), Time: time.Unix(int64(r.f("f124")), 0).In(shanghaiLoc()), AsOf: now,
+		items = append(items, biz.IntradayFlow{Symbol: sym, MainNet: r.f("f62"), Super: r.p("f66"), Big: r.p("f72"),
+			Mid: r.p("f78"), Small: r.p("f84"), Time: time.Unix(int64(r.f("f124")), 0).In(shanghaiLoc()), AsOf: now,
 			Source: biz.SourceEastmoney})
 	}
 	return items, nil
@@ -337,7 +346,8 @@ func (e *Eastmoney) MoneyFlows(ctx context.Context, d time.Time) ([]biz.MoneyFlo
 		if ymd(f.Time) != ymd(d) {
 			continue
 		}
-		items = append(items, biz.MoneyFlow{Symbol: f.Symbol, MainNet: f.MainNet, SuperNet: f.Super, BigNet: f.Big, MidNet: f.Mid, SmallNet: f.Small})
+		main := f.MainNet
+		items = append(items, biz.MoneyFlow{Symbol: f.Symbol, MainNet: &main, SuperNet: f.Super, BigNet: f.Big, MidNet: f.Mid, SmallNet: f.Small})
 	}
 	return items, nil
 }
@@ -694,6 +704,19 @@ func (e *Eastmoney) marginReports(ctx context.Context) []string {
 	return []string{emMarginReportDefault}
 }
 
+// marginTotal 取两融余额；源没给总额时用融资、融券余额相加，两项缺一就留空。
+func marginTotal(total, rz, rq any) *float64 {
+	if v := anyPtr(total); v != nil {
+		return v
+	}
+	a, b := anyPtr(rz), anyPtr(rq)
+	if a == nil || b == nil {
+		return nil
+	}
+	v := *a + *b
+	return &v
+}
+
 func (e *Eastmoney) Margins(ctx context.Context, d time.Time) ([]biz.Margin, error) {
 	// 回退链：仅 ReportGoneError（9501 报表轮换）换下一个名；限流/网络/校验错误
 	// 立即返回不换名，避免把「在的请求失败」误当轮换导致雪崩式探名。
@@ -724,8 +747,8 @@ func (e *Eastmoney) Margins(ctx context.Context, d time.Time) ([]biz.Margin, err
 		if sym == "" {
 			continue
 		}
-		items = append(items, biz.Margin{Symbol: sym, Rzye: anyF(r["RZYE"]), Rzmre: anyF(r["RZMRE"]), Rzche: anyF(r["RZCHE"]),
-			Rqye: anyF(r["RQYE"]), Rqmcl: int64(anyF(r["RQMCL"])), Rzrqye: anyF(r["RZRQYE"])})
+		items = append(items, biz.Margin{Symbol: sym, Rzye: anyPtr(r["RZYE"]), Rzmre: anyPtr(r["RZMRE"]), Rzche: anyPtr(r["RZCHE"]),
+			Rqye: anyPtr(r["RQYE"]), Rqmcl: anyIPtr(r["RQMCL"]), Rzrqye: marginTotal(r["RZRQYE"], r["RZYE"], r["RQYE"])})
 	}
 	return items, nil
 }

@@ -270,7 +270,7 @@ func TestSectorsAndFlows(t *testing.T) {
 		{"000001.SZ", prev, 9, 5, 4, -1, -8},
 	} {
 		if err := client.MoneyFlow.Create().
-			SetSymbol(f.sym).SetTradeDate(f.day).
+			SetSymbol(f.sym).SetTradeDate(f.day).SetSource("tushare").
 			SetMainNet(f.net).SetSuperNet(f.superNet).SetBigNet(f.bigNet).SetMidNet(f.midNet).SetSmallNet(f.smallNet).
 			Exec(ctx); err != nil {
 			t.Fatal(err)
@@ -284,7 +284,7 @@ func TestSectorsAndFlows(t *testing.T) {
 		t.Fatalf("flows = %v", flows)
 	}
 	todayFlow := flows["600519.SH"][1]
-	if todayFlow.MainNet != 2 || todayFlow.SuperNet != 1.5 || todayFlow.BigNet != 0.5 || todayFlow.MidNet != -0.3 || todayFlow.SmallNet != -1.7 || !todayFlow.HasBreakdown {
+	if *todayFlow.MainNet != 2 || *todayFlow.SuperNet != 1.5 || *todayFlow.BigNet != 0.5 || *todayFlow.MidNet != -0.3 || *todayFlow.SmallNet != -1.7 || todayFlow.Source != "tushare" {
 		t.Fatalf("money flow breakdown not exposed: %+v", todayFlow)
 	}
 }
@@ -353,5 +353,17 @@ func TestMinuteBars5000Write(t *testing.T) {
 	t.Logf("5000 minute bars: %s", elapsed)
 	if elapsed > 30*time.Second {
 		t.Fatalf("write took %s", elapsed)
+	}
+}
+
+// 改可空之前，缺分档的行四档都是 0。主力不为 0 时这不可能是真值。
+func TestLegacyZeroBreakdownIsMissing(t *testing.T) {
+	z, m := 0.0, 3e6
+	f := flowOf(&ent.MoneyFlow{MainNet: &m, SuperNet: &z, BigNet: &z, MidNet: &z, SmallNet: &z, Source: "eastmoney"})
+	if f.MainNet == nil || f.SuperNet != nil || f.SmallNet != nil || f.Source != "eastmoney" {
+		t.Fatalf("%+v", f)
+	}
+	if f = flowOf(&ent.MoneyFlow{MainNet: &z, SuperNet: &z, BigNet: &z, MidNet: &z, SmallNet: &z}); f.SuperNet == nil {
+		t.Fatal("全 0 且主力为 0 可能是真值，不应丢")
 	}
 }

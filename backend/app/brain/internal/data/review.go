@@ -259,22 +259,22 @@ func (r *reviewRepo) SentimentAmounts(ctx context.Context, day time.Time, n int)
 	return amounts, nil
 }
 
-// MarginTotal 全市场融资融券余额合计（sum(rzrqye)）。没有当日记录返回 false。
+// maxMarginMissing 是允许缺两融余额的个股占比。超过就不给合计：少加一批股票会被读成杠杆资金撤退。
+const maxMarginMissing = 0.01
+
+// MarginTotal 全市场融资融券余额合计（sum(rzrqye)）。没有当日记录，或缺值的个股超过 1% 时返回 false。
 func (r *reviewRepo) MarginTotal(ctx context.Context, day time.Time) (float64, bool, error) {
-	ids, err := r.db.MarginDetail.Query().
-		Where(margindetail.TradeDateEQ(day)).
-		Limit(1).
-		IDs(ctx)
-	if err != nil {
+	q := r.db.MarginDetail.Query().Where(margindetail.TradeDateEQ(day))
+	total, err := q.Clone().Count(ctx)
+	if err != nil || total == 0 {
 		return 0, false, err
 	}
-	if len(ids) == 0 {
-		return 0, false, nil
+	q = q.Where(margindetail.RzrqyeNotNil())
+	have, err := q.Clone().Count(ctx)
+	if err != nil || have == 0 || float64(total-have) > maxMarginMissing*float64(total) {
+		return 0, false, err
 	}
-	sum, err := r.db.MarginDetail.Query().
-		Where(margindetail.TradeDateEQ(day)).
-		Aggregate(ent.Sum(margindetail.FieldRzrqye)).
-		Float64(ctx)
+	sum, err := q.Aggregate(ent.Sum(margindetail.FieldRzrqye)).Float64(ctx)
 	if err != nil {
 		return 0, false, err
 	}

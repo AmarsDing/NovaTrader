@@ -62105,7 +62105,7 @@ func (m *MarginDetailMutation) Rzye() (r float64, exists bool) {
 // OldRzye returns the old "rzye" field's value of the MarginDetail entity.
 // If the MarginDetail object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MarginDetailMutation) OldRzye(ctx context.Context) (v float64, err error) {
+func (m *MarginDetailMutation) OldRzye(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldRzye is only allowed on UpdateOne operations")
 	}
@@ -62137,10 +62137,24 @@ func (m *MarginDetailMutation) AddedRzye() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearRzye clears the value of the "rzye" field.
+func (m *MarginDetailMutation) ClearRzye() {
+	m.rzye = nil
+	m.addrzye = nil
+	m.clearedFields[margindetail.FieldRzye] = struct{}{}
+}
+
+// RzyeCleared returns if the "rzye" field was cleared in this mutation.
+func (m *MarginDetailMutation) RzyeCleared() bool {
+	_, ok := m.clearedFields[margindetail.FieldRzye]
+	return ok
+}
+
 // ResetRzye resets all changes to the "rzye" field.
 func (m *MarginDetailMutation) ResetRzye() {
 	m.rzye = nil
 	m.addrzye = nil
+	delete(m.clearedFields, margindetail.FieldRzye)
 }
 
 // SetRzmre sets the "rzmre" field.
@@ -62161,7 +62175,7 @@ func (m *MarginDetailMutation) Rzmre() (r float64, exists bool) {
 // OldRzmre returns the old "rzmre" field's value of the MarginDetail entity.
 // If the MarginDetail object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MarginDetailMutation) OldRzmre(ctx context.Context) (v float64, err error) {
+func (m *MarginDetailMutation) OldRzmre(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldRzmre is only allowed on UpdateOne operations")
 	}
@@ -62193,10 +62207,24 @@ func (m *MarginDetailMutation) AddedRzmre() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearRzmre clears the value of the "rzmre" field.
+func (m *MarginDetailMutation) ClearRzmre() {
+	m.rzmre = nil
+	m.addrzmre = nil
+	m.clearedFields[margindetail.FieldRzmre] = struct{}{}
+}
+
+// RzmreCleared returns if the "rzmre" field was cleared in this mutation.
+func (m *MarginDetailMutation) RzmreCleared() bool {
+	_, ok := m.clearedFields[margindetail.FieldRzmre]
+	return ok
+}
+
 // ResetRzmre resets all changes to the "rzmre" field.
 func (m *MarginDetailMutation) ResetRzmre() {
 	m.rzmre = nil
 	m.addrzmre = nil
+	delete(m.clearedFields, margindetail.FieldRzmre)
 }
 
 // SetRzche sets the "rzche" field.
@@ -62217,7 +62245,7 @@ func (m *MarginDetailMutation) Rzche() (r float64, exists bool) {
 // OldRzche returns the old "rzche" field's value of the MarginDetail entity.
 // If the MarginDetail object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MarginDetailMutation) OldRzche(ctx context.Context) (v float64, err error) {
+func (m *MarginDetailMutation) OldRzche(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldRzche is only allowed on UpdateOne operations")
 	}
@@ -62249,10 +62277,24 @@ func (m *MarginDetailMutation) AddedRzche() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearRzche clears the value of the "rzche" field.
+func (m *MarginDetailMutation) ClearRzche() {
+	m.rzche = nil
+	m.addrzche = nil
+	m.clearedFields[margindetail.FieldRzche] = struct{}{}
+}
+
+// RzcheCleared returns if the "rzche" field was cleared in this mutation.
+func (m *MarginDetailMutation) RzcheCleared() bool {
+	_, ok := m.clearedFields[margindetail.FieldRzche]
+	return ok
+}
+
 // ResetRzche resets all changes to the "rzche" field.
 func (m *MarginDetailMutation) ResetRzche() {
 	m.rzche = nil
 	m.addrzche = nil
+	delete(m.clearedFields, margindetail.FieldRzche)
 }
 
 // SetRqye sets the "rqye" field.
@@ -62273,7 +62315,7 @@ func (m *MarginDetailMutation) Rqye() (r float64, exists bool) {
 // OldRqye returns the old "rqye" field's value of the MarginDetail entity.
 // If the MarginDetail object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MarginDetailMutation) OldRqye(ctx context.Context) (v float64, err error) {
+func (m *MarginDetailMutation) OldRqye(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldRqye is only allowed on UpdateOne operations")
 	}
@@ -62305,10 +62347,24 @@ func (m *MarginDetailMutation) AddedRqye() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearRqye clears the value of the "rqye" field.
+func (m *MarginDetailMutation) ClearRqye() {
+	m.rqye = nil
+	m.addrqye = nil
+	m.clearedFields[margindetail.FieldRqye] = struct{}{}
+}
+
+// RqyeCleared returns if the "rqye" field was cleared in this mutation.
+func (m *MarginDetailMutation) RqyeCleared() bool {
+	_, ok := m.clearedFields[margindetail.FieldRqye]
+	return ok
+}
+
 // ResetRqye resets all changes to the "rqye" field.
 func (m *MarginDetailMutation) ResetRqye() {
 	m.rqye = nil
 	m.addrqye = nil
+	delete(m.clearedFields, margindetail.FieldRqye)
 }
 
 // SetRqmcl sets the "rqmcl" field.
@@ -62329,7 +62385,7 @@ func (m *MarginDetailMutation) Rqmcl() (r int64, exists bool) {
 // OldRqmcl returns the old "rqmcl" field's value of the MarginDetail entity.
 // If the MarginDetail object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MarginDetailMutation) OldRqmcl(ctx context.Context) (v int64, err error) {
+func (m *MarginDetailMutation) OldRqmcl(ctx context.Context) (v *int64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldRqmcl is only allowed on UpdateOne operations")
 	}
@@ -62361,10 +62417,24 @@ func (m *MarginDetailMutation) AddedRqmcl() (r int64, exists bool) {
 	return *v, true
 }
 
+// ClearRqmcl clears the value of the "rqmcl" field.
+func (m *MarginDetailMutation) ClearRqmcl() {
+	m.rqmcl = nil
+	m.addrqmcl = nil
+	m.clearedFields[margindetail.FieldRqmcl] = struct{}{}
+}
+
+// RqmclCleared returns if the "rqmcl" field was cleared in this mutation.
+func (m *MarginDetailMutation) RqmclCleared() bool {
+	_, ok := m.clearedFields[margindetail.FieldRqmcl]
+	return ok
+}
+
 // ResetRqmcl resets all changes to the "rqmcl" field.
 func (m *MarginDetailMutation) ResetRqmcl() {
 	m.rqmcl = nil
 	m.addrqmcl = nil
+	delete(m.clearedFields, margindetail.FieldRqmcl)
 }
 
 // SetRzrqye sets the "rzrqye" field.
@@ -62385,7 +62455,7 @@ func (m *MarginDetailMutation) Rzrqye() (r float64, exists bool) {
 // OldRzrqye returns the old "rzrqye" field's value of the MarginDetail entity.
 // If the MarginDetail object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MarginDetailMutation) OldRzrqye(ctx context.Context) (v float64, err error) {
+func (m *MarginDetailMutation) OldRzrqye(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldRzrqye is only allowed on UpdateOne operations")
 	}
@@ -62417,10 +62487,24 @@ func (m *MarginDetailMutation) AddedRzrqye() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearRzrqye clears the value of the "rzrqye" field.
+func (m *MarginDetailMutation) ClearRzrqye() {
+	m.rzrqye = nil
+	m.addrzrqye = nil
+	m.clearedFields[margindetail.FieldRzrqye] = struct{}{}
+}
+
+// RzrqyeCleared returns if the "rzrqye" field was cleared in this mutation.
+func (m *MarginDetailMutation) RzrqyeCleared() bool {
+	_, ok := m.clearedFields[margindetail.FieldRzrqye]
+	return ok
+}
+
 // ResetRzrqye resets all changes to the "rzrqye" field.
 func (m *MarginDetailMutation) ResetRzrqye() {
 	m.rzrqye = nil
 	m.addrzrqye = nil
+	delete(m.clearedFields, margindetail.FieldRzrqye)
 }
 
 // SetSource sets the "source" field.
@@ -62750,7 +62834,26 @@ func (m *MarginDetailMutation) AddField(name string, value ent.Value) error {
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *MarginDetailMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(margindetail.FieldRzye) {
+		fields = append(fields, margindetail.FieldRzye)
+	}
+	if m.FieldCleared(margindetail.FieldRzmre) {
+		fields = append(fields, margindetail.FieldRzmre)
+	}
+	if m.FieldCleared(margindetail.FieldRzche) {
+		fields = append(fields, margindetail.FieldRzche)
+	}
+	if m.FieldCleared(margindetail.FieldRqye) {
+		fields = append(fields, margindetail.FieldRqye)
+	}
+	if m.FieldCleared(margindetail.FieldRqmcl) {
+		fields = append(fields, margindetail.FieldRqmcl)
+	}
+	if m.FieldCleared(margindetail.FieldRzrqye) {
+		fields = append(fields, margindetail.FieldRzrqye)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -62763,6 +62866,26 @@ func (m *MarginDetailMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *MarginDetailMutation) ClearField(name string) error {
+	switch name {
+	case margindetail.FieldRzye:
+		m.ClearRzye()
+		return nil
+	case margindetail.FieldRzmre:
+		m.ClearRzmre()
+		return nil
+	case margindetail.FieldRzche:
+		m.ClearRzche()
+		return nil
+	case margindetail.FieldRqye:
+		m.ClearRqye()
+		return nil
+	case margindetail.FieldRqmcl:
+		m.ClearRqmcl()
+		return nil
+	case margindetail.FieldRzrqye:
+		m.ClearRzrqye()
+		return nil
+	}
 	return fmt.Errorf("unknown MarginDetail nullable field %s", name)
 }
 
@@ -69588,7 +69711,7 @@ func (m *MoneyFlowMutation) MainNet() (r float64, exists bool) {
 // OldMainNet returns the old "main_net" field's value of the MoneyFlow entity.
 // If the MoneyFlow object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MoneyFlowMutation) OldMainNet(ctx context.Context) (v float64, err error) {
+func (m *MoneyFlowMutation) OldMainNet(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldMainNet is only allowed on UpdateOne operations")
 	}
@@ -69620,10 +69743,24 @@ func (m *MoneyFlowMutation) AddedMainNet() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearMainNet clears the value of the "main_net" field.
+func (m *MoneyFlowMutation) ClearMainNet() {
+	m.main_net = nil
+	m.addmain_net = nil
+	m.clearedFields[moneyflow.FieldMainNet] = struct{}{}
+}
+
+// MainNetCleared returns if the "main_net" field was cleared in this mutation.
+func (m *MoneyFlowMutation) MainNetCleared() bool {
+	_, ok := m.clearedFields[moneyflow.FieldMainNet]
+	return ok
+}
+
 // ResetMainNet resets all changes to the "main_net" field.
 func (m *MoneyFlowMutation) ResetMainNet() {
 	m.main_net = nil
 	m.addmain_net = nil
+	delete(m.clearedFields, moneyflow.FieldMainNet)
 }
 
 // SetSuperNet sets the "super_net" field.
@@ -69644,7 +69781,7 @@ func (m *MoneyFlowMutation) SuperNet() (r float64, exists bool) {
 // OldSuperNet returns the old "super_net" field's value of the MoneyFlow entity.
 // If the MoneyFlow object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MoneyFlowMutation) OldSuperNet(ctx context.Context) (v float64, err error) {
+func (m *MoneyFlowMutation) OldSuperNet(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldSuperNet is only allowed on UpdateOne operations")
 	}
@@ -69676,10 +69813,24 @@ func (m *MoneyFlowMutation) AddedSuperNet() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearSuperNet clears the value of the "super_net" field.
+func (m *MoneyFlowMutation) ClearSuperNet() {
+	m.super_net = nil
+	m.addsuper_net = nil
+	m.clearedFields[moneyflow.FieldSuperNet] = struct{}{}
+}
+
+// SuperNetCleared returns if the "super_net" field was cleared in this mutation.
+func (m *MoneyFlowMutation) SuperNetCleared() bool {
+	_, ok := m.clearedFields[moneyflow.FieldSuperNet]
+	return ok
+}
+
 // ResetSuperNet resets all changes to the "super_net" field.
 func (m *MoneyFlowMutation) ResetSuperNet() {
 	m.super_net = nil
 	m.addsuper_net = nil
+	delete(m.clearedFields, moneyflow.FieldSuperNet)
 }
 
 // SetBigNet sets the "big_net" field.
@@ -69700,7 +69851,7 @@ func (m *MoneyFlowMutation) BigNet() (r float64, exists bool) {
 // OldBigNet returns the old "big_net" field's value of the MoneyFlow entity.
 // If the MoneyFlow object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MoneyFlowMutation) OldBigNet(ctx context.Context) (v float64, err error) {
+func (m *MoneyFlowMutation) OldBigNet(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldBigNet is only allowed on UpdateOne operations")
 	}
@@ -69732,10 +69883,24 @@ func (m *MoneyFlowMutation) AddedBigNet() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearBigNet clears the value of the "big_net" field.
+func (m *MoneyFlowMutation) ClearBigNet() {
+	m.big_net = nil
+	m.addbig_net = nil
+	m.clearedFields[moneyflow.FieldBigNet] = struct{}{}
+}
+
+// BigNetCleared returns if the "big_net" field was cleared in this mutation.
+func (m *MoneyFlowMutation) BigNetCleared() bool {
+	_, ok := m.clearedFields[moneyflow.FieldBigNet]
+	return ok
+}
+
 // ResetBigNet resets all changes to the "big_net" field.
 func (m *MoneyFlowMutation) ResetBigNet() {
 	m.big_net = nil
 	m.addbig_net = nil
+	delete(m.clearedFields, moneyflow.FieldBigNet)
 }
 
 // SetMidNet sets the "mid_net" field.
@@ -69756,7 +69921,7 @@ func (m *MoneyFlowMutation) MidNet() (r float64, exists bool) {
 // OldMidNet returns the old "mid_net" field's value of the MoneyFlow entity.
 // If the MoneyFlow object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MoneyFlowMutation) OldMidNet(ctx context.Context) (v float64, err error) {
+func (m *MoneyFlowMutation) OldMidNet(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldMidNet is only allowed on UpdateOne operations")
 	}
@@ -69788,10 +69953,24 @@ func (m *MoneyFlowMutation) AddedMidNet() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearMidNet clears the value of the "mid_net" field.
+func (m *MoneyFlowMutation) ClearMidNet() {
+	m.mid_net = nil
+	m.addmid_net = nil
+	m.clearedFields[moneyflow.FieldMidNet] = struct{}{}
+}
+
+// MidNetCleared returns if the "mid_net" field was cleared in this mutation.
+func (m *MoneyFlowMutation) MidNetCleared() bool {
+	_, ok := m.clearedFields[moneyflow.FieldMidNet]
+	return ok
+}
+
 // ResetMidNet resets all changes to the "mid_net" field.
 func (m *MoneyFlowMutation) ResetMidNet() {
 	m.mid_net = nil
 	m.addmid_net = nil
+	delete(m.clearedFields, moneyflow.FieldMidNet)
 }
 
 // SetSmallNet sets the "small_net" field.
@@ -69812,7 +69991,7 @@ func (m *MoneyFlowMutation) SmallNet() (r float64, exists bool) {
 // OldSmallNet returns the old "small_net" field's value of the MoneyFlow entity.
 // If the MoneyFlow object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MoneyFlowMutation) OldSmallNet(ctx context.Context) (v float64, err error) {
+func (m *MoneyFlowMutation) OldSmallNet(ctx context.Context) (v *float64, err error) {
 	if !m.op.Is(OpUpdateOne) {
 		return v, errors.New("OldSmallNet is only allowed on UpdateOne operations")
 	}
@@ -69844,10 +70023,24 @@ func (m *MoneyFlowMutation) AddedSmallNet() (r float64, exists bool) {
 	return *v, true
 }
 
+// ClearSmallNet clears the value of the "small_net" field.
+func (m *MoneyFlowMutation) ClearSmallNet() {
+	m.small_net = nil
+	m.addsmall_net = nil
+	m.clearedFields[moneyflow.FieldSmallNet] = struct{}{}
+}
+
+// SmallNetCleared returns if the "small_net" field was cleared in this mutation.
+func (m *MoneyFlowMutation) SmallNetCleared() bool {
+	_, ok := m.clearedFields[moneyflow.FieldSmallNet]
+	return ok
+}
+
 // ResetSmallNet resets all changes to the "small_net" field.
 func (m *MoneyFlowMutation) ResetSmallNet() {
 	m.small_net = nil
 	m.addsmall_net = nil
+	delete(m.clearedFields, moneyflow.FieldSmallNet)
 }
 
 // SetSource sets the "source" field.
@@ -70151,7 +70344,23 @@ func (m *MoneyFlowMutation) AddField(name string, value ent.Value) error {
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *MoneyFlowMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(moneyflow.FieldMainNet) {
+		fields = append(fields, moneyflow.FieldMainNet)
+	}
+	if m.FieldCleared(moneyflow.FieldSuperNet) {
+		fields = append(fields, moneyflow.FieldSuperNet)
+	}
+	if m.FieldCleared(moneyflow.FieldBigNet) {
+		fields = append(fields, moneyflow.FieldBigNet)
+	}
+	if m.FieldCleared(moneyflow.FieldMidNet) {
+		fields = append(fields, moneyflow.FieldMidNet)
+	}
+	if m.FieldCleared(moneyflow.FieldSmallNet) {
+		fields = append(fields, moneyflow.FieldSmallNet)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -70164,6 +70373,23 @@ func (m *MoneyFlowMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *MoneyFlowMutation) ClearField(name string) error {
+	switch name {
+	case moneyflow.FieldMainNet:
+		m.ClearMainNet()
+		return nil
+	case moneyflow.FieldSuperNet:
+		m.ClearSuperNet()
+		return nil
+	case moneyflow.FieldBigNet:
+		m.ClearBigNet()
+		return nil
+	case moneyflow.FieldMidNet:
+		m.ClearMidNet()
+		return nil
+	case moneyflow.FieldSmallNet:
+		m.ClearSmallNet()
+		return nil
+	}
 	return fmt.Errorf("unknown MoneyFlow nullable field %s", name)
 }
 

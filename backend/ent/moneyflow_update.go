@@ -77,6 +77,12 @@ func (_u *MoneyFlowUpdate) AddMainNet(v float64) *MoneyFlowUpdate {
 	return _u
 }
 
+// ClearMainNet clears the value of the "main_net" field.
+func (_u *MoneyFlowUpdate) ClearMainNet() *MoneyFlowUpdate {
+	_u.mutation.ClearMainNet()
+	return _u
+}
+
 // SetSuperNet sets the "super_net" field.
 func (_u *MoneyFlowUpdate) SetSuperNet(v float64) *MoneyFlowUpdate {
 	_u.mutation.ResetSuperNet()
@@ -95,6 +101,12 @@ func (_u *MoneyFlowUpdate) SetNillableSuperNet(v *float64) *MoneyFlowUpdate {
 // AddSuperNet adds value to the "super_net" field.
 func (_u *MoneyFlowUpdate) AddSuperNet(v float64) *MoneyFlowUpdate {
 	_u.mutation.AddSuperNet(v)
+	return _u
+}
+
+// ClearSuperNet clears the value of the "super_net" field.
+func (_u *MoneyFlowUpdate) ClearSuperNet() *MoneyFlowUpdate {
+	_u.mutation.ClearSuperNet()
 	return _u
 }
 
@@ -119,6 +131,12 @@ func (_u *MoneyFlowUpdate) AddBigNet(v float64) *MoneyFlowUpdate {
 	return _u
 }
 
+// ClearBigNet clears the value of the "big_net" field.
+func (_u *MoneyFlowUpdate) ClearBigNet() *MoneyFlowUpdate {
+	_u.mutation.ClearBigNet()
+	return _u
+}
+
 // SetMidNet sets the "mid_net" field.
 func (_u *MoneyFlowUpdate) SetMidNet(v float64) *MoneyFlowUpdate {
 	_u.mutation.ResetMidNet()
@@ -140,6 +158,12 @@ func (_u *MoneyFlowUpdate) AddMidNet(v float64) *MoneyFlowUpdate {
 	return _u
 }
 
+// ClearMidNet clears the value of the "mid_net" field.
+func (_u *MoneyFlowUpdate) ClearMidNet() *MoneyFlowUpdate {
+	_u.mutation.ClearMidNet()
+	return _u
+}
+
 // SetSmallNet sets the "small_net" field.
 func (_u *MoneyFlowUpdate) SetSmallNet(v float64) *MoneyFlowUpdate {
 	_u.mutation.ResetSmallNet()
@@ -158,6 +182,12 @@ func (_u *MoneyFlowUpdate) SetNillableSmallNet(v *float64) *MoneyFlowUpdate {
 // AddSmallNet adds value to the "small_net" field.
 func (_u *MoneyFlowUpdate) AddSmallNet(v float64) *MoneyFlowUpdate {
 	_u.mutation.AddSmallNet(v)
+	return _u
+}
+
+// ClearSmallNet clears the value of the "small_net" field.
+func (_u *MoneyFlowUpdate) ClearSmallNet() *MoneyFlowUpdate {
+	_u.mutation.ClearSmallNet()
 	return _u
 }
 
@@ -246,11 +276,17 @@ func (_u *MoneyFlowUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AddedMainNet(); ok {
 		_spec.AddField(moneyflow.FieldMainNet, field.TypeFloat64, value)
 	}
+	if _u.mutation.MainNetCleared() {
+		_spec.ClearField(moneyflow.FieldMainNet, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.SuperNet(); ok {
 		_spec.SetField(moneyflow.FieldSuperNet, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedSuperNet(); ok {
 		_spec.AddField(moneyflow.FieldSuperNet, field.TypeFloat64, value)
+	}
+	if _u.mutation.SuperNetCleared() {
+		_spec.ClearField(moneyflow.FieldSuperNet, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.BigNet(); ok {
 		_spec.SetField(moneyflow.FieldBigNet, field.TypeFloat64, value)
@@ -258,17 +294,26 @@ func (_u *MoneyFlowUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AddedBigNet(); ok {
 		_spec.AddField(moneyflow.FieldBigNet, field.TypeFloat64, value)
 	}
+	if _u.mutation.BigNetCleared() {
+		_spec.ClearField(moneyflow.FieldBigNet, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.MidNet(); ok {
 		_spec.SetField(moneyflow.FieldMidNet, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedMidNet(); ok {
 		_spec.AddField(moneyflow.FieldMidNet, field.TypeFloat64, value)
 	}
+	if _u.mutation.MidNetCleared() {
+		_spec.ClearField(moneyflow.FieldMidNet, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.SmallNet(); ok {
 		_spec.SetField(moneyflow.FieldSmallNet, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedSmallNet(); ok {
 		_spec.AddField(moneyflow.FieldSmallNet, field.TypeFloat64, value)
+	}
+	if _u.mutation.SmallNetCleared() {
+		_spec.ClearField(moneyflow.FieldSmallNet, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Source(); ok {
 		_spec.SetField(moneyflow.FieldSource, field.TypeString, value)
@@ -342,6 +387,12 @@ func (_u *MoneyFlowUpdateOne) AddMainNet(v float64) *MoneyFlowUpdateOne {
 	return _u
 }
 
+// ClearMainNet clears the value of the "main_net" field.
+func (_u *MoneyFlowUpdateOne) ClearMainNet() *MoneyFlowUpdateOne {
+	_u.mutation.ClearMainNet()
+	return _u
+}
+
 // SetSuperNet sets the "super_net" field.
 func (_u *MoneyFlowUpdateOne) SetSuperNet(v float64) *MoneyFlowUpdateOne {
 	_u.mutation.ResetSuperNet()
@@ -360,6 +411,12 @@ func (_u *MoneyFlowUpdateOne) SetNillableSuperNet(v *float64) *MoneyFlowUpdateOn
 // AddSuperNet adds value to the "super_net" field.
 func (_u *MoneyFlowUpdateOne) AddSuperNet(v float64) *MoneyFlowUpdateOne {
 	_u.mutation.AddSuperNet(v)
+	return _u
+}
+
+// ClearSuperNet clears the value of the "super_net" field.
+func (_u *MoneyFlowUpdateOne) ClearSuperNet() *MoneyFlowUpdateOne {
+	_u.mutation.ClearSuperNet()
 	return _u
 }
 
@@ -384,6 +441,12 @@ func (_u *MoneyFlowUpdateOne) AddBigNet(v float64) *MoneyFlowUpdateOne {
 	return _u
 }
 
+// ClearBigNet clears the value of the "big_net" field.
+func (_u *MoneyFlowUpdateOne) ClearBigNet() *MoneyFlowUpdateOne {
+	_u.mutation.ClearBigNet()
+	return _u
+}
+
 // SetMidNet sets the "mid_net" field.
 func (_u *MoneyFlowUpdateOne) SetMidNet(v float64) *MoneyFlowUpdateOne {
 	_u.mutation.ResetMidNet()
@@ -405,6 +468,12 @@ func (_u *MoneyFlowUpdateOne) AddMidNet(v float64) *MoneyFlowUpdateOne {
 	return _u
 }
 
+// ClearMidNet clears the value of the "mid_net" field.
+func (_u *MoneyFlowUpdateOne) ClearMidNet() *MoneyFlowUpdateOne {
+	_u.mutation.ClearMidNet()
+	return _u
+}
+
 // SetSmallNet sets the "small_net" field.
 func (_u *MoneyFlowUpdateOne) SetSmallNet(v float64) *MoneyFlowUpdateOne {
 	_u.mutation.ResetSmallNet()
@@ -423,6 +492,12 @@ func (_u *MoneyFlowUpdateOne) SetNillableSmallNet(v *float64) *MoneyFlowUpdateOn
 // AddSmallNet adds value to the "small_net" field.
 func (_u *MoneyFlowUpdateOne) AddSmallNet(v float64) *MoneyFlowUpdateOne {
 	_u.mutation.AddSmallNet(v)
+	return _u
+}
+
+// ClearSmallNet clears the value of the "small_net" field.
+func (_u *MoneyFlowUpdateOne) ClearSmallNet() *MoneyFlowUpdateOne {
+	_u.mutation.ClearSmallNet()
 	return _u
 }
 
@@ -541,11 +616,17 @@ func (_u *MoneyFlowUpdateOne) sqlSave(ctx context.Context) (_node *MoneyFlow, er
 	if value, ok := _u.mutation.AddedMainNet(); ok {
 		_spec.AddField(moneyflow.FieldMainNet, field.TypeFloat64, value)
 	}
+	if _u.mutation.MainNetCleared() {
+		_spec.ClearField(moneyflow.FieldMainNet, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.SuperNet(); ok {
 		_spec.SetField(moneyflow.FieldSuperNet, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedSuperNet(); ok {
 		_spec.AddField(moneyflow.FieldSuperNet, field.TypeFloat64, value)
+	}
+	if _u.mutation.SuperNetCleared() {
+		_spec.ClearField(moneyflow.FieldSuperNet, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.BigNet(); ok {
 		_spec.SetField(moneyflow.FieldBigNet, field.TypeFloat64, value)
@@ -553,17 +634,26 @@ func (_u *MoneyFlowUpdateOne) sqlSave(ctx context.Context) (_node *MoneyFlow, er
 	if value, ok := _u.mutation.AddedBigNet(); ok {
 		_spec.AddField(moneyflow.FieldBigNet, field.TypeFloat64, value)
 	}
+	if _u.mutation.BigNetCleared() {
+		_spec.ClearField(moneyflow.FieldBigNet, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.MidNet(); ok {
 		_spec.SetField(moneyflow.FieldMidNet, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedMidNet(); ok {
 		_spec.AddField(moneyflow.FieldMidNet, field.TypeFloat64, value)
 	}
+	if _u.mutation.MidNetCleared() {
+		_spec.ClearField(moneyflow.FieldMidNet, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.SmallNet(); ok {
 		_spec.SetField(moneyflow.FieldSmallNet, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedSmallNet(); ok {
 		_spec.AddField(moneyflow.FieldSmallNet, field.TypeFloat64, value)
+	}
+	if _u.mutation.SmallNetCleared() {
+		_spec.ClearField(moneyflow.FieldSmallNet, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Source(); ok {
 		_spec.SetField(moneyflow.FieldSource, field.TypeString, value)

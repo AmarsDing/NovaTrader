@@ -9,6 +9,7 @@ import (
 )
 
 // MarginDetail 个股融资融券明细，由 M01 盘后写入。金额单位元，融券卖出量单位股。
+// 数值列全部可空：源端缺列保持 NULL，不落 0。
 type MarginDetail struct {
 	ent.Schema
 }
@@ -21,12 +22,12 @@ func (MarginDetail) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("symbol").MaxLen(16).NotEmpty(),
 		field.Time("trade_date").SchemaType(pgDate),
-		field.Float("rzye").Default(0).SchemaType(numericAmount).Comment("融资余额"),
-		field.Float("rzmre").Default(0).SchemaType(numericAmount).Comment("融资买入额"),
-		field.Float("rzche").Default(0).SchemaType(numericAmount).Comment("融资偿还额"),
-		field.Float("rqye").Default(0).SchemaType(numericAmount).Comment("融券余额"),
-		field.Int64("rqmcl").Default(0).Comment("融券卖出量，股"),
-		field.Float("rzrqye").Default(0).SchemaType(numericAmount).Comment("融资融券余额"),
+		field.Float("rzye").Optional().Nillable().SchemaType(numericAmount).Comment("融资余额"),
+		field.Float("rzmre").Optional().Nillable().SchemaType(numericAmount).Comment("融资买入额"),
+		field.Float("rzche").Optional().Nillable().SchemaType(numericAmount).Comment("融资偿还额"),
+		field.Float("rqye").Optional().Nillable().SchemaType(numericAmount).Comment("融券余额"),
+		field.Int64("rqmcl").Optional().Nillable().Comment("融券卖出量，股"),
+		field.Float("rzrqye").Optional().Nillable().SchemaType(numericAmount).Comment("融资融券余额"),
 		field.String("source").MaxLen(16).Default(""),
 	}
 }

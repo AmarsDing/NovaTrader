@@ -57,16 +57,6 @@ func ValidColumn(column string) bool {
 var (
 	// SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
 	SymbolValidator func(string) error
-	// DefaultMainNet holds the default value on creation for the "main_net" field.
-	DefaultMainNet float64
-	// DefaultSuperNet holds the default value on creation for the "super_net" field.
-	DefaultSuperNet float64
-	// DefaultBigNet holds the default value on creation for the "big_net" field.
-	DefaultBigNet float64
-	// DefaultMidNet holds the default value on creation for the "mid_net" field.
-	DefaultMidNet float64
-	// DefaultSmallNet holds the default value on creation for the "small_net" field.
-	DefaultSmallNet float64
 	// DefaultSource holds the default value on creation for the "source" field.
 	DefaultSource string
 	// SourceValidator is a validator for the "source" field. It is called by the builders before save.

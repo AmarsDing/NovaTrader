@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"server/ent"
+	"server/ent/margindetail"
 	"server/ent/migrate"
 	"server/pkg/dbinit"
 	"server/pkg/tradecal"
@@ -69,7 +70,7 @@ func openTestDB(t *testing.T) *ent.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Create(context.Background(), migrate.StockFactorTable, migrate.MarketSentimentTable, migrate.MarketDataTable, migrate.AgentDecisionsTable, migrate.StockBasicTable, migrate.NewsSentimentTable, migrate.IntelLinkTable); err != nil {
+	if err := m.Create(context.Background(), migrate.StockFactorTable, migrate.MarketSentimentTable, migrate.MarketDataTable, migrate.AgentDecisionsTable, migrate.StockBasicTable, migrate.NewsSentimentTable, migrate.IntelLinkTable, migrate.MarginDetailTable); err != nil {
 		t.Fatal(err)
 	}
 	return ent.NewClient(ent.Driver(drv))
@@ -171,5 +172,27 @@ func TestStockNewsUsesRecentLinksOnly(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].Title != "当日快讯" || got[1].Title != "周五收到的周一公告" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// 缺值的个股超过 1% 时，两融合计会少加一批，不能当成余额下降。
+func TestMarginTotalRefusesPartialColumn(t *testing.T) {
+	client := openTestDB(t)
+	ctx := context.Background()
+	r := &reviewRepo{db: client}
+	d := time.Date(2025, 3, 5, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 200; i++ {
+		c := client.MarginDetail.Create().SetSymbol(fmt.Sprintf("%06d.SZ", i)).SetTradeDate(d)
+		if i > 0 {
+			c.SetRzrqye(10)
+		}
+		c.ExecX(ctx)
+	}
+	if v, ok, err := r.MarginTotal(ctx, d); err != nil || !ok || v != 1990 {
+		t.Fatalf("v=%v ok=%v err=%v", v, ok, err)
+	}
+	client.MarginDetail.Update().Where(margindetail.SymbolLT("000050.SZ")).ClearRzrqye().ExecX(ctx)
+	if v, ok, err := r.MarginTotal(ctx, d); err != nil || ok {
+		t.Fatalf("缺四分之一仍给出合计 v=%v ok=%v err=%v", v, ok, err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"server/ent/macroseries"
 	"server/ent/marketdata"
 	"server/ent/migrate"
+	"server/ent/moneyflow"
 	"server/ent/stockbasic"
 	"server/ent/stocknamehistory"
 
@@ -27,6 +28,13 @@ import (
 
 // pgRepo 在隔离实例里建一个临时 schema，只建用到的表，不依赖 pgvector 扩展。
 func pgRepo(t *testing.T) (*Repo, *ent.Client) {
+	t.Helper()
+	drv, _ := pgSchema(t)
+	c := ent.NewClient(ent.Driver(drv))
+	return NewRepo(c), c
+}
+
+func pgSchema(t *testing.T) (*entsql.Driver, []*schema.Table) {
 	t.Helper()
 	port := os.Getenv("NT_TEST_PG_PORT")
 	if port == "" || port == "5432" {
@@ -53,7 +61,7 @@ func pgRepo(t *testing.T) (*Repo, *ent.Client) {
 		t.Fatal(err)
 	}
 	drv := entsql.OpenDB(dialect.Postgres, db)
-	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true, "source_state_log": true}
+	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true, "source_state_log": true, "money_flow": true, "margin_detail": true}
 	var tables []*schema.Table
 	for _, tb := range migrate.Tables {
 		if need[tb.Name] {
@@ -66,9 +74,8 @@ func pgRepo(t *testing.T) (*Repo, *ent.Client) {
 	if err := migrate.Create(context.Background(), migrate.NewSchema(drv), tables); err != nil {
 		t.Fatal(err)
 	}
-	c := ent.NewClient(ent.Driver(drv))
-	t.Cleanup(func() { c.Close() })
-	return NewRepo(c), c
+	t.Cleanup(func() { drv.Close() })
+	return drv, tables
 }
 
 func dayBar(sym string, d time.Time, pre, last float64) biz.Bar {
@@ -243,5 +250,55 @@ func TestPostgresSourceStateHistorySplitsAtWindowStart(t *testing.T) {
 	}
 	if len(changes) != 2 || changes[0].Source != "baostock" || changes[1].Source != "tushare" {
 		t.Fatalf("changes %+v", changes)
+	}
+}
+
+// 旧库的列是 NOT NULL DEFAULT 0。自动迁移要放开约束、保留旧行；换源重采时新源缺的列要清空，不能留上一个源的值。
+func TestPostgresFlowAndMarginColumnsNullable(t *testing.T) {
+	drv, tables := pgSchema(t)
+	ctx, d := context.Background(), day(testDay())
+	for tb, cols := range map[string][]string{
+		"money_flow":    {"main_net", "super_net", "big_net", "mid_net", "small_net"},
+		"margin_detail": {"rzye", "rzmre", "rzche", "rqye", "rqmcl", "rzrqye"},
+	} {
+		for _, col := range cols {
+			if _, err := drv.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0, ALTER COLUMN %s SET NOT NULL", tb, col, col)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := drv.DB().ExecContext(ctx, "INSERT INTO money_flow(symbol,trade_date,main_net,source) VALUES('600001.SH','2020-01-02',7,'old')"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := migrate.Create(ctx, migrate.NewSchema(drv), tables); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := ent.NewClient(ent.Driver(drv))
+	r := NewRepo(c)
+	if old := c.MoneyFlow.Query().OnlyX(ctx); old.MainNet == nil || *old.MainNet != 7 {
+		t.Fatalf("旧行被改动: %+v", old)
+	}
+	v, n := 5e6, int64(300)
+	if _, err := r.UpsertMoneyFlows(ctx, d, []biz.MoneyFlow{{Symbol: "600519.SH", MainNet: &v, SuperNet: &v, BigNet: &v, MidNet: &v, SmallNet: &v}}, "tushare", biz.Ready{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.UpsertMoneyFlows(ctx, d, []biz.MoneyFlow{{Symbol: "600519.SH", MainNet: &v}}, "eastmoney", biz.Ready{}); err != nil {
+		t.Fatal(err)
+	}
+	f := c.MoneyFlow.Query().Where(moneyflow.Symbol("600519.SH")).OnlyX(ctx)
+	if f.Source != "eastmoney" || f.MainNet == nil || *f.MainNet != v || f.SuperNet != nil || f.SmallNet != nil {
+		t.Fatalf("flow = %+v", f)
+	}
+	if _, err := r.UpsertMargins(ctx, d, []biz.Margin{{Symbol: "600519.SH", Rzye: &v, Rqmcl: &n}}, "a", biz.Ready{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.UpsertMargins(ctx, d, []biz.Margin{{Symbol: "600519.SH", Rzye: &v}}, "b", biz.Ready{}); err != nil {
+		t.Fatal(err)
+	}
+	m := c.MarginDetail.Query().OnlyX(ctx)
+	if m.Rzye == nil || *m.Rzye != v || m.Rqmcl != nil || m.Rzrqye != nil {
+		t.Fatalf("margin = %+v", m)
 	}
 }
