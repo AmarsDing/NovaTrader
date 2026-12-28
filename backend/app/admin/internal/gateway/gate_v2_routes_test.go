@@ -932,7 +932,7 @@ func TestGateV2AuditFailClosedAndTimeouts(t *testing.T) {
 		t.Fatalf("audit-off sensitive writes leaked to upstream: %+v", tradeHits())
 	}
 
-	// 验证 backtest 全部 V2 路由均保持 3m 长超时，SSE 路由保持 180s 超时。
+	// 验证 backtest 全部 V2 路由均保持 3m 长超时，SSE 路由用 sseStreamTimeout。
 	for _, path := range []string{
 		"/api/backtest/lifecycle",
 		"/api/backtest/tca",
@@ -950,8 +950,8 @@ func TestGateV2AuditFailClosedAndTimeouts(t *testing.T) {
 		"/api/brain/ask/stream",
 	} {
 		rt, ok := matchRoute(path)
-		if !ok || rt.timeout != 180*time.Second {
-			t.Errorf("%s timeout = %v (ok=%v), want 180s", path, rt.timeout, ok)
+		if !ok || rt.timeout != sseStreamTimeout {
+			t.Errorf("%s timeout = %v (ok=%v), want sseStreamTimeout", path, rt.timeout, ok)
 		}
 	}
 }

@@ -52,10 +52,10 @@ func TestGateBrainSSEStreamPassThrough(t *testing.T) {
 	gate.Settings.Upstreams["brain"] = up.URL
 	token := login(t, gate, "ada", "pw")
 
-	// Verify route matches 180s timeout for SSE stream.
+	// Verify route matches the SSE timeout for SSE stream.
 	rt, ok := matchRoute("/api/brain/analyze/stream")
-	if !ok || rt.timeout != 180*time.Second {
-		t.Fatalf("expected 180s SSE timeout, got ok=%v timeout=%v", ok, rt.timeout)
+	if !ok || rt.timeout != sseStreamTimeout {
+		t.Fatalf("expected sseStreamTimeout SSE timeout, got ok=%v timeout=%v", ok, rt.timeout)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/brain/analyze/stream", strings.NewReader(`{"symbol":"600519.SH"}`))
@@ -241,5 +241,12 @@ func TestGateWorkspacePrefsRoundTrip(t *testing.T) {
 	gate.ServeHTTP(res, req)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"found":false`) {
 		t.Fatalf("bob isolation failed: %d %s", res.Code, res.Body.String())
+	}
+}
+
+// 深度研判预算是 10 × analyze_timeout（默认 30 秒）。网关先断开，前端就只能反复续跑。
+func TestSSETimeoutCoversDeepBudget(t *testing.T) {
+	if deep := 10 * 30 * time.Second; sseStreamTimeout <= deep {
+		t.Fatalf("sseStreamTimeout %v 不大于深度档预算 %v", sseStreamTimeout, deep)
 	}
 }
