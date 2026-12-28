@@ -26,8 +26,8 @@ services:
       TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
       # D-04：安全项走环境变量注入（配置文件是 git 跟踪的，口令/密钥不固化在仓库）。
       NT_AUTH_KEY: ${NT_AUTH_KEY:-}
-      # 服务间令牌：单容器部署内部端口只听回环，可留空；设了就全部进程一起生效。
-      NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:-}
+      # 服务间令牌：内部端口只听回环，但 pyworker 是独立容器，取数要靠它认出后端。
+      NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
       # 实盘通道准入声明，两项缺一就不装配 MiniQMT/文件单（见 deploy/README.md）。
       NT_PRODUCT_MODE: ${NT_PRODUCT_MODE:-}
       NT_LIVE_CLIENT_TYPE: ${NT_LIVE_CLIENT_TYPE:-}
@@ -105,6 +105,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       PYWORKER_LISTEN: "0.0.0.0:18080"
+      # 监听容器网络，没有令牌会拒绝启动；与后端同一个值
+      NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
       PYWORKER_ROLES: ${PYWORKER_ROLES:-akshare,baostock}
     # 不映射宿主端口：仅 nt-app 经服务名访问
     logging:

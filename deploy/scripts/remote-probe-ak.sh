@@ -3,10 +3,10 @@
 set -euo pipefail
 PROBE=/tmp/nt_probe_ak.py
 cat >"$PROBE" <<'PY'
-import json, urllib.request
+import json, os, urllib.request
 for path in ("/ak/global", "/ak/macro"):
     try:
-        with urllib.request.urlopen("http://127.0.0.1:18080" + path, timeout=180) as r:
+        with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18080" + path, headers={"X-Internal-Token": os.environ.get("NT_INTERNAL_TOKEN", "")}), timeout=180) as r:
             obj = json.loads(r.read().decode())
         items = obj.get("items") or []
         print(path, "n=", len(items))

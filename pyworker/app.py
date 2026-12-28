@@ -1,6 +1,8 @@
 """通达信 / AkShare HTTP 边车。解析只放在这里，datahub 不读 vipdoc 二进制。"""
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -1280,6 +1282,37 @@ def read_json(handler: BaseHTTPRequestHandler) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
+# 与 Go 侧 pkg/internalhttp 同一套约定：同名环境变量、同名请求头、同样的最短长度。
+TOKEN_ENV = "NT_INTERNAL_TOKEN"
+TOKEN_HEADER = "X-Internal-Token"
+MIN_TOKEN_LEN = 32
+
+
+def internal_token() -> str:
+    return os.environ.get(TOKEN_ENV, "").strip()
+
+
+def is_loopback(host: str) -> bool:
+    host = host.strip().strip("[]")
+    if host.lower() == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def check_listen(host: str) -> None:
+    """令牌太短，或没有令牌却要监听本机以外的地址，都拒绝启动。只听回环且没有令牌时行为不变。"""
+    token = internal_token()
+    if token and len(token) < MIN_TOKEN_LEN:
+        raise SystemExit(f"pyworker 拒绝启动：{TOKEN_ENV} 短于 {MIN_TOKEN_LEN} 个字符（生成：openssl rand -hex 32）")
+    if not token and not is_loopback(host):
+        raise SystemExit(f"pyworker 拒绝启动：监听 {host!r} 会对本机以外开放，但没有设置 {TOKEN_ENV}。"
+                         "请设成与后端相同的令牌，或改回 127.0.0.1")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
@@ -1298,9 +1331,23 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def authorized(self) -> bool:
+        """配了令牌就逐请求核对；/healthz 供编排做健康检查，免令牌。"""
+        want = internal_token()
+        if not want or urlparse(self.path).path == "/healthz":
+            return True
+        got = self.headers.get(TOKEN_HEADER) or ""
+        if hmac.compare_digest(got.encode("utf-8", "replace"), want.encode("utf-8")):
+            return True
+        # 请求体没有读，不能复用这条连接
+        self.close_connection = True
+        self.send(401, {"error": "unauthorized", "reason": "内部服务令牌缺失或不正确"})
+        return False
+
     def do_GET(self):
         try:
-            self.handle_get()
+            if self.authorized():
+                self.handle_get()
         except Exception:
             # 不外泄异常文本与 traceback（对齐 source-worker/http_worker.py 纪律：
             # 堆栈里含内部路径与依赖细节）。响应体只给通用文案，全文进服务端日志。
@@ -1309,7 +1356,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self.handle_post()
+            if self.authorized():
+                self.handle_post()
         except Exception:
             logger.error("pyworker POST %s 未捕获异常", self.path, exc_info=True)
             self.send(500, {"error": "internal error"})
@@ -1371,7 +1419,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    host, port = LISTEN.split(":")
+    host, port = LISTEN.rsplit(":", 1)
+    check_listen(host)
     httpd = ThreadingHTTPServer((host, int(port)), Handler)
     print(f"pyworker {LISTEN} roles={sorted(ROLES)} tdx={TDX_DIR}", flush=True)
     httpd.serve_forever()

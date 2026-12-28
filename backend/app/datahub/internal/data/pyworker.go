@@ -14,6 +14,7 @@ import (
 	"server/app/datahub/internal/biz"
 	"server/pkg/appcfg"
 	"server/pkg/dataset"
+	"server/pkg/internalhttp"
 	"server/pkg/market"
 )
 
@@ -28,7 +29,12 @@ func newPyworker(name, base string, opt HTTPOptions) pyworker {
 	if opt.Concurrency <= 0 {
 		opt.Concurrency = 2
 	}
-	return pyworker{name: name, base: strings.TrimRight(base, "/"), hc: newHTTPC(name, opt, nil)}
+	hc := newHTTPC(name, opt, nil)
+	// 边车是内部服务：带服务间令牌，不走系统代理（否则令牌会经过代理），也不跟着跳到别的主机。
+	client := internalhttp.Client(0)
+	client.Transport = internalhttp.Transport(&http.Transport{MaxIdleConnsPerHost: opt.Concurrency * 2, IdleConnTimeout: 90 * time.Second})
+	hc.hc = client
+	return pyworker{name: name, base: strings.TrimRight(base, "/"), hc: hc}
 }
 
 func (p pyworker) Name() string { return p.name }
@@ -62,6 +68,8 @@ func (p pyworker) call(ctx context.Context, method, path string, body any, out a
 				return biz.Unavailable(p.name, "%s", pe.Reason)
 			}
 			return biz.Unavailable(p.name, "%s", snippet(he.Body))
+		case errors.As(err, &he) && he.Status == http.StatusUnauthorized:
+			return biz.Unavailable(p.name, "pyworker 拒绝了服务间令牌：两边的 %s 要一致", internalhttp.EnvToken)
 		case errors.As(err, &he) && he.Status == http.StatusNotFound:
 			return biz.Unavailable(p.name, "pyworker 未启用该角色")
 		case ctx.Err() == nil && isConnRefused(err):

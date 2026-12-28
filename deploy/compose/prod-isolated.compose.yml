@@ -140,6 +140,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       PYWORKER_LISTEN: "0.0.0.0:18080"
+      # 监听容器网络，没有令牌会拒绝启动；与后端同一个值
+      NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
       PYWORKER_ROLES: ${PYWORKER_ROLES:-akshare,baostock}
     logging: *common-logging
 
