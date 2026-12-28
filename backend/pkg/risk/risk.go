@@ -126,6 +126,8 @@ type Holding struct {
 	StopPrice   float64 `json:"stop_price,omitempty"`
 	TakePrice   float64 `json:"take_price,omitempty"`
 	HeldDays    int     `json:"held_days"`
+	// ExAdjusted 表示账本今天已按除权除息调过股数、成本和止损价，风控不得再折一遍。
+	ExAdjusted bool `json:"ex_adjusted,omitempty"`
 }
 
 // Sellable 是现在还能再卖的股数。

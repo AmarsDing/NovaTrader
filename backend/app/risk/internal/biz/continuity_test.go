@@ -533,3 +533,37 @@ func TestAlertIgnoresStaleQuote(t *testing.T) {
 		t.Fatal("fired on a three-day-old price")
 	}
 }
+
+// 账本今天已按除权调过，即使没有持仓锚（例如历史没读到）也不能再折一遍，否则止损线会从 4.75 掉到 2.38。
+func TestAdjustedFlagStopsSecondRestatement(t *testing.T) {
+	r := exRightsRig(t)
+	h := holding(10_000, 5)
+	h.ExAdjusted = true
+	r.account(1_000_000, 900_000, h)
+	r.q.m["000001.SZ"] = exQuote(r, 4.7)
+	r.e.OnSnapshot(ctxb, SnapshotMetaPayload{})
+	if ex := r.exits(); len(ex) != 1 || ex[0].Trigger != risk.ExitStopLoss {
+		t.Fatalf("%+v", ex)
+	}
+	if len(r.repo.alerts) != 0 {
+		t.Fatalf("账本已调整就不该再提示未调整：%v", r.repo.alerts)
+	}
+}
+
+func TestReplayHoldingCountsBookedBonusShares(t *testing.T) {
+	h := HoldingHistory{
+		Fills: []HoldingFill{
+			{At: at(8, 10, 0, 0), Side: risk.Buy, Qty: 1000, Price: 10},
+			{At: at(12, 0, 0, 0), Qty: 1000, Bonus: true},
+			{At: at(12, 10, 0, 0), Side: risk.Sell, Qty: 1500, Price: 5.4},
+		},
+		Bars: []HoldingBar{
+			{Day: at(8, 0, 0, 0), High: 10.5, Close: 10, PreClose: 9.8},
+			{Day: at(9, 0, 0, 0), High: 11, Close: 10.4, PreClose: 10},
+			{Day: at(12, 0, 0, 0), High: 5.6, Close: 5.3, PreClose: 5.2},
+		},
+	}
+	if a, ok := replayHolding(h, tradecal.Default.PrevOpen); !ok || math.Abs(a.adj-5) > 1e-9 {
+		t.Fatalf("还剩 500 股，持仓锚不能被清掉：%+v %v", a, ok)
+	}
+}

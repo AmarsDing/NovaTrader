@@ -39,10 +39,10 @@ type Worker struct {
 	addr   string
 	id     string
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	bfMu   sync.Mutex
-	bfMu2  sync.Mutex // 确认回执节流独立锁：不与回补消费抢 bfMu
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	bfMu        sync.Mutex
+	bfMu2       sync.Mutex // 确认回执节流独立锁：不与回补消费抢 bfMu
 	lastConfirm time.Time
 }
 
@@ -80,6 +80,9 @@ func (w *Worker) jobs() []scheduler.Job {
 		{Name: "datahub.margin_mkt", Spec: "12 8 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: w.marginMktPrev},
 		{Name: "datahub.overseas", Spec: "20 8 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainOverseas)},
 		{Name: "datahub.finance", Spec: "20 8 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainFinance)},
+		// 持仓的分红送转明细：开盘前取，交易账本当天就能按新股数算可卖数量；午间再补一次早上没取到的。
+		{Name: "datahub.corp_action", Spec: "45 8 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 3, Run: w.corpActions},
+		{Name: "datahub.corp_action_noon", Spec: "40 11 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: w.corpActions},
 		// 解禁窗口赶在 brain 15:50 复盘前滚一次：盘后前、避开收盘忙时；失败也有 T-1 窗口兜底。
 		{Name: "datahub.unlock", Spec: "25 15 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: w.unlockDaily},
 		{Name: "datahub.daily_bar", Spec: "0 16 * * *", TradingDayOnly: true, Timeout: 20 * time.Minute, Retry: 2, Run: day(biz.DomainDailyBar)},
@@ -108,6 +111,15 @@ func (w *Worker) collect(ctx context.Context, domain string) error {
 	if err != nil {
 		w.log.Errorf("%s: %v", domain, err)
 	}
+	return err
+}
+
+func (w *Worker) corpActions(ctx context.Context) error {
+	ctx = biz.OpenRunTrace(ctx)
+	if !w.col.Pipeline().DomainEnabled(biz.DomainAdjFactor) {
+		return nil
+	}
+	_, err := w.col.CollectCorpActions(ctx, time.Now())
 	return err
 }
 

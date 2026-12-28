@@ -82,6 +82,7 @@ type Engine struct {
 	mu                    sync.Mutex
 	now                   func() time.Time
 	log                   *log.Helper
+	corpActionAt          map[string]time.Time // 各账本上次检查除权登记的时间
 }
 
 func NewEngine(store Store, risk Checker, set Settings, logger log.Logger) *Engine {

@@ -49,9 +49,17 @@ type Fill struct {
 	At                                time.Time
 	OriginalOrderKnown                bool
 }
+
+// Dividend 是账本登记的一笔现金红利。它是持仓收益，不是外部出入金。
+type Dividend struct {
+	Symbol, ExDate string
+	Amount         float64
+	At             time.Time
+}
 type Evidence struct {
 	Snapshots     []SnapshotRow
 	Fills         []Fill
+	Dividends     []Dividend
 	Manifest      *dataset.Manifest
 	ManifestError string
 }
@@ -193,7 +201,7 @@ func Build(q Query, e Evidence) Result {
 	r := Report{Version: 1, Scope: "account_nav_export", AccountType: "SIM", AccountID: "default", Book: "paper", Currency: "CNY", Frequency: "1d", StartDate: q.StartDate, EndDate: q.EndDate, AsOf: q.AsOf, InitialDate: q.InitialDate,
 		InitialPointPolicy: "actual_previous_trading_day_close; initial comparison point is not a fabricated deposit or return period",
 		ValuationPolicy:    "latest actual full snapshot during [15:00,15:10); every holding must match its validated same-day 14:59 closed minute bar",
-		FeePolicy:          "net_of_costs", CashFlowPolicy: "unknown", CashFlowBasis: "closed SIM ledger; adjacent cash changes must equal actual fill amounts minus fees; no broker deposit/withdrawal history is asserted",
+		FeePolicy:          "net_of_costs", CashFlowPolicy: "unknown", CashFlowBasis: "closed SIM ledger; adjacent cash changes must equal actual fill amounts minus fees plus booked dividends; no broker deposit/withdrawal history is asserted",
 		ExpectedDates: q.ExpectedDates, MissingDates: []string{}, Points: []Point{}, Reasons: []string{}, ResearchAsOf: q.AsOf}
 	r.CalendarVersion = "sha256:" + hashValue(q.ExpectedDates)
 	if len(q.ExpectedDates) < 2 {
@@ -269,7 +277,7 @@ func Build(q Query, e Evidence) Result {
 		r.Points = append(r.Points, p)
 	}
 	flowsKnown := true
-	usedFills := []Fill{}
+	usedFills, usedDividends := []Fill{}, []Dividend(nil)
 	sort.Slice(e.Fills, func(i, j int) bool {
 		if e.Fills[i].At.Equal(e.Fills[j].At) {
 			return e.Fills[i].ID < e.Fills[j].ID
@@ -323,6 +331,12 @@ func Build(q Query, e Evidence) Result {
 				valid = false
 			}
 		}
+		for _, d := range e.Dividends {
+			if d.At.After(prev.AsOf) && !d.At.After(cur.AsOf) {
+				explained += d.Amount
+				usedDividends = append(usedDividends, d)
+			}
+		}
 		delta := cur.Cash - prev.Cash - explained
 		if !valid || math.Abs(delta) > 0.02 {
 			p.UnexplainedCashDelta = &delta
@@ -352,10 +366,11 @@ func Build(q Query, e Evidence) Result {
 		}
 	}
 	r.LedgerHash = hashValue(struct {
-		Dates  []string
-		Points []Point
-		Fills  []Fill
-	}{q.ExpectedDates, r.Points, usedFills})
+		Dates     []string
+		Points    []Point
+		Fills     []Fill
+		Dividends []Dividend `json:",omitempty"` // 没有分红时与旧哈希一致
+	}{q.ExpectedDates, r.Points, usedFills, usedDividends})
 	if e.Manifest == nil {
 		r.Reasons = append(r.Reasons, "manifest_required_or_unavailable")
 	} else {
