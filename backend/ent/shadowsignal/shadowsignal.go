@@ -37,6 +37,8 @@ const (
 	FieldRetT3 = "ret_t3"
 	// FieldRetT5 holds the string denoting the ret_t5 field in the database.
 	FieldRetT5 = "ret_t5"
+	// FieldRetBasis holds the string denoting the ret_basis field in the database.
+	FieldRetBasis = "ret_basis"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -60,6 +62,7 @@ var Columns = []string{
 	FieldRetT1,
 	FieldRetT3,
 	FieldRetT5,
+	FieldRetBasis,
 	FieldStatus,
 	FieldUpdatedAt,
 }
@@ -89,6 +92,8 @@ var (
 	DefaultDecisionType string
 	// DecisionTypeValidator is a validator for the "decision_type" field. It is called by the builders before save.
 	DecisionTypeValidator func(string) error
+	// DefaultRetBasis holds the default value on creation for the "ret_basis" field.
+	DefaultRetBasis int
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
@@ -165,6 +170,11 @@ func ByRetT3(opts ...sql.OrderTermOption) OrderOption {
 // ByRetT5 orders the results by the ret_t5 field.
 func ByRetT5(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRetT5, opts...).ToFunc()
+}
+
+// ByRetBasis orders the results by the ret_basis field.
+func ByRetBasis(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRetBasis, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.

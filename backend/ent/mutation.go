@@ -95210,6 +95210,8 @@ type ShadowSignalMutation struct {
 	addret_t3      *float64
 	ret_t5         *float64
 	addret_t5      *float64
+	ret_basis      *int
+	addret_basis   *int
 	status         *string
 	updated_at     *time.Time
 	clearedFields  map[string]struct{}
@@ -95951,6 +95953,62 @@ func (m *ShadowSignalMutation) ResetRetT5() {
 	delete(m.clearedFields, shadowsignal.FieldRetT5)
 }
 
+// SetRetBasis sets the "ret_basis" field.
+func (m *ShadowSignalMutation) SetRetBasis(i int) {
+	m.ret_basis = &i
+	m.addret_basis = nil
+}
+
+// RetBasis returns the value of the "ret_basis" field in the mutation.
+func (m *ShadowSignalMutation) RetBasis() (r int, exists bool) {
+	v := m.ret_basis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRetBasis returns the old "ret_basis" field's value of the ShadowSignal entity.
+// If the ShadowSignal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ShadowSignalMutation) OldRetBasis(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRetBasis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRetBasis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRetBasis: %w", err)
+	}
+	return oldValue.RetBasis, nil
+}
+
+// AddRetBasis adds i to the "ret_basis" field.
+func (m *ShadowSignalMutation) AddRetBasis(i int) {
+	if m.addret_basis != nil {
+		*m.addret_basis += i
+	} else {
+		m.addret_basis = &i
+	}
+}
+
+// AddedRetBasis returns the value that was added to the "ret_basis" field in this mutation.
+func (m *ShadowSignalMutation) AddedRetBasis() (r int, exists bool) {
+	v := m.addret_basis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRetBasis resets all changes to the "ret_basis" field.
+func (m *ShadowSignalMutation) ResetRetBasis() {
+	m.ret_basis = nil
+	m.addret_basis = nil
+}
+
 // SetStatus sets the "status" field.
 func (m *ShadowSignalMutation) SetStatus(s string) {
 	m.status = &s
@@ -96057,7 +96115,7 @@ func (m *ShadowSignalMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ShadowSignalMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 15)
 	if m.decision_id != nil {
 		fields = append(fields, shadowsignal.FieldDecisionID)
 	}
@@ -96093,6 +96151,9 @@ func (m *ShadowSignalMutation) Fields() []string {
 	}
 	if m.ret_t5 != nil {
 		fields = append(fields, shadowsignal.FieldRetT5)
+	}
+	if m.ret_basis != nil {
+		fields = append(fields, shadowsignal.FieldRetBasis)
 	}
 	if m.status != nil {
 		fields = append(fields, shadowsignal.FieldStatus)
@@ -96132,6 +96193,8 @@ func (m *ShadowSignalMutation) Field(name string) (ent.Value, bool) {
 		return m.RetT3()
 	case shadowsignal.FieldRetT5:
 		return m.RetT5()
+	case shadowsignal.FieldRetBasis:
+		return m.RetBasis()
 	case shadowsignal.FieldStatus:
 		return m.Status()
 	case shadowsignal.FieldUpdatedAt:
@@ -96169,6 +96232,8 @@ func (m *ShadowSignalMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldRetT3(ctx)
 	case shadowsignal.FieldRetT5:
 		return m.OldRetT5(ctx)
+	case shadowsignal.FieldRetBasis:
+		return m.OldRetBasis(ctx)
 	case shadowsignal.FieldStatus:
 		return m.OldStatus(ctx)
 	case shadowsignal.FieldUpdatedAt:
@@ -96266,6 +96331,13 @@ func (m *ShadowSignalMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRetT5(v)
 		return nil
+	case shadowsignal.FieldRetBasis:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRetBasis(v)
+		return nil
 	case shadowsignal.FieldStatus:
 		v, ok := value.(string)
 		if !ok {
@@ -96306,6 +96378,9 @@ func (m *ShadowSignalMutation) AddedFields() []string {
 	if m.addret_t5 != nil {
 		fields = append(fields, shadowsignal.FieldRetT5)
 	}
+	if m.addret_basis != nil {
+		fields = append(fields, shadowsignal.FieldRetBasis)
+	}
 	return fields
 }
 
@@ -96326,6 +96401,8 @@ func (m *ShadowSignalMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedRetT3()
 	case shadowsignal.FieldRetT5:
 		return m.AddedRetT5()
+	case shadowsignal.FieldRetBasis:
+		return m.AddedRetBasis()
 	}
 	return nil, false
 }
@@ -96376,6 +96453,13 @@ func (m *ShadowSignalMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddRetT5(v)
+		return nil
+	case shadowsignal.FieldRetBasis:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRetBasis(v)
 		return nil
 	}
 	return fmt.Errorf("unknown ShadowSignal numeric field %s", name)
@@ -96478,6 +96562,9 @@ func (m *ShadowSignalMutation) ResetField(name string) error {
 		return nil
 	case shadowsignal.FieldRetT5:
 		m.ResetRetT5()
+		return nil
+	case shadowsignal.FieldRetBasis:
+		m.ResetRetBasis()
 		return nil
 	case shadowsignal.FieldStatus:
 		m.ResetStatus()

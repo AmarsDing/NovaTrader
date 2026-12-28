@@ -166,6 +166,20 @@ func (_c *ShadowSignalCreate) SetNillableRetT5(v *float64) *ShadowSignalCreate {
 	return _c
 }
 
+// SetRetBasis sets the "ret_basis" field.
+func (_c *ShadowSignalCreate) SetRetBasis(v int) *ShadowSignalCreate {
+	_c.mutation.SetRetBasis(v)
+	return _c
+}
+
+// SetNillableRetBasis sets the "ret_basis" field if the given value is not nil.
+func (_c *ShadowSignalCreate) SetNillableRetBasis(v *int) *ShadowSignalCreate {
+	if v != nil {
+		_c.SetRetBasis(*v)
+	}
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *ShadowSignalCreate) SetStatus(v string) *ShadowSignalCreate {
 	_c.mutation.SetStatus(v)
@@ -241,6 +255,10 @@ func (_c *ShadowSignalCreate) defaults() {
 		v := shadowsignal.DefaultDecisionType
 		_c.mutation.SetDecisionType(v)
 	}
+	if _, ok := _c.mutation.RetBasis(); !ok {
+		v := shadowsignal.DefaultRetBasis
+		_c.mutation.SetRetBasis(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := shadowsignal.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -290,6 +308,9 @@ func (_c *ShadowSignalCreate) check() error {
 	}
 	if _, ok := _c.mutation.DecidedAt(); !ok {
 		return &ValidationError{Name: "decided_at", err: errors.New(`ent: missing required field "ShadowSignal.decided_at"`)}
+	}
+	if _, ok := _c.mutation.RetBasis(); !ok {
+		return &ValidationError{Name: "ret_basis", err: errors.New(`ent: missing required field "ShadowSignal.ret_basis"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "ShadowSignal.status"`)}
@@ -376,6 +397,10 @@ func (_c *ShadowSignalCreate) createSpec() (*ShadowSignal, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.RetT5(); ok {
 		_spec.SetField(shadowsignal.FieldRetT5, field.TypeFloat64, value)
 		_node.RetT5 = &value
+	}
+	if value, ok := _c.mutation.RetBasis(); ok {
+		_spec.SetField(shadowsignal.FieldRetBasis, field.TypeInt, value)
+		_node.RetBasis = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(shadowsignal.FieldStatus, field.TypeString, value)
@@ -650,6 +675,24 @@ func (u *ShadowSignalUpsert) AddRetT5(v float64) *ShadowSignalUpsert {
 // ClearRetT5 clears the value of the "ret_t5" field.
 func (u *ShadowSignalUpsert) ClearRetT5() *ShadowSignalUpsert {
 	u.SetNull(shadowsignal.FieldRetT5)
+	return u
+}
+
+// SetRetBasis sets the "ret_basis" field.
+func (u *ShadowSignalUpsert) SetRetBasis(v int) *ShadowSignalUpsert {
+	u.Set(shadowsignal.FieldRetBasis, v)
+	return u
+}
+
+// UpdateRetBasis sets the "ret_basis" field to the value that was provided on create.
+func (u *ShadowSignalUpsert) UpdateRetBasis() *ShadowSignalUpsert {
+	u.SetExcluded(shadowsignal.FieldRetBasis)
+	return u
+}
+
+// AddRetBasis adds v to the "ret_basis" field.
+func (u *ShadowSignalUpsert) AddRetBasis(v int) *ShadowSignalUpsert {
+	u.Add(shadowsignal.FieldRetBasis, v)
 	return u
 }
 
@@ -966,6 +1009,27 @@ func (u *ShadowSignalUpsertOne) UpdateRetT5() *ShadowSignalUpsertOne {
 func (u *ShadowSignalUpsertOne) ClearRetT5() *ShadowSignalUpsertOne {
 	return u.Update(func(s *ShadowSignalUpsert) {
 		s.ClearRetT5()
+	})
+}
+
+// SetRetBasis sets the "ret_basis" field.
+func (u *ShadowSignalUpsertOne) SetRetBasis(v int) *ShadowSignalUpsertOne {
+	return u.Update(func(s *ShadowSignalUpsert) {
+		s.SetRetBasis(v)
+	})
+}
+
+// AddRetBasis adds v to the "ret_basis" field.
+func (u *ShadowSignalUpsertOne) AddRetBasis(v int) *ShadowSignalUpsertOne {
+	return u.Update(func(s *ShadowSignalUpsert) {
+		s.AddRetBasis(v)
+	})
+}
+
+// UpdateRetBasis sets the "ret_basis" field to the value that was provided on create.
+func (u *ShadowSignalUpsertOne) UpdateRetBasis() *ShadowSignalUpsertOne {
+	return u.Update(func(s *ShadowSignalUpsert) {
+		s.UpdateRetBasis()
 	})
 }
 
@@ -1450,6 +1514,27 @@ func (u *ShadowSignalUpsertBulk) UpdateRetT5() *ShadowSignalUpsertBulk {
 func (u *ShadowSignalUpsertBulk) ClearRetT5() *ShadowSignalUpsertBulk {
 	return u.Update(func(s *ShadowSignalUpsert) {
 		s.ClearRetT5()
+	})
+}
+
+// SetRetBasis sets the "ret_basis" field.
+func (u *ShadowSignalUpsertBulk) SetRetBasis(v int) *ShadowSignalUpsertBulk {
+	return u.Update(func(s *ShadowSignalUpsert) {
+		s.SetRetBasis(v)
+	})
+}
+
+// AddRetBasis adds v to the "ret_basis" field.
+func (u *ShadowSignalUpsertBulk) AddRetBasis(v int) *ShadowSignalUpsertBulk {
+	return u.Update(func(s *ShadowSignalUpsert) {
+		s.AddRetBasis(v)
+	})
+}
+
+// UpdateRetBasis sets the "ret_basis" field to the value that was provided on create.
+func (u *ShadowSignalUpsertBulk) UpdateRetBasis() *ShadowSignalUpsertBulk {
+	return u.Update(func(s *ShadowSignalUpsert) {
+		s.UpdateRetBasis()
 	})
 }
 

@@ -165,6 +165,7 @@ type Shadow struct {
 	RetT1         *float64
 	RetT3         *float64
 	RetT5         *float64
+	RetBasis      int // ret_t1 的口径版本，见 shadowRetBasis
 	Status        string
 }
 

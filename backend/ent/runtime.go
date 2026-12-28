@@ -5096,14 +5096,18 @@ func init() {
 	shadowsignal.DefaultDecisionType = shadowsignalDescDecisionType.Default.(string)
 	// shadowsignal.DecisionTypeValidator is a validator for the "decision_type" field. It is called by the builders before save.
 	shadowsignal.DecisionTypeValidator = shadowsignalDescDecisionType.Validators[0].(func(string) error)
+	// shadowsignalDescRetBasis is the schema descriptor for ret_basis field.
+	shadowsignalDescRetBasis := shadowsignalFields[12].Descriptor()
+	// shadowsignal.DefaultRetBasis holds the default value on creation for the ret_basis field.
+	shadowsignal.DefaultRetBasis = shadowsignalDescRetBasis.Default.(int)
 	// shadowsignalDescStatus is the schema descriptor for status field.
-	shadowsignalDescStatus := shadowsignalFields[12].Descriptor()
+	shadowsignalDescStatus := shadowsignalFields[13].Descriptor()
 	// shadowsignal.DefaultStatus holds the default value on creation for the status field.
 	shadowsignal.DefaultStatus = shadowsignalDescStatus.Default.(string)
 	// shadowsignal.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	shadowsignal.StatusValidator = shadowsignalDescStatus.Validators[0].(func(string) error)
 	// shadowsignalDescUpdatedAt is the schema descriptor for updated_at field.
-	shadowsignalDescUpdatedAt := shadowsignalFields[13].Descriptor()
+	shadowsignalDescUpdatedAt := shadowsignalFields[14].Descriptor()
 	// shadowsignal.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	shadowsignal.DefaultUpdatedAt = shadowsignalDescUpdatedAt.Default.(func() time.Time)
 	// shadowsignal.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

@@ -35,12 +35,14 @@ type ShadowSignal struct {
 	RefDate *time.Time `json:"ref_date,omitempty"`
 	// RefPrice holds the value of the "ref_price" field.
 	RefPrice *float64 `json:"ref_price,omitempty"`
-	// RetT1 holds the value of the "ret_t1" field.
+	// 次日收盘 / 参考价 − 1
 	RetT1 *float64 `json:"ret_t1,omitempty"`
 	// RetT3 holds the value of the "ret_t3" field.
 	RetT3 *float64 `json:"ret_t3,omitempty"`
 	// RetT5 holds the value of the "ret_t5" field.
 	RetT5 *float64 `json:"ret_t5,omitempty"`
+	// ret_t1 口径：0 旧口径（买入当日收盘），1 次日收盘
+	RetBasis int `json:"ret_basis,omitempty"`
 	// pending / partial / done
 	Status string `json:"status,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -55,7 +57,7 @@ func (*ShadowSignal) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case shadowsignal.FieldScore, shadowsignal.FieldRefPrice, shadowsignal.FieldRetT1, shadowsignal.FieldRetT3, shadowsignal.FieldRetT5:
 			values[i] = new(sql.NullFloat64)
-		case shadowsignal.FieldID, shadowsignal.FieldDecisionID:
+		case shadowsignal.FieldID, shadowsignal.FieldDecisionID, shadowsignal.FieldRetBasis:
 			values[i] = new(sql.NullInt64)
 		case shadowsignal.FieldSymbol, shadowsignal.FieldModel, shadowsignal.FieldPromptVersion, shadowsignal.FieldDecisionType, shadowsignal.FieldStatus:
 			values[i] = new(sql.NullString)
@@ -160,6 +162,12 @@ func (_m *ShadowSignal) assignValues(columns []string, values []any) error {
 				_m.RetT5 = new(float64)
 				*_m.RetT5 = value.Float64
 			}
+		case shadowsignal.FieldRetBasis:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field ret_basis", values[i])
+			} else if value.Valid {
+				_m.RetBasis = int(value.Int64)
+			}
 		case shadowsignal.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
@@ -255,6 +263,9 @@ func (_m *ShadowSignal) String() string {
 		builder.WriteString("ret_t5=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
+	builder.WriteString(", ")
+	builder.WriteString("ret_basis=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RetBasis))
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(_m.Status)

@@ -2999,6 +2999,7 @@ var (
 		{Name: "ret_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "ret_t3", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "ret_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "ret_basis", Type: field.TypeInt, Default: 0},
 		{Name: "status", Type: field.TypeString, Size: 16, Default: "pending"},
 		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 	}
@@ -3016,7 +3017,7 @@ var (
 			{
 				Name:    "shadowsignal_status",
 				Unique:  false,
-				Columns: []*schema.Column{ShadowSignalColumns[13]},
+				Columns: []*schema.Column{ShadowSignalColumns[14]},
 			},
 			{
 				Name:    "shadowsignal_decided_at",

@@ -11,6 +11,9 @@ import (
 
 var shadowHorizons = []int{1, 3, 5}
 
+// ShadowRetBasis 是 ret_t1 当前口径。1：买入次日收盘。旧口径 0 用买入当日收盘，T+1 下当日卖不出，收益拿不到。
+const ShadowRetBasis = 1
+
 // SyncShadow 把新研判写入影子表，再为未完成的行补参考价和收益。返回新增和更新的行数。
 func (uc *Usecase) SyncShadow(ctx context.Context) (added, updated int, err error) {
 	after, err := uc.repo.MaxShadowDecision(ctx)
@@ -70,34 +73,37 @@ func refDay(decided time.Time) (time.Time, error) {
 	return backtest.Day(n), err
 }
 
-// fillShadow 参考日记为第 1 日；第 N 个交易日停牌时用此前最近的收盘。收益按复权因子折算。
+// fillShadow 参考日记为第 1 日；ret_t1 取次日起首个有成交的交易日收盘，ret_t3、ret_t5 取第 3、第 5 日。第 N 个交易日停牌时用此前最近的收盘。收益按复权因子折算。
 func (uc *Usecase) fillShadow(ctx context.Context, s *Shadow, closed time.Time) (bool, error) {
+	changed := false
+	if s.RetBasis < ShadowRetBasis && s.RetT1 != nil {
+		s.RetT1, changed = nil, true // 旧口径的值先清掉，行情不全时宁可显示没有
+	}
 	ref := s.RefDate
 	if ref == nil {
 		d, err := refDay(s.DecidedAt)
 		if err != nil {
-			return false, err
+			return changed, err
 		}
 		ref = &d
 	}
 	if ref.After(closed) {
-		return false, nil
+		return changed, nil
 	}
 	days, err := uc.src.TradingDays(ctx, *ref, closed)
 	if err != nil {
-		return false, err
+		return changed, err
 	}
 	if len(days) > 5 {
 		days = days[:5]
 	}
 	bars, err := uc.repo.DayBars(ctx, s.Symbol, *ref, days[len(days)-1])
 	if err != nil {
-		return false, err
+		return changed, err
 	}
 	if len(bars) == 0 || !bars[0].Day.Equal(*ref) {
-		return false, nil
+		return changed, nil
 	}
-	changed := false
 	if s.RefDate == nil {
 		s.RefDate, changed = ref, true
 	}
@@ -105,6 +111,13 @@ func (uc *Usecase) fillShadow(ctx context.Context, s *Shadow, closed time.Time) 
 	if s.RefPrice == nil {
 		p := bars[0].Open
 		s.RefPrice, changed = &p, true
+	}
+	retOf := func(b *backtest.DayBar) *float64 {
+		if b == nil || *s.RefPrice <= 0 {
+			return nil
+		}
+		r := math.Round((b.Close*adjOf(*b)/(*s.RefPrice*refAdj)-1)*1e6) / 1e6
+		return &r
 	}
 	retAt := func(n int) *float64 {
 		if n > len(days) {
@@ -117,11 +130,7 @@ func (uc *Usecase) fillShadow(ctx context.Context, s *Shadow, closed time.Time) 
 				last = &bars[i]
 			}
 		}
-		if last == nil || *s.RefPrice <= 0 {
-			return nil
-		}
-		r := math.Round((last.Close*adjOf(*last)/(*s.RefPrice*refAdj)-1)*1e6) / 1e6
-		return &r
+		return retOf(last)
 	}
 	set := func(dst **float64, n int) {
 		if *dst == nil {
@@ -130,7 +139,20 @@ func (uc *Usecase) fillShadow(ctx context.Context, s *Shadow, closed time.Time) 
 			}
 		}
 	}
-	set(&s.RetT1, 1)
+	// 次日停牌也卖不出，顺延到窗口内首个有成交的交易日收盘。
+	if s.RetT1 == nil {
+		for i := range bars {
+			if bars[i].Day.After(*ref) {
+				s.RetT1 = retOf(&bars[i])
+				changed = changed || s.RetT1 != nil
+				break
+			}
+		}
+	}
+	// 五日内一直停牌就没有 ret_t1，口径照样标成新的，免得每天重算。
+	if (s.RetT1 != nil || len(days) == 5) && s.RetBasis < ShadowRetBasis {
+		s.RetBasis, changed = ShadowRetBasis, true
+	}
 	set(&s.RetT3, 3)
 	set(&s.RetT5, 5)
 	status := "pending"

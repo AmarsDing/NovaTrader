@@ -274,6 +274,27 @@ func (_u *ShadowSignalUpdate) ClearRetT5() *ShadowSignalUpdate {
 	return _u
 }
 
+// SetRetBasis sets the "ret_basis" field.
+func (_u *ShadowSignalUpdate) SetRetBasis(v int) *ShadowSignalUpdate {
+	_u.mutation.ResetRetBasis()
+	_u.mutation.SetRetBasis(v)
+	return _u
+}
+
+// SetNillableRetBasis sets the "ret_basis" field if the given value is not nil.
+func (_u *ShadowSignalUpdate) SetNillableRetBasis(v *int) *ShadowSignalUpdate {
+	if v != nil {
+		_u.SetRetBasis(*v)
+	}
+	return _u
+}
+
+// AddRetBasis adds value to the "ret_basis" field.
+func (_u *ShadowSignalUpdate) AddRetBasis(v int) *ShadowSignalUpdate {
+	_u.mutation.AddRetBasis(v)
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *ShadowSignalUpdate) SetStatus(v string) *ShadowSignalUpdate {
 	_u.mutation.SetStatus(v)
@@ -448,6 +469,12 @@ func (_u *ShadowSignalUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.RetT5Cleared() {
 		_spec.ClearField(shadowsignal.FieldRetT5, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.RetBasis(); ok {
+		_spec.SetField(shadowsignal.FieldRetBasis, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRetBasis(); ok {
+		_spec.AddField(shadowsignal.FieldRetBasis, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(shadowsignal.FieldStatus, field.TypeString, value)
@@ -721,6 +748,27 @@ func (_u *ShadowSignalUpdateOne) ClearRetT5() *ShadowSignalUpdateOne {
 	return _u
 }
 
+// SetRetBasis sets the "ret_basis" field.
+func (_u *ShadowSignalUpdateOne) SetRetBasis(v int) *ShadowSignalUpdateOne {
+	_u.mutation.ResetRetBasis()
+	_u.mutation.SetRetBasis(v)
+	return _u
+}
+
+// SetNillableRetBasis sets the "ret_basis" field if the given value is not nil.
+func (_u *ShadowSignalUpdateOne) SetNillableRetBasis(v *int) *ShadowSignalUpdateOne {
+	if v != nil {
+		_u.SetRetBasis(*v)
+	}
+	return _u
+}
+
+// AddRetBasis adds value to the "ret_basis" field.
+func (_u *ShadowSignalUpdateOne) AddRetBasis(v int) *ShadowSignalUpdateOne {
+	_u.mutation.AddRetBasis(v)
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *ShadowSignalUpdateOne) SetStatus(v string) *ShadowSignalUpdateOne {
 	_u.mutation.SetStatus(v)
@@ -925,6 +973,12 @@ func (_u *ShadowSignalUpdateOne) sqlSave(ctx context.Context) (_node *ShadowSign
 	}
 	if _u.mutation.RetT5Cleared() {
 		_spec.ClearField(shadowsignal.FieldRetT5, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.RetBasis(); ok {
+		_spec.SetField(shadowsignal.FieldRetBasis, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRetBasis(); ok {
+		_spec.AddField(shadowsignal.FieldRetBasis, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(shadowsignal.FieldStatus, field.TypeString, value)
