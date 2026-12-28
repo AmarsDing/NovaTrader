@@ -44,6 +44,9 @@ type dayView struct {
 	agg      *rules.Bar
 	adv20    float64
 	vol20    float64
+	// 分钟回放中当日是否封过涨停、最近一次开板的时刻。口径同实盘微结构：没封住过就没有炸板时长。
+	wasSealed   bool
+	brokenSince time.Time
 }
 
 type order struct {
@@ -55,6 +58,7 @@ type order struct {
 	stop     float64
 	take     float64
 	reason   string
+	exitKind string
 	snapshot rules.Snapshot
 	decision float64 // 决策时的价格，跨除权日时折到当日口径
 }
@@ -65,6 +69,9 @@ type holding struct {
 	stop    float64
 	take    float64
 	costK   float64 // 成本价折算系数：账户记原始成本，给策略看的成本要和当日价格同口径
+	peak    float64 // 截至昨日收盘的持仓期最高价，当日口径
+	// partialIdx 是最近一次炸板/竞价减半成交的交易日序号，没有为 -1。同一天只减半一次。
+	partialIdx int
 }
 
 type engine struct {
@@ -77,6 +84,7 @@ type engine struct {
 	data     map[string]*symData
 	symbols  []string
 	bench    []DayBar
+	seals    map[string]float64 // 代码|日期 → 收盘封单额 / 流通市值
 	phases   []PhasePoint
 	firstDay time.Time
 	prevDay  time.Time
@@ -201,6 +209,18 @@ func (e *engine) load(ctx context.Context, start, end time.Time) error {
 			return err
 		}
 	}
+	if ss, ok := e.src.(SealSource); ok {
+		seals, err := ss.SealRatios(ctx, start, end)
+		if err != nil {
+			return err
+		}
+		e.seals = map[string]float64{}
+		for _, p := range seals {
+			if p.Ratio > 0 && !math.IsInf(p.Ratio, 0) {
+				e.seals[p.Symbol+"|"+dayKey(p.Day)] = p.Ratio
+			}
+		}
+	}
 	e.data = map[string]*symData{}
 	keys := make([]string, 0, len(daily))
 	for sym := range daily {
@@ -282,6 +302,14 @@ func (e *engine) hashMeta() {
 	}
 	for _, p := range e.phases {
 		fmt.Fprintf(e.data0, "|%d|%s", p.AsOf.Unix(), p.Phase)
+	}
+	keys := make([]string, 0, len(e.seals))
+	for k := range e.seals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(e.data0, "|%s|%g", k, e.seals[k])
 	}
 }
 
@@ -527,6 +555,7 @@ func (o *order) rebase(k float64) {
 func (e *engine) exRights(sym string, h *holding, prev DayBar, k float64, d time.Time) {
 	h.stop, h.take = round2(h.stop*k), round2(h.take*k)
 	h.costK *= k
+	h.peak *= k
 	e.last[sym] *= k
 	pos := e.acct.Book.Position(sym)
 	if pos.Quantity <= 0 {
@@ -571,6 +600,47 @@ func (e *engine) position(sym string) rules.Position {
 		rp.StopLoss, rp.TakeProfit, rp.HoldDays = h.stop, h.take, e.dayIdx-h.openIdx
 	}
 	return rp
+}
+
+// exitContext 用回测能看到的数据构造实盘同款出口输入。取不到的字段一律留 nil，不拿 0 或收盘后的数据顶替：
+// 盘中封单额、10 秒封单骤降、二封失败、30 秒急跌、事件半衰期在历史数据里没有，对应分支不会触发。
+func (e *engine) exitContext(sym string, s rules.Snapshot) *rules.ExitContext {
+	h := e.hold[sym]
+	if h == nil || s.Today == nil {
+		return nil
+	}
+	ctx := &rules.ExitContext{HasPartialSold: h.partialIdx == e.dayIdx}
+	if s.Today.Volume > 0 && s.Today.Amount > 0 {
+		// 均价落在当日高低点之外说明量额单位不一致，按没取到处理。
+		if vwap := s.Today.Amount / float64(s.Today.Volume); vwap >= s.Today.Low*0.999 && vwap <= s.Today.High*1.001 {
+			ctx.VWAP = &vwap
+		}
+	}
+	// 买入当日的最高价可能出现在成交之前，只用现价；之后各日用当日至今的最高价。
+	peak := math.Max(h.peak, s.Today.Close)
+	if e.dayIdx > h.openIdx {
+		peak = math.Max(peak, s.Today.High)
+	}
+	if peak > 0 {
+		ctx.PeakPrice = &peak
+	}
+	v := e.view[sym]
+	if v == nil {
+		return ctx
+	}
+	if !v.brokenSince.IsZero() {
+		mins := s.AsOf.Sub(v.brokenSince).Minutes()
+		ctx.BrokenMinutes = &mins
+	}
+	if v.up > 0 && s.Today.Close >= v.up-ashare.Tick/2 {
+		// 封单额只有收盘定稿值，盘中决策看不到。
+		if r, ok := e.seals[sym+"|"+dayKey(e.today)]; ok && e.cfg.Freq == Freq1d {
+			ctx.SealToFloatMV = &r
+		} else {
+			e.warnOnce("持仓封死涨停但没有当时的封单额，涨停锁仓豁免按缺失处理，仍会止盈或到期卖出；实盘有封单额时可能继续持有")
+		}
+	}
+	return ctx
 }
 
 func (e *engine) slotsUsed() int {
@@ -699,6 +769,12 @@ func (e *engine) runMinutes(ctx context.Context, d time.Time) error {
 			v.agg.High = math.Max(v.agg.High, b.High)
 			v.agg.Low = math.Min(v.agg.Low, b.Low)
 			v.agg.Close = b.Close
+			switch sealed := v.up > 0 && b.Close >= v.up-ashare.Tick/2; {
+			case sealed:
+				v.wasSealed, v.brokenSince = true, time.Time{}
+			case v.wasSealed && v.brokenSince.IsZero():
+				v.brokenSince = b.Time
+			}
 			v.agg.Volume += b.Volume
 			v.agg.Amount += b.Amount
 			e.last[sym] = b.Close
@@ -726,6 +802,7 @@ func (e *engine) decide(ctx context.Context, sym string, s rules.Snapshot) {
 		if pos.Available <= 0 {
 			return
 		}
+		pos.Exit = e.exitContext(sym, s)
 		plan, ok := e.strat.ExitPlan(ctx, s, pos)
 		if !ok || plan.Side != rules.SideSell {
 			return
@@ -737,7 +814,7 @@ func (e *engine) decide(ctx context.Context, sym string, s rules.Snapshot) {
 		if ok, _ := ashare.CanSell(sym, pos.Available, qty); !ok {
 			qty = pos.Available
 		}
-		e.place(&order{symbol: sym, side: rules.SideSell, qty: qty, limit: plan.Price, reason: exitReason(plan), snapshot: s})
+		e.place(&order{symbol: sym, side: rules.SideSell, qty: qty, limit: plan.Price, reason: exitReason(plan), exitKind: plan.ExitKind, snapshot: s})
 		return
 	}
 	if e.slotsUsed() >= e.cfg.MaxPositions {
@@ -893,9 +970,10 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		h := e.hold[o.symbol]
 		if h == nil {
 			e.roundSeq++
-			h = &holding{costK: 1, openIdx: e.dayIdx, stop: o.stop, take: o.take, round: &Round{ID: e.roundSeq, Symbol: o.symbol, OpenTime: t, openIdx: e.dayIdx}}
+			h = &holding{costK: 1, partialIdx: -1, openIdx: e.dayIdx, stop: o.stop, take: o.take, round: &Round{ID: e.roundSeq, Symbol: o.symbol, OpenTime: t, openIdx: e.dayIdx}}
 			e.hold[o.symbol] = h
 		}
+		h.peak = math.Max(h.peak, ex.Price)
 		h.round.BuyAmount += ex.Amount
 		h.round.Fees += ex.Fee
 		e.trades = append(e.trades, Trade{
@@ -925,6 +1003,9 @@ func (e *engine) execute(ctx context.Context, o *order, q sim.Quote, t time.Time
 		return
 	}
 	h := e.hold[o.symbol]
+	if o.exitKind == rules.ExitBrokenBoardPartial || o.exitKind == rules.ExitAuctionHighBreak {
+		h.partialIdx = e.dayIdx
+	}
 	h.round.SellAmount += ex.Amount
 	h.round.Fees += ex.Fee
 	tr := Trade{
@@ -1049,6 +1130,12 @@ func (e *engine) closeDay(d time.Time) {
 	for sym, v := range e.view {
 		if v.today != nil {
 			e.last[sym] = v.today.Close
+			if h := e.hold[sym]; h != nil {
+				h.peak = math.Max(h.peak, v.today.Close)
+				if e.dayIdx > h.openIdx {
+					h.peak = math.Max(h.peak, v.today.High)
+				}
+			}
 			if e.cfg.Freq == Freq1d {
 				e.barsTotal++
 			}

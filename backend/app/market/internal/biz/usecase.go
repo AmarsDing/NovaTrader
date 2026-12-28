@@ -84,6 +84,48 @@ func (u *Usecase) EnsureDefaults(ctx context.Context) error {
 	return u.repo.EnsureDefaults(ctx)
 }
 
+// streaksBeforeSuspension 返回 prev 停牌的股票在停牌前最后一个成交日的连板数。连板按个股自己的成交日接续：
+// 3 连板后停牌两天，复牌再封板是 4 连板，不是首板。
+// prev 的日线没采全时（不足半数股票有当日行）分不清停牌和漏采，不接续。
+func (u *Usecase) streaksBeforeSuspension(ctx context.Context, hist map[string][]market.DayBar, prev time.Time) (map[string]int, error) {
+	prev = market.DateOf(prev)
+	lastDay := make(map[string]time.Time, len(hist))
+	traded := 0
+	for sym, bars := range hist {
+		for i := len(bars) - 1; i >= 0; i-- {
+			if bars[i].Volume > 0 { // 有的源给停牌日补 0 量的行
+				lastDay[sym] = market.DateOf(bars[i].Time)
+				break
+			}
+		}
+		if lastDay[sym].Equal(prev) {
+			traded++
+		}
+	}
+	if traded*2 < len(lastDay) {
+		return nil, nil
+	}
+	byDay := map[time.Time][]string{}
+	for sym, d := range lastDay {
+		if d.Before(prev) {
+			byDay[d] = append(byDay[d], sym)
+		}
+	}
+	out := map[string]int{}
+	for d, syms := range byDay {
+		sealed, err := u.repo.SealedOn(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		for _, sym := range syms {
+			if n := sealed[sym]; n > 0 {
+				out[sym] = n
+			}
+		}
+	}
+	return out, nil
+}
+
 // Warmup 为 now 所在交易日建引擎：载入日线、昨日连板、昨日情绪阶段、板块成分和阈值配置。非交易日不动现有引擎。
 func (u *Usecase) Warmup(ctx context.Context, now time.Time) error {
 	day := market.DateOf(now)
@@ -106,6 +148,10 @@ func (u *Usecase) Warmup(ctx context.Context, now time.Time) error {
 	sealed, err := u.repo.SealedOn(ctx, prev)
 	if err != nil {
 		return fmt.Errorf("warmup: prev boards: %w", err)
+	}
+	carried, err := u.streaksBeforeSuspension(ctx, hist, prev)
+	if err != nil {
+		return fmt.Errorf("warmup: streaks before suspension: %w", err)
 	}
 	phase, err := u.repo.ClosePhase(ctx, prev)
 	if err != nil {
@@ -139,6 +185,9 @@ func (u *Usecase) Warmup(ctx context.Context, now time.Time) error {
 			info.MA5Volume = sum / float64(k)
 		}
 		info.PrevConsecutive = sealed[info.Symbol]
+		if n := carried[info.Symbol]; n > 0 && info.PrevConsecutive == 0 {
+			info.PrevConsecutive, info.StreakCarried = n, true
+		}
 		eng.Load(info, bars)
 		adj[info.Symbol] = info.Adj
 		if adj[info.Symbol] <= 0 {
@@ -581,6 +630,9 @@ func (u *Usecase) enrichAuctionMicroFactors(ctx context.Context, eng *market.Eng
 		prevBoard, hasPrevBoard := prevBoards[sym]
 		prevBar, hasPrevBar := prevBars[sym]
 		prevCon := info.PrevConsecutive
+		if info.StreakCarried {
+			prevCon = 0 // 竞价预期看的是昨日封板，停牌前的不算
+		}
 		if prevCon == 0 && hasPrevBoard && prevBoard.Status == market.StatusSealed {
 			prevCon = prevBoard.Consecutive
 		}

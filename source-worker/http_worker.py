@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
+import os
 import socket
 import threading
 import time
@@ -151,6 +153,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/v1/source/collect":
             self.reply(404, {"status": "unsupported"})
+            return
+        # 只听回环，同机其他进程仍能连上；配了 NT_INTERNAL_TOKEN 就和后端一样核对。
+        want = os.environ.get("NT_INTERNAL_TOKEN", "").strip()
+        got = self.headers.get("X-Internal-Token") or ""
+        if want and not hmac.compare_digest(got.encode("utf-8", "replace"), want.encode("utf-8")):
+            self.reply(401, {"schema_version": 1, "status": "unauthorized", "training_ready": False})
             return
         if not self.server.enabled:
             self.reply(503, {"schema_version": 1, "status": "disabled", "training_ready": False})

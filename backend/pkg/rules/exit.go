@@ -205,7 +205,14 @@ type ExitDecision struct {
 // Exit 保持向后兼容签名，无缝委托至五态动态退出机 ExitV2。
 // 只在盘中（Today 不为空）且有可卖股数时给出卖出计划。
 func Exit(s Snapshot, pos Position, holdMax int, price PriceParams) (Plan, bool) {
-	dec := ExitV2(s, pos, ExitContext{HoldMax: holdMax}, price)
+	ctx := ExitContext{}
+	if pos.Exit != nil {
+		ctx = *pos.Exit
+	}
+	if ctx.HoldMax == 0 {
+		ctx.HoldMax = holdMax
+	}
+	dec := ExitV2(s, pos, ctx, price)
 	if !dec.Triggered {
 		return Plan{}, false
 	}

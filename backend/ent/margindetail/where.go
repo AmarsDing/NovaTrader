@@ -244,6 +244,16 @@ func RzyeLTE(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldLTE(FieldRzye, v))
 }
 
+// RzyeIsNil applies the IsNil predicate on the "rzye" field.
+func RzyeIsNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldIsNull(FieldRzye))
+}
+
+// RzyeNotNil applies the NotNil predicate on the "rzye" field.
+func RzyeNotNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldNotNull(FieldRzye))
+}
+
 // RzmreEQ applies the EQ predicate on the "rzmre" field.
 func RzmreEQ(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldEQ(FieldRzmre, v))
@@ -282,6 +292,16 @@ func RzmreLT(v float64) predicate.MarginDetail {
 // RzmreLTE applies the LTE predicate on the "rzmre" field.
 func RzmreLTE(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldLTE(FieldRzmre, v))
+}
+
+// RzmreIsNil applies the IsNil predicate on the "rzmre" field.
+func RzmreIsNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldIsNull(FieldRzmre))
+}
+
+// RzmreNotNil applies the NotNil predicate on the "rzmre" field.
+func RzmreNotNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldNotNull(FieldRzmre))
 }
 
 // RzcheEQ applies the EQ predicate on the "rzche" field.
@@ -324,6 +344,16 @@ func RzcheLTE(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldLTE(FieldRzche, v))
 }
 
+// RzcheIsNil applies the IsNil predicate on the "rzche" field.
+func RzcheIsNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldIsNull(FieldRzche))
+}
+
+// RzcheNotNil applies the NotNil predicate on the "rzche" field.
+func RzcheNotNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldNotNull(FieldRzche))
+}
+
 // RqyeEQ applies the EQ predicate on the "rqye" field.
 func RqyeEQ(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldEQ(FieldRqye, v))
@@ -362,6 +392,16 @@ func RqyeLT(v float64) predicate.MarginDetail {
 // RqyeLTE applies the LTE predicate on the "rqye" field.
 func RqyeLTE(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldLTE(FieldRqye, v))
+}
+
+// RqyeIsNil applies the IsNil predicate on the "rqye" field.
+func RqyeIsNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldIsNull(FieldRqye))
+}
+
+// RqyeNotNil applies the NotNil predicate on the "rqye" field.
+func RqyeNotNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldNotNull(FieldRqye))
 }
 
 // RqmclEQ applies the EQ predicate on the "rqmcl" field.
@@ -404,6 +444,16 @@ func RqmclLTE(v int64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldLTE(FieldRqmcl, v))
 }
 
+// RqmclIsNil applies the IsNil predicate on the "rqmcl" field.
+func RqmclIsNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldIsNull(FieldRqmcl))
+}
+
+// RqmclNotNil applies the NotNil predicate on the "rqmcl" field.
+func RqmclNotNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldNotNull(FieldRqmcl))
+}
+
 // RzrqyeEQ applies the EQ predicate on the "rzrqye" field.
 func RzrqyeEQ(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldEQ(FieldRzrqye, v))
@@ -442,6 +492,16 @@ func RzrqyeLT(v float64) predicate.MarginDetail {
 // RzrqyeLTE applies the LTE predicate on the "rzrqye" field.
 func RzrqyeLTE(v float64) predicate.MarginDetail {
 	return predicate.MarginDetail(sql.FieldLTE(FieldRzrqye, v))
+}
+
+// RzrqyeIsNil applies the IsNil predicate on the "rzrqye" field.
+func RzrqyeIsNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldIsNull(FieldRzrqye))
+}
+
+// RzrqyeNotNil applies the NotNil predicate on the "rzrqye" field.
+func RzrqyeNotNil() predicate.MarginDetail {
+	return predicate.MarginDetail(sql.FieldNotNull(FieldRzrqye))
 }
 
 // SourceEQ applies the EQ predicate on the "source" field.

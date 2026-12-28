@@ -143,3 +143,31 @@ func TestLhbSidesMerge(t *testing.T) {
 }
 
 var _ biz.LhbSource = (*Tushare)(nil)
+
+// 源缺列必须留空：写成 0 会被读成「没有融资盘」「主力没有净买入」。
+func TestMarginAndFlowMissingColumnsStayNil(t *testing.T) {
+	ts := stubTushare(t, map[string]string{
+		"margin_detail": `{"code":0,"data":{"fields":["ts_code","rzye","rqye","rzrqye"],"items":[["600519.SH",100,5,null],["000001.SZ",100,null,null]]}}`,
+		"moneyflow": `{"code":0,"data":{"fields":["ts_code","buy_sm_amount","sell_sm_amount","buy_lg_amount","sell_lg_amount","buy_elg_amount","sell_elg_amount"],"items":[
+			["600519.SH",1,2,5,3,10,null],["000001.SZ",1,1,5,3,10,4],["000002.SZ",null,null,null,null,null,null]]}}`})
+	mg, err := ts.Margins(context.Background(), testDay())
+	if err != nil || len(mg) != 2 {
+		t.Fatalf("%v %v", mg, err)
+	}
+	if mg[0].Rzmre != nil || mg[0].Rqmcl != nil || mg[0].Rzrqye == nil || *mg[0].Rzrqye != 105 {
+		t.Fatalf("margin[0] = %+v", mg[0])
+	}
+	if mg[1].Rqye != nil || mg[1].Rzrqye != nil {
+		t.Fatalf("融券余额缺失时不能给出两融合计: %+v", mg[1])
+	}
+	fl, err := ts.MoneyFlows(context.Background(), testDay())
+	if err != nil || len(fl) != 2 {
+		t.Fatalf("%v %v", fl, err)
+	}
+	if fl[0].SuperNet != nil || fl[0].MainNet != nil || fl[0].MidNet != nil || fl[0].BigNet == nil || *fl[0].BigNet != 2e4 {
+		t.Fatalf("flow[0] = %+v", fl[0])
+	}
+	if *fl[1].MainNet != 8e4 || *fl[1].SmallNet != 0 {
+		t.Fatalf("flow[1] = %+v", fl[1])
+	}
+}

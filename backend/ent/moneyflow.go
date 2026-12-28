@@ -22,15 +22,15 @@ type MoneyFlow struct {
 	// TradeDate holds the value of the "trade_date" field.
 	TradeDate time.Time `json:"trade_date,omitempty"`
 	// 主力 = 超大单 + 大单
-	MainNet float64 `json:"main_net,omitempty"`
+	MainNet *float64 `json:"main_net,omitempty"`
 	// SuperNet holds the value of the "super_net" field.
-	SuperNet float64 `json:"super_net,omitempty"`
+	SuperNet *float64 `json:"super_net,omitempty"`
 	// BigNet holds the value of the "big_net" field.
-	BigNet float64 `json:"big_net,omitempty"`
+	BigNet *float64 `json:"big_net,omitempty"`
 	// MidNet holds the value of the "mid_net" field.
-	MidNet float64 `json:"mid_net,omitempty"`
+	MidNet *float64 `json:"mid_net,omitempty"`
 	// SmallNet holds the value of the "small_net" field.
-	SmallNet float64 `json:"small_net,omitempty"`
+	SmallNet *float64 `json:"small_net,omitempty"`
 	// Source holds the value of the "source" field.
 	Source       string `json:"source,omitempty"`
 	selectValues sql.SelectValues
@@ -86,31 +86,36 @@ func (_m *MoneyFlow) assignValues(columns []string, values []any) error {
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field main_net", values[i])
 			} else if value.Valid {
-				_m.MainNet = value.Float64
+				_m.MainNet = new(float64)
+				*_m.MainNet = value.Float64
 			}
 		case moneyflow.FieldSuperNet:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field super_net", values[i])
 			} else if value.Valid {
-				_m.SuperNet = value.Float64
+				_m.SuperNet = new(float64)
+				*_m.SuperNet = value.Float64
 			}
 		case moneyflow.FieldBigNet:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field big_net", values[i])
 			} else if value.Valid {
-				_m.BigNet = value.Float64
+				_m.BigNet = new(float64)
+				*_m.BigNet = value.Float64
 			}
 		case moneyflow.FieldMidNet:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field mid_net", values[i])
 			} else if value.Valid {
-				_m.MidNet = value.Float64
+				_m.MidNet = new(float64)
+				*_m.MidNet = value.Float64
 			}
 		case moneyflow.FieldSmallNet:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field small_net", values[i])
 			} else if value.Valid {
-				_m.SmallNet = value.Float64
+				_m.SmallNet = new(float64)
+				*_m.SmallNet = value.Float64
 			}
 		case moneyflow.FieldSource:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -160,20 +165,30 @@ func (_m *MoneyFlow) String() string {
 	builder.WriteString("trade_date=")
 	builder.WriteString(_m.TradeDate.Format(time.ANSIC))
 	builder.WriteString(", ")
-	builder.WriteString("main_net=")
-	builder.WriteString(fmt.Sprintf("%v", _m.MainNet))
+	if v := _m.MainNet; v != nil {
+		builder.WriteString("main_net=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("super_net=")
-	builder.WriteString(fmt.Sprintf("%v", _m.SuperNet))
+	if v := _m.SuperNet; v != nil {
+		builder.WriteString("super_net=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("big_net=")
-	builder.WriteString(fmt.Sprintf("%v", _m.BigNet))
+	if v := _m.BigNet; v != nil {
+		builder.WriteString("big_net=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("mid_net=")
-	builder.WriteString(fmt.Sprintf("%v", _m.MidNet))
+	if v := _m.MidNet; v != nil {
+		builder.WriteString("mid_net=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("small_net=")
-	builder.WriteString(fmt.Sprintf("%v", _m.SmallNet))
+	if v := _m.SmallNet; v != nil {
+		builder.WriteString("small_net=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("source=")
 	builder.WriteString(_m.Source)

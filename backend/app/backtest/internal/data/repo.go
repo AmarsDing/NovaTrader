@@ -399,7 +399,8 @@ func (r *Repo) InsertShadows(ctx context.Context, rows []biz.Shadow) error {
 
 func (r *Repo) OpenShadows(ctx context.Context) ([]biz.Shadow, error) {
 	rows, err := r.client.ShadowSignal.Query().
-		Where(shadowsignal.StatusNEQ("done")).
+		// 旧口径的行也要重开一次，把 ret_t1 换成可成交口径。
+		Where(shadowsignal.Or(shadowsignal.StatusNEQ("done"), shadowsignal.RetBasisLT(biz.ShadowRetBasis))).
 		Order(ent.Asc(shadowsignal.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -409,11 +410,16 @@ func (r *Repo) OpenShadows(ctx context.Context) ([]biz.Shadow, error) {
 }
 
 func (r *Repo) UpdateShadow(ctx context.Context, s biz.Shadow) error {
-	return r.client.ShadowSignal.UpdateOneID(s.ID).
+	u := r.client.ShadowSignal.UpdateOneID(s.ID).
 		SetNillableRefDate(s.RefDate).SetNillableRefPrice(s.RefPrice).
-		SetNillableRetT1(s.RetT1).SetNillableRetT3(s.RetT3).SetNillableRetT5(s.RetT5).
-		SetStatus(s.Status).
-		Exec(ctx)
+		SetNillableRetT3(s.RetT3).SetNillableRetT5(s.RetT5).
+		SetStatus(s.Status).SetRetBasis(s.RetBasis)
+	if s.RetT1 != nil {
+		u.SetRetT1(*s.RetT1)
+	} else {
+		u.ClearRetT1()
+	}
+	return u.Exec(ctx)
 }
 
 func (r *Repo) Shadows(ctx context.Context, f biz.ShadowFilter) ([]biz.Shadow, error) {
@@ -450,7 +456,7 @@ func toShadows(rows []*ent.ShadowSignal) []biz.Shadow {
 			ID: row.ID, DecisionID: row.DecisionID, Symbol: row.Symbol, Model: row.Model,
 			PromptVersion: row.PromptVersion, DecisionType: row.DecisionType, Score: row.Score,
 			DecidedAt: row.DecidedAt, RefPrice: row.RefPrice, RetT1: row.RetT1, RetT3: row.RetT3, RetT5: row.RetT5,
-			Status: row.Status,
+			RetBasis: row.RetBasis, Status: row.Status,
 		}
 		if row.RefDate != nil {
 			d := backtest.Day(*row.RefDate)

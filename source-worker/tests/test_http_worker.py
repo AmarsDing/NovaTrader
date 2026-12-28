@@ -32,6 +32,18 @@ class HTTPSourceTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
+    def test_token_checked_when_configured(self):
+        good = "0123456789abcdef0123456789abcdef"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"NT_INTERNAL_TOKEN": good}):
+            base = self.server(directory)
+            self.assertEqual(self.post(base, {})[0], 401)
+            req = urllib.request.Request(base + "/v1/source/collect", data=b"{}", headers={"X-Internal-Token": good})
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req, timeout=10)
+            self.assertEqual(caught.exception.code, 503)  # 过了令牌，停在「未启用」
+            with urllib.request.urlopen(base + "/healthz") as response:
+                self.assertEqual(response.status, 200)
+
     def test_default_disabled_and_request_cannot_enable(self):
         with tempfile.TemporaryDirectory() as directory:
             base = self.server(directory)

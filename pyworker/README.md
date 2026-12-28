@@ -12,6 +12,7 @@ pyworker\.venv\Scripts\python.exe app.py
 |------|------|
 | `TDX_DIR` | `D:\new_tdx` |
 | `PYWORKER_LISTEN` | `127.0.0.1:18080` |
+| `NT_INTERNAL_TOKEN` | 空。监听本机以外的地址时必填，与后端同一个值 |
 | `PYWORKER_ROLES` | `local,file,tcp,akshare,baostock` |
 
 `local` 需要通达信量化插件（`PYPlugins`）。本机金融终端 V7.73 没有该目录时，`/api/*` 返回 503，datahub 会标 `unavailable` 并切备源。

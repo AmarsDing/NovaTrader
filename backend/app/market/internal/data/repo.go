@@ -499,6 +499,16 @@ func (r *Repo) SectorMembership(ctx context.Context, symbols []string, day time.
 	return out, nil
 }
 
+// flowOf 转换一行资金流。列改为可空之前，源缺分档时四档都写了 0；主力不为 0 而四档全 0 不可能成立，按没取到处理。
+func flowOf(row *ent.MoneyFlow) market.Flow {
+	f := market.Flow{MainNet: row.MainNet, SuperNet: row.SuperNet, BigNet: row.BigNet, MidNet: row.MidNet, SmallNet: row.SmallNet, Source: row.Source}
+	zero := func(v *float64) bool { return v != nil && *v == 0 }
+	if f.MainNet != nil && *f.MainNet != 0 && zero(f.SuperNet) && zero(f.BigNet) && zero(f.MidNet) && zero(f.SmallNet) {
+		f.SuperNet, f.BigNet, f.MidNet, f.SmallNet = nil, nil, nil, nil
+	}
+	return f
+}
+
 // MoneyFlows 只返回当天有资金流记录的股票，每只取截至当天最近 n 天，升序。
 func (r *Repo) MoneyFlows(ctx context.Context, day time.Time, n int) (map[string][]market.Flow, error) {
 	d := pgDay(day)
@@ -517,14 +527,7 @@ func (r *Repo) MoneyFlows(ctx context.Context, day time.Time, n int) (map[string
 	for _, row := range rows {
 		by[row.Symbol] = append(by[row.Symbol], item{
 			day: row.TradeDate,
-			flow: market.Flow{
-				MainNet:      row.MainNet,
-				SuperNet:     row.SuperNet,
-				BigNet:       row.BigNet,
-				MidNet:       row.MidNet,
-				SmallNet:     row.SmallNet,
-				HasBreakdown: true,
-			},
+			flow: flowOf(row),
 		})
 	}
 	out := make(map[string][]market.Flow, len(by))

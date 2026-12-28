@@ -239,6 +239,16 @@ func MainNetLTE(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldLTE(FieldMainNet, v))
 }
 
+// MainNetIsNil applies the IsNil predicate on the "main_net" field.
+func MainNetIsNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldIsNull(FieldMainNet))
+}
+
+// MainNetNotNil applies the NotNil predicate on the "main_net" field.
+func MainNetNotNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldNotNull(FieldMainNet))
+}
+
 // SuperNetEQ applies the EQ predicate on the "super_net" field.
 func SuperNetEQ(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldEQ(FieldSuperNet, v))
@@ -277,6 +287,16 @@ func SuperNetLT(v float64) predicate.MoneyFlow {
 // SuperNetLTE applies the LTE predicate on the "super_net" field.
 func SuperNetLTE(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldLTE(FieldSuperNet, v))
+}
+
+// SuperNetIsNil applies the IsNil predicate on the "super_net" field.
+func SuperNetIsNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldIsNull(FieldSuperNet))
+}
+
+// SuperNetNotNil applies the NotNil predicate on the "super_net" field.
+func SuperNetNotNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldNotNull(FieldSuperNet))
 }
 
 // BigNetEQ applies the EQ predicate on the "big_net" field.
@@ -319,6 +339,16 @@ func BigNetLTE(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldLTE(FieldBigNet, v))
 }
 
+// BigNetIsNil applies the IsNil predicate on the "big_net" field.
+func BigNetIsNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldIsNull(FieldBigNet))
+}
+
+// BigNetNotNil applies the NotNil predicate on the "big_net" field.
+func BigNetNotNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldNotNull(FieldBigNet))
+}
+
 // MidNetEQ applies the EQ predicate on the "mid_net" field.
 func MidNetEQ(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldEQ(FieldMidNet, v))
@@ -359,6 +389,16 @@ func MidNetLTE(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldLTE(FieldMidNet, v))
 }
 
+// MidNetIsNil applies the IsNil predicate on the "mid_net" field.
+func MidNetIsNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldIsNull(FieldMidNet))
+}
+
+// MidNetNotNil applies the NotNil predicate on the "mid_net" field.
+func MidNetNotNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldNotNull(FieldMidNet))
+}
+
 // SmallNetEQ applies the EQ predicate on the "small_net" field.
 func SmallNetEQ(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldEQ(FieldSmallNet, v))
@@ -397,6 +437,16 @@ func SmallNetLT(v float64) predicate.MoneyFlow {
 // SmallNetLTE applies the LTE predicate on the "small_net" field.
 func SmallNetLTE(v float64) predicate.MoneyFlow {
 	return predicate.MoneyFlow(sql.FieldLTE(FieldSmallNet, v))
+}
+
+// SmallNetIsNil applies the IsNil predicate on the "small_net" field.
+func SmallNetIsNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldIsNull(FieldSmallNet))
+}
+
+// SmallNetNotNil applies the NotNil predicate on the "small_net" field.
+func SmallNetNotNil() predicate.MoneyFlow {
+	return predicate.MoneyFlow(sql.FieldNotNull(FieldSmallNet))
 }
 
 // SourceEQ applies the EQ predicate on the "source" field.

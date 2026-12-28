@@ -8,40 +8,44 @@ const (
 	SeatNorth       = "NORTH"
 )
 
-// Flow 是一天的资金流向，金额单位元。
+// Flow 是一天的资金流向，金额单位元。没取到的列为 nil。
 type Flow struct {
-	MainNet      float64
-	SuperNet     float64
-	BigNet       float64
-	MidNet       float64
-	SmallNet     float64
-	HasBreakdown bool // 为真表示 super/big/mid/small 分档明细已采集（区分真实 0 与未提供）
+	MainNet  *float64
+	SuperNet *float64
+	BigNet   *float64
+	MidNet   *float64
+	SmallNet *float64
+	Source   string // 数据源。各源的大小单分档口径不同，不同源的行不能相加或相减
 }
 
 // FlowFactors 计算资金因子。flows 按日期升序，最后一个是当天；amount 是当天成交额。
+// 近 5 日累计只在窗口内全部同源且都有值时给出：换源当天混加两种口径，差额不是资金变化。
 func FlowFactors(amount float64, flows []Flow) Values {
 	out := Values{}
 	if len(flows) == 0 {
 		return out
 	}
 	today := flows[len(flows)-1]
-	out["main_net"] = today.MainNet
-	if amount > 0 {
-		out["main_net_ratio"] = today.MainNet / amount
+	set := func(key string, v *float64, ratio string) {
+		if v == nil {
+			return
+		}
+		out[key] = *v
+		if ratio != "" && amount > 0 {
+			out[ratio] = *v / amount
+		}
 	}
-	hasDetail := today.HasBreakdown || today.SuperNet != 0 || today.BigNet != 0 || today.MidNet != 0 || today.SmallNet != 0
-	if hasDetail {
-		out["super_net"] = today.SuperNet
-		out["big_net"] = today.BigNet
-		out["mid_net"] = today.MidNet
-		out["small_net"] = today.SmallNet
-		if amount > 0 {
-			superBig := today.SuperNet + today.BigNet
-			out["super_big_ratio"] = superBig / amount
-			out["super_net_ratio"] = today.SuperNet / amount
-			out["small_net_ratio"] = today.SmallNet / amount
+	set("main_net", today.MainNet, "main_net_ratio")
+	set("super_net", today.SuperNet, "super_net_ratio")
+	set("big_net", today.BigNet, "")
+	set("mid_net", today.MidNet, "")
+	set("small_net", today.SmallNet, "small_net_ratio")
+	if amount > 0 && today.SuperNet != nil && today.BigNet != nil {
+		superBig := *today.SuperNet + *today.BigNet
+		out["super_big_ratio"] = superBig / amount
+		if today.SmallNet != nil {
 			// 主力-散户分歧度：(超大单 + 大单 - 小单) / 成交额；正值表示主力吸筹散户离场，负值表示主力派发散户接盘
-			out["main_retail_divergence"] = (superBig - today.SmallNet) / amount
+			out["main_retail_divergence"] = (superBig - *today.SmallNet) / amount
 		}
 	}
 	start := len(flows) - 5
@@ -50,7 +54,10 @@ func FlowFactors(amount float64, flows []Flow) Values {
 	}
 	var sum float64
 	for _, f := range flows[start:] {
-		sum += f.MainNet
+		if f.MainNet == nil || f.Source != today.Source {
+			return out
+		}
+		sum += *f.MainNet
 	}
 	out["main_net_5d"] = sum
 	return out

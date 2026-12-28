@@ -4,7 +4,7 @@ set -euo pipefail
 source /home/dingsheng/novatrader/src/deploy/scripts/_lib.sh
 
 echo "== pyworker root =="
-docker exec nt-app wget -qO- http://pyworker:18080/ || true
+docker exec nt-app wget -qO- http://pyworker:18080/healthz || true
 echo
 echo "== pyworker packages =="
 docker exec nt-pyworker python -c 'import akshare,baostock; print("akshare", getattr(akshare,"__version__", "?"), "baostock ok")'

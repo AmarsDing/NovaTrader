@@ -77,6 +77,12 @@ func (_u *MarginDetailUpdate) AddRzye(v float64) *MarginDetailUpdate {
 	return _u
 }
 
+// ClearRzye clears the value of the "rzye" field.
+func (_u *MarginDetailUpdate) ClearRzye() *MarginDetailUpdate {
+	_u.mutation.ClearRzye()
+	return _u
+}
+
 // SetRzmre sets the "rzmre" field.
 func (_u *MarginDetailUpdate) SetRzmre(v float64) *MarginDetailUpdate {
 	_u.mutation.ResetRzmre()
@@ -95,6 +101,12 @@ func (_u *MarginDetailUpdate) SetNillableRzmre(v *float64) *MarginDetailUpdate {
 // AddRzmre adds value to the "rzmre" field.
 func (_u *MarginDetailUpdate) AddRzmre(v float64) *MarginDetailUpdate {
 	_u.mutation.AddRzmre(v)
+	return _u
+}
+
+// ClearRzmre clears the value of the "rzmre" field.
+func (_u *MarginDetailUpdate) ClearRzmre() *MarginDetailUpdate {
+	_u.mutation.ClearRzmre()
 	return _u
 }
 
@@ -119,6 +131,12 @@ func (_u *MarginDetailUpdate) AddRzche(v float64) *MarginDetailUpdate {
 	return _u
 }
 
+// ClearRzche clears the value of the "rzche" field.
+func (_u *MarginDetailUpdate) ClearRzche() *MarginDetailUpdate {
+	_u.mutation.ClearRzche()
+	return _u
+}
+
 // SetRqye sets the "rqye" field.
 func (_u *MarginDetailUpdate) SetRqye(v float64) *MarginDetailUpdate {
 	_u.mutation.ResetRqye()
@@ -137,6 +155,12 @@ func (_u *MarginDetailUpdate) SetNillableRqye(v *float64) *MarginDetailUpdate {
 // AddRqye adds value to the "rqye" field.
 func (_u *MarginDetailUpdate) AddRqye(v float64) *MarginDetailUpdate {
 	_u.mutation.AddRqye(v)
+	return _u
+}
+
+// ClearRqye clears the value of the "rqye" field.
+func (_u *MarginDetailUpdate) ClearRqye() *MarginDetailUpdate {
+	_u.mutation.ClearRqye()
 	return _u
 }
 
@@ -161,6 +185,12 @@ func (_u *MarginDetailUpdate) AddRqmcl(v int64) *MarginDetailUpdate {
 	return _u
 }
 
+// ClearRqmcl clears the value of the "rqmcl" field.
+func (_u *MarginDetailUpdate) ClearRqmcl() *MarginDetailUpdate {
+	_u.mutation.ClearRqmcl()
+	return _u
+}
+
 // SetRzrqye sets the "rzrqye" field.
 func (_u *MarginDetailUpdate) SetRzrqye(v float64) *MarginDetailUpdate {
 	_u.mutation.ResetRzrqye()
@@ -179,6 +209,12 @@ func (_u *MarginDetailUpdate) SetNillableRzrqye(v *float64) *MarginDetailUpdate 
 // AddRzrqye adds value to the "rzrqye" field.
 func (_u *MarginDetailUpdate) AddRzrqye(v float64) *MarginDetailUpdate {
 	_u.mutation.AddRzrqye(v)
+	return _u
+}
+
+// ClearRzrqye clears the value of the "rzrqye" field.
+func (_u *MarginDetailUpdate) ClearRzrqye() *MarginDetailUpdate {
+	_u.mutation.ClearRzrqye()
 	return _u
 }
 
@@ -267,11 +303,17 @@ func (_u *MarginDetailUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.AddedRzye(); ok {
 		_spec.AddField(margindetail.FieldRzye, field.TypeFloat64, value)
 	}
+	if _u.mutation.RzyeCleared() {
+		_spec.ClearField(margindetail.FieldRzye, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.Rzmre(); ok {
 		_spec.SetField(margindetail.FieldRzmre, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedRzmre(); ok {
 		_spec.AddField(margindetail.FieldRzmre, field.TypeFloat64, value)
+	}
+	if _u.mutation.RzmreCleared() {
+		_spec.ClearField(margindetail.FieldRzmre, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Rzche(); ok {
 		_spec.SetField(margindetail.FieldRzche, field.TypeFloat64, value)
@@ -279,11 +321,17 @@ func (_u *MarginDetailUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.AddedRzche(); ok {
 		_spec.AddField(margindetail.FieldRzche, field.TypeFloat64, value)
 	}
+	if _u.mutation.RzcheCleared() {
+		_spec.ClearField(margindetail.FieldRzche, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.Rqye(); ok {
 		_spec.SetField(margindetail.FieldRqye, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedRqye(); ok {
 		_spec.AddField(margindetail.FieldRqye, field.TypeFloat64, value)
+	}
+	if _u.mutation.RqyeCleared() {
+		_spec.ClearField(margindetail.FieldRqye, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Rqmcl(); ok {
 		_spec.SetField(margindetail.FieldRqmcl, field.TypeInt64, value)
@@ -291,11 +339,17 @@ func (_u *MarginDetailUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.AddedRqmcl(); ok {
 		_spec.AddField(margindetail.FieldRqmcl, field.TypeInt64, value)
 	}
+	if _u.mutation.RqmclCleared() {
+		_spec.ClearField(margindetail.FieldRqmcl, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.Rzrqye(); ok {
 		_spec.SetField(margindetail.FieldRzrqye, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedRzrqye(); ok {
 		_spec.AddField(margindetail.FieldRzrqye, field.TypeFloat64, value)
+	}
+	if _u.mutation.RzrqyeCleared() {
+		_spec.ClearField(margindetail.FieldRzrqye, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Source(); ok {
 		_spec.SetField(margindetail.FieldSource, field.TypeString, value)
@@ -369,6 +423,12 @@ func (_u *MarginDetailUpdateOne) AddRzye(v float64) *MarginDetailUpdateOne {
 	return _u
 }
 
+// ClearRzye clears the value of the "rzye" field.
+func (_u *MarginDetailUpdateOne) ClearRzye() *MarginDetailUpdateOne {
+	_u.mutation.ClearRzye()
+	return _u
+}
+
 // SetRzmre sets the "rzmre" field.
 func (_u *MarginDetailUpdateOne) SetRzmre(v float64) *MarginDetailUpdateOne {
 	_u.mutation.ResetRzmre()
@@ -387,6 +447,12 @@ func (_u *MarginDetailUpdateOne) SetNillableRzmre(v *float64) *MarginDetailUpdat
 // AddRzmre adds value to the "rzmre" field.
 func (_u *MarginDetailUpdateOne) AddRzmre(v float64) *MarginDetailUpdateOne {
 	_u.mutation.AddRzmre(v)
+	return _u
+}
+
+// ClearRzmre clears the value of the "rzmre" field.
+func (_u *MarginDetailUpdateOne) ClearRzmre() *MarginDetailUpdateOne {
+	_u.mutation.ClearRzmre()
 	return _u
 }
 
@@ -411,6 +477,12 @@ func (_u *MarginDetailUpdateOne) AddRzche(v float64) *MarginDetailUpdateOne {
 	return _u
 }
 
+// ClearRzche clears the value of the "rzche" field.
+func (_u *MarginDetailUpdateOne) ClearRzche() *MarginDetailUpdateOne {
+	_u.mutation.ClearRzche()
+	return _u
+}
+
 // SetRqye sets the "rqye" field.
 func (_u *MarginDetailUpdateOne) SetRqye(v float64) *MarginDetailUpdateOne {
 	_u.mutation.ResetRqye()
@@ -429,6 +501,12 @@ func (_u *MarginDetailUpdateOne) SetNillableRqye(v *float64) *MarginDetailUpdate
 // AddRqye adds value to the "rqye" field.
 func (_u *MarginDetailUpdateOne) AddRqye(v float64) *MarginDetailUpdateOne {
 	_u.mutation.AddRqye(v)
+	return _u
+}
+
+// ClearRqye clears the value of the "rqye" field.
+func (_u *MarginDetailUpdateOne) ClearRqye() *MarginDetailUpdateOne {
+	_u.mutation.ClearRqye()
 	return _u
 }
 
@@ -453,6 +531,12 @@ func (_u *MarginDetailUpdateOne) AddRqmcl(v int64) *MarginDetailUpdateOne {
 	return _u
 }
 
+// ClearRqmcl clears the value of the "rqmcl" field.
+func (_u *MarginDetailUpdateOne) ClearRqmcl() *MarginDetailUpdateOne {
+	_u.mutation.ClearRqmcl()
+	return _u
+}
+
 // SetRzrqye sets the "rzrqye" field.
 func (_u *MarginDetailUpdateOne) SetRzrqye(v float64) *MarginDetailUpdateOne {
 	_u.mutation.ResetRzrqye()
@@ -471,6 +555,12 @@ func (_u *MarginDetailUpdateOne) SetNillableRzrqye(v *float64) *MarginDetailUpda
 // AddRzrqye adds value to the "rzrqye" field.
 func (_u *MarginDetailUpdateOne) AddRzrqye(v float64) *MarginDetailUpdateOne {
 	_u.mutation.AddRzrqye(v)
+	return _u
+}
+
+// ClearRzrqye clears the value of the "rzrqye" field.
+func (_u *MarginDetailUpdateOne) ClearRzrqye() *MarginDetailUpdateOne {
+	_u.mutation.ClearRzrqye()
 	return _u
 }
 
@@ -589,11 +679,17 @@ func (_u *MarginDetailUpdateOne) sqlSave(ctx context.Context) (_node *MarginDeta
 	if value, ok := _u.mutation.AddedRzye(); ok {
 		_spec.AddField(margindetail.FieldRzye, field.TypeFloat64, value)
 	}
+	if _u.mutation.RzyeCleared() {
+		_spec.ClearField(margindetail.FieldRzye, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.Rzmre(); ok {
 		_spec.SetField(margindetail.FieldRzmre, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedRzmre(); ok {
 		_spec.AddField(margindetail.FieldRzmre, field.TypeFloat64, value)
+	}
+	if _u.mutation.RzmreCleared() {
+		_spec.ClearField(margindetail.FieldRzmre, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Rzche(); ok {
 		_spec.SetField(margindetail.FieldRzche, field.TypeFloat64, value)
@@ -601,11 +697,17 @@ func (_u *MarginDetailUpdateOne) sqlSave(ctx context.Context) (_node *MarginDeta
 	if value, ok := _u.mutation.AddedRzche(); ok {
 		_spec.AddField(margindetail.FieldRzche, field.TypeFloat64, value)
 	}
+	if _u.mutation.RzcheCleared() {
+		_spec.ClearField(margindetail.FieldRzche, field.TypeFloat64)
+	}
 	if value, ok := _u.mutation.Rqye(); ok {
 		_spec.SetField(margindetail.FieldRqye, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedRqye(); ok {
 		_spec.AddField(margindetail.FieldRqye, field.TypeFloat64, value)
+	}
+	if _u.mutation.RqyeCleared() {
+		_spec.ClearField(margindetail.FieldRqye, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Rqmcl(); ok {
 		_spec.SetField(margindetail.FieldRqmcl, field.TypeInt64, value)
@@ -613,11 +715,17 @@ func (_u *MarginDetailUpdateOne) sqlSave(ctx context.Context) (_node *MarginDeta
 	if value, ok := _u.mutation.AddedRqmcl(); ok {
 		_spec.AddField(margindetail.FieldRqmcl, field.TypeInt64, value)
 	}
+	if _u.mutation.RqmclCleared() {
+		_spec.ClearField(margindetail.FieldRqmcl, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.Rzrqye(); ok {
 		_spec.SetField(margindetail.FieldRzrqye, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.AddedRzrqye(); ok {
 		_spec.AddField(margindetail.FieldRzrqye, field.TypeFloat64, value)
+	}
+	if _u.mutation.RzrqyeCleared() {
+		_spec.ClearField(margindetail.FieldRzrqye, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.Source(); ok {
 		_spec.SetField(margindetail.FieldSource, field.TypeString, value)

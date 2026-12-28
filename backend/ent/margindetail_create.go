@@ -167,30 +167,6 @@ func (_c *MarginDetailCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *MarginDetailCreate) defaults() {
-	if _, ok := _c.mutation.Rzye(); !ok {
-		v := margindetail.DefaultRzye
-		_c.mutation.SetRzye(v)
-	}
-	if _, ok := _c.mutation.Rzmre(); !ok {
-		v := margindetail.DefaultRzmre
-		_c.mutation.SetRzmre(v)
-	}
-	if _, ok := _c.mutation.Rzche(); !ok {
-		v := margindetail.DefaultRzche
-		_c.mutation.SetRzche(v)
-	}
-	if _, ok := _c.mutation.Rqye(); !ok {
-		v := margindetail.DefaultRqye
-		_c.mutation.SetRqye(v)
-	}
-	if _, ok := _c.mutation.Rqmcl(); !ok {
-		v := margindetail.DefaultRqmcl
-		_c.mutation.SetRqmcl(v)
-	}
-	if _, ok := _c.mutation.Rzrqye(); !ok {
-		v := margindetail.DefaultRzrqye
-		_c.mutation.SetRzrqye(v)
-	}
 	if _, ok := _c.mutation.Source(); !ok {
 		v := margindetail.DefaultSource
 		_c.mutation.SetSource(v)
@@ -209,24 +185,6 @@ func (_c *MarginDetailCreate) check() error {
 	}
 	if _, ok := _c.mutation.TradeDate(); !ok {
 		return &ValidationError{Name: "trade_date", err: errors.New(`ent: missing required field "MarginDetail.trade_date"`)}
-	}
-	if _, ok := _c.mutation.Rzye(); !ok {
-		return &ValidationError{Name: "rzye", err: errors.New(`ent: missing required field "MarginDetail.rzye"`)}
-	}
-	if _, ok := _c.mutation.Rzmre(); !ok {
-		return &ValidationError{Name: "rzmre", err: errors.New(`ent: missing required field "MarginDetail.rzmre"`)}
-	}
-	if _, ok := _c.mutation.Rzche(); !ok {
-		return &ValidationError{Name: "rzche", err: errors.New(`ent: missing required field "MarginDetail.rzche"`)}
-	}
-	if _, ok := _c.mutation.Rqye(); !ok {
-		return &ValidationError{Name: "rqye", err: errors.New(`ent: missing required field "MarginDetail.rqye"`)}
-	}
-	if _, ok := _c.mutation.Rqmcl(); !ok {
-		return &ValidationError{Name: "rqmcl", err: errors.New(`ent: missing required field "MarginDetail.rqmcl"`)}
-	}
-	if _, ok := _c.mutation.Rzrqye(); !ok {
-		return &ValidationError{Name: "rzrqye", err: errors.New(`ent: missing required field "MarginDetail.rzrqye"`)}
 	}
 	if _, ok := _c.mutation.Source(); !ok {
 		return &ValidationError{Name: "source", err: errors.New(`ent: missing required field "MarginDetail.source"`)}
@@ -273,27 +231,27 @@ func (_c *MarginDetailCreate) createSpec() (*MarginDetail, *sqlgraph.CreateSpec)
 	}
 	if value, ok := _c.mutation.Rzye(); ok {
 		_spec.SetField(margindetail.FieldRzye, field.TypeFloat64, value)
-		_node.Rzye = value
+		_node.Rzye = &value
 	}
 	if value, ok := _c.mutation.Rzmre(); ok {
 		_spec.SetField(margindetail.FieldRzmre, field.TypeFloat64, value)
-		_node.Rzmre = value
+		_node.Rzmre = &value
 	}
 	if value, ok := _c.mutation.Rzche(); ok {
 		_spec.SetField(margindetail.FieldRzche, field.TypeFloat64, value)
-		_node.Rzche = value
+		_node.Rzche = &value
 	}
 	if value, ok := _c.mutation.Rqye(); ok {
 		_spec.SetField(margindetail.FieldRqye, field.TypeFloat64, value)
-		_node.Rqye = value
+		_node.Rqye = &value
 	}
 	if value, ok := _c.mutation.Rqmcl(); ok {
 		_spec.SetField(margindetail.FieldRqmcl, field.TypeInt64, value)
-		_node.Rqmcl = value
+		_node.Rqmcl = &value
 	}
 	if value, ok := _c.mutation.Rzrqye(); ok {
 		_spec.SetField(margindetail.FieldRzrqye, field.TypeFloat64, value)
-		_node.Rzrqye = value
+		_node.Rzrqye = &value
 	}
 	if value, ok := _c.mutation.Source(); ok {
 		_spec.SetField(margindetail.FieldSource, field.TypeString, value)
@@ -393,6 +351,12 @@ func (u *MarginDetailUpsert) AddRzye(v float64) *MarginDetailUpsert {
 	return u
 }
 
+// ClearRzye clears the value of the "rzye" field.
+func (u *MarginDetailUpsert) ClearRzye() *MarginDetailUpsert {
+	u.SetNull(margindetail.FieldRzye)
+	return u
+}
+
 // SetRzmre sets the "rzmre" field.
 func (u *MarginDetailUpsert) SetRzmre(v float64) *MarginDetailUpsert {
 	u.Set(margindetail.FieldRzmre, v)
@@ -408,6 +372,12 @@ func (u *MarginDetailUpsert) UpdateRzmre() *MarginDetailUpsert {
 // AddRzmre adds v to the "rzmre" field.
 func (u *MarginDetailUpsert) AddRzmre(v float64) *MarginDetailUpsert {
 	u.Add(margindetail.FieldRzmre, v)
+	return u
+}
+
+// ClearRzmre clears the value of the "rzmre" field.
+func (u *MarginDetailUpsert) ClearRzmre() *MarginDetailUpsert {
+	u.SetNull(margindetail.FieldRzmre)
 	return u
 }
 
@@ -429,6 +399,12 @@ func (u *MarginDetailUpsert) AddRzche(v float64) *MarginDetailUpsert {
 	return u
 }
 
+// ClearRzche clears the value of the "rzche" field.
+func (u *MarginDetailUpsert) ClearRzche() *MarginDetailUpsert {
+	u.SetNull(margindetail.FieldRzche)
+	return u
+}
+
 // SetRqye sets the "rqye" field.
 func (u *MarginDetailUpsert) SetRqye(v float64) *MarginDetailUpsert {
 	u.Set(margindetail.FieldRqye, v)
@@ -444,6 +420,12 @@ func (u *MarginDetailUpsert) UpdateRqye() *MarginDetailUpsert {
 // AddRqye adds v to the "rqye" field.
 func (u *MarginDetailUpsert) AddRqye(v float64) *MarginDetailUpsert {
 	u.Add(margindetail.FieldRqye, v)
+	return u
+}
+
+// ClearRqye clears the value of the "rqye" field.
+func (u *MarginDetailUpsert) ClearRqye() *MarginDetailUpsert {
+	u.SetNull(margindetail.FieldRqye)
 	return u
 }
 
@@ -465,6 +447,12 @@ func (u *MarginDetailUpsert) AddRqmcl(v int64) *MarginDetailUpsert {
 	return u
 }
 
+// ClearRqmcl clears the value of the "rqmcl" field.
+func (u *MarginDetailUpsert) ClearRqmcl() *MarginDetailUpsert {
+	u.SetNull(margindetail.FieldRqmcl)
+	return u
+}
+
 // SetRzrqye sets the "rzrqye" field.
 func (u *MarginDetailUpsert) SetRzrqye(v float64) *MarginDetailUpsert {
 	u.Set(margindetail.FieldRzrqye, v)
@@ -480,6 +468,12 @@ func (u *MarginDetailUpsert) UpdateRzrqye() *MarginDetailUpsert {
 // AddRzrqye adds v to the "rzrqye" field.
 func (u *MarginDetailUpsert) AddRzrqye(v float64) *MarginDetailUpsert {
 	u.Add(margindetail.FieldRzrqye, v)
+	return u
+}
+
+// ClearRzrqye clears the value of the "rzrqye" field.
+func (u *MarginDetailUpsert) ClearRzrqye() *MarginDetailUpsert {
+	u.SetNull(margindetail.FieldRzrqye)
 	return u
 }
 
@@ -584,6 +578,13 @@ func (u *MarginDetailUpsertOne) UpdateRzye() *MarginDetailUpsertOne {
 	})
 }
 
+// ClearRzye clears the value of the "rzye" field.
+func (u *MarginDetailUpsertOne) ClearRzye() *MarginDetailUpsertOne {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzye()
+	})
+}
+
 // SetRzmre sets the "rzmre" field.
 func (u *MarginDetailUpsertOne) SetRzmre(v float64) *MarginDetailUpsertOne {
 	return u.Update(func(s *MarginDetailUpsert) {
@@ -602,6 +603,13 @@ func (u *MarginDetailUpsertOne) AddRzmre(v float64) *MarginDetailUpsertOne {
 func (u *MarginDetailUpsertOne) UpdateRzmre() *MarginDetailUpsertOne {
 	return u.Update(func(s *MarginDetailUpsert) {
 		s.UpdateRzmre()
+	})
+}
+
+// ClearRzmre clears the value of the "rzmre" field.
+func (u *MarginDetailUpsertOne) ClearRzmre() *MarginDetailUpsertOne {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzmre()
 	})
 }
 
@@ -626,6 +634,13 @@ func (u *MarginDetailUpsertOne) UpdateRzche() *MarginDetailUpsertOne {
 	})
 }
 
+// ClearRzche clears the value of the "rzche" field.
+func (u *MarginDetailUpsertOne) ClearRzche() *MarginDetailUpsertOne {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzche()
+	})
+}
+
 // SetRqye sets the "rqye" field.
 func (u *MarginDetailUpsertOne) SetRqye(v float64) *MarginDetailUpsertOne {
 	return u.Update(func(s *MarginDetailUpsert) {
@@ -644,6 +659,13 @@ func (u *MarginDetailUpsertOne) AddRqye(v float64) *MarginDetailUpsertOne {
 func (u *MarginDetailUpsertOne) UpdateRqye() *MarginDetailUpsertOne {
 	return u.Update(func(s *MarginDetailUpsert) {
 		s.UpdateRqye()
+	})
+}
+
+// ClearRqye clears the value of the "rqye" field.
+func (u *MarginDetailUpsertOne) ClearRqye() *MarginDetailUpsertOne {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRqye()
 	})
 }
 
@@ -668,6 +690,13 @@ func (u *MarginDetailUpsertOne) UpdateRqmcl() *MarginDetailUpsertOne {
 	})
 }
 
+// ClearRqmcl clears the value of the "rqmcl" field.
+func (u *MarginDetailUpsertOne) ClearRqmcl() *MarginDetailUpsertOne {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRqmcl()
+	})
+}
+
 // SetRzrqye sets the "rzrqye" field.
 func (u *MarginDetailUpsertOne) SetRzrqye(v float64) *MarginDetailUpsertOne {
 	return u.Update(func(s *MarginDetailUpsert) {
@@ -686,6 +715,13 @@ func (u *MarginDetailUpsertOne) AddRzrqye(v float64) *MarginDetailUpsertOne {
 func (u *MarginDetailUpsertOne) UpdateRzrqye() *MarginDetailUpsertOne {
 	return u.Update(func(s *MarginDetailUpsert) {
 		s.UpdateRzrqye()
+	})
+}
+
+// ClearRzrqye clears the value of the "rzrqye" field.
+func (u *MarginDetailUpsertOne) ClearRzrqye() *MarginDetailUpsertOne {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzrqye()
 	})
 }
 
@@ -956,6 +992,13 @@ func (u *MarginDetailUpsertBulk) UpdateRzye() *MarginDetailUpsertBulk {
 	})
 }
 
+// ClearRzye clears the value of the "rzye" field.
+func (u *MarginDetailUpsertBulk) ClearRzye() *MarginDetailUpsertBulk {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzye()
+	})
+}
+
 // SetRzmre sets the "rzmre" field.
 func (u *MarginDetailUpsertBulk) SetRzmre(v float64) *MarginDetailUpsertBulk {
 	return u.Update(func(s *MarginDetailUpsert) {
@@ -974,6 +1017,13 @@ func (u *MarginDetailUpsertBulk) AddRzmre(v float64) *MarginDetailUpsertBulk {
 func (u *MarginDetailUpsertBulk) UpdateRzmre() *MarginDetailUpsertBulk {
 	return u.Update(func(s *MarginDetailUpsert) {
 		s.UpdateRzmre()
+	})
+}
+
+// ClearRzmre clears the value of the "rzmre" field.
+func (u *MarginDetailUpsertBulk) ClearRzmre() *MarginDetailUpsertBulk {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzmre()
 	})
 }
 
@@ -998,6 +1048,13 @@ func (u *MarginDetailUpsertBulk) UpdateRzche() *MarginDetailUpsertBulk {
 	})
 }
 
+// ClearRzche clears the value of the "rzche" field.
+func (u *MarginDetailUpsertBulk) ClearRzche() *MarginDetailUpsertBulk {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzche()
+	})
+}
+
 // SetRqye sets the "rqye" field.
 func (u *MarginDetailUpsertBulk) SetRqye(v float64) *MarginDetailUpsertBulk {
 	return u.Update(func(s *MarginDetailUpsert) {
@@ -1016,6 +1073,13 @@ func (u *MarginDetailUpsertBulk) AddRqye(v float64) *MarginDetailUpsertBulk {
 func (u *MarginDetailUpsertBulk) UpdateRqye() *MarginDetailUpsertBulk {
 	return u.Update(func(s *MarginDetailUpsert) {
 		s.UpdateRqye()
+	})
+}
+
+// ClearRqye clears the value of the "rqye" field.
+func (u *MarginDetailUpsertBulk) ClearRqye() *MarginDetailUpsertBulk {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRqye()
 	})
 }
 
@@ -1040,6 +1104,13 @@ func (u *MarginDetailUpsertBulk) UpdateRqmcl() *MarginDetailUpsertBulk {
 	})
 }
 
+// ClearRqmcl clears the value of the "rqmcl" field.
+func (u *MarginDetailUpsertBulk) ClearRqmcl() *MarginDetailUpsertBulk {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRqmcl()
+	})
+}
+
 // SetRzrqye sets the "rzrqye" field.
 func (u *MarginDetailUpsertBulk) SetRzrqye(v float64) *MarginDetailUpsertBulk {
 	return u.Update(func(s *MarginDetailUpsert) {
@@ -1058,6 +1129,13 @@ func (u *MarginDetailUpsertBulk) AddRzrqye(v float64) *MarginDetailUpsertBulk {
 func (u *MarginDetailUpsertBulk) UpdateRzrqye() *MarginDetailUpsertBulk {
 	return u.Update(func(s *MarginDetailUpsert) {
 		s.UpdateRzrqye()
+	})
+}
+
+// ClearRzrqye clears the value of the "rzrqye" field.
+func (u *MarginDetailUpsertBulk) ClearRzrqye() *MarginDetailUpsertBulk {
+	return u.Update(func(s *MarginDetailUpsert) {
+		s.ClearRzrqye()
 	})
 }
 

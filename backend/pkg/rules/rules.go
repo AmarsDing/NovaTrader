@@ -135,6 +135,9 @@ type Position struct {
 	StopLoss   float64
 	TakeProfit float64
 	HoldDays   int
+	// Exit 是调用方能给出的出口输入（持仓最高价、均价、封单比、炸板时长等），走 Exit 的策略与实盘 ExitV2 用同一套判据。
+	// nil 或其中字段为 nil 表示没取到，对应分支不触发。
+	Exit *ExitContext `json:"-"`
 }
 
 const (

@@ -122,6 +122,24 @@ func (p *perturbed) DelistDates(ctx context.Context) (map[string]time.Time, erro
 	return nil, nil
 }
 
+func (p *perturbed) SealRatios(ctx context.Context, from, to time.Time) ([]SealPoint, error) {
+	ss, ok := p.Source.(SealSource)
+	if !ok {
+		return nil, nil
+	}
+	in, err := ss.SealRatios(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := append([]SealPoint(nil), in...)
+	for i := range out {
+		if !Day(out[i].Day).Before(p.cut) { // 收盘封单当日 15:00 才知道，盘中切点也要打乱
+			out[i].Ratio *= 0.1
+		}
+	}
+	return out, nil
+}
+
 func (p *perturbed) Phases(ctx context.Context, from, to time.Time) ([]PhasePoint, error) {
 	in, err := p.Source.Phases(ctx, from, to)
 	if err != nil {

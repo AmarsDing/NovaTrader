@@ -154,8 +154,8 @@ func TestMarginReportChain(t *testing.T) {
 			t.Fatalf("items=%d want 1", len(items))
 		}
 		m := items[0]
-		if m.Symbol != "600519.SH" || m.Rzye != 100.5 || m.Rzmre != 20 || m.Rzche != 10 ||
-			m.Rqye != 5 || m.Rqmcl != 3 || m.Rzrqye != 105.5 {
+		if m.Symbol != "600519.SH" || *m.Rzye != 100.5 || *m.Rzmre != 20 || *m.Rzche != 10 ||
+			*m.Rqye != 5 || *m.Rqmcl != 3 || *m.Rzrqye != 105.5 {
 			t.Fatalf("两融字段解析不对: %+v", m)
 		}
 	})

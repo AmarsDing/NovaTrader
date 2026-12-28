@@ -689,7 +689,9 @@ func auditAction(method, path string) string {
 	}
 }
 
-const sseStreamTimeout = 180 * time.Second
+// sseStreamTimeout 要盖过智脑最长的一档：深度研判预算为 10 × analyze_timeout（默认 30 秒，共 300 秒），
+// 另留 20 秒收尾。短于它时深度研判每次都会在第 180 秒被网关掐断再续跑。
+const sseStreamTimeout = 320 * time.Second
 
 func isSSEStreamRoute(path, accept string) bool {
 	if strings.HasPrefix(path, "/api/brain/") && (strings.HasSuffix(path, "/stream") || strings.Contains(path, "/stream/")) {
@@ -851,7 +853,7 @@ func matchRouteURL(u *url.URL) (route, bool) {
 //     /tca/live, /algo/plan, /algo/orders, /algo/orders/:parent_id/cancel)
 //   - strategy : /api/strategy/* -> /v1/strategy/* (含 V2: /diagnose-drop, /attributions/:symbol)
 //   - backtest : /api/backtest/* -> /v1/backtest/* (3m 超时；含 V2: /lifecycle, /tca, /metrics28, /arena/*, /what-if)
-//   - brain    : /api/brain/*    -> /v1/brain/*    (SSE 180s 无缓冲透传；含 /analyze/stream, /ask/stream, /checkpoints/*)
+//   - brain    : /api/brain/*    -> /v1/brain/*    (SSE 320s 无缓冲透传；含 /analyze/stream, /ask/stream, /checkpoints/*)
 //   - notify   : /api/notify/*   -> /notify/v1/*   (含 V2: /incidents*, /feishu/command)
 //   - datahub  : /api/datahub/*  -> /v1/datahub/*  (3m 超时)
 var routes = []route{

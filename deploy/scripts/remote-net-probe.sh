@@ -46,7 +46,7 @@ PY
 echo "== pyworker endpoints =="
 for path in / /ak/macro /ak/global; do
   echo "---- GET $path ----"
-  docker exec nt-app wget -qO- -T 60 "http://pyworker:18080$path" 2>&1 | head -c 300
+  docker exec nt-app sh -c 'wget -qO- -T 60 --header="X-Internal-Token: ${NT_INTERNAL_TOKEN:-}" "http://pyworker:18080$1"' _ "$path" 2>&1 | head -c 300
   echo
 done
 

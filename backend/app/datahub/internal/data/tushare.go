@@ -327,9 +327,24 @@ func (t *Tushare) MoneyFlows(ctx context.Context, d time.Time) ([]biz.MoneyFlow,
 		if sym == "" {
 			continue
 		}
-		net := func(k string) float64 { return (anyF(r["buy_"+k+"_amount"]) - anyF(r["sell_"+k+"_amount"])) * wan }
+		// 买卖两列缺一就算不出净额，留空；主力 = 超大单 + 大单，同样缺一留空。
+		net := func(k string) *float64 {
+			buy, ok1 := anyNum(r["buy_"+k+"_amount"])
+			sell, ok2 := anyNum(r["sell_"+k+"_amount"])
+			if !ok1 || !ok2 {
+				return nil
+			}
+			v := (buy - sell) * wan
+			return &v
+		}
 		m := biz.MoneyFlow{Symbol: sym, SuperNet: net("elg"), BigNet: net("lg"), MidNet: net("md"), SmallNet: net("sm")}
-		m.MainNet = m.SuperNet + m.BigNet
+		if m.SuperNet != nil && m.BigNet != nil {
+			v := *m.SuperNet + *m.BigNet
+			m.MainNet = &v
+		}
+		if m.MainNet == nil && m.SuperNet == nil && m.BigNet == nil && m.MidNet == nil && m.SmallNet == nil {
+			continue
+		}
 		items = append(items, m)
 	}
 	return items, nil
@@ -389,8 +404,8 @@ func (t *Tushare) Margins(ctx context.Context, d time.Time) ([]biz.Margin, error
 		if sym == "" {
 			continue
 		}
-		items = append(items, biz.Margin{Symbol: sym, Rzye: anyF(r["rzye"]), Rzmre: anyF(r["rzmre"]), Rzche: anyF(r["rzche"]),
-			Rqye: anyF(r["rqye"]), Rqmcl: int64(anyF(r["rqmcl"])), Rzrqye: anyF(r["rzrqye"])})
+		items = append(items, biz.Margin{Symbol: sym, Rzye: anyPtr(r["rzye"]), Rzmre: anyPtr(r["rzmre"]), Rzche: anyPtr(r["rzche"]),
+			Rqye: anyPtr(r["rqye"]), Rqmcl: anyIPtr(r["rqmcl"]), Rzrqye: marginTotal(r["rzrqye"], r["rzye"], r["rqye"])})
 	}
 	return items, nil
 }

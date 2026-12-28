@@ -17,6 +17,7 @@ import (
 
 	"server/app/datahub/internal/biz"
 	"server/pkg/dataset"
+	"server/pkg/internalhttp"
 	"server/pkg/symbol"
 	"server/pkg/tradecal"
 )
@@ -88,6 +89,7 @@ func (c *sourceWorkerClient) call(ctx context.Context, request any, domain, prov
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	internalhttp.Attach(req.Header)
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, biz.Unavailable(c.name, "source-worker connection or timeout failure")

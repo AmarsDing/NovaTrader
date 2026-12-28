@@ -59,6 +59,8 @@ const props = withDefaults(
     sortMode?: RadarSortMode
     loading?: boolean
     offline?: boolean
+    /** 接口报错（非离线）。没有缓存时写「没取到」，不能写成「暂无」。 */
+    failed?: boolean
     offlineReason?: string
     calibratingKey?: string
     generatingKey?: string
@@ -69,6 +71,7 @@ const props = withDefaults(
     sortMode: 'impact',
     loading: false,
     offline: false,
+    failed: false,
     offlineReason: '',
     calibratingKey: '',
     generatingKey: '',
@@ -298,6 +301,15 @@ function formatImpact(val: number | null): string | null {
     <div v-else-if="loading && !items.length" class="radar__loading">
       <NtSkeleton :rows="6" />
     </div>
+
+    <NtEmpty
+      v-else-if="failed && !items.length"
+      state="missing"
+      title="叙事线程没取到"
+      hint="接口返回错误，不代表当前没有活跃叙事。"
+      action="重试"
+      @action="emit('refresh')"
+    />
 
     <NtEmpty
       v-else-if="!items.length"

@@ -170,14 +170,14 @@ const (
 	PoolBroken = "broken"
 )
 
-// MoneyFlow 个股资金流向，单位元，正为净流入。
+// MoneyFlow 个股资金流向，单位元，正为净流入。源没给到的列留 nil。
 type MoneyFlow struct {
 	Symbol   string
-	MainNet  float64
-	SuperNet float64
-	BigNet   float64
-	MidNet   float64
-	SmallNet float64
+	MainNet  *float64
+	SuperNet *float64
+	BigNet   *float64
+	MidNet   *float64
+	SmallNet *float64
 }
 
 // LhbSeat 龙虎榜席位。
@@ -222,12 +222,12 @@ type BlockTrade struct {
 // Margin 融资融券。
 type Margin struct {
 	Symbol string
-	Rzye   float64
-	Rzmre  float64
-	Rzche  float64
-	Rqye   float64
-	Rqmcl  int64
-	Rzrqye float64
+	Rzye   *float64
+	Rzmre  *float64
+	Rzche  *float64
+	Rqye   *float64
+	Rqmcl  *int64
+	Rzrqye *float64
 }
 
 // MarginMkt 全市场两融汇总，交易所维度（SSE/SZSE/BSE 每交易日一行）。
@@ -300,10 +300,10 @@ type SectorQuote struct {
 type IntradayFlow struct {
 	Symbol  string    `json:"symbol"`
 	MainNet float64   `json:"main_net"`
-	Super   float64   `json:"super_net"`
-	Big     float64   `json:"big_net"`
-	Mid     float64   `json:"mid_net"`
-	Small   float64   `json:"small_net"`
+	Super   *float64  `json:"super_net"`
+	Big     *float64  `json:"big_net"`
+	Mid     *float64  `json:"mid_net"`
+	Small   *float64  `json:"small_net"`
 	Time    time.Time `json:"time"`
 	AsOf    time.Time `json:"as_of"`
 	Source  string    `json:"source"`

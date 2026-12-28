@@ -23,6 +23,8 @@ const props = withDefaults(
     diffs: PolicyDiffRecord[]
     loading?: boolean
     offline?: boolean
+    /** 接口报错（非离线）。没有缓存时写「没取到」，不能写成「暂无」。 */
+    failed?: boolean
     offlineReason?: string
     submitting?: boolean
     readonly?: boolean
@@ -30,6 +32,7 @@ const props = withDefaults(
   {
     loading: false,
     offline: false,
+    failed: false,
     offlineReason: '',
     submitting: false,
     readonly: false,
@@ -187,6 +190,15 @@ function openDiffModal() {
     <div v-else-if="loading && !diffs.length" class="pdiff__loading">
       <NtSkeleton :rows="4" />
     </div>
+
+    <NtEmpty
+      v-else-if="failed && !diffs.length"
+      state="missing"
+      title="政策比对没取到"
+      hint="接口返回错误，不代表没有已保存的比对。"
+      action="重试"
+      @action="emit('retry')"
+    />
 
     <NtEmpty
       v-else-if="!activeDiff"

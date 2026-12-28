@@ -277,6 +277,9 @@ const briefingBusy = ref(false)
 const trackBusy = ref(false)
 const trackStatus = ref<SettlementStatus>('idle')
 const trackOfflineReason = ref('')
+/** 情报、晨报请求失败（含离线）：空态写「没取到」，不写「暂无」。 */
+const intelFailed = ref(false)
+const briefingFailed = ref(false)
 const bars = ref<Bar[]>([])
 const intel = ref<IntelItem[]>([])
 const intelSentiment = ref<number | null>(null)
@@ -1707,6 +1710,7 @@ async function loadBriefing(force = false) {
   })
   if (unmountCtrl.signal.aborted) return
   briefing.value = res.ok ? res.data : null
+  briefingFailed.value = !res.ok
 }
 
 async function generateBriefing() {
@@ -1715,6 +1719,7 @@ async function generateBriefing() {
   error.value = ''
   try {
     briefing.value = await runBriefing({})
+    briefingFailed.value = false
   } catch (err) {
     error.value = messageOf(err)
   } finally {
@@ -1746,6 +1751,7 @@ async function loadTrack(rawCode?: string, force = false) {
   ])
   if (seq !== trackSeq || unmountCtrl.signal.aborted) return
   bars.value = barRes.ok ? barRes.data : []
+  intelFailed.value = !tlRes.ok
   if (tlRes.ok) {
     intel.value = tlRes.data.items
     intelSentiment.value = tlRes.data.sentiment
@@ -1931,6 +1937,7 @@ onBeforeUnmount(() => {
             :sort-mode="radarSort"
             :loading="radarLoading"
             :offline="radarStatus === 'offline'"
+            :failed="radarStatus === 'error'"
             :offline-reason="radarOfflineReason"
             :calibrating-key="calibratingKey"
             :generating-key="generatingKey"
@@ -1949,6 +1956,7 @@ onBeforeUnmount(() => {
             :diffs="policyDiffs"
             :loading="policyLoading"
             :offline="policyStatus === 'offline'"
+            :failed="policyStatus === 'error'"
             :offline-reason="policyOfflineReason"
             :submitting="policySubmitting"
             :readonly="auth.isViewer()"
@@ -2088,6 +2096,7 @@ onBeforeUnmount(() => {
             :trade-date="lhbTradeDate"
             :loading="seatLoading"
             :offline="seatStatus === 'offline'"
+            :failed="seatStatus === 'error'"
             :offline-reason="seatOfflineReason"
             @update:active-tag="onSeatTagChange"
             @inspect-symbol="drillToCommand"
@@ -2177,6 +2186,7 @@ onBeforeUnmount(() => {
             :book="shockBook"
             :loading="shockLoading"
             :offline="shockStatus === 'offline'"
+            :failed="shockStatus === 'error'"
             :offline-reason="shockOfflineReason"
             :minefield-by-symbol="minefieldBySymbol"
             :minefield-status="minefieldStatus"
@@ -2270,6 +2280,7 @@ onBeforeUnmount(() => {
               </ul>
             </div>
           </template>
+          <p v-else-if="intelFailed" class="nd-blank">这只证券的情报没取到，不代表没有相关消息；稍后刷新重试。</p>
           <p v-else class="nd-blank">当前证券暂无聚类情报记录。</p>
         </section>
       </div>
@@ -2294,6 +2305,7 @@ onBeforeUnmount(() => {
             <p v-if="briefing.marketView" class="brief__view">{{ briefing.marketView }}</p>
             <p v-if="briefing.reason" class="brief__reason">{{ briefing.reason }}</p>
           </div>
+          <p v-else-if="briefingFailed" class="nd-blank">晨报没取到，不代表今天没有生成；稍后刷新重试。</p>
           <p v-else class="nd-blank">今日暂无晨报（模型未配置，或还没到 08:30 定时生成）。</p>
         </section>
 

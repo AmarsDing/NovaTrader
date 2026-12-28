@@ -22,17 +22,17 @@ type MarginDetail struct {
 	// TradeDate holds the value of the "trade_date" field.
 	TradeDate time.Time `json:"trade_date,omitempty"`
 	// 融资余额
-	Rzye float64 `json:"rzye,omitempty"`
+	Rzye *float64 `json:"rzye,omitempty"`
 	// 融资买入额
-	Rzmre float64 `json:"rzmre,omitempty"`
+	Rzmre *float64 `json:"rzmre,omitempty"`
 	// 融资偿还额
-	Rzche float64 `json:"rzche,omitempty"`
+	Rzche *float64 `json:"rzche,omitempty"`
 	// 融券余额
-	Rqye float64 `json:"rqye,omitempty"`
+	Rqye *float64 `json:"rqye,omitempty"`
 	// 融券卖出量，股
-	Rqmcl int64 `json:"rqmcl,omitempty"`
+	Rqmcl *int64 `json:"rqmcl,omitempty"`
 	// 融资融券余额
-	Rzrqye float64 `json:"rzrqye,omitempty"`
+	Rzrqye *float64 `json:"rzrqye,omitempty"`
 	// Source holds the value of the "source" field.
 	Source       string `json:"source,omitempty"`
 	selectValues sql.SelectValues
@@ -88,37 +88,43 @@ func (_m *MarginDetail) assignValues(columns []string, values []any) error {
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field rzye", values[i])
 			} else if value.Valid {
-				_m.Rzye = value.Float64
+				_m.Rzye = new(float64)
+				*_m.Rzye = value.Float64
 			}
 		case margindetail.FieldRzmre:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field rzmre", values[i])
 			} else if value.Valid {
-				_m.Rzmre = value.Float64
+				_m.Rzmre = new(float64)
+				*_m.Rzmre = value.Float64
 			}
 		case margindetail.FieldRzche:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field rzche", values[i])
 			} else if value.Valid {
-				_m.Rzche = value.Float64
+				_m.Rzche = new(float64)
+				*_m.Rzche = value.Float64
 			}
 		case margindetail.FieldRqye:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field rqye", values[i])
 			} else if value.Valid {
-				_m.Rqye = value.Float64
+				_m.Rqye = new(float64)
+				*_m.Rqye = value.Float64
 			}
 		case margindetail.FieldRqmcl:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field rqmcl", values[i])
 			} else if value.Valid {
-				_m.Rqmcl = value.Int64
+				_m.Rqmcl = new(int64)
+				*_m.Rqmcl = value.Int64
 			}
 		case margindetail.FieldRzrqye:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field rzrqye", values[i])
 			} else if value.Valid {
-				_m.Rzrqye = value.Float64
+				_m.Rzrqye = new(float64)
+				*_m.Rzrqye = value.Float64
 			}
 		case margindetail.FieldSource:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -168,23 +174,35 @@ func (_m *MarginDetail) String() string {
 	builder.WriteString("trade_date=")
 	builder.WriteString(_m.TradeDate.Format(time.ANSIC))
 	builder.WriteString(", ")
-	builder.WriteString("rzye=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Rzye))
+	if v := _m.Rzye; v != nil {
+		builder.WriteString("rzye=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("rzmre=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Rzmre))
+	if v := _m.Rzmre; v != nil {
+		builder.WriteString("rzmre=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("rzche=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Rzche))
+	if v := _m.Rzche; v != nil {
+		builder.WriteString("rzche=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("rqye=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Rqye))
+	if v := _m.Rqye; v != nil {
+		builder.WriteString("rqye=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("rqmcl=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Rqmcl))
+	if v := _m.Rqmcl; v != nil {
+		builder.WriteString("rqmcl=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
-	builder.WriteString("rzrqye=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Rzrqye))
+	if v := _m.Rzrqye; v != nil {
+		builder.WriteString("rzrqye=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("source=")
 	builder.WriteString(_m.Source)

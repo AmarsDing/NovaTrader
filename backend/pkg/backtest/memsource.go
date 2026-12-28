@@ -18,12 +18,27 @@ type Memory struct {
 	Phase   []PhasePoint
 	Delists map[string]time.Time
 	Remarks []string
+	Seals   []SealPoint
 }
 
 // Notes 是随结果披露的数据口径说明。
 func (m *Memory) Notes() []string { return m.Remarks }
 
 func (m *Memory) DelistDates(context.Context) (map[string]time.Time, error) { return m.Delists, nil }
+
+func (m *Memory) SealRatios(_ context.Context, from, to time.Time) ([]SealPoint, error) {
+	return sealsWithin(m.Seals, from, to), nil
+}
+
+func sealsWithin(in []SealPoint, from, to time.Time) []SealPoint {
+	var out []SealPoint
+	for _, p := range in {
+		if d := Day(p.Day); !d.Before(Day(from)) && !d.After(Day(to)) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 func (m *Memory) TradingDays(_ context.Context, from, to time.Time) ([]time.Time, error) {
 	days := m.Days
@@ -106,6 +121,7 @@ type Cache struct {
 	lists  map[string]time.Time
 	phases []PhasePoint
 	delist map[string]time.Time
+	seals  []SealPoint
 
 	mu  sync.Mutex
 	min map[string]map[string][]MinBar
@@ -147,10 +163,19 @@ func NewCache(ctx context.Context, src Source, cfg Config) (*Cache, error) {
 			return nil, err
 		}
 	}
+	if ss, ok := src.(SealSource); ok {
+		if c.seals, err = ss.SealRatios(ctx, start, end); err != nil {
+			return nil, err
+		}
+	}
 	return c, nil
 }
 
 func (c *Cache) DelistDates(context.Context) (map[string]time.Time, error) { return c.delist, nil }
+
+func (c *Cache) SealRatios(_ context.Context, from, to time.Time) ([]SealPoint, error) {
+	return sealsWithin(c.seals, from, to), nil
+}
 
 func (c *Cache) Notes() []string {
 	if ns, ok := c.inner.(NoteSource); ok {

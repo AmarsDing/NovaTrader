@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"server/ent"
+	"server/ent/limitpool"
 	"server/ent/marketdata"
 	"server/ent/marketsentiment"
 	"server/ent/stockbasic"
+	"server/ent/stockdailybasic"
 	"server/ent/tradecalendar"
 	"server/pkg/backtest"
 	"server/pkg/tradecal"
@@ -178,6 +180,7 @@ func (s *Source) ListDates(ctx context.Context) (map[string]time.Time, error) {
 }
 
 var _ backtest.DelistSource = (*Source)(nil)
+var _ backtest.SealSource = (*Source)(nil)
 
 // DelistDates 返回已知的摘牌日。
 func (s *Source) DelistDates(ctx context.Context) (map[string]time.Time, error) {
@@ -189,6 +192,49 @@ func (s *Source) DelistDates(ctx context.Context) (map[string]time.Time, error) 
 	out := make(map[string]time.Time, len(rows))
 	for _, r := range rows {
 		out[r.StockCode] = backtest.Day(*r.DelistDate)
+	}
+	return out, nil
+}
+
+// SealRatios 读收盘涨停池的封单额，除以当日流通市值。封单额为 0（列缺省值）或流通市值缺失都按没取到处理，不返回。
+func (s *Source) SealRatios(ctx context.Context, from, to time.Time) ([]backtest.SealPoint, error) {
+	pools, err := s.client.LimitPool.Query().
+		Where(limitpool.Pool("up"), limitpool.SealAmountGT(0), limitpool.TradeDateGTE(backtest.Day(from)), limitpool.TradeDateLTE(backtest.Day(to))).
+		Order(limitpool.ByTradeDate(), limitpool.BySymbol()).
+		Select(limitpool.FieldTradeDate, limitpool.FieldSymbol, limitpool.FieldSealAmount).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byDay := map[time.Time][]*ent.LimitPool{}
+	var days []time.Time
+	for _, p := range pools {
+		if len(byDay[p.TradeDate]) == 0 {
+			days = append(days, p.TradeDate)
+		}
+		byDay[p.TradeDate] = append(byDay[p.TradeDate], p)
+	}
+	var out []backtest.SealPoint
+	for _, d := range days {
+		syms := make([]string, len(byDay[d]))
+		for i, p := range byDay[d] {
+			syms[i] = p.Symbol
+		}
+		basics, err := s.client.StockDailyBasic.Query().
+			Where(stockdailybasic.TradeDate(d), stockdailybasic.SymbolIn(syms...), stockdailybasic.CircMvGT(0)).
+			Order(stockdailybasic.ByAvailableAt(), stockdailybasic.BySource()).
+			Select(stockdailybasic.FieldSymbol, stockdailybasic.FieldCircMv).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		mv := map[string]float64{}
+		for _, b := range basics {
+			mv[b.Symbol] = *b.CircMv
+		}
+		for _, p := range byDay[d] {
+			if mv[p.Symbol] > 0 {
+				out = append(out, backtest.SealPoint{Day: backtest.Day(d), Symbol: p.Symbol, Ratio: p.SealAmount / mv[p.Symbol]})
+			}
+		}
 	}
 	return out, nil
 }

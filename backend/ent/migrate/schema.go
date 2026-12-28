@@ -2028,12 +2028,12 @@ var (
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "symbol", Type: field.TypeString, Size: 16},
 		{Name: "trade_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
-		{Name: "rzye", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
-		{Name: "rzmre", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
-		{Name: "rzche", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
-		{Name: "rqye", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
-		{Name: "rqmcl", Type: field.TypeInt64, Default: 0},
-		{Name: "rzrqye", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "rzye", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "rzmre", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "rzche", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "rqye", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
+		{Name: "rqmcl", Type: field.TypeInt64, Nullable: true},
+		{Name: "rzrqye", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(20,2)"}},
 		{Name: "source", Type: field.TypeString, Size: 16, Default: ""},
 	}
 	// MarginDetailTable holds the schema information for the "margin_detail" table.
@@ -2230,11 +2230,11 @@ var (
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "symbol", Type: field.TypeString, Size: 16},
 		{Name: "trade_date", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "date"}},
-		{Name: "main_net", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
-		{Name: "super_net", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
-		{Name: "big_net", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
-		{Name: "mid_net", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
-		{Name: "small_net", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
+		{Name: "main_net", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
+		{Name: "super_net", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
+		{Name: "big_net", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
+		{Name: "mid_net", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
+		{Name: "small_net", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
 		{Name: "source", Type: field.TypeString, Size: 16, Default: ""},
 	}
 	// MoneyFlowTable holds the schema information for the "money_flow" table.
@@ -3062,6 +3062,7 @@ var (
 		{Name: "ret_t1", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "ret_t3", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "ret_t5", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "ret_basis", Type: field.TypeInt, Default: 0},
 		{Name: "status", Type: field.TypeString, Size: 16, Default: "pending"},
 		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 	}
@@ -3079,7 +3080,7 @@ var (
 			{
 				Name:    "shadowsignal_status",
 				Unique:  false,
-				Columns: []*schema.Column{ShadowSignalColumns[13]},
+				Columns: []*schema.Column{ShadowSignalColumns[14]},
 			},
 			{
 				Name:    "shadowsignal_decided_at",

@@ -122,7 +122,7 @@ func TestImpulseUsesOnlyFreshQuotes(t *testing.T) {
 }
 
 func TestCapitalAndAuctionFactors(t *testing.T) {
-	f := FlowFactors(1e8, []Flow{{MainNet: 1e6}, {MainNet: -2e6}, {MainNet: 5e6}})
+	f := FlowFactors(1e8, []Flow{{MainNet: ptr(1e6)}, {MainNet: ptr(-2e6)}, {MainNet: ptr(5e6)}})
 	if f["main_net_ratio"] != 0.05 || f["main_net_5d"] != 4e6 {
 		t.Fatalf("%v", f)
 	}
@@ -174,7 +174,7 @@ func TestComputeSentimentTouchedOnlyAndResealSuccessRate(t *testing.T) {
 
 func TestCapitalFlowBreakdownAndDivergence(t *testing.T) {
 	// 无分档明细时只产出 main_net 系列，不编造 super_net/main_retail_divergence
-	basic := FlowFactors(1e8, []Flow{{MainNet: 5e6}})
+	basic := FlowFactors(1e8, []Flow{{MainNet: ptr(5e6)}})
 	if _, ok := basic["super_net"]; ok {
 		t.Fatalf("missing breakdown should not emit super_net: %v", basic)
 	}
@@ -185,7 +185,7 @@ func TestCapitalFlowBreakdownAndDivergence(t *testing.T) {
 	// 有分档明细：super=2e7, big=1e7, mid=-0.5e7, small=-2.5e7, amount=2e8
 	// main_retail_divergence = (2e7 + 1e7 - (-2.5e7)) / 2e8 = 5.5e7 / 2e8 = 0.275
 	detailed := FlowFactors(2e8, []Flow{{
-		MainNet: 3e7, SuperNet: 2e7, BigNet: 1e7, MidNet: -5e6, SmallNet: -2.5e7, HasBreakdown: true,
+		MainNet: ptr(3e7), SuperNet: ptr(2e7), BigNet: ptr(1e7), MidNet: ptr(-5e6), SmallNet: ptr(-2.5e7),
 	}})
 	if detailed["super_net"] != 2e7 || detailed["big_net"] != 1e7 || detailed["mid_net"] != -5e6 || detailed["small_net"] != -2.5e7 {
 		t.Fatalf("breakdown values wrong: %v", detailed)
@@ -246,5 +246,40 @@ func TestSectorUpLimitRatioAmountShareRotationAccelAndJaccardChurn(t *testing.T)
 	}
 	if c := ComputeJaccardChurn(nil, []string{"A"}); c != nil {
 		t.Fatalf("empty input churn must be nil, got %v", *c)
+	}
+}
+
+func ptr(v float64) *float64 { return &v }
+
+// 换源当天两种口径不能相加；缺值的日子也不能按 0 累计。
+func TestFlowFactorsNeverMixSourcesOrFillZero(t *testing.T) {
+	mk := func(src string, v *float64) Flow { return Flow{Source: src, MainNet: v} }
+	day := []Flow{mk("tushare", ptr(8e7)), mk("tushare", ptr(9e7)), mk("eastmoney", ptr(-1e7))}
+	f := FlowFactors(1e9, day)
+	if f["main_net"] != -1e7 {
+		t.Fatalf("当天值应保留: %v", f)
+	}
+	if v, ok := f["main_net_5d"]; ok {
+		t.Fatalf("跨源拼出了 5 日累计 %v", v)
+	}
+	// 换源满 5 个交易日后恢复
+	same := []Flow{mk("tushare", ptr(8e7))}
+	for i := 0; i < 5; i++ {
+		same = append(same, mk("eastmoney", ptr(1e6)))
+	}
+	if v := FlowFactors(1e9, same)["main_net_5d"]; v != 5e6 {
+		t.Fatalf("5d = %v", v)
+	}
+	if v, ok := FlowFactors(1e9, []Flow{mk("tushare", ptr(1e6)), mk("tushare", nil), mk("tushare", ptr(1e6))})["main_net_5d"]; ok {
+		t.Fatalf("缺一天仍给出 5 日累计 %v", v)
+	}
+	part := FlowFactors(1e9, []Flow{{SuperNet: ptr(2e6), SmallNet: ptr(0)}})
+	for _, k := range []string{"main_net", "main_net_ratio", "big_net", "super_big_ratio", "main_retail_divergence"} {
+		if v, ok := part[k]; ok {
+			t.Fatalf("%s 缺输入却给出 %v", k, v)
+		}
+	}
+	if v, ok := part["small_net"]; !ok || v != 0 {
+		t.Fatalf("真实的 0 被丢掉: %v", part)
 	}
 }

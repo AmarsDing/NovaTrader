@@ -114,6 +114,11 @@ func RetT5(v float64) predicate.ShadowSignal {
 	return predicate.ShadowSignal(sql.FieldEQ(FieldRetT5, v))
 }
 
+// RetBasis applies equality check predicate on the "ret_basis" field. It's identical to RetBasisEQ.
+func RetBasis(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldEQ(FieldRetBasis, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.ShadowSignal {
 	return predicate.ShadowSignal(sql.FieldEQ(FieldStatus, v))
@@ -762,6 +767,46 @@ func RetT5IsNil() predicate.ShadowSignal {
 // RetT5NotNil applies the NotNil predicate on the "ret_t5" field.
 func RetT5NotNil() predicate.ShadowSignal {
 	return predicate.ShadowSignal(sql.FieldNotNull(FieldRetT5))
+}
+
+// RetBasisEQ applies the EQ predicate on the "ret_basis" field.
+func RetBasisEQ(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldEQ(FieldRetBasis, v))
+}
+
+// RetBasisNEQ applies the NEQ predicate on the "ret_basis" field.
+func RetBasisNEQ(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldNEQ(FieldRetBasis, v))
+}
+
+// RetBasisIn applies the In predicate on the "ret_basis" field.
+func RetBasisIn(vs ...int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldIn(FieldRetBasis, vs...))
+}
+
+// RetBasisNotIn applies the NotIn predicate on the "ret_basis" field.
+func RetBasisNotIn(vs ...int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldNotIn(FieldRetBasis, vs...))
+}
+
+// RetBasisGT applies the GT predicate on the "ret_basis" field.
+func RetBasisGT(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldGT(FieldRetBasis, v))
+}
+
+// RetBasisGTE applies the GTE predicate on the "ret_basis" field.
+func RetBasisGTE(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldGTE(FieldRetBasis, v))
+}
+
+// RetBasisLT applies the LT predicate on the "ret_basis" field.
+func RetBasisLT(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldLT(FieldRetBasis, v))
+}
+
+// RetBasisLTE applies the LTE predicate on the "ret_basis" field.
+func RetBasisLTE(v int) predicate.ShadowSignal {
+	return predicate.ShadowSignal(sql.FieldLTE(FieldRetBasis, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.

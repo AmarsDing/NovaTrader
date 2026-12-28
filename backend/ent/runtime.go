@@ -3542,30 +3542,6 @@ func init() {
 			return nil
 		}
 	}()
-	// margindetailDescRzye is the schema descriptor for rzye field.
-	margindetailDescRzye := margindetailFields[2].Descriptor()
-	// margindetail.DefaultRzye holds the default value on creation for the rzye field.
-	margindetail.DefaultRzye = margindetailDescRzye.Default.(float64)
-	// margindetailDescRzmre is the schema descriptor for rzmre field.
-	margindetailDescRzmre := margindetailFields[3].Descriptor()
-	// margindetail.DefaultRzmre holds the default value on creation for the rzmre field.
-	margindetail.DefaultRzmre = margindetailDescRzmre.Default.(float64)
-	// margindetailDescRzche is the schema descriptor for rzche field.
-	margindetailDescRzche := margindetailFields[4].Descriptor()
-	// margindetail.DefaultRzche holds the default value on creation for the rzche field.
-	margindetail.DefaultRzche = margindetailDescRzche.Default.(float64)
-	// margindetailDescRqye is the schema descriptor for rqye field.
-	margindetailDescRqye := margindetailFields[5].Descriptor()
-	// margindetail.DefaultRqye holds the default value on creation for the rqye field.
-	margindetail.DefaultRqye = margindetailDescRqye.Default.(float64)
-	// margindetailDescRqmcl is the schema descriptor for rqmcl field.
-	margindetailDescRqmcl := margindetailFields[6].Descriptor()
-	// margindetail.DefaultRqmcl holds the default value on creation for the rqmcl field.
-	margindetail.DefaultRqmcl = margindetailDescRqmcl.Default.(int64)
-	// margindetailDescRzrqye is the schema descriptor for rzrqye field.
-	margindetailDescRzrqye := margindetailFields[7].Descriptor()
-	// margindetail.DefaultRzrqye holds the default value on creation for the rzrqye field.
-	margindetail.DefaultRzrqye = margindetailDescRzrqye.Default.(float64)
 	// margindetailDescSource is the schema descriptor for source field.
 	margindetailDescSource := margindetailFields[8].Descriptor()
 	// margindetail.DefaultSource holds the default value on creation for the source field.
@@ -3800,26 +3776,6 @@ func init() {
 			return nil
 		}
 	}()
-	// moneyflowDescMainNet is the schema descriptor for main_net field.
-	moneyflowDescMainNet := moneyflowFields[2].Descriptor()
-	// moneyflow.DefaultMainNet holds the default value on creation for the main_net field.
-	moneyflow.DefaultMainNet = moneyflowDescMainNet.Default.(float64)
-	// moneyflowDescSuperNet is the schema descriptor for super_net field.
-	moneyflowDescSuperNet := moneyflowFields[3].Descriptor()
-	// moneyflow.DefaultSuperNet holds the default value on creation for the super_net field.
-	moneyflow.DefaultSuperNet = moneyflowDescSuperNet.Default.(float64)
-	// moneyflowDescBigNet is the schema descriptor for big_net field.
-	moneyflowDescBigNet := moneyflowFields[4].Descriptor()
-	// moneyflow.DefaultBigNet holds the default value on creation for the big_net field.
-	moneyflow.DefaultBigNet = moneyflowDescBigNet.Default.(float64)
-	// moneyflowDescMidNet is the schema descriptor for mid_net field.
-	moneyflowDescMidNet := moneyflowFields[5].Descriptor()
-	// moneyflow.DefaultMidNet holds the default value on creation for the mid_net field.
-	moneyflow.DefaultMidNet = moneyflowDescMidNet.Default.(float64)
-	// moneyflowDescSmallNet is the schema descriptor for small_net field.
-	moneyflowDescSmallNet := moneyflowFields[6].Descriptor()
-	// moneyflow.DefaultSmallNet holds the default value on creation for the small_net field.
-	moneyflow.DefaultSmallNet = moneyflowDescSmallNet.Default.(float64)
 	// moneyflowDescSource is the schema descriptor for source field.
 	moneyflowDescSource := moneyflowFields[7].Descriptor()
 	// moneyflow.DefaultSource holds the default value on creation for the source field.
@@ -5302,14 +5258,18 @@ func init() {
 	shadowsignal.DefaultDecisionType = shadowsignalDescDecisionType.Default.(string)
 	// shadowsignal.DecisionTypeValidator is a validator for the "decision_type" field. It is called by the builders before save.
 	shadowsignal.DecisionTypeValidator = shadowsignalDescDecisionType.Validators[0].(func(string) error)
+	// shadowsignalDescRetBasis is the schema descriptor for ret_basis field.
+	shadowsignalDescRetBasis := shadowsignalFields[12].Descriptor()
+	// shadowsignal.DefaultRetBasis holds the default value on creation for the ret_basis field.
+	shadowsignal.DefaultRetBasis = shadowsignalDescRetBasis.Default.(int)
 	// shadowsignalDescStatus is the schema descriptor for status field.
-	shadowsignalDescStatus := shadowsignalFields[12].Descriptor()
+	shadowsignalDescStatus := shadowsignalFields[13].Descriptor()
 	// shadowsignal.DefaultStatus holds the default value on creation for the status field.
 	shadowsignal.DefaultStatus = shadowsignalDescStatus.Default.(string)
 	// shadowsignal.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	shadowsignal.StatusValidator = shadowsignalDescStatus.Validators[0].(func(string) error)
 	// shadowsignalDescUpdatedAt is the schema descriptor for updated_at field.
-	shadowsignalDescUpdatedAt := shadowsignalFields[13].Descriptor()
+	shadowsignalDescUpdatedAt := shadowsignalFields[14].Descriptor()
 	// shadowsignal.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	shadowsignal.DefaultUpdatedAt = shadowsignalDescUpdatedAt.Default.(func() time.Time)
 	// shadowsignal.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

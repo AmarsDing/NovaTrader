@@ -1,9 +1,12 @@
 package biz
 
 import (
+	"context"
 	"math"
 	"sort"
 	"time"
+
+	"server/pkg/impact"
 )
 
 const (
@@ -39,6 +42,11 @@ type Alert struct {
 	Sentiment  float64  `json:"sentiment"`
 	Importance int      `json:"importance"`
 	Shift      *Shift   `json:"shift,omitempty"`
+	// 以下由 fillAlertImpact 填写。没有历史样本支持就不带这些字段，接收方据此写「没有可靠的幅度估计」。
+	ImpactLowBP  *float64 `json:"impact_low_bp,omitempty"`  // 单次实际走势 80% 区间下沿，基点
+	ImpactHighBP *float64 `json:"impact_high_bp,omitempty"` // 上沿
+	Samples      int      `json:"samples,omitempty"`        // 同类历史事件数
+	Action       string   `json:"action,omitempty"`         // 只在规则明确要求限制开仓或降仓时给出
 }
 
 // DecideAlert 按重要度或情绪突变判定是否告警。两者都命中时报重要度，并带上突变信息。
@@ -74,6 +82,66 @@ func DecideAlert(it *Item, s Score, links []Link, shifts []Shift, importanceAt i
 		return nil
 	}
 	return a
+}
+
+// alertImpactTimeout 限制取行情和系数的时间，告警不能为等估计而延迟。
+const alertImpactTimeout = 3 * time.Second
+
+// fillAlertImpact 给只点名一只股票的公司事件补上影响区间、样本数和动作。
+// 提到多只股票时分不清主次；行业、市场级事件的估计是对指数的，套到个股上会误导，两种都不填。
+func (u *Usecase) fillAlertImpact(ctx context.Context, a *Alert, it *Item, s Score) {
+	store, ok := u.repo.(EventImpactStore)
+	if !ok || u.historyStore() == nil || len(a.Stocks) != 1 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, alertImpactTimeout)
+	defer cancel()
+	tax := ClassifyTaxonomy(it.Title, it.Content)
+	if tax.Category != "CORP" {
+		return
+	}
+	now := u.Now()
+	in := EventAnalyzeInput{
+		ClusterID: it.ClusterID, Title: it.Title, Content: it.Content, Kind: it.Kind, Source: it.Source,
+		Sentiment: s.Sentiment, Importance: s.Importance, PublishTime: it.PublishTime, Subjects: a.Stocks,
+	}
+	at := in.PublishTime
+	if at.IsZero() {
+		at = now
+	}
+	// 同一件事说过几次，新颖度就要打几次折，否则旧闻重发会显示成全新的冲击。
+	key := defaultThreadKey(tax, SelectSeedNodeKeys(it.Title, it.Content, tax), a.Stocks, it.ClusterID, at)
+	if th, err := store.GetNarrativeThreadByKey(ctx, key); err == nil && th != nil {
+		n, err := store.CountThreadEvents(ctx, th.ID)
+		if err != nil {
+			return
+		}
+		in.MentionRank = n + 1
+	}
+	prof := BuildEventImpactProfile(in, now)
+	got := u.assessProfile(ctx, &prof, s.EventType, a.Stocks, false, nil, now)
+	if e := got.Remaining; e != nil && got.NEvents > 0 {
+		lo, hi := round4(e.PredLo80), round4(e.PredHi80)
+		a.ImpactLowBP, a.ImpactHighBP, a.Samples = &lo, &hi, got.NEvents
+	}
+	a.Action = alertAction(got.Decision)
+}
+
+// alertAction 把限制性结论写成一句话。告警发出时不知道用户是否持有，所以两种情况都交代；「只提示」和加分不写。
+func alertAction(d impact.Decision) string {
+	head := ""
+	switch d.Action {
+	case impact.ActionBlock:
+		head = "先不要新开仓或加仓；已持有的核对止损线"
+	case impact.ActionReduce:
+		head = "考虑降低仓位，由你确认"
+	default:
+		return ""
+	}
+	if len(d.Reasons) > 0 {
+		head += "。依据：" + d.Reasons[0]
+	}
+	return head
 }
 
 func stockTargets(links []Link) []string {

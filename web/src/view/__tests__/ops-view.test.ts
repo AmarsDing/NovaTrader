@@ -140,3 +140,17 @@ describe('OpsView Obsidian 终端与四路基础设施遥测', () => {
     w.unmount()
   })
 })
+
+describe('运维页接口报错', () => {
+  it('节点状态 500 时写没取到，不写暂无节点', async () => {
+    resetReachabilityState()
+    setActivePinia(createPinia())
+    setupMocks()
+    mocks.opsStatus.mockRejectedValue(Object.assign(new Error('HTTP 500'), { status: 500 }))
+    const w = mount(OpsView)
+    await flushPromises()
+    expect(w.text()).toContain('节点状态没取到')
+    expect(w.text()).not.toContain('暂无节点记录')
+    w.unmount()
+  })
+})

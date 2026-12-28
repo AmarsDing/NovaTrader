@@ -34,11 +34,12 @@ bash scripts/deploy.sh
 
 ## 服务间令牌（升级须知）
 
-网关与 9 个内部服务用同一个 `NT_INTERNAL_TOKEN` 互认（HTTP 头 `X-Internal-Token`，gRPC 同名元数据）。
+网关、9 个内部服务和 pyworker 用同一个 `NT_INTERNAL_TOKEN` 互认（HTTP 头 `X-Internal-Token`，gRPC 同名元数据）。
 
 | 部署方式 | 要做什么 |
 |---|---|
-| 单机 / 单容器（默认，内部端口只听 127.0.0.1） | 不用改。留空时只接受本机调用；想更严就设上令牌，所有进程用同一个值 |
+| 单容器（`app.compose.yml`） | **升级前必须**填 `NT_INTERNAL_TOKEN`：后端虽在一个容器里，pyworker 是另一个容器，它现在也校验令牌；没填 compose 直接报错 |
+| 不用容器、全部进程只听 127.0.0.1（含 pyworker） | 不用改。留空时只接受本机调用；想更严就设上令牌，所有进程用同一个值 |
 | 分容器（`prod-isolated.compose.yml`） | **升级前必须**在 `env/.env` 填 `NT_INTERNAL_TOKEN=$(openssl rand -hex 32 的结果)`，否则 compose 直接报错 |
 | 自己改过配置、让内部端口听 0.0.0.0 或局域网地址 | 同上；没有令牌的服务会拒绝启动 |
 

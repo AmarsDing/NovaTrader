@@ -17,7 +17,8 @@ import (
 // EngineVersion 在撮合、复权、指标口径变化时递增，写进每个任务，用来判断能否比对复现。
 //
 // m07-2：涨跌停按生效日、摘牌结清、除权折算止损与挂单价、资金按决策先后分配、排队每日一签、税费按历史。
-const EngineVersion = "m07-2"
+// m07-3：出口与实盘同一套输入（持仓最高价、当日均价、收盘封单比、炸板时长），移动止盈、破均价锁利、封板锁仓会触发。
+const EngineVersion = "m07-3"
 
 const (
 	Freq1m = "1m"
@@ -80,6 +81,19 @@ type Source interface {
 // DelistSource 是 Source 可选实现的接口，提供摘牌日。没有时只能从名称和行情中断推断退市。
 type DelistSource interface {
 	DelistDates(ctx context.Context) (map[string]time.Time, error)
+}
+
+// SealPoint 是某只股票某日收盘封死涨停时的封单额 / 流通市值。
+type SealPoint struct {
+	Day    time.Time `json:"day"`
+	Symbol string    `json:"symbol"`
+	Ratio  float64   `json:"ratio"`
+}
+
+// SealSource 是 Source 可选实现的接口，提供 [from, to] 内收盘封单比，当日 15:00 起可见。
+// 没有记录就是没取到，引擎不会当成 0。
+type SealSource interface {
+	SealRatios(ctx context.Context, from, to time.Time) ([]SealPoint, error)
 }
 
 // NoteSource 是 Source 可选实现的接口，返回需要随结果披露的数据口径说明。

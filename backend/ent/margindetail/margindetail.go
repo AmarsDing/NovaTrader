@@ -60,18 +60,6 @@ func ValidColumn(column string) bool {
 var (
 	// SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
 	SymbolValidator func(string) error
-	// DefaultRzye holds the default value on creation for the "rzye" field.
-	DefaultRzye float64
-	// DefaultRzmre holds the default value on creation for the "rzmre" field.
-	DefaultRzmre float64
-	// DefaultRzche holds the default value on creation for the "rzche" field.
-	DefaultRzche float64
-	// DefaultRqye holds the default value on creation for the "rqye" field.
-	DefaultRqye float64
-	// DefaultRqmcl holds the default value on creation for the "rqmcl" field.
-	DefaultRqmcl int64
-	// DefaultRzrqye holds the default value on creation for the "rzrqye" field.
-	DefaultRzrqye float64
 	// DefaultSource holds the default value on creation for the "source" field.
 	DefaultSource string
 	// SourceValidator is a validator for the "source" field. It is called by the builders before save.
