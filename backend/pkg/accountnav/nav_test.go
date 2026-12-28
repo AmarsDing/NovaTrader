@@ -253,3 +253,14 @@ func TestSnapshotTimestampAllowsOnlyPostgresMicrosecondPrecision(t *testing.T){
 	if r:=Build(q,e);r.InputReady{t.Fatal("genuine source/index timestamp mismatch accepted")}
 	if r:=Build(Query{},Evidence{});r.InputReady || len(r.Report.Reasons)==0{t.Fatal("unnormalized empty query admitted")}
 }
+
+// 快照只列近两个交易日的委托：上一份收盘快照之后才成交的委托可能只在上一份里出现，不能因此判现金流不明。
+func TestLateFillMatchesOrderListedOnlyInPreviousSnapshot(t *testing.T) {
+	q, e := fixture(t)
+	e.Fills[0].At = testTime(t, "2026-10-13 15:09:55")
+	mutateState(t, &e.Snapshots[0], func(s *accountstate.Snapshot) { s.ObservedOrders = []string{"synthetic-buy"} })
+	mutateState(t, &e.Snapshots[1], func(s *accountstate.Snapshot) { s.ObservedOrders = []string{} })
+	if got := Build(q, e); !got.Report.Points[1].CashFlowKnown {
+		t.Fatalf("%+v", got.Report.Points[1])
+	}
+}

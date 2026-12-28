@@ -13,7 +13,7 @@ import (
 )
 
 // 算法母单状态沿用 trade_tag 内部命名空间（与 meta_order / meta_pos 同例），不新增表。
-// note 上限 512 字节，超长状态按 rune 边界切成多行：键为 母单号|片序号。
+// 超长状态按 rune 边界切成多行：键为 母单号|片序号。
 const (
 	metaAlgoBook  = "meta_algo"
 	algoChunkSize = 500

@@ -28,7 +28,7 @@ func (AlertRule) Fields() []ent.Field {
 		field.String("symbol").MaxLen(16).NotEmpty().Comment("600519.SH"),
 		field.String("condition").MaxLen(12).NotEmpty().Comment("above / below / crosses"),
 		field.Float("target_price").SchemaType(numericPrice).Comment("触发价"),
-		field.String("note").MaxLen(200).Optional().Default(""),
+		field.String("note").MaxRuneLen(200).Optional().Default(""),
 		field.String("status").MaxLen(12).NotEmpty().Default("active").Comment("active / triggered"),
 		field.Float("last_price").SchemaType(numericPrice).Optional().Nillable().Comment("crosses 的基线价；每个评估节拍刷新"),
 		field.Time("armed_at").SchemaType(map[string]string{dialect.Postgres: "timestamptz"}).Comment("上次创建或重建时刻"),

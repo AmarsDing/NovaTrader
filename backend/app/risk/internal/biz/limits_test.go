@@ -197,3 +197,33 @@ func TestLimitsR18HHIAndR19CVaR(t *testing.T) {
 		t.Fatalf("expected positive hybrid CVaR after returns loaded, got %+v", cvar)
 	}
 }
+
+// 撤单率要能在被 R14 拒之前看到；没有申报时算不出，不能显示 0%。
+func TestLimitsShowsCancelRatio(t *testing.T) {
+	r := newRig(t, nil)
+	r.account(1_000_000, 500_000)
+	it := findLimit(r.e.Limits("SIM"), "risk.max_cancel_ratio")
+	if it.Used != -1 || it.Limit != r.e.params.MaxCancelRatio {
+		t.Fatalf("%+v", it)
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		r.clock = r.clock.Add(time.Second)
+		r.account(1_000_000, 500_000)
+		r.q.m["000001.SZ"] = r.snap(10)
+		if d, _ := r.e.Check(ctxb, buy(id, 100)); !d.Approved {
+			t.Fatal(d.Reason)
+		}
+	}
+	r.e.OnOrderAction(OrderActionPayload{AccountType: "SIM", ClientID: "a", Status: "cancelled"})
+	if it = findLimit(r.e.Limits("SIM"), "risk.max_cancel_ratio"); it.Used != 0.25 || !strings.Contains(it.Note, "撤 1 / 报 4") {
+		t.Fatalf("%+v", it)
+	}
+	if live := findLimit(r.e.Limits("LIVE"), "risk.max_cancel_ratio"); live.Used != -1 {
+		t.Fatalf("两本账不能混算：%+v", live)
+	}
+	// 有持仓却没有收益数据：R19 是「未核对」，不是 0 风险。
+	r.account(1_000_000, 500_000, risk.Holding{Symbol: "000001.SZ", Quantity: 100, Available: 100, AvgCost: 10, MarketValue: 1000})
+	if cvar := findLimit(r.e.Limits("SIM"), "risk.max_portfolio_cvar"); cvar.Used != -1 || !strings.Contains(cvar.Note, risk.Unchecked) {
+		t.Fatalf("%+v", cvar)
+	}
+}

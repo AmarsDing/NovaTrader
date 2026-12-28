@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"server/app/risk/internal/biz"
+	"server/ent/ledgeradjustment"
 	"server/ent/marketdata"
 	"server/ent/tradefill"
 	"server/pkg/risk"
@@ -29,9 +30,37 @@ func (r *Repo) HoldingHistory(ctx context.Context, account risk.AccountType, sym
 	if err != nil {
 		return nil, err
 	}
+	// 账本登记过的送转也要重放，否则除权后卖出的股数会超过买入，持仓锚被误清。
+	bonus, err := r.client.LedgerAdjustment.Query().
+		Where(ledgeradjustment.Book(book), ledgeradjustment.SymbolIn(symbols...), ledgeradjustment.Status("applied"), ledgeradjustment.ShareDeltaGT(0)).
+		Order(ledgeradjustment.ByExDate(), ledgeradjustment.ByID()).All(ctx)
+	if err != nil {
+		return nil, err
+	}
 	held := map[string]int{}
 	since := map[string]time.Time{}
+	next := 0
+	credit := func(until time.Time) {
+		for ; next < len(bonus); next++ {
+			b := bonus[next]
+			at, err := time.ParseInLocation("2006-01-02", b.ExDate, tradecal.Shanghai())
+			if err != nil {
+				continue
+			}
+			if !until.IsZero() && at.After(until) {
+				return
+			}
+			if held[b.Symbol] <= 0 {
+				continue
+			}
+			held[b.Symbol] += b.ShareDelta
+			h := out[b.Symbol]
+			h.Fills = append(h.Fills, biz.HoldingFill{At: at, Qty: b.ShareDelta, Bonus: true})
+			out[b.Symbol] = h
+		}
+	}
 	for _, f := range fills {
+		credit(f.CreatedAt)
 		h := out[f.Symbol]
 		if held[f.Symbol] <= 0 { // 清仓后重新买入，之前的历史无关
 			h.Fills, since[f.Symbol] = nil, f.CreatedAt
@@ -45,6 +74,7 @@ func (r *Repo) HoldingHistory(ctx context.Context, account risk.AccountType, sym
 		h.Fills = append(h.Fills, biz.HoldingFill{At: f.CreatedAt, Side: side, Qty: f.Qty, Price: f.Price})
 		out[f.Symbol] = h
 	}
+	credit(time.Time{})
 	for sym, at := range since {
 		if held[sym] <= 0 {
 			delete(out, sym)

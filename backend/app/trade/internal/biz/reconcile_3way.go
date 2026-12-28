@@ -102,6 +102,9 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 	if err := e.prepareDay(ctx, book, false, false); err != nil {
 		e.log.Warnf("day roll before reconcile: %v", err)
 	}
+	if err := e.applyCorpActions(ctx, book); err != nil {
+		return ThreeWayReconcileResult{}, fmt.Errorf("corporate action: %w", err)
+	}
 	cash, _, err := e.store.LoadCash(ctx, book)
 	if err != nil {
 		return ThreeWayReconcileResult{}, err
@@ -156,7 +159,8 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			seen[p.Symbol] = true
 			r, ok := want[p.Symbol]
 			if !ok || r.Quantity != p.Quantity || !availableMatches(p, frozenSell[p.Symbol], r.Available) {
-				diff := fmt.Sprintf("position:%s 本地(%d/%d) 柜台(%d/%d)", p.Symbol, p.Quantity, p.Available, r.Quantity, r.Available)
+				diff := fmt.Sprintf("position:%s 本地(%d/%d) 柜台(%d/%d)", p.Symbol, p.Quantity, p.Available, r.Quantity, r.Available) +
+					explainPositionDiff(e.adjustments(ctx, book), p.Symbol, p.Quantity, r.Quantity)
 				res.PositionDiffs = append(res.PositionDiffs, diff)
 				note("position:"+p.Symbol, movingSymbol[p.Symbol])
 			}
@@ -202,7 +206,8 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 				}
 				note("cash", len(movingSymbol) > 0)
 				res.AllDiffs = append(res.AllDiffs, fmt.Sprintf("cash_delta: 本地 %.2f 柜台 %.2f(可用%.2f+冻结%.2f) 差额 %.4f > %.2f",
-					cash.Cash, brokerCashTotal, in.Cash.Available, in.Cash.Frozen, delta, CashDeltaToleranceCNY))
+					cash.Cash, brokerCashTotal, in.Cash.Available, in.Cash.Frozen, delta, CashDeltaToleranceCNY)+
+					explainCashDelta(e.adjustments(ctx, book), cash.Cash, brokerCashTotal))
 			}
 		}
 		return nil

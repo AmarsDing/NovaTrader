@@ -105,6 +105,31 @@ class TcpTest(unittest.TestCase):
         self.assertEqual(app.volume_shares(1000, 1.0e6, 9.9, 10.1, lots=True), 100_000)
         self.assertEqual(app.volume_shares(1000, 0, 9.9, 10.1, lots=True), 100_000)
 
+    def test_corp_actions_per_share_and_unknown_is_skipped(self):
+        import pandas as pd
+
+        daily = pd.DataFrame([{"datetime": "2026-12-22", "close": 20.0}, {"datetime": "2026-12-23", "close": 9.75}])
+        xdxr = pd.DataFrame(
+            [
+                {"year": 2026, "month": 12, "day": 23, "category": 1, "fenhong": 5.0, "songzhuangu": 10.0, "peigu": 0, "peigujia": 0},
+                {"year": 2026, "month": 12, "day": 23, "category": 5, "fenhong": 9.0, "songzhuangu": 9.0},
+                {"year": 2025, "month": 6, "day": 1, "category": 1, "fenhong": 3.0, "songzhuangu": 0},
+            ]
+        )
+        body = {"from": "2026-12-15", "to": "2026-12-24", "symbols": ["600001.SH"]}
+        app._tcp = _Tcp({9: daily}, xdxr)
+        _, out = app.tcp_corp_actions(body)
+        self.assertEqual(
+            out["items"],
+            [{"symbol": "600001.SH", "date": "2026-12-23", "prev_close": 20.0, "cash": 0.5, "bonus": 1.0, "rights": 0.0, "rights_price": 0.0}],
+        )
+        app._tcp = _Tcp({}, xdxr)
+        _, out = app.tcp_corp_actions(body)
+        self.assertEqual((out["items"], out["skipped"]), ([], ["600001.SH"]))
+        app._tcp = _Tcp({9: daily}, None)
+        _, out = app.tcp_corp_actions(body)
+        self.assertEqual((out["items"], out["skipped"]), ([], ["600001.SH"]))
+
     def test_adj_ratio_counts_cash_and_ignores_other_days(self):
         # 10 派 5 元送 10 股：参考价 (20.5 - 0.5) / 2 = 10，比例 2.05。未来的除权不能提前算进来。
         ev = {"category": 1, "peigu": 0, "peigujia": 0}

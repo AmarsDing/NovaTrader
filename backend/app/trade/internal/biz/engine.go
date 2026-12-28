@@ -82,6 +82,7 @@ type Engine struct {
 	mu                    sync.Mutex
 	now                   func() time.Time
 	log                   *log.Helper
+	corpActionAt          map[string]time.Time // 各账本上次检查除权登记的时间
 }
 
 func NewEngine(store Store, risk Checker, set Settings, logger log.Logger) *Engine {
@@ -128,6 +129,9 @@ func (e *Engine) Place(ctx context.Context, req PlaceRequest) (Order, error) {
 	defer e.mu.Unlock()
 	return e.placeDurable(ctx, req)
 }
+
+// finalCheckPrefix 标出「风控放行后、提交前」最终核验失败的拒单。
+const finalCheckPrefix = "提交前最终核验未通过："
 
 func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 	req.ClientOrderID = strings.TrimSpace(req.ClientOrderID)
@@ -348,7 +352,9 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 
 	if req.FinalCheck != nil {
 		if err := req.FinalCheck(ctx); err != nil {
-			return Order{}, err
+			// 风控此时已放行并占了预留。只返回错误会让委托不落库，预留要等 5 分钟才被判为从未入账，
+			// 期间同账户买入全部被拦；落一条 rejected，下一份快照就能释放。
+			return reject(finalCheckPrefix + err.Error())
 		}
 	}
 	if book == BookLive && req.inheritedConfirm {

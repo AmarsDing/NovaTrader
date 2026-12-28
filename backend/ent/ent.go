@@ -23,6 +23,7 @@ import (
 	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
+	"server/ent/corporateaction"
 	"server/ent/dailyreview"
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
@@ -56,6 +57,7 @@ import (
 	"server/ent/kbcase"
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
+	"server/ent/ledgeradjustment"
 	"server/ent/lhbseat"
 	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
@@ -203,6 +205,7 @@ func checkColumn(t, c string) error {
 			companyexposure.Table:        companyexposure.ValidColumn,
 			confighead.Table:             confighead.ValidColumn,
 			configreceipt.Table:          configreceipt.ValidColumn,
+			corporateaction.Table:        corporateaction.ValidColumn,
 			dailyreview.Table:            dailyreview.ValidColumn,
 			dataqualityissue.Table:       dataqualityissue.ValidColumn,
 			datasetmanifest.Table:        datasetmanifest.ValidColumn,
@@ -236,6 +239,7 @@ func checkColumn(t, c string) error {
 			kbcase.Table:                 kbcase.ValidColumn,
 			kbchunk.Table:                kbchunk.ValidColumn,
 			kbdocument.Table:             kbdocument.ValidColumn,
+			ledgeradjustment.Table:       ledgeradjustment.ValidColumn,
 			lhbseat.Table:                lhbseat.ValidColumn,
 			lhbseatprofile.Table:         lhbseatprofile.ValidColumn,
 			limitboard.Table:             limitboard.ValidColumn,

@@ -18,6 +18,7 @@ type HoldingFill struct {
 	Side  risk.Side
 	Qty   int
 	Price float64
+	Bonus bool // 账本登记的送转股，不是成交
 }
 
 type HoldingBar struct {
@@ -54,6 +55,12 @@ func replayHolding(h HoldingHistory, prevOpen func(time.Time) (time.Time, error)
 	apply := func(until string) {
 		for ; next < len(fills) && (until == "" || key(fills[next].At) <= until); next++ {
 			f := fills[next]
+			if f.Bonus { // 送转只加股数，价格口径由日线的除权系数折算
+				if qty > 0 {
+					qty += f.Qty
+				}
+				continue
+			}
 			if f.Qty <= 0 || f.Price <= 0 {
 				continue
 			}
@@ -118,9 +125,12 @@ func (e *Engine) todayRatio(sym string, preClose float64, now time.Time) float64
 }
 
 // holdingFactor 返回把账本口径（成本、止损、止盈）换算到今天价格口径的系数。
-// 账本目前不处理送转和分红：10 送 10 之后成本仍是 10 元而现价 5 元，会被当成跌了一半。
-// 若账本成本已经更接近折算后的均价，说明账本自己调过，返回 1。调用方持有锁。
+// 账本拿到分红送转明细时会自己调整（ExAdjusted，或成本已更接近折算后的均价），此时返回 1；
+// 没拿到明细、含配股或实盘待核对时账本不动：10 送 10 之后成本仍是 10 元而现价 5 元，要在这里折算。调用方持有锁。
 func (e *Engine) holdingFactor(key string, h risk.Holding, today float64) float64 {
+	if h.ExAdjusted {
+		return 1
+	}
 	a, ok := e.anchors[key]
 	if !ok {
 		return today
@@ -275,7 +285,7 @@ func (e *Engine) gate(o risk.Order, now time.Time, p risk.Params) string {
 
 // settleReservations 清理不会再入账的预留。卖单预留过了 TTL 就不再占可卖数量：trade 自己的账本仍会
 // 挡住超卖，而丢失的预留会让止损一直报不出去。买单预留要有证据才放：trade 在同一把锁里先过审后落库，
-// 且快照列出全部委托，所以放行 5 分钟之后形成的已对账快照里仍没有这个编号，说明委托从未入账
+// 且快照列出当日全部委托，所以放行 5 分钟之后形成的已对账快照里仍没有这个编号，说明委托从未入账
 // （例如过审后最终检查没通过）。调用方持有写锁。
 func (e *Engine) settleReservations(now time.Time) {
 	for id, r := range e.reservations {

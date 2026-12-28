@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 //   - 能用真实成交就用真实成交；只有反事实才撮合，规则与模拟盘同一个 sim.Match。
 //   - 卖出建议以「建议卖出的那部分股份」为对象：不做 = 一直拿着，照机器 = 按建议卖掉。
 const (
-	LedgerVersion       = 1
+	LedgerVersion       = 2 // 2：「实际」线计入追价子单的成交
 	LedgerHorizonDays   = 5
 	ledgerExitGraceDays = 20
 	// LedgerMinSamples 以下只展示记录，不下「比机器强/弱」的结论。
@@ -328,6 +329,31 @@ func mapStr(m map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+// chainFills 汇总一笔委托及其追价子单（根编号#1、#2…）的成交；整条链都到终态才算结束。
+// 只看原单会漏掉追价补上的部分，把「实际」线算少，凭空得出人工干预亏钱或赚钱的结论。
+func (e *Engine) chainFills(ctx context.Context, order Order) ([]Fill, bool, error) {
+	var out []Fill
+	done := true
+	root, gen := splitChase(order.ClientOrderID)
+	for {
+		fills, err := e.orderFills(ctx, order)
+		if err != nil {
+			return nil, false, err
+		}
+		out = append(out, fills...)
+		done = done && isTerminal(order.Status)
+		gen++
+		next, found, err := e.store.LoadOrder(ctx, root+"#"+strconv.Itoa(gen))
+		if err != nil {
+			return nil, false, err
+		}
+		if !found || next.Book != order.Book || next.Symbol != order.Symbol || next.Side != order.Side {
+			return out, done, nil
+		}
+		order = next
+	}
+}
+
 // SettleOverrides 结算到期的干预。单条失败不影响其他条；返回本次结算条数。
 func (e *Engine) SettleOverrides(ctx context.Context) (int, error) {
 	store, ok := e.store.(OverrideLedgerStore)
@@ -379,12 +405,11 @@ func (e *Engine) settleOverride(ctx context.Context, store OverrideLedgerStore, 
 		if !found {
 			return LedgerResult{Version: LedgerVersion, Unresolved: "找不到对应委托"}, true, nil
 		}
-		fills, err := e.orderFills(ctx, order)
+		fills, done, err := e.chainFills(ctx, order)
 		if err != nil {
 			return LedgerResult{}, false, err
 		}
-		in.HasOrder, in.ActualPrice, in.ActualVolume, in.Fills = true, order.Price, order.Volume, fills
-		in.OrderDone = order.Status == StatusFilled || order.Status == StatusCancelled || order.Status == StatusRejected
+		in.HasOrder, in.ActualPrice, in.ActualVolume, in.Fills, in.OrderDone = true, order.Price, order.Volume, fills, done
 		if v := int(mapNum(row.AfterJSON, "decided_volume")); v > 0 {
 			in.ActualVolume = v
 		}

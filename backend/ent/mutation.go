@@ -23,6 +23,7 @@ import (
 	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
+	"server/ent/corporateaction"
 	"server/ent/dailyreview"
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
@@ -56,6 +57,7 @@ import (
 	"server/ent/kbcase"
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
+	"server/ent/ledgeradjustment"
 	"server/ent/lhbseat"
 	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
@@ -157,6 +159,7 @@ const (
 	TypeCompanyExposure        = "CompanyExposure"
 	TypeConfigHead             = "ConfigHead"
 	TypeConfigReceipt          = "ConfigReceipt"
+	TypeCorporateAction        = "CorporateAction"
 	TypeDailyReview            = "DailyReview"
 	TypeDataQualityIssue       = "DataQualityIssue"
 	TypeDatasetManifest        = "DatasetManifest"
@@ -190,6 +193,7 @@ const (
 	TypeKbCase                 = "KbCase"
 	TypeKbChunk                = "KbChunk"
 	TypeKbDocument             = "KbDocument"
+	TypeLedgerAdjustment       = "LedgerAdjustment"
 	TypeLhbSeat                = "LhbSeat"
 	TypeLhbSeatProfile         = "LhbSeatProfile"
 	TypeLimitBoard             = "LimitBoard"
@@ -15896,6 +15900,932 @@ func (m *ConfigReceiptMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ConfigReceiptMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ConfigReceipt edge %s", name)
+}
+
+// CorporateActionMutation represents an operation that mutates the CorporateAction nodes in the graph.
+type CorporateActionMutation struct {
+	config
+	op                  Op
+	typ                 string
+	id                  *int
+	symbol              *string
+	ex_date             *string
+	cash_per_share      *float64
+	addcash_per_share   *float64
+	bonus_per_share     *float64
+	addbonus_per_share  *float64
+	rights_per_share    *float64
+	addrights_per_share *float64
+	rights_price        *float64
+	addrights_price     *float64
+	prev_close          *float64
+	addprev_close       *float64
+	source              *string
+	created_at          *time.Time
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*CorporateAction, error)
+	predicates          []predicate.CorporateAction
+}
+
+var _ ent.Mutation = (*CorporateActionMutation)(nil)
+
+// corporateactionOption allows management of the mutation configuration using functional options.
+type corporateactionOption func(*CorporateActionMutation)
+
+// newCorporateActionMutation creates new mutation for the CorporateAction entity.
+func newCorporateActionMutation(c config, op Op, opts ...corporateactionOption) *CorporateActionMutation {
+	m := &CorporateActionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeCorporateAction,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withCorporateActionID sets the ID field of the mutation.
+func withCorporateActionID(id int) corporateactionOption {
+	return func(m *CorporateActionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *CorporateAction
+		)
+		m.oldValue = func(ctx context.Context) (*CorporateAction, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().CorporateAction.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withCorporateAction sets the old CorporateAction of the mutation.
+func withCorporateAction(node *CorporateAction) corporateactionOption {
+	return func(m *CorporateActionMutation) {
+		m.oldValue = func(context.Context) (*CorporateAction, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m CorporateActionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m CorporateActionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *CorporateActionMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *CorporateActionMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().CorporateAction.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetSymbol sets the "symbol" field.
+func (m *CorporateActionMutation) SetSymbol(s string) {
+	m.symbol = &s
+}
+
+// Symbol returns the value of the "symbol" field in the mutation.
+func (m *CorporateActionMutation) Symbol() (r string, exists bool) {
+	v := m.symbol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSymbol returns the old "symbol" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldSymbol(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSymbol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSymbol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSymbol: %w", err)
+	}
+	return oldValue.Symbol, nil
+}
+
+// ResetSymbol resets all changes to the "symbol" field.
+func (m *CorporateActionMutation) ResetSymbol() {
+	m.symbol = nil
+}
+
+// SetExDate sets the "ex_date" field.
+func (m *CorporateActionMutation) SetExDate(s string) {
+	m.ex_date = &s
+}
+
+// ExDate returns the value of the "ex_date" field in the mutation.
+func (m *CorporateActionMutation) ExDate() (r string, exists bool) {
+	v := m.ex_date
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExDate returns the old "ex_date" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldExDate(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExDate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExDate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExDate: %w", err)
+	}
+	return oldValue.ExDate, nil
+}
+
+// ResetExDate resets all changes to the "ex_date" field.
+func (m *CorporateActionMutation) ResetExDate() {
+	m.ex_date = nil
+}
+
+// SetCashPerShare sets the "cash_per_share" field.
+func (m *CorporateActionMutation) SetCashPerShare(f float64) {
+	m.cash_per_share = &f
+	m.addcash_per_share = nil
+}
+
+// CashPerShare returns the value of the "cash_per_share" field in the mutation.
+func (m *CorporateActionMutation) CashPerShare() (r float64, exists bool) {
+	v := m.cash_per_share
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCashPerShare returns the old "cash_per_share" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldCashPerShare(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCashPerShare is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCashPerShare requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCashPerShare: %w", err)
+	}
+	return oldValue.CashPerShare, nil
+}
+
+// AddCashPerShare adds f to the "cash_per_share" field.
+func (m *CorporateActionMutation) AddCashPerShare(f float64) {
+	if m.addcash_per_share != nil {
+		*m.addcash_per_share += f
+	} else {
+		m.addcash_per_share = &f
+	}
+}
+
+// AddedCashPerShare returns the value that was added to the "cash_per_share" field in this mutation.
+func (m *CorporateActionMutation) AddedCashPerShare() (r float64, exists bool) {
+	v := m.addcash_per_share
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCashPerShare resets all changes to the "cash_per_share" field.
+func (m *CorporateActionMutation) ResetCashPerShare() {
+	m.cash_per_share = nil
+	m.addcash_per_share = nil
+}
+
+// SetBonusPerShare sets the "bonus_per_share" field.
+func (m *CorporateActionMutation) SetBonusPerShare(f float64) {
+	m.bonus_per_share = &f
+	m.addbonus_per_share = nil
+}
+
+// BonusPerShare returns the value of the "bonus_per_share" field in the mutation.
+func (m *CorporateActionMutation) BonusPerShare() (r float64, exists bool) {
+	v := m.bonus_per_share
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBonusPerShare returns the old "bonus_per_share" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldBonusPerShare(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBonusPerShare is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBonusPerShare requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBonusPerShare: %w", err)
+	}
+	return oldValue.BonusPerShare, nil
+}
+
+// AddBonusPerShare adds f to the "bonus_per_share" field.
+func (m *CorporateActionMutation) AddBonusPerShare(f float64) {
+	if m.addbonus_per_share != nil {
+		*m.addbonus_per_share += f
+	} else {
+		m.addbonus_per_share = &f
+	}
+}
+
+// AddedBonusPerShare returns the value that was added to the "bonus_per_share" field in this mutation.
+func (m *CorporateActionMutation) AddedBonusPerShare() (r float64, exists bool) {
+	v := m.addbonus_per_share
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBonusPerShare resets all changes to the "bonus_per_share" field.
+func (m *CorporateActionMutation) ResetBonusPerShare() {
+	m.bonus_per_share = nil
+	m.addbonus_per_share = nil
+}
+
+// SetRightsPerShare sets the "rights_per_share" field.
+func (m *CorporateActionMutation) SetRightsPerShare(f float64) {
+	m.rights_per_share = &f
+	m.addrights_per_share = nil
+}
+
+// RightsPerShare returns the value of the "rights_per_share" field in the mutation.
+func (m *CorporateActionMutation) RightsPerShare() (r float64, exists bool) {
+	v := m.rights_per_share
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRightsPerShare returns the old "rights_per_share" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldRightsPerShare(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRightsPerShare is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRightsPerShare requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRightsPerShare: %w", err)
+	}
+	return oldValue.RightsPerShare, nil
+}
+
+// AddRightsPerShare adds f to the "rights_per_share" field.
+func (m *CorporateActionMutation) AddRightsPerShare(f float64) {
+	if m.addrights_per_share != nil {
+		*m.addrights_per_share += f
+	} else {
+		m.addrights_per_share = &f
+	}
+}
+
+// AddedRightsPerShare returns the value that was added to the "rights_per_share" field in this mutation.
+func (m *CorporateActionMutation) AddedRightsPerShare() (r float64, exists bool) {
+	v := m.addrights_per_share
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRightsPerShare resets all changes to the "rights_per_share" field.
+func (m *CorporateActionMutation) ResetRightsPerShare() {
+	m.rights_per_share = nil
+	m.addrights_per_share = nil
+}
+
+// SetRightsPrice sets the "rights_price" field.
+func (m *CorporateActionMutation) SetRightsPrice(f float64) {
+	m.rights_price = &f
+	m.addrights_price = nil
+}
+
+// RightsPrice returns the value of the "rights_price" field in the mutation.
+func (m *CorporateActionMutation) RightsPrice() (r float64, exists bool) {
+	v := m.rights_price
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRightsPrice returns the old "rights_price" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldRightsPrice(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRightsPrice is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRightsPrice requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRightsPrice: %w", err)
+	}
+	return oldValue.RightsPrice, nil
+}
+
+// AddRightsPrice adds f to the "rights_price" field.
+func (m *CorporateActionMutation) AddRightsPrice(f float64) {
+	if m.addrights_price != nil {
+		*m.addrights_price += f
+	} else {
+		m.addrights_price = &f
+	}
+}
+
+// AddedRightsPrice returns the value that was added to the "rights_price" field in this mutation.
+func (m *CorporateActionMutation) AddedRightsPrice() (r float64, exists bool) {
+	v := m.addrights_price
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRightsPrice resets all changes to the "rights_price" field.
+func (m *CorporateActionMutation) ResetRightsPrice() {
+	m.rights_price = nil
+	m.addrights_price = nil
+}
+
+// SetPrevClose sets the "prev_close" field.
+func (m *CorporateActionMutation) SetPrevClose(f float64) {
+	m.prev_close = &f
+	m.addprev_close = nil
+}
+
+// PrevClose returns the value of the "prev_close" field in the mutation.
+func (m *CorporateActionMutation) PrevClose() (r float64, exists bool) {
+	v := m.prev_close
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrevClose returns the old "prev_close" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldPrevClose(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrevClose is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrevClose requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrevClose: %w", err)
+	}
+	return oldValue.PrevClose, nil
+}
+
+// AddPrevClose adds f to the "prev_close" field.
+func (m *CorporateActionMutation) AddPrevClose(f float64) {
+	if m.addprev_close != nil {
+		*m.addprev_close += f
+	} else {
+		m.addprev_close = &f
+	}
+}
+
+// AddedPrevClose returns the value that was added to the "prev_close" field in this mutation.
+func (m *CorporateActionMutation) AddedPrevClose() (r float64, exists bool) {
+	v := m.addprev_close
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPrevClose resets all changes to the "prev_close" field.
+func (m *CorporateActionMutation) ResetPrevClose() {
+	m.prev_close = nil
+	m.addprev_close = nil
+}
+
+// SetSource sets the "source" field.
+func (m *CorporateActionMutation) SetSource(s string) {
+	m.source = &s
+}
+
+// Source returns the value of the "source" field in the mutation.
+func (m *CorporateActionMutation) Source() (r string, exists bool) {
+	v := m.source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSource returns the old "source" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSource: %w", err)
+	}
+	return oldValue.Source, nil
+}
+
+// ResetSource resets all changes to the "source" field.
+func (m *CorporateActionMutation) ResetSource() {
+	m.source = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *CorporateActionMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *CorporateActionMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the CorporateAction entity.
+// If the CorporateAction object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CorporateActionMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *CorporateActionMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the CorporateActionMutation builder.
+func (m *CorporateActionMutation) Where(ps ...predicate.CorporateAction) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the CorporateActionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *CorporateActionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.CorporateAction, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *CorporateActionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *CorporateActionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (CorporateAction).
+func (m *CorporateActionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *CorporateActionMutation) Fields() []string {
+	fields := make([]string, 0, 9)
+	if m.symbol != nil {
+		fields = append(fields, corporateaction.FieldSymbol)
+	}
+	if m.ex_date != nil {
+		fields = append(fields, corporateaction.FieldExDate)
+	}
+	if m.cash_per_share != nil {
+		fields = append(fields, corporateaction.FieldCashPerShare)
+	}
+	if m.bonus_per_share != nil {
+		fields = append(fields, corporateaction.FieldBonusPerShare)
+	}
+	if m.rights_per_share != nil {
+		fields = append(fields, corporateaction.FieldRightsPerShare)
+	}
+	if m.rights_price != nil {
+		fields = append(fields, corporateaction.FieldRightsPrice)
+	}
+	if m.prev_close != nil {
+		fields = append(fields, corporateaction.FieldPrevClose)
+	}
+	if m.source != nil {
+		fields = append(fields, corporateaction.FieldSource)
+	}
+	if m.created_at != nil {
+		fields = append(fields, corporateaction.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *CorporateActionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case corporateaction.FieldSymbol:
+		return m.Symbol()
+	case corporateaction.FieldExDate:
+		return m.ExDate()
+	case corporateaction.FieldCashPerShare:
+		return m.CashPerShare()
+	case corporateaction.FieldBonusPerShare:
+		return m.BonusPerShare()
+	case corporateaction.FieldRightsPerShare:
+		return m.RightsPerShare()
+	case corporateaction.FieldRightsPrice:
+		return m.RightsPrice()
+	case corporateaction.FieldPrevClose:
+		return m.PrevClose()
+	case corporateaction.FieldSource:
+		return m.Source()
+	case corporateaction.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *CorporateActionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case corporateaction.FieldSymbol:
+		return m.OldSymbol(ctx)
+	case corporateaction.FieldExDate:
+		return m.OldExDate(ctx)
+	case corporateaction.FieldCashPerShare:
+		return m.OldCashPerShare(ctx)
+	case corporateaction.FieldBonusPerShare:
+		return m.OldBonusPerShare(ctx)
+	case corporateaction.FieldRightsPerShare:
+		return m.OldRightsPerShare(ctx)
+	case corporateaction.FieldRightsPrice:
+		return m.OldRightsPrice(ctx)
+	case corporateaction.FieldPrevClose:
+		return m.OldPrevClose(ctx)
+	case corporateaction.FieldSource:
+		return m.OldSource(ctx)
+	case corporateaction.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown CorporateAction field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CorporateActionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case corporateaction.FieldSymbol:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSymbol(v)
+		return nil
+	case corporateaction.FieldExDate:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExDate(v)
+		return nil
+	case corporateaction.FieldCashPerShare:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCashPerShare(v)
+		return nil
+	case corporateaction.FieldBonusPerShare:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBonusPerShare(v)
+		return nil
+	case corporateaction.FieldRightsPerShare:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRightsPerShare(v)
+		return nil
+	case corporateaction.FieldRightsPrice:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRightsPrice(v)
+		return nil
+	case corporateaction.FieldPrevClose:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrevClose(v)
+		return nil
+	case corporateaction.FieldSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSource(v)
+		return nil
+	case corporateaction.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CorporateAction field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *CorporateActionMutation) AddedFields() []string {
+	var fields []string
+	if m.addcash_per_share != nil {
+		fields = append(fields, corporateaction.FieldCashPerShare)
+	}
+	if m.addbonus_per_share != nil {
+		fields = append(fields, corporateaction.FieldBonusPerShare)
+	}
+	if m.addrights_per_share != nil {
+		fields = append(fields, corporateaction.FieldRightsPerShare)
+	}
+	if m.addrights_price != nil {
+		fields = append(fields, corporateaction.FieldRightsPrice)
+	}
+	if m.addprev_close != nil {
+		fields = append(fields, corporateaction.FieldPrevClose)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *CorporateActionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case corporateaction.FieldCashPerShare:
+		return m.AddedCashPerShare()
+	case corporateaction.FieldBonusPerShare:
+		return m.AddedBonusPerShare()
+	case corporateaction.FieldRightsPerShare:
+		return m.AddedRightsPerShare()
+	case corporateaction.FieldRightsPrice:
+		return m.AddedRightsPrice()
+	case corporateaction.FieldPrevClose:
+		return m.AddedPrevClose()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CorporateActionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case corporateaction.FieldCashPerShare:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCashPerShare(v)
+		return nil
+	case corporateaction.FieldBonusPerShare:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBonusPerShare(v)
+		return nil
+	case corporateaction.FieldRightsPerShare:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRightsPerShare(v)
+		return nil
+	case corporateaction.FieldRightsPrice:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRightsPrice(v)
+		return nil
+	case corporateaction.FieldPrevClose:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPrevClose(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CorporateAction numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *CorporateActionMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *CorporateActionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *CorporateActionMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown CorporateAction nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *CorporateActionMutation) ResetField(name string) error {
+	switch name {
+	case corporateaction.FieldSymbol:
+		m.ResetSymbol()
+		return nil
+	case corporateaction.FieldExDate:
+		m.ResetExDate()
+		return nil
+	case corporateaction.FieldCashPerShare:
+		m.ResetCashPerShare()
+		return nil
+	case corporateaction.FieldBonusPerShare:
+		m.ResetBonusPerShare()
+		return nil
+	case corporateaction.FieldRightsPerShare:
+		m.ResetRightsPerShare()
+		return nil
+	case corporateaction.FieldRightsPrice:
+		m.ResetRightsPrice()
+		return nil
+	case corporateaction.FieldPrevClose:
+		m.ResetPrevClose()
+		return nil
+	case corporateaction.FieldSource:
+		m.ResetSource()
+		return nil
+	case corporateaction.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown CorporateAction field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *CorporateActionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *CorporateActionMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *CorporateActionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *CorporateActionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *CorporateActionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *CorporateActionMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *CorporateActionMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown CorporateAction unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *CorporateActionMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown CorporateAction edge %s", name)
 }
 
 // DailyReviewMutation represents an operation that mutates the DailyReview nodes in the graph.
@@ -53741,6 +54671,953 @@ func (m *KbDocumentMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown KbDocument edge %s", name)
+}
+
+// LedgerAdjustmentMutation represents an operation that mutates the LedgerAdjustment nodes in the graph.
+type LedgerAdjustmentMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *int
+	book             *string
+	symbol           *string
+	ex_date          *string
+	status           *string
+	base_quantity    *int
+	addbase_quantity *int
+	share_delta      *int
+	addshare_delta   *int
+	cash_delta       *float64
+	addcash_delta    *float64
+	price_factor     *float64
+	addprice_factor  *float64
+	note             *string
+	created_at       *time.Time
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*LedgerAdjustment, error)
+	predicates       []predicate.LedgerAdjustment
+}
+
+var _ ent.Mutation = (*LedgerAdjustmentMutation)(nil)
+
+// ledgeradjustmentOption allows management of the mutation configuration using functional options.
+type ledgeradjustmentOption func(*LedgerAdjustmentMutation)
+
+// newLedgerAdjustmentMutation creates new mutation for the LedgerAdjustment entity.
+func newLedgerAdjustmentMutation(c config, op Op, opts ...ledgeradjustmentOption) *LedgerAdjustmentMutation {
+	m := &LedgerAdjustmentMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeLedgerAdjustment,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withLedgerAdjustmentID sets the ID field of the mutation.
+func withLedgerAdjustmentID(id int) ledgeradjustmentOption {
+	return func(m *LedgerAdjustmentMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *LedgerAdjustment
+		)
+		m.oldValue = func(ctx context.Context) (*LedgerAdjustment, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().LedgerAdjustment.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withLedgerAdjustment sets the old LedgerAdjustment of the mutation.
+func withLedgerAdjustment(node *LedgerAdjustment) ledgeradjustmentOption {
+	return func(m *LedgerAdjustmentMutation) {
+		m.oldValue = func(context.Context) (*LedgerAdjustment, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m LedgerAdjustmentMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m LedgerAdjustmentMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *LedgerAdjustmentMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *LedgerAdjustmentMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().LedgerAdjustment.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetBook sets the "book" field.
+func (m *LedgerAdjustmentMutation) SetBook(s string) {
+	m.book = &s
+}
+
+// Book returns the value of the "book" field in the mutation.
+func (m *LedgerAdjustmentMutation) Book() (r string, exists bool) {
+	v := m.book
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBook returns the old "book" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldBook(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBook is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBook requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBook: %w", err)
+	}
+	return oldValue.Book, nil
+}
+
+// ResetBook resets all changes to the "book" field.
+func (m *LedgerAdjustmentMutation) ResetBook() {
+	m.book = nil
+}
+
+// SetSymbol sets the "symbol" field.
+func (m *LedgerAdjustmentMutation) SetSymbol(s string) {
+	m.symbol = &s
+}
+
+// Symbol returns the value of the "symbol" field in the mutation.
+func (m *LedgerAdjustmentMutation) Symbol() (r string, exists bool) {
+	v := m.symbol
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSymbol returns the old "symbol" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldSymbol(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSymbol is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSymbol requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSymbol: %w", err)
+	}
+	return oldValue.Symbol, nil
+}
+
+// ResetSymbol resets all changes to the "symbol" field.
+func (m *LedgerAdjustmentMutation) ResetSymbol() {
+	m.symbol = nil
+}
+
+// SetExDate sets the "ex_date" field.
+func (m *LedgerAdjustmentMutation) SetExDate(s string) {
+	m.ex_date = &s
+}
+
+// ExDate returns the value of the "ex_date" field in the mutation.
+func (m *LedgerAdjustmentMutation) ExDate() (r string, exists bool) {
+	v := m.ex_date
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExDate returns the old "ex_date" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldExDate(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExDate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExDate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExDate: %w", err)
+	}
+	return oldValue.ExDate, nil
+}
+
+// ResetExDate resets all changes to the "ex_date" field.
+func (m *LedgerAdjustmentMutation) ResetExDate() {
+	m.ex_date = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *LedgerAdjustmentMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *LedgerAdjustmentMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *LedgerAdjustmentMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetBaseQuantity sets the "base_quantity" field.
+func (m *LedgerAdjustmentMutation) SetBaseQuantity(i int) {
+	m.base_quantity = &i
+	m.addbase_quantity = nil
+}
+
+// BaseQuantity returns the value of the "base_quantity" field in the mutation.
+func (m *LedgerAdjustmentMutation) BaseQuantity() (r int, exists bool) {
+	v := m.base_quantity
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaseQuantity returns the old "base_quantity" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldBaseQuantity(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaseQuantity is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaseQuantity requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaseQuantity: %w", err)
+	}
+	return oldValue.BaseQuantity, nil
+}
+
+// AddBaseQuantity adds i to the "base_quantity" field.
+func (m *LedgerAdjustmentMutation) AddBaseQuantity(i int) {
+	if m.addbase_quantity != nil {
+		*m.addbase_quantity += i
+	} else {
+		m.addbase_quantity = &i
+	}
+}
+
+// AddedBaseQuantity returns the value that was added to the "base_quantity" field in this mutation.
+func (m *LedgerAdjustmentMutation) AddedBaseQuantity() (r int, exists bool) {
+	v := m.addbase_quantity
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBaseQuantity resets all changes to the "base_quantity" field.
+func (m *LedgerAdjustmentMutation) ResetBaseQuantity() {
+	m.base_quantity = nil
+	m.addbase_quantity = nil
+}
+
+// SetShareDelta sets the "share_delta" field.
+func (m *LedgerAdjustmentMutation) SetShareDelta(i int) {
+	m.share_delta = &i
+	m.addshare_delta = nil
+}
+
+// ShareDelta returns the value of the "share_delta" field in the mutation.
+func (m *LedgerAdjustmentMutation) ShareDelta() (r int, exists bool) {
+	v := m.share_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldShareDelta returns the old "share_delta" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldShareDelta(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldShareDelta is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldShareDelta requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldShareDelta: %w", err)
+	}
+	return oldValue.ShareDelta, nil
+}
+
+// AddShareDelta adds i to the "share_delta" field.
+func (m *LedgerAdjustmentMutation) AddShareDelta(i int) {
+	if m.addshare_delta != nil {
+		*m.addshare_delta += i
+	} else {
+		m.addshare_delta = &i
+	}
+}
+
+// AddedShareDelta returns the value that was added to the "share_delta" field in this mutation.
+func (m *LedgerAdjustmentMutation) AddedShareDelta() (r int, exists bool) {
+	v := m.addshare_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetShareDelta resets all changes to the "share_delta" field.
+func (m *LedgerAdjustmentMutation) ResetShareDelta() {
+	m.share_delta = nil
+	m.addshare_delta = nil
+}
+
+// SetCashDelta sets the "cash_delta" field.
+func (m *LedgerAdjustmentMutation) SetCashDelta(f float64) {
+	m.cash_delta = &f
+	m.addcash_delta = nil
+}
+
+// CashDelta returns the value of the "cash_delta" field in the mutation.
+func (m *LedgerAdjustmentMutation) CashDelta() (r float64, exists bool) {
+	v := m.cash_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCashDelta returns the old "cash_delta" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldCashDelta(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCashDelta is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCashDelta requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCashDelta: %w", err)
+	}
+	return oldValue.CashDelta, nil
+}
+
+// AddCashDelta adds f to the "cash_delta" field.
+func (m *LedgerAdjustmentMutation) AddCashDelta(f float64) {
+	if m.addcash_delta != nil {
+		*m.addcash_delta += f
+	} else {
+		m.addcash_delta = &f
+	}
+}
+
+// AddedCashDelta returns the value that was added to the "cash_delta" field in this mutation.
+func (m *LedgerAdjustmentMutation) AddedCashDelta() (r float64, exists bool) {
+	v := m.addcash_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCashDelta resets all changes to the "cash_delta" field.
+func (m *LedgerAdjustmentMutation) ResetCashDelta() {
+	m.cash_delta = nil
+	m.addcash_delta = nil
+}
+
+// SetPriceFactor sets the "price_factor" field.
+func (m *LedgerAdjustmentMutation) SetPriceFactor(f float64) {
+	m.price_factor = &f
+	m.addprice_factor = nil
+}
+
+// PriceFactor returns the value of the "price_factor" field in the mutation.
+func (m *LedgerAdjustmentMutation) PriceFactor() (r float64, exists bool) {
+	v := m.price_factor
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPriceFactor returns the old "price_factor" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldPriceFactor(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPriceFactor is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPriceFactor requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPriceFactor: %w", err)
+	}
+	return oldValue.PriceFactor, nil
+}
+
+// AddPriceFactor adds f to the "price_factor" field.
+func (m *LedgerAdjustmentMutation) AddPriceFactor(f float64) {
+	if m.addprice_factor != nil {
+		*m.addprice_factor += f
+	} else {
+		m.addprice_factor = &f
+	}
+}
+
+// AddedPriceFactor returns the value that was added to the "price_factor" field in this mutation.
+func (m *LedgerAdjustmentMutation) AddedPriceFactor() (r float64, exists bool) {
+	v := m.addprice_factor
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPriceFactor resets all changes to the "price_factor" field.
+func (m *LedgerAdjustmentMutation) ResetPriceFactor() {
+	m.price_factor = nil
+	m.addprice_factor = nil
+}
+
+// SetNote sets the "note" field.
+func (m *LedgerAdjustmentMutation) SetNote(s string) {
+	m.note = &s
+}
+
+// Note returns the value of the "note" field in the mutation.
+func (m *LedgerAdjustmentMutation) Note() (r string, exists bool) {
+	v := m.note
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNote returns the old "note" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldNote(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNote is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNote requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNote: %w", err)
+	}
+	return oldValue.Note, nil
+}
+
+// ResetNote resets all changes to the "note" field.
+func (m *LedgerAdjustmentMutation) ResetNote() {
+	m.note = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *LedgerAdjustmentMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *LedgerAdjustmentMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the LedgerAdjustment entity.
+// If the LedgerAdjustment object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LedgerAdjustmentMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *LedgerAdjustmentMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the LedgerAdjustmentMutation builder.
+func (m *LedgerAdjustmentMutation) Where(ps ...predicate.LedgerAdjustment) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the LedgerAdjustmentMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *LedgerAdjustmentMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.LedgerAdjustment, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *LedgerAdjustmentMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *LedgerAdjustmentMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (LedgerAdjustment).
+func (m *LedgerAdjustmentMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *LedgerAdjustmentMutation) Fields() []string {
+	fields := make([]string, 0, 10)
+	if m.book != nil {
+		fields = append(fields, ledgeradjustment.FieldBook)
+	}
+	if m.symbol != nil {
+		fields = append(fields, ledgeradjustment.FieldSymbol)
+	}
+	if m.ex_date != nil {
+		fields = append(fields, ledgeradjustment.FieldExDate)
+	}
+	if m.status != nil {
+		fields = append(fields, ledgeradjustment.FieldStatus)
+	}
+	if m.base_quantity != nil {
+		fields = append(fields, ledgeradjustment.FieldBaseQuantity)
+	}
+	if m.share_delta != nil {
+		fields = append(fields, ledgeradjustment.FieldShareDelta)
+	}
+	if m.cash_delta != nil {
+		fields = append(fields, ledgeradjustment.FieldCashDelta)
+	}
+	if m.price_factor != nil {
+		fields = append(fields, ledgeradjustment.FieldPriceFactor)
+	}
+	if m.note != nil {
+		fields = append(fields, ledgeradjustment.FieldNote)
+	}
+	if m.created_at != nil {
+		fields = append(fields, ledgeradjustment.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *LedgerAdjustmentMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case ledgeradjustment.FieldBook:
+		return m.Book()
+	case ledgeradjustment.FieldSymbol:
+		return m.Symbol()
+	case ledgeradjustment.FieldExDate:
+		return m.ExDate()
+	case ledgeradjustment.FieldStatus:
+		return m.Status()
+	case ledgeradjustment.FieldBaseQuantity:
+		return m.BaseQuantity()
+	case ledgeradjustment.FieldShareDelta:
+		return m.ShareDelta()
+	case ledgeradjustment.FieldCashDelta:
+		return m.CashDelta()
+	case ledgeradjustment.FieldPriceFactor:
+		return m.PriceFactor()
+	case ledgeradjustment.FieldNote:
+		return m.Note()
+	case ledgeradjustment.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *LedgerAdjustmentMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case ledgeradjustment.FieldBook:
+		return m.OldBook(ctx)
+	case ledgeradjustment.FieldSymbol:
+		return m.OldSymbol(ctx)
+	case ledgeradjustment.FieldExDate:
+		return m.OldExDate(ctx)
+	case ledgeradjustment.FieldStatus:
+		return m.OldStatus(ctx)
+	case ledgeradjustment.FieldBaseQuantity:
+		return m.OldBaseQuantity(ctx)
+	case ledgeradjustment.FieldShareDelta:
+		return m.OldShareDelta(ctx)
+	case ledgeradjustment.FieldCashDelta:
+		return m.OldCashDelta(ctx)
+	case ledgeradjustment.FieldPriceFactor:
+		return m.OldPriceFactor(ctx)
+	case ledgeradjustment.FieldNote:
+		return m.OldNote(ctx)
+	case ledgeradjustment.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown LedgerAdjustment field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *LedgerAdjustmentMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case ledgeradjustment.FieldBook:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBook(v)
+		return nil
+	case ledgeradjustment.FieldSymbol:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSymbol(v)
+		return nil
+	case ledgeradjustment.FieldExDate:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExDate(v)
+		return nil
+	case ledgeradjustment.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case ledgeradjustment.FieldBaseQuantity:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaseQuantity(v)
+		return nil
+	case ledgeradjustment.FieldShareDelta:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetShareDelta(v)
+		return nil
+	case ledgeradjustment.FieldCashDelta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCashDelta(v)
+		return nil
+	case ledgeradjustment.FieldPriceFactor:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPriceFactor(v)
+		return nil
+	case ledgeradjustment.FieldNote:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNote(v)
+		return nil
+	case ledgeradjustment.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown LedgerAdjustment field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *LedgerAdjustmentMutation) AddedFields() []string {
+	var fields []string
+	if m.addbase_quantity != nil {
+		fields = append(fields, ledgeradjustment.FieldBaseQuantity)
+	}
+	if m.addshare_delta != nil {
+		fields = append(fields, ledgeradjustment.FieldShareDelta)
+	}
+	if m.addcash_delta != nil {
+		fields = append(fields, ledgeradjustment.FieldCashDelta)
+	}
+	if m.addprice_factor != nil {
+		fields = append(fields, ledgeradjustment.FieldPriceFactor)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *LedgerAdjustmentMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case ledgeradjustment.FieldBaseQuantity:
+		return m.AddedBaseQuantity()
+	case ledgeradjustment.FieldShareDelta:
+		return m.AddedShareDelta()
+	case ledgeradjustment.FieldCashDelta:
+		return m.AddedCashDelta()
+	case ledgeradjustment.FieldPriceFactor:
+		return m.AddedPriceFactor()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *LedgerAdjustmentMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case ledgeradjustment.FieldBaseQuantity:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaseQuantity(v)
+		return nil
+	case ledgeradjustment.FieldShareDelta:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddShareDelta(v)
+		return nil
+	case ledgeradjustment.FieldCashDelta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCashDelta(v)
+		return nil
+	case ledgeradjustment.FieldPriceFactor:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPriceFactor(v)
+		return nil
+	}
+	return fmt.Errorf("unknown LedgerAdjustment numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *LedgerAdjustmentMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *LedgerAdjustmentMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *LedgerAdjustmentMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown LedgerAdjustment nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *LedgerAdjustmentMutation) ResetField(name string) error {
+	switch name {
+	case ledgeradjustment.FieldBook:
+		m.ResetBook()
+		return nil
+	case ledgeradjustment.FieldSymbol:
+		m.ResetSymbol()
+		return nil
+	case ledgeradjustment.FieldExDate:
+		m.ResetExDate()
+		return nil
+	case ledgeradjustment.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case ledgeradjustment.FieldBaseQuantity:
+		m.ResetBaseQuantity()
+		return nil
+	case ledgeradjustment.FieldShareDelta:
+		m.ResetShareDelta()
+		return nil
+	case ledgeradjustment.FieldCashDelta:
+		m.ResetCashDelta()
+		return nil
+	case ledgeradjustment.FieldPriceFactor:
+		m.ResetPriceFactor()
+		return nil
+	case ledgeradjustment.FieldNote:
+		m.ResetNote()
+		return nil
+	case ledgeradjustment.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown LedgerAdjustment field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *LedgerAdjustmentMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *LedgerAdjustmentMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *LedgerAdjustmentMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *LedgerAdjustmentMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *LedgerAdjustmentMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *LedgerAdjustmentMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *LedgerAdjustmentMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown LedgerAdjustment unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *LedgerAdjustmentMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown LedgerAdjustment edge %s", name)
 }
 
 // LhbSeatMutation represents an operation that mutates the LhbSeat nodes in the graph.

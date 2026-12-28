@@ -198,10 +198,15 @@ export function triggerKillSwitch(body: KillBody, opts?: RiskRequestOptions): Pr
 
 /* ---------- R00–R19 规则链预检（M08） ---------- */
 
+/** 后端 pkg/risk.Unchecked：规则放行但没有数据、实际没核对。 */
+export const RULE_UNCHECKED = '未核对（缺数据）'
+
 export interface RuleHit {
   code: string
   name: string
   pass: boolean
+  /** 放行但缺数据没核对，不能显示成「通过」。 */
+  unchecked?: boolean
   detail: string
 }
 
@@ -222,6 +227,18 @@ export interface CheckBody {
   [key: string]: unknown
 }
 
+function ruleHit(h: RawRecord): RuleHit {
+  const pass = !!(h.pass ?? h.ok)
+  const detail = pick<string>(h, 'note', 'detail', 'reason', 'message') || ''
+  return {
+    code: pick<string>(h, 'rule', 'code', 'id') || '',
+    name: pick<string>(h, 'name', 'title') || '',
+    pass,
+    unchecked: pass && detail.includes(RULE_UNCHECKED),
+    detail,
+  }
+}
+
 export async function checkOrder(body: CheckBody, opts?: RiskRequestOptions): Promise<CheckReply> {
   const raw = (await callReq('/api/risk/check', { method: 'POST', json: body }, opts)) as RawRecord
   const record = (raw && typeof raw === 'object' ? raw : {}) as RawRecord
@@ -236,12 +253,7 @@ export async function checkOrder(body: CheckBody, opts?: RiskRequestOptions): Pr
     pass: !!(record.approved ?? record.pass ?? record.ok ?? record.allowed),
     rule: pick<string>(record, 'rule', 'blockedBy', 'blocked_by') || '',
     detail: pick<string>(record, 'reason', 'detail', 'message') || '',
-    hits: (hits as RawRecord[]).map((h) => ({
-      code: pick<string>(h, 'rule', 'code', 'id') || '',
-      name: pick<string>(h, 'name', 'title') || '',
-      pass: !!(h.pass ?? h.ok),
-      detail: pick<string>(h, 'note', 'detail', 'reason', 'message') || '',
-    })),
+    hits: (hits as RawRecord[]).map(ruleHit),
     traceId: pick<string>(record, 'traceId', 'trace_id') || '',
   }
 }
@@ -286,12 +298,7 @@ export async function previewOrder(body: PreviewBody, opts?: RiskRequestOptions)
     amount: num(pick(record, 'amount')),
     fee: num(pick(record, 'fee')),
     cashDelta: num(pick(record, 'cashDelta', 'cash_delta')),
-    hits: asList<RawRecord>(record, 'results').map((h) => ({
-      code: pick<string>(h, 'rule', 'code') || '',
-      name: pick<string>(h, 'name', 'title') || '',
-      pass: !!(h.pass ?? h.ok),
-      detail: pick<string>(h, 'note', 'detail', 'reason') || '',
-    })),
+    hits: asList<RawRecord>(record, 'results').map(ruleHit),
   }
 }
 

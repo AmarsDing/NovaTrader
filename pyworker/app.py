@@ -651,6 +651,47 @@ def tcp_adj(body: dict):
     return 200, {"items": items, "skipped": skipped}
 
 
+def tcp_corp_actions(body: dict):
+    """区间内的除权除息方案，每股口径、税前。取不到资料或除权前收盘价的股票进 skipped，不猜。"""
+    client = tcp_client()
+    start, end = str(body.get("from") or "")[:10], str(body.get("to") or "")[:10]
+    if not start or not end:
+        return 400, {"error": "corp_actions 需要 from 和 to"}
+    items, skipped = [], []
+    for s in body.get("symbols") or []:
+        if not is_a_share(s):
+            continue
+        code = s.split(".")[0]
+        df = client.xdxr(symbol=code)
+        if df is None:
+            skipped.append(s)
+            continue
+        found: dict[str, dict] = {}
+        for _, row in df.iterrows():
+            day = _xdxr_date(row)
+            if not (start <= day <= end) or int(_f(row.get("category")) or 1) != 1:
+                continue
+            # 源头按每 10 股给出；同一天多行时分红、送转相加。
+            cash = (_f(row.get("fenhong")) or 0) / 10.0
+            bonus = (_f(row.get("songzhuangu")) or 0) / 10.0
+            rights = (_f(row.get("peigu")) or 0) / 10.0
+            if cash == bonus == rights == 0:
+                continue
+            it = found.setdefault(day, {"cash": 0.0, "bonus": 0.0, "rights": 0.0, "rights_price": 0.0})
+            it["cash"] += cash
+            it["bonus"] += bonus
+            if rights:
+                it["rights"] += rights
+                it["rights_price"] = _f(row.get("peigujia")) or 0
+        for day, it in sorted(found.items()):
+            prev = _prev_close(client, code, day)
+            if prev is None:
+                skipped.append(s)
+                continue
+            items.append({"symbol": s, "date": day, "prev_close": prev, **it})
+    return 200, {"items": items, "skipped": skipped}
+
+
 def _prev_close(client, code: str, day: str) -> float | None:
     df = client.bars(symbol=code, frequency=9, offset=800)
     if df is None or getattr(df, "empty", True):
@@ -1356,6 +1397,7 @@ class Handler(BaseHTTPRequestHandler):
             "/tcp/snapshot": ("tcp", lambda: tcp_snapshots(body.get("symbols") or [])),
             "/tcp/bars": ("tcp", lambda: tcp_bars(body)),
             "/tcp/adj_factor": ("tcp", lambda: tcp_adj(body)),
+            "/tcp/corp_actions": ("tcp", lambda: tcp_corp_actions(body)),
             # Baostock 角色（盘后回补冗余 + 财务三表）：未装包走 503 unavailable，
             # 未启用角色走 need() 的 404 契约（role disabled）。
             "/bs/bars": ("baostock", lambda: bs_bars(body)),

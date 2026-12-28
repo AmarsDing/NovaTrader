@@ -12,6 +12,7 @@ import {
   getRejectTrend,
   getRiskLimits,
   RISK_RULE_CATALOG,
+  RULE_UNCHECKED,
   type RejectRecordItem,
   type RejectTrend,
   type RiskLimitItem,
@@ -164,7 +165,8 @@ const hitMap = computed(() => {
   }
   return m
 })
-const passedCount = computed(() => hits.value.filter((h) => h.pass).length)
+const passedCount = computed(() => hits.value.filter((h) => h.pass && !h.unchecked).length)
+const uncheckedCount = computed(() => hits.value.filter((h) => h.unchecked).length)
 
 /** 今日规则拦截统计（BE-11）。 */
 const todayReject = ref<RejectTrend | null>(null)
@@ -248,9 +250,15 @@ const rejectRows = computed<RejectRow[]>(() =>
 )
 
 /** 完整 R01–R19 合并视图：预检未跑时显示全目录与今日拦截次数，预检后叠加通过/阻断状态。 */
+const cvarUnchecked = computed(() => {
+  const item = limits.value.find((it) => it.key === 'risk.max_portfolio_cvar')
+  return Boolean(item && item.used == null)
+})
 const chainRows = computed(() => {
   const base = catalogRules.value.map((meta) => {
     const hit = hitMap.value.get(meta.code)
+    // R19 目前不参与逐笔检查，结果里没有它；没有收益数据时直说没核对，不留空让人当成通过。
+    const r19Missing = meta.code === 'R19' && !hit && cvarUnchecked.value
     return {
       code: meta.code,
       name: hit?.name || meta.name,
@@ -259,7 +267,8 @@ const chainRows = computed(() => {
       highlight: Boolean(meta.highlight),
       checked: Boolean(hit),
       pass: hit ? hit.pass : null,
-      detail: hit?.detail || '',
+      unchecked: Boolean(hit?.unchecked) || r19Missing,
+      detail: hit?.detail || (r19Missing ? `${RULE_UNCHECKED}：持仓历史收益与波动率` : ''),
       todayCount: ruleRejectMap.value.get(meta.code) ?? 0,
     }
   })
@@ -273,6 +282,7 @@ const chainRows = computed(() => {
       highlight: true,
       checked: true,
       pass: r00Hit.pass,
+      unchecked: false,
       detail: r00Hit.detail,
       todayCount: ruleRejectMap.value.get('R00') ?? 0,
     })
@@ -397,7 +407,7 @@ onBeforeUnmount(() => {
               {{ result.pass ? statusOf('risk.precheck.pass').text : statusOf('risk.precheck.blocked').text }}
             </NtBadge>
             <span class="meta">
-              {{ passedCount }}/{{ hits.length }} 通过 · {{ clock(result.at) || '时点未返回' }}
+              {{ passedCount }}/{{ hits.length }} 通过<template v-if="uncheckedCount"> · {{ uncheckedCount }} 条缺数据未核对</template> · {{ clock(result.at) || '时点未返回' }}
               <template v-if="result.rule"> · 拦截 {{ result.rule }}</template>
             </span>
           </template>
@@ -411,7 +421,8 @@ onBeforeUnmount(() => {
           class="chain__step"
           :class="{
             blocked: row.checked && row.pass === false,
-            passed: row.checked && row.pass === true,
+            passed: row.checked && row.pass === true && !row.unchecked,
+            unchecked: row.unchecked,
             highlight: row.highlight,
           }"
         >
@@ -420,8 +431,8 @@ onBeforeUnmount(() => {
           <span class="chain__effect">{{ row.effect }}</span>
           <span class="chain__summary">{{ row.detail || row.summary }}</span>
           <span v-if="row.todayCount > 0" class="chain__today">今日拦截 {{ row.todayCount }}</span>
-          <span class="chain__verdict">
-            {{ row.pass === true ? '✓' : row.pass === false ? '✗' : '·' }}
+          <span class="chain__verdict" :title="row.unchecked ? RULE_UNCHECKED : undefined">
+            {{ row.unchecked ? '未核对' : row.pass === true ? '✓' : row.pass === false ? '✗' : '·' }}
           </span>
         </li>
       </ol>
@@ -681,6 +692,9 @@ onBeforeUnmount(() => {
   color: var(--nt-success);
 }
 
+.chain__step.unchecked .chain__verdict {
+  color: var(--nt-warn);
+}
 .chain__step.blocked .chain__verdict {
   color: var(--nt-danger);
 }

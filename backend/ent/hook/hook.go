@@ -200,6 +200,18 @@ func (f ConfigReceiptFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ConfigReceiptMutation", m)
 }
 
+// The CorporateActionFunc type is an adapter to allow the use of ordinary
+// function as CorporateAction mutator.
+type CorporateActionFunc func(context.Context, *ent.CorporateActionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CorporateActionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.CorporateActionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.CorporateActionMutation", m)
+}
+
 // The DailyReviewFunc type is an adapter to allow the use of ordinary
 // function as DailyReview mutator.
 type DailyReviewFunc func(context.Context, *ent.DailyReviewMutation) (ent.Value, error)
@@ -594,6 +606,18 @@ func (f KbDocumentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, 
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.KbDocumentMutation", m)
+}
+
+// The LedgerAdjustmentFunc type is an adapter to allow the use of ordinary
+// function as LedgerAdjustment mutator.
+type LedgerAdjustmentFunc func(context.Context, *ent.LedgerAdjustmentMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f LedgerAdjustmentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.LedgerAdjustmentMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LedgerAdjustmentMutation", m)
 }
 
 // The LhbSeatFunc type is an adapter to allow the use of ordinary

@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"server/app/trade/internal/biz"
 	"server/ent"
 	"server/ent/accountsnapshot"
 	"server/ent/datasetmanifest"
+	"server/ent/ledgeradjustment"
 	"server/ent/tradefill"
 	"server/ent/tradeorder"
 	"server/pkg/accountnav"
@@ -82,6 +84,14 @@ func (r *Repo) ReadNAVEvidence(ctx context.Context, q accountnav.Query) (account
 		o := orders[f.ClientOrderID]
 		known := o != nil && o.Symbol == f.Symbol && o.Side == f.Side && o.Filled <= o.Volume && o.Filled >= filledTotals[f.ClientOrderID]
 		e.Fills = append(e.Fills, accountnav.Fill{ID: f.ID, Book: f.Book, ClientOrderID: f.ClientOrderID, Symbol: f.Symbol, Side: f.Side, Qty: f.Qty, Price: f.Price, Amount: f.Amount, Fee: f.Fee, At: f.CreatedAt, OriginalOrderKnown: known})
+	}
+	divs, err := tx.LedgerAdjustment.Query().Where(ledgeradjustment.Book("paper"), ledgeradjustment.Status(biz.AdjustApplied), ledgeradjustment.CashDeltaGT(0),
+		ledgeradjustment.CreatedAtGTE(q.From), ledgeradjustment.CreatedAtLTE(q.To)).Order(ledgeradjustment.ByID()).All(ctx)
+	if err != nil {
+		return e, err
+	}
+	for _, d := range divs {
+		e.Dividends = append(e.Dividends, accountnav.Dividend{Symbol: d.Symbol, ExDate: d.ExDate, Amount: d.CashDelta, At: d.CreatedAt})
 	}
 	if q.ManifestID != "" {
 		row, err := tx.DatasetManifest.Query().Where(datasetmanifest.ManifestID(q.ManifestID)).Only(ctx)

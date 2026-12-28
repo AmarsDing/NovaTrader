@@ -25,7 +25,7 @@ func (TradeTag) Fields() []ent.Field {
 		field.String("book").MaxLen(16).Default("paper"),
 		field.String("trip_key").MaxLen(64).NotEmpty().Comment("标的@首笔买入时刻（UTC RFC3339）"),
 		field.Strings("tags").Optional(),
-		field.String("note").MaxLen(512).Default(""),
+		field.String("note").MaxLen(4096).Default(""),
 		field.String("operator").MaxLen(64).Default(""),
 		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(pgTimestamptz),
 	}
