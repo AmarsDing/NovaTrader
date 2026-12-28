@@ -71,6 +71,13 @@ func TestOldestBacklogOnThrowawayStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 服务端异步更新积压数，机器忙时第二条可能还没计入，短暂等它追上。
+	for end := time.Now().Add(3 * time.Second); ci.NumPending != 2 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+		if ci, err = js.ConsumerInfo(stream, durable); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if ci.NumPending != 2 {
 		t.Fatalf("pending = %d, want 2", ci.NumPending)
 	}
