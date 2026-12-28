@@ -12,6 +12,7 @@ import (
 	"server/pkg/ashare"
 	"server/pkg/brokerif"
 	"server/pkg/decision"
+	"server/pkg/rules"
 )
 
 // 本文件把人工裁决接到真正等人点头的两处：LIVE 待确认委托、SIM 需确认的条件计划。
@@ -290,16 +291,34 @@ func (e *Engine) planVolumeNow(ctx context.Context, r PlanRecord) (int, error) {
 	return e.planVolume(r, available)
 }
 
-// planVolume 是计划的机器建议数量：买入按预算取整并留出费用，卖出是当下可卖数量。
+// planVolume 是计划的机器建议数量：买入按预算取整并留出费用，卖出是当下可卖数量乘减仓比例。
 func (e *Engine) planVolume(r PlanRecord, available int) (int, error) {
 	if r.Plan.Side != string(brokerif.Buy) {
-		return available, nil
+		return planSellVolume(r.Plan.Symbol, available, r.Plan.PositionPct), nil
 	}
 	n, err := ashare.RoundBuy(r.Plan.Symbol, int(r.Plan.MaxNotional/r.Plan.LimitPrice))
 	if err != nil {
 		return 0, err
 	}
 	return afford(e.set.Fee, r.Plan.MaxNotional, r.Plan.Symbol, n, r.Plan.LimitPrice), nil
+}
+
+// planSellVolume 按减仓比例折成合规股数。卖出信号的 position_pct 是占可卖数量的比例，不是占权益。
+// 比例落库只有 6 位小数，300 股卖 100 股读回来是 99.9999，先还原成整股再取整，否则会少卖一手甚至不卖。
+// 没写比例（0）的旧信号沿用全部可卖。
+func planSellVolume(symbol string, available int, ratio float64) int {
+	if available <= 0 {
+		return 0
+	}
+	if ratio <= 0 || ratio >= 1 || math.IsNaN(ratio) {
+		return available
+	}
+	want := float64(available) * ratio
+	if whole := math.Round(want); math.Abs(want-whole) <= float64(available)*1e-6 {
+		ratio = whole / float64(available)
+	}
+	n, _ := rules.CalcSellShares(symbol, available, ratio, true)
+	return n
 }
 
 func planSnapshot(r PlanRecord, at time.Time) map[string]any {

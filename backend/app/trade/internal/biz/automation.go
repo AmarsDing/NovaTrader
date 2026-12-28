@@ -119,7 +119,7 @@ func (e *Engine) CreatePlan(ctx context.Context, signalID int, account, planID s
 		if f.Side == "sell" {
 			plan.EntryLow = f.Entry
 			plan.EntryHigh = f.Entry * 1.2
-			plan.Summary = "达到卖出条件后，仅使用实际可卖数量；T+1部分继续等待"
+			plan.Summary = "达到卖出条件后，" + sellScope(f.PositionPct) + "；T+1部分继续等待"
 		}
 		if err := plan.Validate(snapshot); err != nil {
 			return err
@@ -129,6 +129,13 @@ func (e *Engine) CreatePlan(ctx context.Context, signalID int, account, planID s
 	})
 	return
 }
+func sellScope(ratio float64) string {
+	if ratio <= 0 || ratio >= 1 {
+		return "卖出全部实际可卖数量"
+	}
+	return fmt.Sprintf("卖出实际可卖数量的 %.0f%%（按整手取整）", ratio*100)
+}
+
 func (e *Engine) Plans(ctx context.Context, account string) ([]PlanRecord, error) {
 	book, err := bookOf(account)
 	if err != nil {
