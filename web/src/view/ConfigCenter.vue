@@ -39,6 +39,7 @@ import {
 import NtSchemaForm, { type SchemaFormRow } from '@/display/NtSchemaForm.vue'
 import NtSourceTable from '@/display/NtSourceTable.vue'
 import { toOpsSourceRow } from '@/display/source-rows'
+import NotifyTierPrefs from '@/panels/notify/NotifyTierPrefs.vue'
 import ConfigRevisionPanel from './ConfigRevisionPanel.vue'
 import { opsStatus, type OpsNode } from '@/api/ops'
 import { useAuthStore } from '@/stores/auth'
@@ -863,6 +864,8 @@ onBeforeUnmount(() => {
             @test="runTest"
           />
           <p v-else class="nt-empty">正在读取当前值。</p>
+          <!-- 提醒分级即改即存，走通知服务自己的接口，不进配置版本。 -->
+          <NotifyTierPrefs v-if="current.id === 'notify'" />
           <!-- 访问与安全：口令是独立写口（需当前口令），不混在普通字段里。 -->
           <article v-if="current.id === 'access'" class="access-card">
             <header class="access-card__head">

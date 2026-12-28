@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const request = vi.hoisted(() => vi.fn())
 vi.mock('@/api/http', async (orig) => ({ ...(await orig<Record<string, unknown>>()), request }))
 
+import NotifyTierPrefs from '@/panels/notify/NotifyTierPrefs.vue'
 import NotifyTierBar from '@/panels/notify/NotifyTierBar.vue'
 import SignalCasePanel from '@/workspace/cockpit/SignalCasePanel.vue'
 import InterventionLedger from '@/workspace/cockpit/review/InterventionLedger.vue'
@@ -79,5 +80,28 @@ describe('提醒分级', () => {
     expect(request).toHaveBeenCalledTimes(1)
     await w.get('[data-testid="tier-hint"] button').trigger('click')
     expect(request).toHaveBeenLastCalledWith('/api/notify/tiering', { method: 'POST', json: expect.objectContaining({ kind: 'fill', tier: 'fyi' }) })
+  })
+  it('设置里能把交易信号改回必须处理，也能恢复默认', async () => {
+    const base = { daily_cap: 12, pushed_today: 0, queued: 0, hints: [] }
+    request.mockResolvedValueOnce({ ...base, overrides: [] }).mockResolvedValueOnce({ ...base, overrides: [{ kind: 'signal', tier: 'must' }] }).mockResolvedValueOnce({ ...base, overrides: [] })
+    const w = mount(NotifyTierPrefs)
+    await flushPromises()
+    const select = () => w.get('[data-testid="tier-pref-signal"] select')
+    expect((select().element as HTMLSelectElement).value).toBe('default')
+    await select().setValue('must')
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('/api/notify/tiering', { method: 'POST', json: expect.objectContaining({ kind: 'signal', tier: 'must' }) })
+    expect((select().element as HTMLSelectElement).value).toBe('must')
+    await select().setValue('default')
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('/api/notify/tiering', { method: 'POST', json: expect.objectContaining({ kind: 'signal', tier: 'default' }) })
+  })
+
+  it('读不到当前级别时不显示成默认值', async () => {
+    request.mockRejectedValueOnce(new Error('HTTP 500'))
+    const w = mount(NotifyTierPrefs)
+    await flushPromises()
+    expect(w.text()).toContain('当前设置没取到')
+    expect(w.find('select').exists()).toBe(false)
   })
 })

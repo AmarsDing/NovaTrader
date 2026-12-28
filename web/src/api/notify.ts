@@ -45,6 +45,8 @@ export interface TierStatus {
   dailyCap: number | null
   pushedToday: number | null
   queued: number | null
+  /** 用户改过级别的类别；没改过的不在里面，按系统默认。 */
+  overrides: { kind: string; tier: string }[]
   hints: TierHint[]
 }
 
@@ -54,6 +56,7 @@ function toTierStatus(data: unknown): TierStatus {
     dailyCap: num(d.daily_cap),
     pushedToday: num(d.pushed_today),
     queued: num(d.queued),
+    overrides: asList<RawRecord>(d, 'overrides').map((o) => ({ kind: String(o.kind ?? ''), tier: String(o.tier ?? '') })),
     hints: asList<RawRecord>(d, 'hints').map((h) => ({
       kind: String(h.kind ?? ''),
       label: String(h.label ?? h.kind ?? ''),
