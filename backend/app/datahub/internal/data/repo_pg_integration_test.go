@@ -53,7 +53,7 @@ func pgRepo(t *testing.T) (*Repo, *ent.Client) {
 		t.Fatal(err)
 	}
 	drv := entsql.OpenDB(dialect.Postgres, db)
-	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true, "source_state_log": true}
+	need := map[string]bool{"market_data": true, "dataset_record": true, "limit_pool": true, "macro_series": true, "stock_basic": true, "stock_name_history": true, "outbox": true, "source_state_log": true, "positions": true, "corporate_action": true}
 	var tables []*schema.Table
 	for _, tb := range migrate.Tables {
 		if need[tb.Name] {
