@@ -55,8 +55,11 @@ func (e *Engine) accountSnapshot(ctx context.Context, book string) (AccountView,
 	}
 	view := AccountView{Book: book, Cash: cash.Cash, RealizedPnL: cash.RealizedPnL, PaperDays: cash.PaperDays, OpenHalted: cash.OpenHalted, HaltReason: cash.HaltReason}
 	frozenSells := map[string]int{}
+	since := observedSince(now)
 	for _, o := range orders {
-		s.ObservedOrders = append(s.ObservedOrders, o.ClientOrderID)
+		if reserving(o) || !o.CreatedAt.Before(since) {
+			s.ObservedOrders = append(s.ObservedOrders, o.ClientOrderID)
+		}
 		if !reserving(o) {
 			continue
 		}
@@ -96,6 +99,18 @@ func (e *Engine) accountSnapshot(ctx context.Context, book string) (AccountView,
 	// Do not clamp a broken reserve into a valid account: persistence/consumer
 	// validation must reject the complete snapshot and keep the last valid one.
 	return view, cash, s, nil
+}
+
+// observedSince 是快照列出已完结委托的起点：上一交易日零点。列出全部历史编号，约 2.6 万笔时快照
+// 就超过 NATS 1 MiB 上限而发不出去，风控随之停摆。多留一个交易日，是因为收盘快照之后的成交要到
+// 次日快照才能和委托对上（accountnav）。
+func observedSince(now time.Time) time.Time {
+	prev, err := tradecal.Default.PrevOpen(now)
+	if err != nil {
+		prev = now.AddDate(0, 0, -10) // 日历缺失时按最长节假日取
+	}
+	y, m, d := prev.In(tradecal.Shanghai()).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, tradecal.Shanghai())
 }
 
 // exitAnchor 是一只代码的退出锚：最近执行买单计划给出的止损/止盈位。

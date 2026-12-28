@@ -19,6 +19,7 @@ import (
 	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
+	"server/ent/corporateaction"
 	"server/ent/dailyreview"
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
@@ -52,6 +53,7 @@ import (
 	"server/ent/kbcase"
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
+	"server/ent/ledgeradjustment"
 	"server/ent/lhbseat"
 	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
@@ -980,6 +982,70 @@ func init() {
 	configreceiptDescObservedAt := configreceiptFields[6].Descriptor()
 	// configreceipt.DefaultObservedAt holds the default value on creation for the observed_at field.
 	configreceipt.DefaultObservedAt = configreceiptDescObservedAt.Default.(func() time.Time)
+	corporateactionFields := schema.CorporateAction{}.Fields()
+	_ = corporateactionFields
+	// corporateactionDescSymbol is the schema descriptor for symbol field.
+	corporateactionDescSymbol := corporateactionFields[0].Descriptor()
+	// corporateaction.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	corporateaction.SymbolValidator = func() func(string) error {
+		validators := corporateactionDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// corporateactionDescExDate is the schema descriptor for ex_date field.
+	corporateactionDescExDate := corporateactionFields[1].Descriptor()
+	// corporateaction.ExDateValidator is a validator for the "ex_date" field. It is called by the builders before save.
+	corporateaction.ExDateValidator = func() func(string) error {
+		validators := corporateactionDescExDate.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(ex_date string) error {
+			for _, fn := range fns {
+				if err := fn(ex_date); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// corporateactionDescCashPerShare is the schema descriptor for cash_per_share field.
+	corporateactionDescCashPerShare := corporateactionFields[2].Descriptor()
+	// corporateaction.DefaultCashPerShare holds the default value on creation for the cash_per_share field.
+	corporateaction.DefaultCashPerShare = corporateactionDescCashPerShare.Default.(float64)
+	// corporateactionDescBonusPerShare is the schema descriptor for bonus_per_share field.
+	corporateactionDescBonusPerShare := corporateactionFields[3].Descriptor()
+	// corporateaction.DefaultBonusPerShare holds the default value on creation for the bonus_per_share field.
+	corporateaction.DefaultBonusPerShare = corporateactionDescBonusPerShare.Default.(float64)
+	// corporateactionDescRightsPerShare is the schema descriptor for rights_per_share field.
+	corporateactionDescRightsPerShare := corporateactionFields[4].Descriptor()
+	// corporateaction.DefaultRightsPerShare holds the default value on creation for the rights_per_share field.
+	corporateaction.DefaultRightsPerShare = corporateactionDescRightsPerShare.Default.(float64)
+	// corporateactionDescRightsPrice is the schema descriptor for rights_price field.
+	corporateactionDescRightsPrice := corporateactionFields[5].Descriptor()
+	// corporateaction.DefaultRightsPrice holds the default value on creation for the rights_price field.
+	corporateaction.DefaultRightsPrice = corporateactionDescRightsPrice.Default.(float64)
+	// corporateactionDescSource is the schema descriptor for source field.
+	corporateactionDescSource := corporateactionFields[7].Descriptor()
+	// corporateaction.DefaultSource holds the default value on creation for the source field.
+	corporateaction.DefaultSource = corporateactionDescSource.Default.(string)
+	// corporateaction.SourceValidator is a validator for the "source" field. It is called by the builders before save.
+	corporateaction.SourceValidator = corporateactionDescSource.Validators[0].(func(string) error)
+	// corporateactionDescCreatedAt is the schema descriptor for created_at field.
+	corporateactionDescCreatedAt := corporateactionFields[8].Descriptor()
+	// corporateaction.DefaultCreatedAt holds the default value on creation for the created_at field.
+	corporateaction.DefaultCreatedAt = corporateactionDescCreatedAt.Default.(func() time.Time)
 	dailyreviewFields := schema.DailyReview{}.Fields()
 	_ = dailyreviewFields
 	// dailyreviewDescKind is the schema descriptor for kind field.
@@ -2860,6 +2926,102 @@ func init() {
 	kbdocument.DefaultUpdatedAt = kbdocumentDescUpdatedAt.Default.(func() time.Time)
 	// kbdocument.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	kbdocument.UpdateDefaultUpdatedAt = kbdocumentDescUpdatedAt.UpdateDefault.(func() time.Time)
+	ledgeradjustmentFields := schema.LedgerAdjustment{}.Fields()
+	_ = ledgeradjustmentFields
+	// ledgeradjustmentDescBook is the schema descriptor for book field.
+	ledgeradjustmentDescBook := ledgeradjustmentFields[0].Descriptor()
+	// ledgeradjustment.BookValidator is a validator for the "book" field. It is called by the builders before save.
+	ledgeradjustment.BookValidator = func() func(string) error {
+		validators := ledgeradjustmentDescBook.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(book string) error {
+			for _, fn := range fns {
+				if err := fn(book); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ledgeradjustmentDescSymbol is the schema descriptor for symbol field.
+	ledgeradjustmentDescSymbol := ledgeradjustmentFields[1].Descriptor()
+	// ledgeradjustment.SymbolValidator is a validator for the "symbol" field. It is called by the builders before save.
+	ledgeradjustment.SymbolValidator = func() func(string) error {
+		validators := ledgeradjustmentDescSymbol.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(symbol string) error {
+			for _, fn := range fns {
+				if err := fn(symbol); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ledgeradjustmentDescExDate is the schema descriptor for ex_date field.
+	ledgeradjustmentDescExDate := ledgeradjustmentFields[2].Descriptor()
+	// ledgeradjustment.ExDateValidator is a validator for the "ex_date" field. It is called by the builders before save.
+	ledgeradjustment.ExDateValidator = func() func(string) error {
+		validators := ledgeradjustmentDescExDate.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(ex_date string) error {
+			for _, fn := range fns {
+				if err := fn(ex_date); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ledgeradjustmentDescStatus is the schema descriptor for status field.
+	ledgeradjustmentDescStatus := ledgeradjustmentFields[3].Descriptor()
+	// ledgeradjustment.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	ledgeradjustment.StatusValidator = func() func(string) error {
+		validators := ledgeradjustmentDescStatus.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(status string) error {
+			for _, fn := range fns {
+				if err := fn(status); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// ledgeradjustmentDescShareDelta is the schema descriptor for share_delta field.
+	ledgeradjustmentDescShareDelta := ledgeradjustmentFields[5].Descriptor()
+	// ledgeradjustment.DefaultShareDelta holds the default value on creation for the share_delta field.
+	ledgeradjustment.DefaultShareDelta = ledgeradjustmentDescShareDelta.Default.(int)
+	// ledgeradjustmentDescCashDelta is the schema descriptor for cash_delta field.
+	ledgeradjustmentDescCashDelta := ledgeradjustmentFields[6].Descriptor()
+	// ledgeradjustment.DefaultCashDelta holds the default value on creation for the cash_delta field.
+	ledgeradjustment.DefaultCashDelta = ledgeradjustmentDescCashDelta.Default.(float64)
+	// ledgeradjustmentDescPriceFactor is the schema descriptor for price_factor field.
+	ledgeradjustmentDescPriceFactor := ledgeradjustmentFields[7].Descriptor()
+	// ledgeradjustment.DefaultPriceFactor holds the default value on creation for the price_factor field.
+	ledgeradjustment.DefaultPriceFactor = ledgeradjustmentDescPriceFactor.Default.(float64)
+	// ledgeradjustmentDescNote is the schema descriptor for note field.
+	ledgeradjustmentDescNote := ledgeradjustmentFields[8].Descriptor()
+	// ledgeradjustment.DefaultNote holds the default value on creation for the note field.
+	ledgeradjustment.DefaultNote = ledgeradjustmentDescNote.Default.(string)
+	// ledgeradjustment.NoteValidator is a validator for the "note" field. It is called by the builders before save.
+	ledgeradjustment.NoteValidator = ledgeradjustmentDescNote.Validators[0].(func(string) error)
+	// ledgeradjustmentDescCreatedAt is the schema descriptor for created_at field.
+	ledgeradjustmentDescCreatedAt := ledgeradjustmentFields[9].Descriptor()
+	// ledgeradjustment.DefaultCreatedAt holds the default value on creation for the created_at field.
+	ledgeradjustment.DefaultCreatedAt = ledgeradjustmentDescCreatedAt.Default.(func() time.Time)
 	lhbseatFields := schema.LhbSeat{}.Fields()
 	_ = lhbseatFields
 	// lhbseatDescSymbol is the schema descriptor for symbol field.

@@ -275,7 +275,7 @@ func (e *Engine) gate(o risk.Order, now time.Time, p risk.Params) string {
 
 // settleReservations 清理不会再入账的预留。卖单预留过了 TTL 就不再占可卖数量：trade 自己的账本仍会
 // 挡住超卖，而丢失的预留会让止损一直报不出去。买单预留要有证据才放：trade 在同一把锁里先过审后落库，
-// 且快照列出全部委托，所以放行 5 分钟之后形成的已对账快照里仍没有这个编号，说明委托从未入账
+// 且快照列出当日全部委托，所以放行 5 分钟之后形成的已对账快照里仍没有这个编号，说明委托从未入账
 // （例如过审后最终检查没通过）。调用方持有写锁。
 func (e *Engine) settleReservations(now time.Time) {
 	for id, r := range e.reservations {

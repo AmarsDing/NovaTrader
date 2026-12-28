@@ -299,7 +299,9 @@ func Build(q Query, e Evidence) Result {
 		valid := true
 		ids := map[string]bool{}
 		fillIDs := map[int]bool{}
-		for _, id := range cur.ObservedOrders {
+		// 快照只列未完结与近两个交易日的委托，所以两端快照都要认：上一份收盘快照之后才成交的
+		// 委托，可能只出现在上一份里。
+		for _, id := range append(append([]string{}, prev.ObservedOrders...), cur.ObservedOrders...) {
 			ids[id] = true
 		}
 		for _, fill := range e.Fills {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"server/pkg/alert"
 	"server/pkg/market"
@@ -72,7 +73,7 @@ func NewAlertCenter(store AlertStore, quotes QuoteSource, logger log.Logger) *Al
 
 func validNote(note string) (string, error) {
 	note = strings.TrimSpace(note)
-	if len(note) > noteMaxLen {
+	if utf8.RuneCountInString(note) > noteMaxLen {
 		return "", fmt.Errorf("%w: 备注超过 200 字", ErrInvalid)
 	}
 	return note, nil

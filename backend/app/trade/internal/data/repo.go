@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"server/app/trade/internal/biz"
@@ -81,6 +82,10 @@ func encodeOrderMeta(o biz.Order) (string, error) {
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return "", err
+	}
+	// 截断后的 JSON 读不回来，算法母子关系和 TCA 基准会静默消失；装不下就让这次落库失败。
+	if err := tradetag.NoteValidator(string(raw)); err != nil {
+		return "", fmt.Errorf("委托 %s 附加信息过长（%d 字节）: %w", o.ClientOrderID, len(raw), err)
 	}
 	return string(raw), nil
 }
@@ -380,7 +385,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			if err := tx.TradeTag.Create().
 				SetBook(metaOrderBook).
 				SetTripKey(o.ClientOrderID).
-				SetNote(truncate(metaRaw, 512)).
+				SetNote(metaRaw).
 				SetOperator("trade/meta").
 				SetUpdatedAt(now).
 				OnConflictColumns(tradetag.FieldBook, tradetag.FieldTripKey).
@@ -471,7 +476,7 @@ func (r *Repo) Commit(ctx context.Context, batch biz.Batch) error {
 			if err := tx.TradeTag.Create().
 				SetBook(metaPosBook).
 				SetTripKey(key).
-				SetNote(truncate(metaRaw, 512)).
+				SetNote(metaRaw).
 				SetOperator("trade/meta").
 				SetUpdatedAt(now).
 				OnConflictColumns(tradetag.FieldBook, tradetag.FieldTripKey).

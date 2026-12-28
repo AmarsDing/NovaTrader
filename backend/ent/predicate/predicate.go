@@ -54,6 +54,9 @@ type ConfigHead func(*sql.Selector)
 // ConfigReceipt is the predicate function for configreceipt builders.
 type ConfigReceipt func(*sql.Selector)
 
+// CorporateAction is the predicate function for corporateaction builders.
+type CorporateAction func(*sql.Selector)
+
 // DailyReview is the predicate function for dailyreview builders.
 type DailyReview func(*sql.Selector)
 
@@ -152,6 +155,9 @@ type KbChunk func(*sql.Selector)
 
 // KbDocument is the predicate function for kbdocument builders.
 type KbDocument func(*sql.Selector)
+
+// LedgerAdjustment is the predicate function for ledgeradjustment builders.
+type LedgerAdjustment func(*sql.Selector)
 
 // LhbSeat is the predicate function for lhbseat builders.
 type LhbSeat func(*sql.Selector)

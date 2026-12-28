@@ -3,10 +3,13 @@ package biz
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"server/ent/alertrule"
+	_ "server/ent/runtime"
 	"server/pkg/alert"
 
 	"github.com/go-kratos/kratos/v2/log"
@@ -387,5 +390,22 @@ func TestAlertTickStaleFireDiscardedAfterConcurrentRearm(t *testing.T) {
 	}
 	if got := store.rows["alr-a"].Status; got != alert.StatusTriggered {
 		t.Fatalf("rule triggered on the next beat: %v", got)
+	}
+}
+
+// 提示写的是 200 字，过去按字节算，中文 67 字就被拒。
+func TestAlertNoteLimitCountsRunes(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	c := newAlertCenter(newFakeAlertStore(), nil, &now)
+	note := strings.Repeat("备", 200)
+	if err := alertrule.NoteValidator(note); err != nil {
+		t.Fatalf("表的校验也要按字数：%v", err)
+	}
+	if r, err := c.Create(ctx, "600519.SH", "above", 1500, note, "op"); err != nil || r.Note != note {
+		t.Fatalf("%v", err)
+	}
+	if _, err := c.Create(ctx, "600519.SH", "above", 1500, note+"备", "op"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("%v", err)
 	}
 }

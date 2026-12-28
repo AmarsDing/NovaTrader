@@ -1,6 +1,7 @@
 package data
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -56,5 +57,24 @@ func TestOrderAndPositionMetaRoundTrip(t *testing.T) {
 	applyPosMeta(&posRestored, posRaw)
 	if posRestored.BaseLockedQty != 1200 || posRestored.T0ReservedQty != 400 {
 		t.Fatalf("position meta mismatch: %+v", posRestored)
+	}
+}
+
+// 附加信息超过旧上限 512 字节时曾被截成坏 JSON，读回来算法母子关系与 TCA 基准全部丢失。
+func TestLongOrderMetaIsNeverTruncated(t *testing.T) {
+	orig := biz.Order{ClientOrderID: "c1", IntentID: strings.Repeat("意图", 80), PriceType: "best5_cancel", Algo: "UVWAP",
+		ParentOrderID: strings.Repeat("p", 64), DecisionPrice: 10.123456789012345, ArrivalPrice: 10.123456789012345, IntervalVWAP: 10.123456789012345}
+	raw, err := encodeOrderMeta(orig)
+	if err != nil || len(raw) <= 512 {
+		t.Fatalf("%d %v", len(raw), err)
+	}
+	var got biz.Order
+	applyOrderMeta(&got, raw)
+	if got.ParentOrderID != orig.ParentOrderID || got.IntentID != orig.IntentID || got.IntervalVWAP != orig.IntervalVWAP {
+		t.Fatalf("%+v", got)
+	}
+	orig.IntentID = strings.Repeat("意图", 2000)
+	if _, err := encodeOrderMeta(orig); err == nil {
+		t.Fatal("装不下时必须报错，不能写半截 JSON")
 	}
 }

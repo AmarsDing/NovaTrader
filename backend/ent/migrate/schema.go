@@ -514,6 +514,37 @@ var (
 			},
 		},
 	}
+	// CorporateActionColumns holds the columns for the "corporate_action" table.
+	CorporateActionColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "ex_date", Type: field.TypeString, Size: 10},
+		{Name: "cash_per_share", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "bonus_per_share", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "rights_per_share", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
+		{Name: "rights_price", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(12,4)"}},
+		{Name: "prev_close", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "numeric(12,4)"}},
+		{Name: "source", Type: field.TypeString, Size: 16, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// CorporateActionTable holds the schema information for the "corporate_action" table.
+	CorporateActionTable = &schema.Table{
+		Name:       "corporate_action",
+		Columns:    CorporateActionColumns,
+		PrimaryKey: []*schema.Column{CorporateActionColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "corporateaction_symbol_ex_date",
+				Unique:  true,
+				Columns: []*schema.Column{CorporateActionColumns[1], CorporateActionColumns[2]},
+			},
+			{
+				Name:    "corporateaction_ex_date",
+				Unique:  false,
+				Columns: []*schema.Column{CorporateActionColumns[2]},
+			},
+		},
+	}
 	// DailyReviewsColumns holds the columns for the "daily_reviews" table.
 	DailyReviewsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -1691,6 +1722,38 @@ var (
 				Name:    "kbdocument_status_updated_at",
 				Unique:  false,
 				Columns: []*schema.Column{KBDocumentColumns[10], KBDocumentColumns[19]},
+			},
+		},
+	}
+	// LedgerAdjustmentColumns holds the columns for the "ledger_adjustment" table.
+	LedgerAdjustmentColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "book", Type: field.TypeString, Size: 16},
+		{Name: "symbol", Type: field.TypeString, Size: 16},
+		{Name: "ex_date", Type: field.TypeString, Size: 10},
+		{Name: "status", Type: field.TypeString, Size: 16},
+		{Name: "base_quantity", Type: field.TypeInt},
+		{Name: "share_delta", Type: field.TypeInt, Default: 0},
+		{Name: "cash_delta", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "numeric(18,2)"}},
+		{Name: "price_factor", Type: field.TypeFloat64, Default: 1},
+		{Name: "note", Type: field.TypeString, Size: 400, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
+	}
+	// LedgerAdjustmentTable holds the schema information for the "ledger_adjustment" table.
+	LedgerAdjustmentTable = &schema.Table{
+		Name:       "ledger_adjustment",
+		Columns:    LedgerAdjustmentColumns,
+		PrimaryKey: []*schema.Column{LedgerAdjustmentColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "ledgeradjustment_book_symbol_ex_date",
+				Unique:  true,
+				Columns: []*schema.Column{LedgerAdjustmentColumns[1], LedgerAdjustmentColumns[2], LedgerAdjustmentColumns[3]},
+			},
+			{
+				Name:    "ledgeradjustment_book_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{LedgerAdjustmentColumns[1], LedgerAdjustmentColumns[10]},
 			},
 		},
 	}
@@ -3713,7 +3776,7 @@ var (
 		{Name: "book", Type: field.TypeString, Size: 16, Default: "paper"},
 		{Name: "trip_key", Type: field.TypeString, Size: 64},
 		{Name: "tags", Type: field.TypeJSON, Nullable: true},
-		{Name: "note", Type: field.TypeString, Size: 512, Default: ""},
+		{Name: "note", Type: field.TypeString, Size: 4096, Default: ""},
 		{Name: "operator", Type: field.TypeString, Size: 64, Default: ""},
 		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 	}
@@ -3771,6 +3834,7 @@ var (
 		CompanyExposureTable,
 		ConfigHeadsTable,
 		ConfigReceiptsTable,
+		CorporateActionTable,
 		DailyReviewsTable,
 		DataQualityIssueTable,
 		DatasetManifestTable,
@@ -3804,6 +3868,7 @@ var (
 		KBCaseTable,
 		KBChunkTable,
 		KBDocumentTable,
+		LedgerAdjustmentTable,
 		LhbSeatTable,
 		LhbSeatProfilesTable,
 		LimitBoardTable,
@@ -3916,6 +3981,9 @@ func init() {
 	CompanyExposureTable.Annotation = &entsql.Annotation{
 		Table: "company_exposure",
 	}
+	CorporateActionTable.Annotation = &entsql.Annotation{
+		Table: "corporate_action",
+	}
 	DailyReviewsTable.Annotation = &entsql.Annotation{
 		Table: "daily_reviews",
 	}
@@ -4007,6 +4075,9 @@ func init() {
 	}
 	KBDocumentTable.Annotation = &entsql.Annotation{
 		Table: "kb_document",
+	}
+	LedgerAdjustmentTable.Annotation = &entsql.Annotation{
+		Table: "ledger_adjustment",
 	}
 	LhbSeatTable.Annotation = &entsql.Annotation{
 		Table: "lhb_seat",

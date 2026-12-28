@@ -27,6 +27,7 @@ import (
 	"server/ent/companyexposure"
 	"server/ent/confighead"
 	"server/ent/configreceipt"
+	"server/ent/corporateaction"
 	"server/ent/dailyreview"
 	"server/ent/dataqualityissue"
 	"server/ent/datasetmanifest"
@@ -60,6 +61,7 @@ import (
 	"server/ent/kbcase"
 	"server/ent/kbchunk"
 	"server/ent/kbdocument"
+	"server/ent/ledgeradjustment"
 	"server/ent/lhbseat"
 	"server/ent/lhbseatprofile"
 	"server/ent/limitboard"
@@ -170,6 +172,8 @@ type Client struct {
 	ConfigHead *ConfigHeadClient
 	// ConfigReceipt is the client for interacting with the ConfigReceipt builders.
 	ConfigReceipt *ConfigReceiptClient
+	// CorporateAction is the client for interacting with the CorporateAction builders.
+	CorporateAction *CorporateActionClient
 	// DailyReview is the client for interacting with the DailyReview builders.
 	DailyReview *DailyReviewClient
 	// DataQualityIssue is the client for interacting with the DataQualityIssue builders.
@@ -236,6 +240,8 @@ type Client struct {
 	KbChunk *KbChunkClient
 	// KbDocument is the client for interacting with the KbDocument builders.
 	KbDocument *KbDocumentClient
+	// LedgerAdjustment is the client for interacting with the LedgerAdjustment builders.
+	LedgerAdjustment *LedgerAdjustmentClient
 	// LhbSeat is the client for interacting with the LhbSeat builders.
 	LhbSeat *LhbSeatClient
 	// LhbSeatProfile is the client for interacting with the LhbSeatProfile builders.
@@ -395,6 +401,7 @@ func (c *Client) init() {
 	c.CompanyExposure = NewCompanyExposureClient(c.config)
 	c.ConfigHead = NewConfigHeadClient(c.config)
 	c.ConfigReceipt = NewConfigReceiptClient(c.config)
+	c.CorporateAction = NewCorporateActionClient(c.config)
 	c.DailyReview = NewDailyReviewClient(c.config)
 	c.DataQualityIssue = NewDataQualityIssueClient(c.config)
 	c.DatasetManifest = NewDatasetManifestClient(c.config)
@@ -428,6 +435,7 @@ func (c *Client) init() {
 	c.KbCase = NewKbCaseClient(c.config)
 	c.KbChunk = NewKbChunkClient(c.config)
 	c.KbDocument = NewKbDocumentClient(c.config)
+	c.LedgerAdjustment = NewLedgerAdjustmentClient(c.config)
 	c.LhbSeat = NewLhbSeatClient(c.config)
 	c.LhbSeatProfile = NewLhbSeatProfileClient(c.config)
 	c.LimitBoard = NewLimitBoardClient(c.config)
@@ -602,6 +610,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		CompanyExposure:        NewCompanyExposureClient(cfg),
 		ConfigHead:             NewConfigHeadClient(cfg),
 		ConfigReceipt:          NewConfigReceiptClient(cfg),
+		CorporateAction:        NewCorporateActionClient(cfg),
 		DailyReview:            NewDailyReviewClient(cfg),
 		DataQualityIssue:       NewDataQualityIssueClient(cfg),
 		DatasetManifest:        NewDatasetManifestClient(cfg),
@@ -635,6 +644,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		KbCase:                 NewKbCaseClient(cfg),
 		KbChunk:                NewKbChunkClient(cfg),
 		KbDocument:             NewKbDocumentClient(cfg),
+		LedgerAdjustment:       NewLedgerAdjustmentClient(cfg),
 		LhbSeat:                NewLhbSeatClient(cfg),
 		LhbSeatProfile:         NewLhbSeatProfileClient(cfg),
 		LimitBoard:             NewLimitBoardClient(cfg),
@@ -736,6 +746,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		CompanyExposure:        NewCompanyExposureClient(cfg),
 		ConfigHead:             NewConfigHeadClient(cfg),
 		ConfigReceipt:          NewConfigReceiptClient(cfg),
+		CorporateAction:        NewCorporateActionClient(cfg),
 		DailyReview:            NewDailyReviewClient(cfg),
 		DataQualityIssue:       NewDataQualityIssueClient(cfg),
 		DatasetManifest:        NewDatasetManifestClient(cfg),
@@ -769,6 +780,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		KbCase:                 NewKbCaseClient(cfg),
 		KbChunk:                NewKbChunkClient(cfg),
 		KbDocument:             NewKbDocumentClient(cfg),
+		LedgerAdjustment:       NewLedgerAdjustmentClient(cfg),
 		LhbSeat:                NewLhbSeatClient(cfg),
 		LhbSeatProfile:         NewLhbSeatProfileClient(cfg),
 		LimitBoard:             NewLimitBoardClient(cfg),
@@ -867,29 +879,29 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AccountSnapshot, c.AgentDecision, c.AlertIncident, c.AlertRule, c.AuditLog,
 		c.BackfillJob, c.BacktestReport, c.BacktestTask, c.BacktestTrade,
 		c.BrainRunCheckpoint, c.CausalGraphEdge, c.CausalGraphNode, c.CollectCursor,
-		c.CompanyExposure, c.ConfigHead, c.ConfigReceipt, c.DailyReview,
-		c.DataQualityIssue, c.DatasetManifest, c.DatasetRecord, c.DayPlan,
-		c.DecisionPlan, c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare,
+		c.CompanyExposure, c.ConfigHead, c.ConfigReceipt, c.CorporateAction,
+		c.DailyReview, c.DataQualityIssue, c.DatasetManifest, c.DatasetRecord,
+		c.DayPlan, c.DecisionPlan, c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare,
 		c.EventAbnormalReturn, c.EventCalendar, c.EventDisposition, c.EventImpactCoef,
 		c.EventImpactForecast, c.EventImpactProfile, c.EventImpactSettlement,
 		c.EventPropagationHit, c.ExecutionIntent, c.ExitRule, c.FactorShadowRun,
 		c.FactorShadowScore, c.FinanceReport, c.HotRank, c.HsgtTop10,
 		c.HumanOverrideLog, c.IntelCluster, c.IntelFact, c.IntelLink, c.IntradayAlert,
-		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LhbSeat,
-		c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium, c.LimitReason,
-		c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket, c.MarketBreadth,
-		c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment, c.MoneyFlow,
-		c.MorningBriefing, c.NarrativeThread, c.NewsSentiment, c.NotifyMessage,
-		c.NotifyTierPref, c.OrderTrail, c.Outbox, c.OverseasMapping, c.OverseasQuote,
-		c.PaperRunSample, c.ParamProposal, c.PolicyDiffRecord, c.Position,
-		c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck,
-		c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
-		c.ServiceInstance, c.ShadowSignal, c.SignalEvent, c.SimBarCursor,
-		c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
-		c.StockDailyBasic, c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
-		c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback, c.StrategyLibrary,
-		c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash, c.TradeFill,
-		c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
+		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LedgerAdjustment,
+		c.LhbSeat, c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium,
+		c.LimitReason, c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket,
+		c.MarketBreadth, c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment,
+		c.MoneyFlow, c.MorningBriefing, c.NarrativeThread, c.NewsSentiment,
+		c.NotifyMessage, c.NotifyTierPref, c.OrderTrail, c.Outbox, c.OverseasMapping,
+		c.OverseasQuote, c.PaperRunSample, c.ParamProposal, c.PolicyDiffRecord,
+		c.Position, c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob,
+		c.RiskCheck, c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat,
+		c.SectorMember, c.ServiceInstance, c.ShadowSignal, c.SignalEvent,
+		c.SimBarCursor, c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic,
+		c.StockBlacklist, c.StockDailyBasic, c.StockDriverAttribution, c.StockFactor,
+		c.StockNameHistory, c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback,
+		c.StrategyLibrary, c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash,
+		c.TradeFill, c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
 		c.WorkspaceUserPref,
 	} {
 		n.Use(hooks...)
@@ -903,29 +915,29 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AccountSnapshot, c.AgentDecision, c.AlertIncident, c.AlertRule, c.AuditLog,
 		c.BackfillJob, c.BacktestReport, c.BacktestTask, c.BacktestTrade,
 		c.BrainRunCheckpoint, c.CausalGraphEdge, c.CausalGraphNode, c.CollectCursor,
-		c.CompanyExposure, c.ConfigHead, c.ConfigReceipt, c.DailyReview,
-		c.DataQualityIssue, c.DatasetManifest, c.DatasetRecord, c.DayPlan,
-		c.DecisionPlan, c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare,
+		c.CompanyExposure, c.ConfigHead, c.ConfigReceipt, c.CorporateAction,
+		c.DailyReview, c.DataQualityIssue, c.DatasetManifest, c.DatasetRecord,
+		c.DayPlan, c.DecisionPlan, c.EmotionDayFrozen, c.EquityUnlock, c.EtfShare,
 		c.EventAbnormalReturn, c.EventCalendar, c.EventDisposition, c.EventImpactCoef,
 		c.EventImpactForecast, c.EventImpactProfile, c.EventImpactSettlement,
 		c.EventPropagationHit, c.ExecutionIntent, c.ExitRule, c.FactorShadowRun,
 		c.FactorShadowScore, c.FinanceReport, c.HotRank, c.HsgtTop10,
 		c.HumanOverrideLog, c.IntelCluster, c.IntelFact, c.IntelLink, c.IntradayAlert,
-		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LhbSeat,
-		c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium, c.LimitReason,
-		c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket, c.MarketBreadth,
-		c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment, c.MoneyFlow,
-		c.MorningBriefing, c.NarrativeThread, c.NewsSentiment, c.NotifyMessage,
-		c.NotifyTierPref, c.OrderTrail, c.Outbox, c.OverseasMapping, c.OverseasQuote,
-		c.PaperRunSample, c.ParamProposal, c.PolicyDiffRecord, c.Position,
-		c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob, c.RiskCheck,
-		c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat, c.SectorMember,
-		c.ServiceInstance, c.ShadowSignal, c.SignalEvent, c.SimBarCursor,
-		c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic, c.StockBlacklist,
-		c.StockDailyBasic, c.StockDriverAttribution, c.StockFactor, c.StockNameHistory,
-		c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback, c.StrategyLibrary,
-		c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash, c.TradeFill,
-		c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
+		c.Introspection, c.KbCase, c.KbChunk, c.KbDocument, c.LedgerAdjustment,
+		c.LhbSeat, c.LhbSeatProfile, c.LimitBoard, c.LimitPool, c.LimitPremium,
+		c.LimitReason, c.LlmCallLog, c.MacroSeries, c.MarginDetail, c.MarginMarket,
+		c.MarketBreadth, c.MarketData, c.MarketRegimeSnapshot, c.MarketSentiment,
+		c.MoneyFlow, c.MorningBriefing, c.NarrativeThread, c.NewsSentiment,
+		c.NotifyMessage, c.NotifyTierPref, c.OrderTrail, c.Outbox, c.OverseasMapping,
+		c.OverseasQuote, c.PaperRunSample, c.ParamProposal, c.PolicyDiffRecord,
+		c.Position, c.PredictionCheck, c.RawResponse, c.ReportEstimate, c.ResearchJob,
+		c.RiskCheck, c.RiskEvent, c.SeatStats, c.SeatTag, c.Sector, c.SectorHeat,
+		c.SectorMember, c.ServiceInstance, c.ShadowSignal, c.SignalEvent,
+		c.SimBarCursor, c.SourceHealth, c.SourceStateLog, c.StockAlias, c.StockBasic,
+		c.StockBlacklist, c.StockDailyBasic, c.StockDriverAttribution, c.StockFactor,
+		c.StockNameHistory, c.StrategyCandidate, c.StrategyConfig, c.StrategyFeedback,
+		c.StrategyLibrary, c.StrategyVersion, c.TaskRun, c.TradeCalendar, c.TradeCash,
+		c.TradeFill, c.TradeLedgerLock, c.TradeOrder, c.TradeSignal, c.TradeTag,
 		c.WorkspaceUserPref,
 	} {
 		n.Intercept(interceptors...)
@@ -967,6 +979,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ConfigHead.mutate(ctx, m)
 	case *ConfigReceiptMutation:
 		return c.ConfigReceipt.mutate(ctx, m)
+	case *CorporateActionMutation:
+		return c.CorporateAction.mutate(ctx, m)
 	case *DailyReviewMutation:
 		return c.DailyReview.mutate(ctx, m)
 	case *DataQualityIssueMutation:
@@ -1033,6 +1047,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.KbChunk.mutate(ctx, m)
 	case *KbDocumentMutation:
 		return c.KbDocument.mutate(ctx, m)
+	case *LedgerAdjustmentMutation:
+		return c.LedgerAdjustment.mutate(ctx, m)
 	case *LhbSeatMutation:
 		return c.LhbSeat.mutate(ctx, m)
 	case *LhbSeatProfileMutation:
@@ -3295,6 +3311,139 @@ func (c *ConfigReceiptClient) mutate(ctx context.Context, m *ConfigReceiptMutati
 		return (&ConfigReceiptDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ConfigReceipt mutation op: %q", m.Op())
+	}
+}
+
+// CorporateActionClient is a client for the CorporateAction schema.
+type CorporateActionClient struct {
+	config
+}
+
+// NewCorporateActionClient returns a client for the CorporateAction from the given config.
+func NewCorporateActionClient(c config) *CorporateActionClient {
+	return &CorporateActionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `corporateaction.Hooks(f(g(h())))`.
+func (c *CorporateActionClient) Use(hooks ...Hook) {
+	c.hooks.CorporateAction = append(c.hooks.CorporateAction, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `corporateaction.Intercept(f(g(h())))`.
+func (c *CorporateActionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.CorporateAction = append(c.inters.CorporateAction, interceptors...)
+}
+
+// Create returns a builder for creating a CorporateAction entity.
+func (c *CorporateActionClient) Create() *CorporateActionCreate {
+	mutation := newCorporateActionMutation(c.config, OpCreate)
+	return &CorporateActionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of CorporateAction entities.
+func (c *CorporateActionClient) CreateBulk(builders ...*CorporateActionCreate) *CorporateActionCreateBulk {
+	return &CorporateActionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *CorporateActionClient) MapCreateBulk(slice any, setFunc func(*CorporateActionCreate, int)) *CorporateActionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &CorporateActionCreateBulk{err: fmt.Errorf("calling to CorporateActionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*CorporateActionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &CorporateActionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for CorporateAction.
+func (c *CorporateActionClient) Update() *CorporateActionUpdate {
+	mutation := newCorporateActionMutation(c.config, OpUpdate)
+	return &CorporateActionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *CorporateActionClient) UpdateOne(_m *CorporateAction) *CorporateActionUpdateOne {
+	mutation := newCorporateActionMutation(c.config, OpUpdateOne, withCorporateAction(_m))
+	return &CorporateActionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *CorporateActionClient) UpdateOneID(id int) *CorporateActionUpdateOne {
+	mutation := newCorporateActionMutation(c.config, OpUpdateOne, withCorporateActionID(id))
+	return &CorporateActionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for CorporateAction.
+func (c *CorporateActionClient) Delete() *CorporateActionDelete {
+	mutation := newCorporateActionMutation(c.config, OpDelete)
+	return &CorporateActionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *CorporateActionClient) DeleteOne(_m *CorporateAction) *CorporateActionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *CorporateActionClient) DeleteOneID(id int) *CorporateActionDeleteOne {
+	builder := c.Delete().Where(corporateaction.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &CorporateActionDeleteOne{builder}
+}
+
+// Query returns a query builder for CorporateAction.
+func (c *CorporateActionClient) Query() *CorporateActionQuery {
+	return &CorporateActionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeCorporateAction},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a CorporateAction entity by its id.
+func (c *CorporateActionClient) Get(ctx context.Context, id int) (*CorporateAction, error) {
+	return c.Query().Where(corporateaction.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *CorporateActionClient) GetX(ctx context.Context, id int) *CorporateAction {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *CorporateActionClient) Hooks() []Hook {
+	return c.hooks.CorporateAction
+}
+
+// Interceptors returns the client interceptors.
+func (c *CorporateActionClient) Interceptors() []Interceptor {
+	return c.inters.CorporateAction
+}
+
+func (c *CorporateActionClient) mutate(ctx context.Context, m *CorporateActionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&CorporateActionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&CorporateActionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&CorporateActionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&CorporateActionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown CorporateAction mutation op: %q", m.Op())
 	}
 }
 
@@ -7748,6 +7897,139 @@ func (c *KbDocumentClient) mutate(ctx context.Context, m *KbDocumentMutation) (V
 		return (&KbDocumentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown KbDocument mutation op: %q", m.Op())
+	}
+}
+
+// LedgerAdjustmentClient is a client for the LedgerAdjustment schema.
+type LedgerAdjustmentClient struct {
+	config
+}
+
+// NewLedgerAdjustmentClient returns a client for the LedgerAdjustment from the given config.
+func NewLedgerAdjustmentClient(c config) *LedgerAdjustmentClient {
+	return &LedgerAdjustmentClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `ledgeradjustment.Hooks(f(g(h())))`.
+func (c *LedgerAdjustmentClient) Use(hooks ...Hook) {
+	c.hooks.LedgerAdjustment = append(c.hooks.LedgerAdjustment, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `ledgeradjustment.Intercept(f(g(h())))`.
+func (c *LedgerAdjustmentClient) Intercept(interceptors ...Interceptor) {
+	c.inters.LedgerAdjustment = append(c.inters.LedgerAdjustment, interceptors...)
+}
+
+// Create returns a builder for creating a LedgerAdjustment entity.
+func (c *LedgerAdjustmentClient) Create() *LedgerAdjustmentCreate {
+	mutation := newLedgerAdjustmentMutation(c.config, OpCreate)
+	return &LedgerAdjustmentCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of LedgerAdjustment entities.
+func (c *LedgerAdjustmentClient) CreateBulk(builders ...*LedgerAdjustmentCreate) *LedgerAdjustmentCreateBulk {
+	return &LedgerAdjustmentCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *LedgerAdjustmentClient) MapCreateBulk(slice any, setFunc func(*LedgerAdjustmentCreate, int)) *LedgerAdjustmentCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &LedgerAdjustmentCreateBulk{err: fmt.Errorf("calling to LedgerAdjustmentClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*LedgerAdjustmentCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &LedgerAdjustmentCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for LedgerAdjustment.
+func (c *LedgerAdjustmentClient) Update() *LedgerAdjustmentUpdate {
+	mutation := newLedgerAdjustmentMutation(c.config, OpUpdate)
+	return &LedgerAdjustmentUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *LedgerAdjustmentClient) UpdateOne(_m *LedgerAdjustment) *LedgerAdjustmentUpdateOne {
+	mutation := newLedgerAdjustmentMutation(c.config, OpUpdateOne, withLedgerAdjustment(_m))
+	return &LedgerAdjustmentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *LedgerAdjustmentClient) UpdateOneID(id int) *LedgerAdjustmentUpdateOne {
+	mutation := newLedgerAdjustmentMutation(c.config, OpUpdateOne, withLedgerAdjustmentID(id))
+	return &LedgerAdjustmentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for LedgerAdjustment.
+func (c *LedgerAdjustmentClient) Delete() *LedgerAdjustmentDelete {
+	mutation := newLedgerAdjustmentMutation(c.config, OpDelete)
+	return &LedgerAdjustmentDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *LedgerAdjustmentClient) DeleteOne(_m *LedgerAdjustment) *LedgerAdjustmentDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *LedgerAdjustmentClient) DeleteOneID(id int) *LedgerAdjustmentDeleteOne {
+	builder := c.Delete().Where(ledgeradjustment.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &LedgerAdjustmentDeleteOne{builder}
+}
+
+// Query returns a query builder for LedgerAdjustment.
+func (c *LedgerAdjustmentClient) Query() *LedgerAdjustmentQuery {
+	return &LedgerAdjustmentQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeLedgerAdjustment},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a LedgerAdjustment entity by its id.
+func (c *LedgerAdjustmentClient) Get(ctx context.Context, id int) (*LedgerAdjustment, error) {
+	return c.Query().Where(ledgeradjustment.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *LedgerAdjustmentClient) GetX(ctx context.Context, id int) *LedgerAdjustment {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *LedgerAdjustmentClient) Hooks() []Hook {
+	return c.hooks.LedgerAdjustment
+}
+
+// Interceptors returns the client interceptors.
+func (c *LedgerAdjustmentClient) Interceptors() []Interceptor {
+	return c.inters.LedgerAdjustment
+}
+
+func (c *LedgerAdjustmentClient) mutate(ctx context.Context, m *LedgerAdjustmentMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&LedgerAdjustmentCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&LedgerAdjustmentUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&LedgerAdjustmentUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&LedgerAdjustmentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown LedgerAdjustment mutation op: %q", m.Op())
 	}
 }
 
@@ -16535,52 +16817,52 @@ type (
 		AccountSnapshot, AgentDecision, AlertIncident, AlertRule, AuditLog, BackfillJob,
 		BacktestReport, BacktestTask, BacktestTrade, BrainRunCheckpoint,
 		CausalGraphEdge, CausalGraphNode, CollectCursor, CompanyExposure, ConfigHead,
-		ConfigReceipt, DailyReview, DataQualityIssue, DatasetManifest, DatasetRecord,
-		DayPlan, DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare,
+		ConfigReceipt, CorporateAction, DailyReview, DataQualityIssue, DatasetManifest,
+		DatasetRecord, DayPlan, DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare,
 		EventAbnormalReturn, EventCalendar, EventDisposition, EventImpactCoef,
 		EventImpactForecast, EventImpactProfile, EventImpactSettlement,
 		EventPropagationHit, ExecutionIntent, ExitRule, FactorShadowRun,
 		FactorShadowScore, FinanceReport, HotRank, HsgtTop10, HumanOverrideLog,
 		IntelCluster, IntelFact, IntelLink, IntradayAlert, Introspection, KbCase,
-		KbChunk, KbDocument, LhbSeat, LhbSeatProfile, LimitBoard, LimitPool,
-		LimitPremium, LimitReason, LlmCallLog, MacroSeries, MarginDetail, MarginMarket,
-		MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment, MoneyFlow,
-		MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage, NotifyTierPref,
-		OrderTrail, Outbox, OverseasMapping, OverseasQuote, PaperRunSample,
-		ParamProposal, PolicyDiffRecord, Position, PredictionCheck, RawResponse,
-		ReportEstimate, ResearchJob, RiskCheck, RiskEvent, SeatStats, SeatTag, Sector,
-		SectorHeat, SectorMember, ServiceInstance, ShadowSignal, SignalEvent,
-		SimBarCursor, SourceHealth, SourceStateLog, StockAlias, StockBasic,
-		StockBlacklist, StockDailyBasic, StockDriverAttribution, StockFactor,
-		StockNameHistory, StrategyCandidate, StrategyConfig, StrategyFeedback,
-		StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar, TradeCash, TradeFill,
-		TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
+		KbChunk, KbDocument, LedgerAdjustment, LhbSeat, LhbSeatProfile, LimitBoard,
+		LimitPool, LimitPremium, LimitReason, LlmCallLog, MacroSeries, MarginDetail,
+		MarginMarket, MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment,
+		MoneyFlow, MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage,
+		NotifyTierPref, OrderTrail, Outbox, OverseasMapping, OverseasQuote,
+		PaperRunSample, ParamProposal, PolicyDiffRecord, Position, PredictionCheck,
+		RawResponse, ReportEstimate, ResearchJob, RiskCheck, RiskEvent, SeatStats,
+		SeatTag, Sector, SectorHeat, SectorMember, ServiceInstance, ShadowSignal,
+		SignalEvent, SimBarCursor, SourceHealth, SourceStateLog, StockAlias,
+		StockBasic, StockBlacklist, StockDailyBasic, StockDriverAttribution,
+		StockFactor, StockNameHistory, StrategyCandidate, StrategyConfig,
+		StrategyFeedback, StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar,
+		TradeCash, TradeFill, TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
 		WorkspaceUserPref []ent.Hook
 	}
 	inters struct {
 		AccountSnapshot, AgentDecision, AlertIncident, AlertRule, AuditLog, BackfillJob,
 		BacktestReport, BacktestTask, BacktestTrade, BrainRunCheckpoint,
 		CausalGraphEdge, CausalGraphNode, CollectCursor, CompanyExposure, ConfigHead,
-		ConfigReceipt, DailyReview, DataQualityIssue, DatasetManifest, DatasetRecord,
-		DayPlan, DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare,
+		ConfigReceipt, CorporateAction, DailyReview, DataQualityIssue, DatasetManifest,
+		DatasetRecord, DayPlan, DecisionPlan, EmotionDayFrozen, EquityUnlock, EtfShare,
 		EventAbnormalReturn, EventCalendar, EventDisposition, EventImpactCoef,
 		EventImpactForecast, EventImpactProfile, EventImpactSettlement,
 		EventPropagationHit, ExecutionIntent, ExitRule, FactorShadowRun,
 		FactorShadowScore, FinanceReport, HotRank, HsgtTop10, HumanOverrideLog,
 		IntelCluster, IntelFact, IntelLink, IntradayAlert, Introspection, KbCase,
-		KbChunk, KbDocument, LhbSeat, LhbSeatProfile, LimitBoard, LimitPool,
-		LimitPremium, LimitReason, LlmCallLog, MacroSeries, MarginDetail, MarginMarket,
-		MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment, MoneyFlow,
-		MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage, NotifyTierPref,
-		OrderTrail, Outbox, OverseasMapping, OverseasQuote, PaperRunSample,
-		ParamProposal, PolicyDiffRecord, Position, PredictionCheck, RawResponse,
-		ReportEstimate, ResearchJob, RiskCheck, RiskEvent, SeatStats, SeatTag, Sector,
-		SectorHeat, SectorMember, ServiceInstance, ShadowSignal, SignalEvent,
-		SimBarCursor, SourceHealth, SourceStateLog, StockAlias, StockBasic,
-		StockBlacklist, StockDailyBasic, StockDriverAttribution, StockFactor,
-		StockNameHistory, StrategyCandidate, StrategyConfig, StrategyFeedback,
-		StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar, TradeCash, TradeFill,
-		TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
+		KbChunk, KbDocument, LedgerAdjustment, LhbSeat, LhbSeatProfile, LimitBoard,
+		LimitPool, LimitPremium, LimitReason, LlmCallLog, MacroSeries, MarginDetail,
+		MarginMarket, MarketBreadth, MarketData, MarketRegimeSnapshot, MarketSentiment,
+		MoneyFlow, MorningBriefing, NarrativeThread, NewsSentiment, NotifyMessage,
+		NotifyTierPref, OrderTrail, Outbox, OverseasMapping, OverseasQuote,
+		PaperRunSample, ParamProposal, PolicyDiffRecord, Position, PredictionCheck,
+		RawResponse, ReportEstimate, ResearchJob, RiskCheck, RiskEvent, SeatStats,
+		SeatTag, Sector, SectorHeat, SectorMember, ServiceInstance, ShadowSignal,
+		SignalEvent, SimBarCursor, SourceHealth, SourceStateLog, StockAlias,
+		StockBasic, StockBlacklist, StockDailyBasic, StockDriverAttribution,
+		StockFactor, StockNameHistory, StrategyCandidate, StrategyConfig,
+		StrategyFeedback, StrategyLibrary, StrategyVersion, TaskRun, TradeCalendar,
+		TradeCash, TradeFill, TradeLedgerLock, TradeOrder, TradeSignal, TradeTag,
 		WorkspaceUserPref []ent.Interceptor
 	}
 )

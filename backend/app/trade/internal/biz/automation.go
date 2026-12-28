@@ -287,7 +287,8 @@ func (e *Engine) executePlan(ctx context.Context, id string, revision int, opera
 		if err != nil {
 			return err
 		}
-		if tweak != nil && out.Status == StatusRejected {
+		// 风控拒改后单时整体回滚，原计划仍可批准；最终核验失败时原计划本身已不成立，且风控已占预留，拒单必须落库。
+		if tweak != nil && out.Status == StatusRejected && !strings.HasPrefix(out.Reason, finalCheckPrefix) {
 			return fmt.Errorf("%w: 改后的委托没有通过：%s", ErrInvalid, out.Reason)
 		}
 		if r.Mode == "sim_confirm" {

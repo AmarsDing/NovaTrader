@@ -18,7 +18,8 @@ const DefaultAccountID = "default"
 
 // Snapshot is AccountSnapshotV1. Available excludes FrozenCash; Holding.Available
 // excludes today's purchases but includes FrozenSell. OpenOrders.Volume is the
-// unfilled remainder, not the original submitted quantity.
+// unfilled remainder, not the original submitted quantity. ObservedOrders lists
+// open orders plus those created since the previous trading day, not all history.
 type Snapshot struct {
 	Version        int              `json:"version"`
 	Kind           string           `json:"kind"`

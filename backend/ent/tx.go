@@ -44,6 +44,8 @@ type Tx struct {
 	ConfigHead *ConfigHeadClient
 	// ConfigReceipt is the client for interacting with the ConfigReceipt builders.
 	ConfigReceipt *ConfigReceiptClient
+	// CorporateAction is the client for interacting with the CorporateAction builders.
+	CorporateAction *CorporateActionClient
 	// DailyReview is the client for interacting with the DailyReview builders.
 	DailyReview *DailyReviewClient
 	// DataQualityIssue is the client for interacting with the DataQualityIssue builders.
@@ -110,6 +112,8 @@ type Tx struct {
 	KbChunk *KbChunkClient
 	// KbDocument is the client for interacting with the KbDocument builders.
 	KbDocument *KbDocumentClient
+	// LedgerAdjustment is the client for interacting with the LedgerAdjustment builders.
+	LedgerAdjustment *LedgerAdjustmentClient
 	// LhbSeat is the client for interacting with the LhbSeat builders.
 	LhbSeat *LhbSeatClient
 	// LhbSeatProfile is the client for interacting with the LhbSeatProfile builders.
@@ -389,6 +393,7 @@ func (tx *Tx) init() {
 	tx.CompanyExposure = NewCompanyExposureClient(tx.config)
 	tx.ConfigHead = NewConfigHeadClient(tx.config)
 	tx.ConfigReceipt = NewConfigReceiptClient(tx.config)
+	tx.CorporateAction = NewCorporateActionClient(tx.config)
 	tx.DailyReview = NewDailyReviewClient(tx.config)
 	tx.DataQualityIssue = NewDataQualityIssueClient(tx.config)
 	tx.DatasetManifest = NewDatasetManifestClient(tx.config)
@@ -422,6 +427,7 @@ func (tx *Tx) init() {
 	tx.KbCase = NewKbCaseClient(tx.config)
 	tx.KbChunk = NewKbChunkClient(tx.config)
 	tx.KbDocument = NewKbDocumentClient(tx.config)
+	tx.LedgerAdjustment = NewLedgerAdjustmentClient(tx.config)
 	tx.LhbSeat = NewLhbSeatClient(tx.config)
 	tx.LhbSeatProfile = NewLhbSeatProfileClient(tx.config)
 	tx.LimitBoard = NewLimitBoardClient(tx.config)
