@@ -19,7 +19,8 @@ type StockInfo struct {
 	FloatShare      int64
 	ListDate        time.Time
 	Adj             float64 // 今日使用的后复权因子，取最近一根日线的因子
-	PrevConsecutive int     // 前一交易日涨停连板数
+	PrevConsecutive int     // 上一成交日涨停连板数；停牌跨日的取停牌前最后一个成交日
+	StreakCarried   bool    // PrevConsecutive 接自停牌前，全市场的昨日这只票没有交易
 	PrevAmount      float64
 	MA5Volume       float64 // 前 5 日日均量
 }
@@ -582,7 +583,8 @@ func (e *Engine) stockDays() []StockDay {
 			ST:         st.info.ST,
 			Amount:     s.Amount,
 			Suspended:  st.info.Suspended || s.Volume == 0,
-			PrevSealed: st.info.PrevConsecutive > 0,
+			// 「昨日涨停」统计只算昨日真有交易的票，停牌前的涨停不算
+			PrevSealed: st.info.PrevConsecutive > 0 && !st.info.StreakCarried,
 		}
 		if s.PreClose > 0 {
 			d.PctChg = (s.Last - s.PreClose) / s.PreClose * 100
