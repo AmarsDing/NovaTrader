@@ -147,6 +147,10 @@ export async function getIndicators(symbol: string, opts?: MarketRequestOptions)
     const values = raw.values && typeof raw.values === 'object' ? raw.values : raw
     return {
       time: pick<string>(raw, 'time') || '',
+      vwap: num(pick(values, 'vwap')),
+      boll_upper: num(pick(values, 'boll_up', 'boll_upper')),
+      boll_mid: num(pick(values, 'boll_mid')),
+      boll_lower: num(pick(values, 'boll_low', 'boll_lower')),
       ma5: num(pick(values, 'ma5')),
       ma10: num(pick(values, 'ma10')),
       ma20: num(pick(values, 'ma20')),
@@ -374,8 +378,8 @@ function normalizeLadderStep(raw: RawRecord): LadderStep {
 }
 
 /** 连板梯队晋级率（M02 跨日对比）。sample=0 的档由界面写「无样本」。 */
-export async function getLadder(days = 5, opts?: MarketRequestOptions): Promise<LadderSummary> {
-  const data = await callReq('/api/market/ladder', { query: { days } }, opts)
+export async function getLadder(days = 5, opts?: MarketRequestOptions & { to?: string }): Promise<LadderSummary> {
+  const data = await callReq('/api/market/ladder', { query: { days, ...(opts?.to && { to: opts.to }) } }, opts)
   const raw = (data ?? {}) as RawRecord
   return {
     days: asList<RawRecord>(raw, 'days').map((d) => ({
@@ -453,9 +457,10 @@ function normalizePremiumDay(raw: RawRecord): PremiumDay {
 export async function getLimitPremium(
   days = 5,
   top = 50,
-  opts?: MarketRequestOptions,
+  opts?: MarketRequestOptions & { tradeDate?: string },
 ): Promise<PremiumSummary> {
-  const data = await callReq('/api/market/limit-premium', { query: { days, top } }, opts)
+  const query = { days, top, ...(opts?.tradeDate && { trade_date: opts.tradeDate }) }
+  const data = await callReq('/api/market/limit-premium', { query }, opts)
   const raw = (data ?? {}) as RawRecord
   const rows = asList<RawRecord>(raw, 'rows').map((r) => ({
     symbol: pick<string>(r, 'symbol') || '',
@@ -844,6 +849,8 @@ export async function getIntradayAlerts(
  * 侧栏席位卡明确标注全市场，不冒充个股关联。 */
 
 export interface SeatStatRow {
+  scope?: '1d' | '3d'
+  netBuyAmount?: number | null
   seat: string
   /** 统计基准日（窗口右端，yyyy-mm-dd）。 */
   asOf: string
@@ -876,11 +883,12 @@ export async function getSeatStats(
   tradeDate = '',
   top = 50,
   opts?: MarketRequestOptions,
+  splitScopes = false,
 ): Promise<SeatStatsReply> {
   const data = await callReq(
     '/api/market/seat-stats',
     {
-      query: { trade_date: tradeDate || undefined, top: top || undefined },
+      query: { trade_date: tradeDate || undefined, top: top || undefined, split_scopes: splitScopes || undefined },
     },
     opts,
   )
@@ -890,6 +898,8 @@ export async function getSeatStats(
     found: !!raw.found,
     rows: asList<RawRecord>(raw, 'rows').map((row) => ({
       seat: pick<string>(row, 'seat') || '',
+      scope: row.scope === '3d' || row.scope === '1d' ? row.scope : undefined,
+      netBuyAmount: num(pick(row, 'netBuyAmount', 'net_buy_amount')),
       asOf: pick<string>(row, 'asOf', 'as_of') || '',
       lookback: num(pick(row, 'lookback')) ?? 0,
       sample: num(pick(row, 'sample')) ?? 0,

@@ -301,10 +301,11 @@ const downCount = computed(() => downReady.value ? downBoards.value.filter((row)
 const brokenCount = computed(() => upReady.value ? broken.value.length : (detail.value?.brokenCount ?? null))
 const tapeFlat = computed(() => !detail.value || detail.value.advance == null || detail.value.decline == null || (detail.value.advance === 0 && detail.value.decline === 0))
 const noTape = computed(() => !detail.value?.asOf || tapeFlat.value)
+const touchedCount = computed(() => sealedCount.value == null || brokenCount.value == null
+  ? null : sealedCount.value + brokenCount.value)
 const brokenRate = computed(() => {
-  const listed = upBoards.value.length
-  if (upReady.value && listed > 0) return broken.value.length / listed
-  return detail.value?.brokenRate ?? null
+  if (!upReady.value) return detail.value?.brokenRate ?? null
+  return touchedCount.value ? broken.value.length / touchedCount.value : null
 })
 const maxHeight = computed(() => {
   if (upReady.value) return tiers.value.reduce((max, tier) => Math.max(max, tier.height), 0)
@@ -320,7 +321,7 @@ const totalSealAmount = computed(() => {
 })
 /** 最高连板标（梯队里第一梯队的带队股）。 */
 const topLeader = computed(() => tiers.value[0]?.stocks[0] ?? null)
-const asOf = computed(() => detail.value?.asOf || upBoards.value[0]?.asOf || '')
+const asOf = computed(() => upReady.value ? upBoards.value[0]?.asOf : detail.value?.asOf)
 /** NtFreshness 收 epoch 毫秒；asOf 是 ISO 串，解析失败按缺失（null）交给册件自述。 */
 const asOfMs = computed(() => {
   const t = asOf.value ? Date.parse(asOf.value) : NaN
@@ -434,9 +435,9 @@ const premiumAgainRate = computed(() => {
 interface PremiumTableRow {
   symbol: string
   consecutive: number
-  openPremium: number
-  closePremium: number
-  highPremium: number
+  openPremium: number | null
+  closePremium: number | null
+  highPremium: number | null
   limitAgain: string
   [key: string]: unknown
 }
@@ -450,17 +451,18 @@ const premiumColumns: NtTableColumn<PremiumTableRow>[] = [
 ]
 /** 明细按收盘溢价倒序取前 8（面板是梯队速览，全量明细走监控大屏/复盘）。 */
 const premiumRows = computed<PremiumTableRow[]>(() =>
-  [...(premium.value?.rows ?? [])]
-    .sort((a, b) => b.closePremium - a.closePremium)
-    .slice(0, 8)
+  (premium.value?.rows ?? [])
     .map((row) => ({
       symbol: row.symbol,
       consecutive: row.consecutive,
-      openPremium: row.openPremium,
-      closePremium: row.closePremium,
-      highPremium: row.highPremium,
-      limitAgain: row.limitAgain ? '再板' : '—',
-    })),
+      openPremium: row.open > 0 && row.baseClose > 0 ? row.openPremium : null,
+      closePremium: row.hasClose ? row.closePremium : null,
+      highPremium: row.hasClose && premiumSummary.value?.highAvg != null ? row.highPremium : null,
+      limitAgain: row.hasClose && row.limitAgain ? '再板' : '—',
+    }))
+    .sort((a, b) => a.closePremium == null ? (b.closePremium == null ? 0 : 1)
+      : b.closePremium == null ? -1 : b.closePremium - a.closePremium)
+    .slice(0, 8),
 )
 
 let offPush: (() => void) | undefined
@@ -610,7 +612,12 @@ onBeforeUnmount(() => {
     <div class="nt-cards">
       <NtStatCard label="涨停" :value="intText(sealedCount)" tone="up" />
       <NtStatCard label="跌停" :value="intText(downCount)" tone="down" />
-      <NtStatCard label="炸板率" :value="ratioPct(brokenRate)" :sub="brokenCount == null ? '炸板数量未返回' : `${brokenCount} 只炸板`" tone="warn" />
+      <NtStatCard
+        :label="upReady ? '炸板率 · 涨停名单' : detail ? '炸板率 · 情绪截面' : '炸板率'"
+        :value="ratioPct(brokenRate)"
+        :sub="brokenCount == null ? '炸板数量未返回' : `炸 ${intText(brokenCount)} / 触板 ${intText(touchedCount)} · ${formatMinute(asOf) || '—'}`"
+        tone="warn"
+      />
       <NtStatCard label="连板高度" :value="maxHeight == null ? '—' : `${maxHeight} 板`" tone="accent" />
       <NtStatCard
         label="赚钱效应"
@@ -695,7 +702,7 @@ onBeforeUnmount(() => {
         <div class="panel-head">
           <div class="panel-head__left">
             <h2 class="nt-panel__title">昨日涨停 · 今日溢价</h2>
-            <NtHint text="明细按收盘溢价倒序取前 8；开盘/收盘/最高为双口径均值（M02 §5）。" />
+            <NtHint text="明细按收盘溢价降序取前 8，未补齐的价格显示为 —，缺收盘价的标的排在末尾。" />
           </div>
           <NtBadge v-if="premium?.live" tone="warn">实时口径</NtBadge>
         </div>

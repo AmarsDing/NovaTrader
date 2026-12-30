@@ -351,6 +351,7 @@ func TestLiveConfirmWindow(t *testing.T) {
 	if err := mem.Commit(context.Background(), Batch{Cash: &Cash{Book: BookLive, Cash: 1_000_000, DayStartDate: now.In(tradecal.Shanghai()).Format("2006-01-02"), DayStartEquity: 1_000_000}}); err != nil {
 		t.Fatal(err)
 	}
+	verifyTestChannel(t, e)
 	q := bar()
 	o, err := e.Place(context.Background(), PlaceRequest{
 		ClientOrderID: "live1", Account: "LIVE", Symbol: "600519.SH", Side: "buy",

@@ -96,11 +96,11 @@ export function mergeBlob(raw: string, patch: Record<string, string | number>): 
 export function coerceField(kind: FieldKind, raw: string): string | number {
   const text = raw.trim()
   if (kind === 'int') {
-    if (!/^-?\d+$/.test(text)) throw new Error('请填写整数')
+    if (!/^-?\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error('请填写整数')
     return Number.parseInt(text, 10)
   }
   if (kind === 'number') {
-    const value = Number.parseFloat(text)
+    const value = text ? Number(text) : NaN
     if (!Number.isFinite(value)) throw new Error('请填写数字')
     return value
   }

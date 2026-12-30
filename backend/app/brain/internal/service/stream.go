@@ -168,7 +168,7 @@ func (s *BrainService) AskStreamHTTP() http.HandlerFunc {
 	}
 }
 
-// CheckpointsListHTTP 处理 GET /api/brain/checkpoints（返回未完成运行列表）。
+// CheckpointsListHTTP 默认仅返回未完成运行，scope=recent 额外包含已完成的近期会话。
 func (s *BrainService) CheckpointsListHTTP() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -181,7 +181,16 @@ func (s *BrainService) CheckpointsListHTTP() http.HandlerFunc {
 				limit = n
 			}
 		}
-		items, err := s.uc.ListCheckpoints(r.Context(), limit)
+		list := s.uc.ListCheckpoints
+		switch r.URL.Query().Get("scope") {
+		case "", "unfinished":
+		case "recent":
+			list = s.uc.ListRecentCheckpoints
+		default:
+			writeJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "scope must be unfinished or recent")
+			return
+		}
+		items, err := list(r.Context(), limit)
 		if err != nil {
 			writeBizErr(w, err)
 			return

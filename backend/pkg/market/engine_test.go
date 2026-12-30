@@ -28,9 +28,17 @@ func TestEngineEndToEnd(t *testing.T) {
 	e.Load(StockInfo{Symbol: "000001.SZ", Adj: 1, PrevConsecutive: 1, FloatShare: 1e6, MA5Volume: 24000}, randomBars(100, 1))
 	e.Load(StockInfo{Symbol: "000002.SZ", Adj: 1}, randomBars(100, 2))
 
+	// 前一帧的存量不能按新价重新计价。
+	prev := map[string]Snapshot{}
 	mk := func(sym, hhmmss string, last float64, vol int64, bid, ask [][2]float64) Snapshot {
 		ts := at(hhmmss)
-		return Snapshot{Symbol: sym, Time: ts, AsOf: ts, PreClose: 10, Open: 10.5, High: last, Low: 10, Last: last, Volume: vol, Amount: float64(vol) * last, Bid: bid, Ask: ask}
+		b := prev[sym]
+		if b.Open == 0 {
+			b.Open, b.Low = last, last
+		}
+		s := Snapshot{Symbol: sym, Time: ts, AsOf: ts, PreClose: 10, Open: b.Open, High: max(b.High, last), Low: min(b.Low, last), Last: last, Volume: vol, Amount: b.Amount + float64(vol-b.Volume)*last, Bid: bid, Ask: ask}
+		prev[sym] = s
+		return s
 	}
 	pre := mk("000001.SZ", "09:22:00", 10.5, 0, [][2]float64{{10.5, 3000}}, [][2]float64{{10.5, 1000}})
 	e.Process([]Snapshot{pre}, at("09:22:01"))
@@ -40,6 +48,14 @@ func TestEngineEndToEnd(t *testing.T) {
 		t.Fatalf("%+v", rows)
 	}
 
+	// 两只股票在 09:30 都有本股的快照，竞价帧本身不能证明开盘后持续接收。
+	e.Process([]Snapshot{
+		mk("000001.SZ", "09:30:50", 10.5, 1000, nil, nil),
+		mk("000002.SZ", "09:30:50", 10, 500, nil, nil),
+	}, at("09:30:51"))
+	if bars := e.Flush(at("09:31:06")); len(bars) != 2 {
+		t.Fatalf("开盘分钟缺失 %+v", bars)
+	}
 	up := e.Process([]Snapshot{
 		mk("000001.SZ", "09:31:00", 11, 5000, [][2]float64{{11, 9000}}, nil),
 		mk("000002.SZ", "09:31:00", 9.9, 800, [][2]float64{{9.89, 1}}, [][2]float64{{9.9, 1}}),

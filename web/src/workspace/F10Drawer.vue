@@ -27,6 +27,7 @@ import NtIcon from '@/ui/NtIcon.vue'
 import NtTabs from '@/ui/NtTabs.vue'
 import { getShellBridge } from '@/ui/shell-bridge'
 import { statusOf } from '@/ui/status-map'
+import { createModalFocus } from '@/ui/modal-focus'
 import { useOverlay } from '@/ui/useOverlay'
 import { useToast } from '@/ui/useToast'
 import { useAiRequestStore, type AiTask } from '@/stores/ai-request'
@@ -55,6 +56,7 @@ const security = useSecurityStore()
 const symbolStore = useSymbolStore()
 const aiRequest = useAiRequestStore()
 const toast = useToast()
+const modalFocus = createModalFocus()
 const overlay = useOverlay(() => store.close())
 
 const MISS = '—'
@@ -128,8 +130,9 @@ watch(
     if (value) {
       overlay.open()
       await nextTick()
-      sheet.value?.focus()
+      if (store.open) modalFocus.activate(sheet.value, () => store.close(), { initial: sheet.value, isTop: overlay.isTopModal, esc: false })
     } else {
+      modalFocus.deactivate()
       overlay.close()
     }
   },

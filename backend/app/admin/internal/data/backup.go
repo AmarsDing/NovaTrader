@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"server/app/admin/internal/gateway"
+	"server/pkg/privatefile"
 )
 
 // 备份用的两个环境变量：可执行文件与输出目录。
@@ -21,9 +22,8 @@ const (
 	envBackupDir = "NT_BACKUP_DIR"
 	envPgDump    = "NT_PG_DUMP"
 
-	backupTimeout  = 10 * time.Minute
-	backupStderrN  = 300
-	backupFileMode = 0o600
+	backupTimeout = 60 * time.Minute
+	backupStderrN = 300
 )
 
 // Backup 用 pg_dump 导出一份逻辑备份，文件名带库名与时间戳。
@@ -58,13 +58,23 @@ func (s *AuditStore) Backup(ctx context.Context) (gateway.BackupResult, error) {
 	}
 
 	started := time.Now()
-	file := filepath.Join(dir, fmt.Sprintf("novatrader-%s-%s.sql", db, started.Format("20060102-150405")))
-	// 先以 0600 建好文件：等 pg_dump 自己建再改权限，导出的几分钟里账本对同机其他用户可读。
-	created, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, backupFileMode)
+	restore := envOr("NT_PG_RESTORE", filepath.Join(filepath.Dir(bin), "pg_restore"))
+	if _, err := exec.LookPath(restore); err != nil {
+		return gateway.BackupResult{}, fmt.Errorf("找不到 pg_restore：%w", err)
+	}
+	created, err := os.CreateTemp(dir, "novatrader-"+filepath.Base(db)+"-"+started.Format("20060102-150405")+"-*.partial")
 	if err != nil {
 		return gateway.BackupResult{}, fmt.Errorf("备份文件建不了：%w", err)
 	}
-	_ = created.Close()
+	file := created.Name()
+	defer os.Remove(file)
+	if err := privatefile.Restrict(file); err != nil {
+		_ = created.Close()
+		return gateway.BackupResult{}, err
+	}
+	if err := created.Close(); err != nil {
+		return gateway.BackupResult{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
 	defer cancel()
 
@@ -74,7 +84,7 @@ func (s *AuditStore) Backup(ctx context.Context) (gateway.BackupResult, error) {
 		"-U", user,
 		"-d", db,
 		"-f", file,
-		"--no-owner", "--no-privileges",
+		"--no-owner", "--no-privileges", "--format=custom", "--compress=1", "--lock-wait-timeout=10s", "--no-password",
 	)
 	// 口令只进子进程环境，不落命令行、不进日志。
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+pass)
@@ -84,6 +94,9 @@ func (s *AuditStore) Backup(ctx context.Context) (gateway.BackupResult, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return gateway.BackupResult{}, fmt.Errorf("pg_dump 中断：%w", ctx.Err())
+		}
 		_ = os.Remove(file)
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
@@ -98,11 +111,27 @@ func (s *AuditStore) Backup(ctx context.Context) (gateway.BackupResult, error) {
 	if err != nil {
 		return gateway.BackupResult{}, fmt.Errorf("备份文件读不到：%w", err)
 	}
-	if err := os.Chmod(file, backupFileMode); err != nil && !errors.Is(err, os.ErrPermission) {
+	if info.Size() == 0 {
+		return gateway.BackupResult{}, errors.New("备份为空")
+	}
+	toc, err := exec.CommandContext(ctx, restore, "--list", file).Output()
+	if err != nil {
+		return gateway.BackupResult{}, fmt.Errorf("备份目录读取失败：%w", err)
+	}
+	for _, table := range []string{"trade_cash", "positions", "trade_order", "trade_fill", "execution_intents"} {
+		if !bytes.Contains(toc, []byte(" TABLE DATA public "+table+" ")) {
+			return gateway.BackupResult{}, fmt.Errorf("备份缺少账本表 %s", table)
+		}
+	}
+	if err := privatefile.Restrict(file); err != nil {
 		return gateway.BackupResult{}, fmt.Errorf("备份文件权限设置失败：%w", err)
 	}
+	final := strings.TrimSuffix(file, ".partial") + ".dump"
+	if err := os.Rename(file, final); err != nil {
+		return gateway.BackupResult{}, err
+	}
 	return gateway.BackupResult{
-		Path:       file,
+		Path:       final,
 		Size:       info.Size(),
 		Database:   db,
 		DurationMs: time.Since(started).Milliseconds(),

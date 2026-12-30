@@ -22,6 +22,7 @@ const _ = http.SupportPackageIsVersion1
 const OperationDatahubBackfill = "/api.datahub.v1.Datahub/Backfill"
 const OperationDatahubCollect = "/api.datahub.v1.Datahub/Collect"
 const OperationDatahubGetBackfill = "/api.datahub.v1.Datahub/GetBackfill"
+const OperationDatahubListBackfills = "/api.datahub.v1.Datahub/ListBackfills"
 const OperationDatahubListQualityIssues = "/api.datahub.v1.Datahub/ListQualityIssues"
 const OperationDatahubListSourceAvailability = "/api.datahub.v1.Datahub/ListSourceAvailability"
 const OperationDatahubListSources = "/api.datahub.v1.Datahub/ListSources"
@@ -34,6 +35,8 @@ type DatahubHTTPServer interface {
 	// Collect 立即采集一次某个数据域，结果同定时任务。
 	Collect(context.Context, *CollectRequest) (*CollectReply, error)
 	GetBackfill(context.Context, *GetBackfillRequest) (*BackfillJob, error)
+	// ListBackfills 最近创建的回补任务，包括进行中和已完成的任务。
+	ListBackfills(context.Context, *ListBackfillsRequest) (*ListBackfillsReply, error)
 	// ListQualityIssues 最近的校验与对账问题。
 	ListQualityIssues(context.Context, *ListQualityIssuesRequest) (*ListQualityIssuesReply, error)
 	// ListSourceAvailability 业务深度方案 N-08：数据源近 N 日可用率与主源中断时段，来自 source_state_log。
@@ -52,6 +55,7 @@ func RegisterDatahubHTTPServer(s *http.Server, srv DatahubHTTPServer) {
 	r.POST("/v1/datahub/sources/{source}/enabled", _Datahub_SetSourceEnabled0_HTTP_Handler(srv))
 	r.POST("/v1/datahub/backfill", _Datahub_Backfill0_HTTP_Handler(srv))
 	r.GET("/v1/datahub/backfill/{id}", _Datahub_GetBackfill0_HTTP_Handler(srv))
+	r.GET("/v1/datahub/backfills", _Datahub_ListBackfills0_HTTP_Handler(srv))
 	r.POST("/v1/datahub/collect/{domain}", _Datahub_Collect0_HTTP_Handler(srv))
 	r.GET("/v1/datahub/quality", _Datahub_ListQualityIssues0_HTTP_Handler(srv))
 	r.GET("/v1/datahub/task-runs", _Datahub_ListTaskRuns0_HTTP_Handler(srv))
@@ -146,6 +150,25 @@ func _Datahub_GetBackfill0_HTTP_Handler(srv DatahubHTTPServer) func(ctx http.Con
 	}
 }
 
+func _Datahub_ListBackfills0_HTTP_Handler(srv DatahubHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in ListBackfillsRequest
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationDatahubListBackfills)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.ListBackfills(ctx, req.(*ListBackfillsRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*ListBackfillsReply)
+		return ctx.Result(200, reply)
+	}
+}
+
 func _Datahub_Collect0_HTTP_Handler(srv DatahubHTTPServer) func(ctx http.Context) error {
 	return func(ctx http.Context) error {
 		var in CollectRequest
@@ -234,6 +257,8 @@ type DatahubHTTPClient interface {
 	// Collect 立即采集一次某个数据域，结果同定时任务。
 	Collect(ctx context.Context, req *CollectRequest, opts ...http.CallOption) (rsp *CollectReply, err error)
 	GetBackfill(ctx context.Context, req *GetBackfillRequest, opts ...http.CallOption) (rsp *BackfillJob, err error)
+	// ListBackfills 最近创建的回补任务，包括进行中和已完成的任务。
+	ListBackfills(ctx context.Context, req *ListBackfillsRequest, opts ...http.CallOption) (rsp *ListBackfillsReply, err error)
 	// ListQualityIssues 最近的校验与对账问题。
 	ListQualityIssues(ctx context.Context, req *ListQualityIssuesRequest, opts ...http.CallOption) (rsp *ListQualityIssuesReply, err error)
 	// ListSourceAvailability 业务深度方案 N-08：数据源近 N 日可用率与主源中断时段，来自 source_state_log。
@@ -287,6 +312,20 @@ func (c *DatahubHTTPClientImpl) GetBackfill(ctx context.Context, in *GetBackfill
 	pattern := "/v1/datahub/backfill/{id}"
 	path := binding.EncodeURL(pattern, in, true)
 	opts = append(opts, http.Operation(OperationDatahubGetBackfill))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListBackfills 最近创建的回补任务，包括进行中和已完成的任务。
+func (c *DatahubHTTPClientImpl) ListBackfills(ctx context.Context, in *ListBackfillsRequest, opts ...http.CallOption) (*ListBackfillsReply, error) {
+	var out ListBackfillsReply
+	pattern := "/v1/datahub/backfills"
+	path := binding.EncodeURL(pattern, in, true)
+	opts = append(opts, http.Operation(OperationDatahubListBackfills))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
 	if err != nil {

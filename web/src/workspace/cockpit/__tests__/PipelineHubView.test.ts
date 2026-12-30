@@ -489,16 +489,16 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     expect(srcTbl.text()).not.toContain('cov_unk')
     expect(srcTbl.find('.src-tbl td.danger.sla-strong').exists()).toBe(true)
 
-    // Wire topology @select-node & @collect-domain directly to 补采该域 / 配置源
+    // 从实际可见域节点进入操作栏
     const topo = w.findComponent(NtPipelineTopology)
-    topo.vm.$emit('select-node', { kind: 'domain', id: 'daily_bar', label: '日线', status: 'warn', statusText: '预警' })
+    await topo.get('[aria-label^="数据域 "]').trigger('click')
     await flushPromises()
     expect(w.find('.pipe-topo-actions').text()).toContain('补采该域')
     expect(w.find('.pipe-topo-actions').text()).toContain('配置源')
     mocks.collectDomain.mockResolvedValue({})
-    topo.vm.$emit('collect-domain', 'sector')
+    await w.get('.pipe-topo-actions button').trigger('click')
     await flushPromises()
-    expect(mocks.collectDomain).toHaveBeenCalledWith('sector')
+    expect(mocks.collectDomain).toHaveBeenCalledWith('daily_bar')
 
     // 4) Eliminate false-green PIT / survivorship / partition badges
     const pitItems = w.findAll('.pit-item')
@@ -580,12 +580,12 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
 
     // 122B has no kv/queue telemetry -> falls back to real error budget 1/10 (10.0%)
     const core122b = w.find('[data-core="122b"]')
-    expect(core122b.text()).toContain('错误预算')
+    expect(core122b.text()).toContain('累计失败率')
     expect(core122b.text()).toContain('1/10 (10.0%)')
 
-    // Kronos is online-verified but unconfigured -> distinct 未配置 status & consistent 时序调用 label
+    // 没有对应统计行，配置状态无法核验
     const coreKronos = w.find('[data-core="kronos"]')
-    expect(coreKronos.text()).toContain('未配置')
+    expect(coreKronos.get('.nt-badge').text()).toContain('未核验')
     expect(coreKronos.text()).toContain('时序调用')
 
     // GPU telemetry integrates tempC, powerW, brainTokensPerHour
@@ -636,8 +636,71 @@ describe('PipelineHubView ④ 数据管线中枢 (V3 DataOps & Compute Telemetry
     const w = mount(PipeModelUsage)
     await flushPromises()
     const core122b = w.find('[data-core="122b"]')
-    expect(core122b.text()).toContain('在线')
+    expect(core122b.text()).toContain('已配置')
+    expect(core122b.text()).toContain('未核验')
+    expect(core122b.text()).not.toContain('在线')
     expect(core122b.text()).toContain('50%')
+  })
+
+  it('拓扑筛选、重置与关闭同步清理操作栏，热图缩放生效', async () => {
+    setupOnlineMocks()
+    const w = mount(PipelineHubView)
+    await flushPromises()
+    const topo = w.getComponent(NtPipelineTopology)
+    const tap = (text: string) => topo.findAll('button').find((b) => b.text() === text)!.trigger('click')
+    const select = () => topo.get('[aria-label^="数据域 "]').trigger('keydown.enter')
+    await select()
+    expect(topo.findAll('.pipe-topo-actions')).toHaveLength(1)
+    expect(topo.find('.topo-inspector').exists()).toBe(false)
+    await tap('未启用')
+    expect(topo.find('.pipe-topo-actions').exists()).toBe(false)
+    await tap('重置')
+    expect(topo.find('.node.dimmed').exists()).toBe(false)
+    await select()
+    await tap('关闭')
+    expect(topo.find('.node.focused').exists()).toBe(false)
+    await select()
+    await tap('重置')
+    expect(topo.find('.pipe-topo-actions').exists()).toBe(false)
+    await tap('HEAT')
+    await tap('+')
+    expect(topo.get('.topo-heat__tbl').attributes('style')).toContain('1.15')
+    expect(mocks.collectDomain).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('历史全部失败且模型未配置时，不将模型标为在线', async () => {
+    setupOnlineMocks()
+    const tier = { tier: 'fast', model: 'qwen-7b', calls: 17692, failures: 17692, totalTokens: 0 }
+    mocks.brainStats.mockResolvedValue([{ ...tier, configured: false }])
+    mocks.brainUsage.mockResolvedValue({ tiers: [tier], total: tier })
+    const w = mount(PipeModelUsage)
+    await flushPromises()
+    const core = w.get('[data-core="7b"]')
+    expect(core.text()).toContain('未配置')
+    expect(core.text()).not.toContain('在线')
+    expect(core.text()).toContain('17692/17692')
+    w.unmount()
+  })
+
+  it('回补历史 404 不显示空记录，纠正日期立即清除校验错误', async () => {
+    setupOnlineMocks()
+    sessionStorage.clear()
+    mocks.listBackfills.mockRejectedValue(new ApiError('HTTP 404', 404))
+    const w = mount(PipeBackfill)
+    await flushPromises()
+    expect(w.text()).toContain('HTTP 404')
+    expect(w.text()).toContain('仅能查询本会话')
+    expect(w.text()).not.toContain('暂无回补任务记录')
+    expect(w.text()).not.toContain('0 任务')
+    await w.get('[aria-label="开始日期"]').setValue('2026-12-29')
+    await w.get('[aria-label="结束日期"]').setValue('2026-12-28')
+    await w.get('form').trigger('submit')
+    expect(w.text()).toContain('开始日期必须')
+    await w.get('[aria-label="结束日期"]').setValue('2026-12-29')
+    expect(w.text()).not.toContain('开始日期必须')
+    expect(mocks.startBackfill).not.toHaveBeenCalled()
+    w.unmount()
   })
 
   it('PipeBackfill：任务列表 500 时写没取到，不写暂无任务', async () => {

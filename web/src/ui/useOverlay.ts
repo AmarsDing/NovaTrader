@@ -56,6 +56,7 @@ export interface OverlayHandle {
   open: (opts?: { ownerDocument?: Document | null }) => void
   close: () => void
   isTop: () => boolean
+  isTopModal: () => boolean
 }
 
 export interface ImperativeOverlayToken {
@@ -132,10 +133,18 @@ export function useOverlay(onEsc?: () => void, options: OverlayOptions = {}): Ov
     return id > 0 && stack.length > 0 && stack[stack.length - 1].id === id
   }
 
+  // 提示浮层可先消费 Escape，但不接管父窗口的 Tab 循环。
+  function isTopModal(): boolean {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i].blocking) return stack[i].id === id
+    }
+    return isTop()
+  }
+
   onScopeDispose(() => {
     const index = stack.findIndex((entry) => entry.id === id)
     if (index >= 0) stack.splice(index, 1)
   })
 
-  return { visible, zIndex, open, close, isTop }
+  return { visible, zIndex, open, close, isTop, isTopModal }
 }

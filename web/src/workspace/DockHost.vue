@@ -7,7 +7,8 @@
  *   Undo/Redo 原子恢复；账号切换自动 resetHistory() 并重载对应账号布局；
  * - 弹窗标题统一设置为 `'${panel.title} — NovaTrader'` 并抑制独立窗原生 contextmenu。
  */
-import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import { createDockview, type DockviewApi, type DockviewTheme, type IDockviewPanel } from 'dockview-core'
 import { useAuthStore } from '@/stores/auth'
 import { useLayoutStore } from '@/stores/layout'
@@ -59,7 +60,8 @@ const DEFAULT_PANEL_CONSTRAINTS: PanelMinConstraints = {
 const PANEL_MIN_CONSTRAINTS: Record<string, PanelMinConstraints> = {
   'trade-bar': { minimumWidth: 420, minimumHeight: 190 },
   screener: { minimumWidth: 520, minimumHeight: 240 },
-  market: { minimumWidth: 360, minimumHeight: 220 },
+  // 窄行情工具栏按容器换行，1280 桌面仍可并排显示两份行情、信号和报价。
+  market: { minimumWidth: 310, minimumHeight: 220 },
   'quote-sidebar': { minimumWidth: 280, minimumHeight: 240 },
   'market-board': { minimumWidth: 360, minimumHeight: 220 },
   'limit-ladder': { minimumWidth: 320, minimumHeight: 220 },
@@ -85,6 +87,27 @@ const layout = useLayoutStore()
 const symbolStore = useSymbolStore()
 
 const activeDeskId = ref<string>('')
+const tabMenu = shallowRef<{ x: number; y: number; anchor: HTMLElement | null; items: NtContextMenuItem[] } | null>(null)
+
+/** 保留 Dockview 的页签命中和长按识别，交由统一菜单负责方向键、弹层定位与回焦。 */
+function showTabMenu(params: Parameters<typeof buildPanelTabMenu>[0]) {
+  const { event } = params
+  event.preventDefault()
+  const anchor = (event.target as Element | null)?.closest<HTMLElement>('.dv-tab') ?? null
+  anchor?.focus({ preventScroll: true })
+  const rect = anchor?.getBoundingClientRect()
+  const keyboard = event.clientX === 0 && event.clientY === 0
+  tabMenu.value = {
+    x: keyboard && rect ? rect.left : event.clientX,
+    y: keyboard && rect ? rect.bottom : event.clientY,
+    anchor,
+    items: buildPanelTabMenu(params).map((item, idx) => {
+      const id = `tab-action-${idx}`
+      return typeof item === 'string' ? { id, divider: true } : { id, label: item.label, disabled: item.disabled, action: item.action }
+    }),
+  }
+  return []
+}
 const activePanelRef = ref<string>('')
 const canSplitActive = ref(false)
 const canCloseOthersActive = ref(false)
@@ -108,7 +131,7 @@ function accountKey(): string {
 
 function captureAtomicSnapshot() {
   if (!api) return null
-  return createLayoutBundle(api.toJSON(), allPanelLinkGroups())
+  return createLayoutBundle(api.toJSON(), allPanelLinkGroups(), activeDeskId.value)
 }
 
 function syncSymbolStoreLinkGroups(map: Record<string, SymbolLinkGroup>): void {
@@ -347,9 +370,11 @@ function applyLayout(next: unknown, opts: { persist?: boolean; record?: boolean;
   if (opts.record !== false) recordLayout(captureAtomicSnapshot())
   const bundle = isLayoutBundle(next) ? next : null
   const dockJson = bundle ? bundle.dock : next
+  activeDeskId.value = ''
   applying = true
   try {
     api.fromJSON(dockJson as never)
+    if (bundle?.deskId && getDesk(bundle.deskId) && api.panels.length) activeDeskId.value = bundle.deskId
   } catch {
     api.clear()
     buildDefault(api)
@@ -580,7 +605,7 @@ onMounted(() => {
     createTabComponent: renderers.createTabComponent,
     createWatermarkComponent: renderers.createWatermarkComponent,
     // G2 面板菜单：tab 右键/长按菜单项纯层（与可见控件一一镜像）。
-    getTabContextMenuItems: buildPanelTabMenu,
+    getTabContextMenuItems: showTabMenu,
     disableFloatingGroups: false,
     popoutUrl: '/popout.html',
   })
@@ -726,6 +751,15 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="host" class="dock-host" />
+    <NtContextMenu
+      :open="!!tabMenu"
+      :x="tabMenu?.x ?? 0"
+      :y="tabMenu?.y ?? 0"
+      :items="tabMenu?.items ?? []"
+      :ignore-outside="tabMenu?.anchor"
+      aria-label="面板操作"
+      @close="tabMenu = null"
+    />
   </div>
 </template>
 
@@ -838,5 +872,11 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+
+/* 连续复制分屏可能超出整组最小宽度。允许在该分组中滚动到末栏。 */
+.dock-host :deep(.dv-grid-view .dv-split-view-container.dv-horizontal) {
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 </style>

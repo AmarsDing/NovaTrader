@@ -2,7 +2,7 @@
 /**
  * 涨停梯队（M02 涨停生态核心展示，W1-T3 升级）：
  * - 个股一律走 SymbolName stacked（零 store 直连，经 shell-bridge 解析）；
- * - 显式渲染开板/回封次数 openCount（>0 时展示「开N」微标）；
+ * - 开板次数与首封时间、金额并列，保留真实零值；
  * - 炸板（status === 'BROKEN'）采用空心琥珀 --nt-warn「炸」徽标（严禁实心 --nt-up 红底，符合 HC-06）；
  * - 右列 = 板块角标 + 封单额 compactAmount + 首封时间 formatMinute（缺位显 —）。
  */
@@ -33,9 +33,6 @@ function isBroken(s: LadderStock): boolean {
   return String(s.status || '').toUpperCase() === 'BROKEN'
 }
 
-function hasOpens(s: LadderStock): boolean {
-  return typeof s.openCount === 'number' && Number.isFinite(s.openCount) && s.openCount > 0
-}
 </script>
 
 <template>
@@ -56,17 +53,15 @@ function hasOpens(s: LadderStock): boolean {
           >
             <div class="nt-ladder__id">
               <SymbolName :code="s.symbol" :name="s.name" mode="stacked" />
-              <div v-if="isBroken(s) || hasOpens(s)" class="nt-ladder__flags">
+              <div v-if="isBroken(s)" class="nt-ladder__flags">
                 <span v-if="isBroken(s)" class="nt-ladder__broken-badge" title="炸板">炸</span>
-                <span v-if="hasOpens(s)" class="nt-ladder__open-cnt mono" :title="`盘中开板 ${s.openCount} 次`">
-                  开{{ s.openCount }}
-                </span>
               </div>
             </div>
             <span class="nt-ladder__meta">
               <NtBoardTag :code="s.symbol" />
+              <span class="nt-ladder__time">首封 {{ formatMinute(s.firstSealAt) || '—' }}</span>
+              <span class="nt-ladder__open-cnt mono" :title="s.openCount == null ? '开板次数未返回' : `盘中开板 ${s.openCount} 次`">开{{ s.openCount ?? '—' }}</span>
               <b class="nt-ladder__seal">{{ compactAmount(s.sealAmount) }}</b>
-              <span class="nt-ladder__time">{{ formatMinute(s.firstSealAt) || '—' }}</span>
             </span>
           </li>
         </ul>
@@ -88,8 +83,9 @@ function hasOpens(s: LadderStock): boolean {
 }
 
 .nt-ladder__tier {
-  flex: 1 0 144px;
-  min-width: 140px;
+  container-type: inline-size;
+  flex: 1 0 200px;
+  min-width: 200px;
   background: var(--nt-data-bg);
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
@@ -202,6 +198,26 @@ function hasOpens(s: LadderStock): boolean {
   gap: 2px;
   flex: none;
   text-align: right;
+}
+
+@container (min-width: 440px) {
+  .nt-ladder__stock {
+    display: grid;
+    grid-template-columns: 1.5fr 4fr;
+  }
+
+  .nt-ladder__meta {
+    display: grid;
+    grid-template-columns: 1fr 1.5fr 1fr 1.5fr;
+    gap: 8px;
+    align-items: center;
+    justify-items: end;
+  }
+
+  /* 主板没有板块角标，仍为它保留第一列，避免同一梯队的后续指标错位。 */
+  .nt-ladder__time {
+    grid-column: 2;
+  }
 }
 
 .nt-ladder__seal {

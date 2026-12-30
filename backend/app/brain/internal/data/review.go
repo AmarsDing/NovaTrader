@@ -348,6 +348,8 @@ func saveReviewTx(ctx context.Context, c *ent.DailyReviewClient, day time.Time, 
 	}
 	if model != "" {
 		u.SetModel(model)
+	} else {
+		u.ClearModel()
 	}
 	n, err := u.Save(ctx)
 	if err != nil {

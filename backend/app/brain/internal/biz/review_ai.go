@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -780,8 +781,10 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 		segments[string(seg)] = entry
 	}
 
+	beforeSynthesis := len(models)
 	summary, lessons := uc.synthesizeReview(ctx, trace, decisionID, seal, segments, allFacts, &trail, &omitted, &models, &tags)
-	observedDegraded = degradedCount > 0
+	synthesisMissing := len(models) == beforeSynthesis
+	observedDegraded = degradedCount > 0 || synthesisMissing
 
 	stats := map[string]any{
 		"segments":          segments,
@@ -789,7 +792,8 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 		"omitted_count":     omitted,
 		"model":             strings.Join(models, ","),
 		"sealed_at":         seal.Format("2006-01-02 15:04"),
-		"partial":           len(missingSet) > 0 || degradedCount > 0,
+		"partial":           len(missingSet) > 0 || observedDegraded,
+		"synthesis_missing": synthesisMissing,
 		"degraded_segments": degradedCount,
 		"missing": func() []string {
 			var out []string
@@ -802,7 +806,13 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 	}
 	pctx, pcancel := persistCtx(ctx)
 	defer pcancel()
-	model := strings.Join(models, ",")
+	model := reviewModelID(models)
+	stats["models"] = models
+	stats["prompts"] = tags
+	stats["quality"] = reviewQuality(len(segments), degradedCount, len(missingSet))
+	if synthesisMissing && stats["quality"] == "complete" {
+		stats["quality"] = "partial"
+	}
 	// M13-T07②：AI 日复盘落盘与 strategy.review 事件同一事务（trace 沿用本次研判链路）。
 	title := "AI 日复盘 " + day.Format("01.02")
 	if err := uc.reviews.SaveReviewWithEvent(pctx, day, reviewAIKind, withDisclosure(summary), stats, lessons, model, trace, title); err != nil {
@@ -811,8 +821,8 @@ func (uc *Usecase) GenerateAIReview(ctx context.Context, day time.Time) (retErr 
 	if err := uc.decisions.Finish(pctx, decisionID, DecisionRecord{
 		Kind: "review_ai", TraceID: trace,
 		Content:       toMap(map[string]any{"summary": summary, "segments": segments, "lessons": lessons}),
-		PromptVersion: strings.Join(tags, ","), Model: model,
-		Degraded: degradedCount > 0, LatencyMS: int(uc.now().Sub(start).Milliseconds()),
+		PromptVersion: reviewModelID(tags), Model: model,
+		Degraded: observedDegraded, LatencyMS: int(uc.now().Sub(start).Milliseconds()),
 	}); err != nil {
 		return fmt.Errorf("brain: finish decision: %w", err)
 	}
@@ -932,4 +942,31 @@ func (uc *Usecase) Review(ctx context.Context, day time.Time, kind string) (cont
 		return "", nil, nil, "", time.Time{}, fmt.Errorf("%w: %s 没有 kind=%s 的复盘", ErrNotFound, effDay.Format("2006-01-02"), kind)
 	}
 	return content, stats, lessons, model, effDay, nil
+}
+
+// 逐段模型保留在统计字段；索引只存去重短名或稳定摘要。
+func reviewModelID(models []string) string {
+	seen := map[string]bool{}
+	var ids []string
+	for _, v := range models {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			ids = append(ids, v)
+		}
+	}
+	name := strings.Join(ids, ",")
+	if len(name) <= 64 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("models-%x", sum[:16])
+}
+func reviewQuality(total, degraded, missing int) string {
+	if total > 0 && degraded >= total {
+		return "degraded"
+	}
+	if missing > 0 || degraded > 0 {
+		return "partial"
+	}
+	return "complete"
 }

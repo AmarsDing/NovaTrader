@@ -1,7 +1,7 @@
 /**
  * 盘中回放（业务深度方案第三期）：任选一个交易日，按时间轴重放情绪、涨停、异动和自己的成交。
  * 只用已落库的数据：情绪分时（每 5 分钟一个截面）、涨停池（首次封板时刻）、异动流水（触发时刻）、交易日志（开平时刻）。
- * 某一时刻的状态 = 该时刻及以前发生的事；炸板只在有「最后开板时刻」时按时刻算，否则按收盘状态。
+ * 某一时刻的状态 = 该时刻及以前发生的事；无开板时间的记录仅在收盘后显示最终状态。
  */
 import type { EmotionPathPoint, IntradayAlert } from '@/api/market'
 import type { JournalTrip } from '@/api/journal'
@@ -28,6 +28,11 @@ const ms = (s: string) => {
   return Number.isFinite(t) ? t : NaN
 }
 
+function onDay(stamp: string, day: string) {
+  const time = ms(stamp)
+  return Number.isFinite(time) && (!day || new Date(time + 8 * 3600_000).toISOString().slice(0, 10) === day)
+}
+
 export function replayTimes(points: EmotionPathPoint[], day: string): string[] {
   return points.map((p) => pointTime(p.time, day)).filter((t) => Number.isFinite(ms(t)))
 }
@@ -45,18 +50,21 @@ export function replayAt(
   let point: EmotionPathPoint | null = null
   for (const p of points) if (ms(pointTime(p.time, day)) <= now) point = p
   const sealed = boards
-    .filter((b) => (b.direction || 'UP').toUpperCase() === 'UP' && b.firstSealAt && ms(b.firstSealAt) <= now)
+    .filter((b) => (b.direction || 'UP').toUpperCase() === 'UP' && onDay(b.firstSealAt, day) && ms(b.firstSealAt) <= now)
     .map((b) => {
-      const broken = (b.status || '').toUpperCase() === 'BROKEN'
       const breakAt = b.lastBreakAt ? ms(b.lastBreakAt) : NaN
-      return { symbol: b.symbol, at: b.firstSealAt, height: b.consecutive, brokenNow: broken && (!Number.isFinite(breakAt) || breakAt <= now) }
+      const resealAt = ms(b.lastSealAt)
+      const brokenNow = Number.isFinite(breakAt)
+        ? breakAt <= now && !(resealAt > breakAt && resealAt <= now)
+        : b.status.toUpperCase() === 'BROKEN' && now >= ms(pointTime('15:00', day || b.tradeDate))
+      return { symbol: b.symbol, at: b.firstSealAt, height: b.consecutive, brokenNow }
     })
     .sort((a, b) => ms(b.at) - ms(a.at))
-  const past = alerts.filter((a) => ms(a.time) <= now).sort((a, b) => ms(b.time) - ms(a.time)).slice(0, limit)
+  const past = alerts.filter((a) => onDay(a.time, day) && ms(a.time) <= now).sort((a, b) => ms(b.time) - ms(a.time)).slice(0, limit)
   const trades: ReplayState['trades'] = []
   for (const tr of trips) {
-    if (tr.openAt && ms(tr.openAt) <= now) trades.push({ symbol: tr.symbol, at: tr.openAt, kind: 'open', pnlPct: null })
-    if (tr.closeAt && ms(tr.closeAt) <= now) trades.push({ symbol: tr.symbol, at: tr.closeAt, kind: 'close', pnlPct: tr.pnlPct })
+    if (onDay(tr.openAt, day) && ms(tr.openAt) <= now) trades.push({ symbol: tr.symbol, at: tr.openAt, kind: 'open', pnlPct: null })
+    if (onDay(tr.closeAt, day) && ms(tr.closeAt) <= now) trades.push({ symbol: tr.symbol, at: tr.closeAt, kind: 'close', pnlPct: tr.pnlPct })
   }
   trades.sort((a, b) => ms(b.at) - ms(a.at))
   return { time: t, point, sealed, alerts: past, trades }
@@ -64,6 +72,5 @@ export function replayAt(
 
 /** 只留在这个交易日（上海）内开仓或平仓的交易。 */
 export function tripsOnDay(trips: JournalTrip[], day: string): JournalTrip[] {
-  const on = (s: string) => !!s && new Date(ms(s) + 8 * 3600_000).toISOString().slice(0, 10) === day
-  return trips.filter((t) => on(t.openAt) || on(t.closeAt))
+  return trips.filter((t) => onDay(t.openAt, day) || onDay(t.closeAt, day))
 }

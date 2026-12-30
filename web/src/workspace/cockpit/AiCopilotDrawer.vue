@@ -10,7 +10,7 @@
  *   暂停/中止偏置遥测回显、错误条内联重试 / 切极速 7B 重试；
  * - 严守数据诚实纪律：引用按 validationReport.checks 交叉核验，不硬编码 verified: true，不静默回落 600519.SH。
  */
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { Analysis } from '@/api/brain'
 import {
   abortBrainCheckpoint,
@@ -50,6 +50,7 @@ import NtMissing from '@/ui/NtMissing.vue'
 import NtTooltip from '@/ui/NtTooltip.vue'
 import { getShellBridge } from '@/ui/shell-bridge'
 import { useOverlay } from '@/ui/useOverlay'
+import { queryFocusableElements } from '@/ui/modal-focus'
 import { useToast } from '@/ui/useToast'
 import { clock, messageOf, num, phaseName, pick, price, strategyLabel, type RawRecord } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
@@ -135,9 +136,10 @@ const messages = ref<CopilotChatEntry[]>([])
 
 const drawerRef = ref<HTMLElement | null>(null)
 const askInputRef = ref<HTMLInputElement | null>(null)
-const checkpoints = ref<RunCheckpoint[]>([])
-const checkpointsLoading = ref(false)
-const checkpointsOffline = ref(false)
+const unfinished = checkpointList(() => listBrainCheckpoints(30))
+const recent = checkpointList(() => listBrainCheckpoints(5, 'recent'))
+const snapshotFailure = ref<{ checkpoint: RunCheckpoint; reason: string } | null>(null)
+const loadingSnapshot = shallowRef<{ threadId: string } | null>(null)
 
 /** 任务指定的标的优先于全局当前标的；绝不静默回落 600519.SH。 */
 const taskSymbol = ref('')
@@ -276,7 +278,7 @@ const serializedPreview = computed(() =>
   }),
 )
 
-const effectiveQuestionRunes = computed(() => countRunes(serializedPreview.value.question))
+const selectedContexts = computed(() => contextAttachments.value.filter(item => item.enabled).length)
 const rawQuestionRunes = computed(() => countRunes(question.value))
 const questionOverCap = computed(() => rawQuestionRunes.value > MAX_ASK_QUESTION_RUNES)
 
@@ -339,7 +341,7 @@ async function executeSlashCommand(cmd: CopilotSlashCommand) {
 }
 
 function onAskKeydown(ev: KeyboardEvent) {
-  if (!slashMenuOpen.value) return
+  if (ev.isComposing || !slashMenuOpen.value) return
   if (ev.key === 'ArrowDown') {
     ev.preventDefault()
     slashActiveIdx.value = (slashActiveIdx.value + 1) % slashMatches.value.length
@@ -356,6 +358,35 @@ function onAskKeydown(ev: KeyboardEvent) {
     ev.preventDefault()
     ev.stopPropagation()
     question.value = ''
+  }
+}
+
+function onModeKeydown(ev: KeyboardEvent, index: number) {
+  if (busy.value) return
+  const count = COMPUTE_MODE_OPTIONS.length
+  let next: number
+  switch (ev.key) {
+    case 'ArrowLeft': case 'ArrowUp': next = (index + count - 1) % count; break
+    case 'ArrowRight': case 'ArrowDown': next = (index + 1) % count; break
+    case 'Home': next = 0; break
+    case 'End': next = count - 1; break
+    default: return
+  }
+  ev.preventDefault()
+  ev.stopPropagation()
+  computeMode.value = COMPUTE_MODE_OPTIONS[next]!.value
+  drawerRef.value?.querySelectorAll<HTMLButtonElement>('.mode-pill')[next]?.focus()
+}
+
+function onDrawerTab(ev: KeyboardEvent) {
+  const root = drawerRef.value
+  if (!root || !props.open || ev.defaultPrevented) return
+  const items = queryFocusableElements(root)
+  const first = items[0]
+  const last = items.at(-1)
+  if (ev.target === root || ev.target === (ev.shiftKey ? first : last)) {
+    ev.preventDefault()
+    ;(ev.shiftKey ? last : first)?.focus()
   }
 }
 
@@ -395,7 +426,7 @@ const hasReportSurface = computed(
 )
 
 const canResetSession = computed(
-  () => !busy.value && (hasReportSurface.value || messages.value.length > 0 || Boolean(error.value) || Boolean(statusNote.value)),
+  () => !busy.value && (hasReportSurface.value || messages.value.length > 0 || Boolean(error.value || statusNote.value || snapshotFailure.value || loadingSnapshot.value)),
 )
 
 const canExportMarkdown = computed(
@@ -598,6 +629,7 @@ const reportCitations = computed<DebateCitation[]>(() => {
 })
 
 let activeHandle: SseStreamHandle | null = null
+let streamRevision = 0
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
 let runStartedAtMs = 0
 let queued: { task: AiTask; symbol?: string; context?: string } | null = null
@@ -647,6 +679,9 @@ function stopElapsedTicker() {
 }
 
 function closeActiveHandle() {
+  loadingSnapshot.value = null
+  snapshotFailure.value = null
+  streamRevision++
   const handle = activeHandle
   activeHandle = null
   if (handle && handle.isActive()) {
@@ -680,22 +715,24 @@ function resetSession() {
   messages.value = []
 }
 
-async function loadCheckpoints(force = false) {
-  checkpointsLoading.value = true
-  try {
-    const settled = await withOfflineSettlement(
-      () => listBrainCheckpoints(30),
-      { fastFailIfOffline: !force },
-    )
-    if (settled.ok) {
-      checkpoints.value = settled.data
-      checkpointsOffline.value = false
-    } else {
-      checkpointsOffline.value = true
-    }
-  } finally {
-    checkpointsLoading.value = false
+// 每个列表有独立的缓存、加载和错误状态，历史查询失败不能把未完成数改为未知。
+function checkpointList(query: () => Promise<RunCheckpoint[]>) {
+  const state = reactive({ items: [] as RunCheckpoint[], loading: false, offline: false })
+  let revision = 0
+  async function load(force: boolean) {
+    const current = ++revision
+    state.loading = true
+    const result = await withOfflineSettlement(query, { fastFailIfOffline: !force })
+    if (current !== revision) return
+    if (result.ok) state.items = result.data
+    state.offline = !result.ok
+    state.loading = false
   }
+  return { state, load }
+}
+
+function loadCheckpoints(force = false) {
+  return Promise.all([unfinished.load(force), recent.load(force)])
 }
 
 function openModelConfig() {
@@ -725,8 +762,9 @@ function extractPartialTokenUsage(raw: RawRecord | undefined): SseTokenTelemetry
 
 async function hydratePartialTelemetry(tid: string) {
   if (!tid) return
+  const revision = streamRevision
   const settled = await withOfflineSettlement(() => getBrainCheckpoint(tid), { fastFailIfOffline: false })
-  if (settled.ok && settled.data.tokenUsage) {
+  if (revision === streamRevision && settled.ok && settled.data.tokenUsage) {
     telemetry.value = {
       ...telemetry.value,
       ...settled.data.tokenUsage,
@@ -741,16 +779,19 @@ function buildStreamCallbacks(opts: {
   mode: ComputeMode
   chatEntryId?: string
 }): SseEventCallbacks {
+  const revision = ++streamRevision
   const getChatEntry = () =>
     opts.chatEntryId ? messages.value.find((m) => m.id === opts.chatEntryId) ?? null : null
 
   return {
     onRunStarted(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       if (ev.symbol) sessionSymbol.value = normalizeCode(ev.symbol)
       statusNote.value = ev.resumed ? `已从检查点 ${ev.threadId.slice(0, 12)} 续跑` : ''
     },
     onStepUpdate(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       stages.value = applyStepToStages(stages.value, {
         stage: ev.stage,
@@ -762,6 +803,7 @@ function buildStreamCallbacks(opts: {
       })
     },
     onTokenDelta(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       const ch = (ev.channel || '').toLowerCase()
       if (ch === 'bull' || ch === 'bear' || ch === 'judge') {
@@ -791,14 +833,17 @@ function buildStreamCallbacks(opts: {
       }
     },
     onMissingTasks(ev) {
+      if (revision !== streamRevision) return
       missingTasks.value = ev.items
     },
     onValidationResult(ev) {
+      if (revision !== streamRevision) return
       validationReport.value = ev.report
       const entry = getChatEntry()
       if (entry) entry.validation = ev.report
     },
     onInlineCards(ev) {
+      if (revision !== streamRevision) return
       if (opts.kind === 'ask') {
         const entry = getChatEntry()
         if (entry) entry.inlineCards = ev.cards
@@ -808,6 +853,7 @@ function buildStreamCallbacks(opts: {
       }
     },
     onDone(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       runStatus.value = 'done'
       stopElapsedTicker()
@@ -857,6 +903,7 @@ function buildStreamCallbacks(opts: {
       void loadCheckpoints()
     },
     onPaused(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       runStatus.value = 'paused'
       stopElapsedTicker()
@@ -874,6 +921,7 @@ function buildStreamCallbacks(opts: {
       void loadCheckpoints()
     },
     onAborted(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       runStatus.value = 'aborted'
       stopElapsedTicker()
@@ -886,10 +934,11 @@ function buildStreamCallbacks(opts: {
       }
       const entry = getChatEntry()
       if (entry) entry.streaming = false
-      statusNote.value = '已中止当前流式研判并释放算力'
+      statusNote.value = '服务端已确认研判中止'
       void loadCheckpoints()
     },
     onFailed(ev) {
+      if (revision !== streamRevision) return
       if (ev.threadId) currentThreadId.value = ev.threadId
       runStatus.value = 'failed'
       stopElapsedTicker()
@@ -902,6 +951,7 @@ function buildStreamCallbacks(opts: {
       void loadCheckpoints()
     },
     onReconnect(info) {
+      if (revision !== streamRevision) return
       statusNote.value = `流连接波动，正在第 ${info.attempt} 次断点续连…`
     },
   }
@@ -952,18 +1002,22 @@ async function runAnalyze(customMode?: ComputeMode) {
   try {
     await handle.done
   } finally {
-    if (activeHandle === handle) activeHandle = null
-    if (runStatus.value === 'running') {
-      runStatus.value = 'done'
+    if (activeHandle === handle) {
+      activeHandle = null
+      if (runStatus.value === 'running') runStatus.value = 'done'
+      stopElapsedTicker()
+      await drainQueuedTask()
     }
-    stopElapsedTicker()
-    await drainQueuedTask()
   }
 }
 
 async function sendQuestion(custom?: string, overrideMode?: ComputeMode) {
   const raw = (custom ?? question.value).trim()
   if (!raw || busy.value) return
+  if (countRunes(raw) > MAX_ASK_QUESTION_RUNES) {
+    error.value = '提问超过 500 字，请缩短正文再发送'
+    return
+  }
 
   // 斜杠快指拦截（仅当用户在输入框直接提交时）
   if (custom === undefined && raw.startsWith('/')) {
@@ -992,6 +1046,9 @@ async function sendQuestion(custom?: string, overrideMode?: ComputeMode) {
   })
   const finalQuestion = serialized.question
   const finalPane = serialized.pane
+  if (serialized.attachedCount < selectedContexts.value) {
+    toast.info('上下文超出长度限制', `保留完整正文，已附加 ${serialized.attachedCount}/${selectedContexts.value} 项上下文`)
+  }
 
   question.value = ''
   error.value = ''
@@ -1034,12 +1091,14 @@ async function sendQuestion(custom?: string, overrideMode?: ComputeMode) {
   try {
     await handle.done
   } finally {
-    if (activeHandle === handle) activeHandle = null
-    const aiEntry = messages.value.find((m) => m.id === aiId)
-    if (aiEntry) aiEntry.streaming = false
-    if (runStatus.value === 'running') runStatus.value = 'done'
-    stopElapsedTicker()
-    await drainQueuedTask()
+    if (activeHandle === handle) {
+      activeHandle = null
+      const aiEntry = messages.value.find((m) => m.id === aiId)
+      if (aiEntry) aiEntry.streaming = false
+      if (runStatus.value === 'running') runStatus.value = 'done'
+      stopElapsedTicker()
+      await drainQueuedTask()
+    }
   }
 }
 
@@ -1056,9 +1115,11 @@ async function handleRetryAfterError(fallbackFast = false) {
 
 async function handlePause() {
   if (!canPause.value) return
+  const revision = streamRevision
   const tid = currentThreadId.value
   try {
     const cp = await pauseBrainCheckpoint(tid)
+    if (revision !== streamRevision || !busy.value) return
     if (cp?.tokenUsage) {
       telemetry.value = {
         ...telemetry.value,
@@ -1068,7 +1129,7 @@ async function handlePause() {
     }
     statusNote.value = '已发送暂停指令，将在当前阶段落盘检查点…'
   } catch (err) {
-    error.value = messageOf(err)
+    if (revision === streamRevision && busy.value) error.value = messageOf(err)
   }
 }
 
@@ -1076,6 +1137,8 @@ async function handleResume(cp?: RunCheckpoint) {
   const tid = cp?.threadId || currentThreadId.value
   if (!tid || busy.value || auth.isViewer()) return
   if (cp?.status === 'aborted' || (!cp && runStatus.value === 'aborted')) return
+  loadingSnapshot.value = null
+  snapshotFailure.value = null
 
   const sym = cp?.symbol || activeSymbol.value
   const kind: 'analyze' | 'ask' = cp ? (cp.kind === 'ask' ? 'ask' : 'analyze') : currentKind.value
@@ -1125,15 +1188,23 @@ async function handleResume(cp?: RunCheckpoint) {
 
 /** 真正通过 getBrainCheckpoint(threadId) 恢复已完成检查点的结构化研判快照（不重跑 LLM）。 */
 async function handleRestoreCheckpoint(cp: RunCheckpoint) {
-  if (busy.value || !cp.threadId) return
+  if (busy.value || loadingSnapshot.value || !cp.threadId || cp.status !== 'done') return
+  const attempt = { threadId: cp.threadId }
+  loadingSnapshot.value = attempt
+  snapshotFailure.value = null
   error.value = ''
-  statusNote.value = `正在加载检查点快照 ${cp.threadId.slice(0, 12)}…`
+  statusNote.value = ''
   const settled = await withOfflineSettlement(
     () => getBrainCheckpoint(cp.threadId),
     { fastFailIfOffline: false },
   )
-  if (!settled.ok) {
-    error.value = settled.reason || '无法读取检查点快照'
+  if (attempt !== loadingSnapshot.value || !props.open) return
+  loadingSnapshot.value = null
+  if (!settled.ok || settled.data.threadId !== cp.threadId || settled.data.status !== 'done') {
+    snapshotFailure.value = {
+      checkpoint: cp,
+      reason: settled.ok ? '检查点状态已变化，请刷新最近会话' : settled.reason || '无法读取检查点快照',
+    }
     statusNote.value = ''
     return
   }
@@ -1168,13 +1239,19 @@ function handleStop() {
   closeActiveHandle()
   telemetry.value = { ...telemetry.value, elapsedMs: elapsed }
   runStatus.value = 'aborted'
-  statusNote.value = '已秒停流式研判并释放算力'
+  queued = null
+  const revision = streamRevision
+  statusNote.value = tid ? '本地已停止接收，等待服务端确认中止' : '本地已停止接收，未取得任务编号，服务端状态未知'
   for (const m of messages.value) {
     if (m.streaming) m.streaming = false
   }
   if (tid) {
     void abortBrainCheckpoint(tid)
       .then((cp) => {
+        if (revision !== streamRevision || runStatus.value !== 'aborted') return
+        statusNote.value = cp?.threadId === tid && cp.status === 'aborted'
+          ? '服务端已确认研判中止'
+          : '本地已停止接收，服务端尚未确认中止'
         if (cp?.tokenUsage) {
           telemetry.value = {
             ...telemetry.value,
@@ -1184,7 +1261,9 @@ function handleStop() {
         }
       })
       .catch(() => {
-        /* 流已主动断连，服务端若已结束则忽略 */
+        if (revision === streamRevision && runStatus.value === 'aborted') {
+          statusNote.value = '本地已停止接收，中止请求失败，请刷新检查点核实'
+        }
       })
       .finally(() => {
         void loadCheckpoints()
@@ -1518,6 +1597,7 @@ watch(
         }
       })
     } else {
+      loadingSnapshot.value = null
       overlay.close()
       taskSymbol.value = ''
       taskLabel.value = ''
@@ -1550,6 +1630,8 @@ onBeforeUnmount(() => {
     tabindex="-1"
     aria-label="NovaBrain 随行智脑研判抽屉"
     :aria-hidden="!props.open"
+    :inert="!props.open"
+    @keydown.tab="onDrawerTab"
   >
     <!-- 单行紧凑标题栏 (36px) -->
     <header class="drawer-head">
@@ -1557,14 +1639,14 @@ onBeforeUnmount(() => {
         <span class="ai-icon" aria-hidden="true">✦</span>
         <h2 class="drawer-title">NovaBrain</h2>
         <NtHint
-          text="AI 仅产出评分、理由与证据索引，永不直接下单；价格与仓位由确定性规则计算并过 R01–R17 风控链。独立 SSE 50ms 批刷流式通道，支持随时暂停与 Abort 秒停释放 GPU 算力。"
+          text="AI 仅产出评分、理由与证据索引，永不直接下单。停止会断开本地接收，取得任务编号后还会向服务端请求中止。按 Esc 退出智脑并回到入口。"
           placement="bottom"
         />
-        <span v-if="hasActiveSymbol" class="drawer-symbol mono">
-          {{ activeSymbol }}<template v-if="!taskSymbol && symbolStore.name"> {{ symbolStore.name }}</template>
-        </span>
+        <span v-if="hasActiveSymbol" class="drawer-symbol mono" :title="!taskSymbol ? symbolStore.name : activeSymbol">{{ activeSymbol }}</span>
         <span v-else class="drawer-symbol drawer-symbol--empty">未选标的</span>
-        <NtBadge v-if="taskLabel" tone="ai">{{ taskLabel }}</NtBadge>
+        <span v-if="taskLabel || (!taskSymbol && symbolStore.name)" class="drawer-name" :title="taskLabel || symbolStore.name">
+          {{ taskLabel || symbolStore.name }}
+        </span>
       </div>
 
       <div class="drawer-head__right">
@@ -1576,7 +1658,7 @@ onBeforeUnmount(() => {
             aria-label="新会话 / 清空"
             @click="resetSession"
           >
-            新会话
+            <NtIcon name="plus" :size="16" />
           </button>
         </NtTooltip>
         <NtButton
@@ -1599,14 +1681,16 @@ onBeforeUnmount(() => {
     <!-- 紧凑单行顶部控制栏 (34px)：3 档算力 + 暂停/继续/停止 + 未完成(N) 检查点 -->
     <div class="ctrl-bar" role="toolbar" aria-label="算力档位与任务控制">
       <div class="mode-pills" role="radiogroup" aria-label="算力档位">
-        <NtTooltip v-for="opt in COMPUTE_MODE_OPTIONS" :key="opt.value" :text="opt.hint" placement="bottom">
+        <NtTooltip v-for="(opt, index) in COMPUTE_MODE_OPTIONS" :key="opt.value" :text="opt.hint" placement="bottom">
           <button
             type="button"
             role="radio"
             class="mode-pill"
             :class="{ 'is-active': computeMode === opt.value }"
             :aria-checked="computeMode === opt.value"
+            :tabindex="computeMode === opt.value ? 0 : -1"
             :disabled="busy"
+            @keydown="onModeKeydown($event, index)"
             @click="computeMode = opt.value"
           >
             {{ opt.label }}
@@ -1646,7 +1730,7 @@ onBeforeUnmount(() => {
           </button>
         </NtTooltip>
 
-        <NtTooltip text="立即中止 SSE 请求并释放算力" placement="bottom">
+        <NtTooltip text="停止本地接收，有任务编号时请求服务端中止" placement="bottom">
           <button
             type="button"
             class="life-btn life-btn--stop"
@@ -1662,9 +1746,9 @@ onBeforeUnmount(() => {
         </NtTooltip>
 
         <CheckpointDropdown
-          :checkpoints="checkpoints"
-          :loading="checkpointsLoading"
-          :offline="checkpointsOffline"
+          :checkpoints="unfinished.state.items"
+          :loading="unfinished.state.loading"
+          :offline="unfinished.state.offline"
           :busy="busy"
           :disabled="auth.isViewer()"
           :active-thread-id="currentThreadId"
@@ -1701,9 +1785,16 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p v-if="statusNote" class="status-note" aria-live="polite">{{ statusNote }}</p>
+      <p v-if="loadingSnapshot" class="status-note" aria-live="polite">正在加载检查点快照 {{ loadingSnapshot.threadId.slice(0, 12) }}…</p>
+      <p v-else-if="statusNote" class="status-note" aria-live="polite">{{ statusNote }}</p>
 
-      <div v-if="error" class="err-box" role="alert">
+      <div v-if="snapshotFailure" class="err-box" role="alert">
+        <span class="err-box__msg">{{ snapshotFailure.reason }}</span>
+        <button type="button" class="err-btn" :disabled="busy" @click="handleRestoreCheckpoint(snapshotFailure.checkpoint)">
+          重试查看
+        </button>
+      </div>
+      <div v-else-if="error" class="err-box" role="alert">
         <span class="err-box__msg">{{ error }}</span>
         <div class="err-box__acts">
           <button type="button" class="err-btn" :disabled="busy" @click="handleRetryAfterError(false)">
@@ -1906,10 +1997,10 @@ onBeforeUnmount(() => {
         v-if="!hasReportSurface && !messages.length && !busy"
         :symbol="activeSymbol"
         :symbol-name="taskSymbol ? '' : symbolStore.name || ''"
-        :checkpoints="checkpoints"
-        :loading="checkpointsLoading"
-        :offline="checkpointsOffline"
-        :busy="busy"
+        :checkpoints="recent.state.items"
+        :loading="recent.state.loading"
+        :offline="recent.state.offline"
+        :busy="busy || Boolean(loadingSnapshot)"
         :readonly="auth.isViewer()"
         @launch-playbook="handleLaunchPlaybook"
         @launch-role="handleLaunchCommitteeRole"
@@ -1987,6 +2078,10 @@ onBeforeUnmount(() => {
           </li>
         </ul>
 
+        <div v-if="selectedContexts && question.trim()" class="context-count mono" role="status">
+          上下文 {{ serializedPreview.attachedCount }}/{{ selectedContexts }}
+          <template v-if="serializedPreview.attachedCount < selectedContexts"> · 超限部分不发送</template>
+        </div>
         <form class="ask-form" @submit.prevent="sendQuestion()">
           <input
             ref="askInputRef"
@@ -2000,10 +2095,10 @@ onBeforeUnmount(() => {
           />
           <span
             class="rune-counter mono"
-            :class="{ 'is-warn': effectiveQuestionRunes >= 420 && !questionOverCap, 'is-over': questionOverCap }"
-            :title="`后端问题上限 ${MAX_ASK_QUESTION_RUNES} 字（含已勾选上下文）`"
+            :class="{ 'is-warn': rawQuestionRunes >= 420 && !questionOverCap, 'is-over': questionOverCap }"
+            title="正文优先，剩余字数用于附加完整上下文"
           >
-            {{ effectiveQuestionRunes }}/{{ MAX_ASK_QUESTION_RUNES }}
+            {{ rawQuestionRunes }}/{{ MAX_ASK_QUESTION_RUNES }}
           </span>
           <NtButton
             type="submit"
@@ -2099,8 +2194,15 @@ onBeforeUnmount(() => {
 }
 
 .drawer-symbol {
+  flex: none;
   font-size: var(--nt-fs-caption);
   color: var(--nt-ai);
+  white-space: nowrap;
+}
+
+.drawer-name {
+  min-width: 0;
+  font-size: var(--nt-fs-caption);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2279,6 +2381,7 @@ onBeforeUnmount(() => {
 }
 
 .drawer-body {
+  overscroll-behavior: contain;
   flex: 1;
   overflow-y: auto;
   padding: 10px 14px;
@@ -2616,7 +2719,14 @@ onBeforeUnmount(() => {
   color: var(--nt-ai);
 }
 
-@container (max-width: 390px) {
+@container (max-width: 420px) {
+  .ai-icon { display: none; }
+  .drawer-head, .ctrl-bar { padding-inline: 8px; gap: 4px; }
+  .drawer-head__left, .drawer-head__right, .ctrl-actions { gap: 4px; }
+  .mode-pill, .life-btn, .reset-btn, .close-btn { padding-inline: 4px; }
+}
+
+@container (max-width: 335px) {
   .ctrl-bar {
     flex-wrap: wrap;
     row-gap: 6px;
@@ -2934,6 +3044,12 @@ onBeforeUnmount(() => {
   outline: none;
   border-color: var(--nt-ai);
   box-shadow: 0 0 0 2px var(--nt-focus-ring);
+}
+
+.context-count {
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
+  margin-bottom: 4px;
 }
 
 .rune-counter {

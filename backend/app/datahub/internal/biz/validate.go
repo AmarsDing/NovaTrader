@@ -41,6 +41,7 @@ type SnapshotRules struct {
 	// Trading 为真时检查行情时间是否落后；集合竞价和连续竞价时段为真。
 	Trading  bool
 	MinCount int
+	CloseAt  time.Time // 收盘补采按当日撮合时刻校验，不要求休市后行情时间继续前进
 }
 
 // CheckSnapshots 清洗一轮快照：隔离结构/未来时间异常，逐证券标记行情过期。
@@ -55,16 +56,25 @@ func CheckSnapshots(items []Snapshot, r SnapshotRules) ([]Snapshot, []Issue, err
 	out := items[:0:0]
 	fresh := 0
 	future := 0
+	horizon := r.Now.Add(time.Minute)
+	if r.Trading {
+		horizon = r.Now.Add(time.Second)
+	}
+	seen := make(map[string]bool, len(items))
 	for _, s := range items {
 		if _, err := symbol.Parse(s.Symbol); err != nil {
 			continue
 		}
-		if s.Last < 0 || s.High < 0 || s.Low < 0 || s.Volume < 0 || s.Amount < 0 || (s.High > 0 && s.Low > 0 && s.High < s.Low) {
+		if seen[s.Symbol] {
+			return nil, issues, fmt.Errorf("重复快照 %s，拒绝冲突批次", s.Symbol)
+		}
+		seen[s.Symbol] = true
+		if math.IsNaN(s.Last+s.High+s.Low+s.Amount+s.Open+s.PreClose) || math.IsInf(s.Last+s.High+s.Low+s.Amount+s.Open+s.PreClose, 0) || s.Last < 0 || s.High < 0 || s.Low < 0 || s.Volume < 0 || s.Amount < 0 || (s.High > 0 && s.Low > 0 && s.High < s.Low) {
 			issues = append(issues, Issue{Check: CheckOutlier, Symbol: s.Symbol, Severity: "warn",
 				Message: fmt.Sprintf("快照价量不合法：last=%v high=%v low=%v vol=%v", s.Last, s.High, s.Low, s.Volume)})
 			continue
 		}
-		if !s.Time.IsZero() && s.Time.After(r.Now.Add(time.Minute)) {
+		if !s.Time.IsZero() && s.Time.After(horizon) {
 			future++
 			continue
 		}
@@ -74,6 +84,8 @@ func CheckSnapshots(items []Snapshot, r SnapshotRules) ([]Snapshot, []Issue, err
 			reason = "源头已标记行情过期"
 		case s.Time.IsZero():
 			reason = "快照没有源行情时间"
+		case !r.CloseAt.IsZero() && s.Time.Before(r.CloseAt):
+			reason = "源行情时间早于收盘撮合"
 		case r.Trading && r.StaleAfter > 0 && r.Now.Sub(s.Time) > r.StaleAfter:
 			reason = fmt.Sprintf("源行情时间 %s，落后 %s", s.Time.In(shanghai()).Format("2006-01-02 15:04:05"), r.Now.Sub(s.Time).Round(time.Second))
 		}
@@ -92,7 +104,10 @@ func CheckSnapshots(items []Snapshot, r SnapshotRules) ([]Snapshot, []Issue, err
 	if r.MinCount > 0 && len(out) < r.MinCount {
 		return out, issues, fmt.Errorf("快照只有 %d 条，少于 %d", len(out), r.MinCount)
 	}
-	if r.Trading && r.StaleAfter > 0 {
+	if !r.CloseAt.IsZero() && fresh < r.MinCount {
+		return out, issues, &StaleError{Reason: fmt.Sprintf("收盘撮合快照只有 %d 条，少于 %d", fresh, r.MinCount)}
+	}
+	if !r.CloseAt.IsZero() || (r.Trading && r.StaleAfter > 0) {
 		if fresh == 0 {
 			return out, issues, &StaleError{Reason: "快照没有可用的新鲜源行情时间"}
 		}

@@ -283,7 +283,7 @@ func (m *marketSource) DailyCloses(ctx context.Context, symbol string, from, to 
 	lo, hi := dayStart(from), dayStart(to)
 	out := make(map[string]float64)
 	for _, r := range rows {
-		t, err := time.Parse(time.RFC3339, r.GetTime())
+		t, err := parseBarTime(r.GetTime())
 		if err != nil {
 			return nil, fmt.Errorf("market bars %s time %q: %w", symbol, r.GetTime(), err)
 		}

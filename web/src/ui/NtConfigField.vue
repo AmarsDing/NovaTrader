@@ -31,6 +31,7 @@ const props = defineProps<{
   modelValue?: unknown
   /** 保存值基线：旁挂预留。 */
   baseline?: unknown
+  error?: string
   defaultValue?: unknown
   disabled?: boolean
   secretState?: SecretState
@@ -63,7 +64,9 @@ const selectValue = computed(() => {
 })
 
 /** 默认值徽注：defaultValue 存在且与当前值 JSON 序列化不同 → 「已修改」accent 小圆点。 */
-const showModified = computed(() => props.defaultValue !== undefined && JSON.stringify(props.modelValue) !== JSON.stringify(props.defaultValue))
+const showModified = computed(() => props.baseline !== undefined
+  ? props.modelValue !== props.baseline
+  : props.defaultValue !== undefined && JSON.stringify(props.modelValue) !== JSON.stringify(props.defaultValue))
 const defaultTitle = computed(() => {
   const v = props.defaultValue
   const raw = typeof v === 'string' ? v : JSON.stringify(v)
@@ -99,6 +102,10 @@ function onUpdate(value: unknown) {
         <NtInput
           v-if="kind === 'text'"
           type="text"
+          :aria-label="field.label"
+          :invalid="!!error"
+          :hint="error"
+          :mono="/\.(url|endpoint|pyworker)$/.test(field.key)"
           :model-value="textValue"
           :placeholder="field.placeholder"
           :disabled="disabled"
@@ -108,6 +115,9 @@ function onUpdate(value: unknown) {
         <NtInput
           v-else-if="kind === 'number' || kind === 'int'"
           type="number"
+          :aria-label="field.label"
+          :invalid="!!error"
+          :hint="error"
           mono
           :model-value="textValue"
           :placeholder="field.placeholder"
@@ -115,7 +125,7 @@ function onUpdate(value: unknown) {
           @update:model-value="onUpdate"
         />
         <!-- bool：开关（NtSwitch），恒非 mono -->
-        <NtSwitch v-else-if="kind === 'bool'" :model-value="boolValue" :disabled="disabled" @update:model-value="onUpdate" />
+        <NtSwitch v-else-if="kind === 'bool'" :aria-label="field.label" :model-value="boolValue" :disabled="disabled" @update:model-value="onUpdate" />
         <!-- select：恒非 mono -->
         <NtSelect
           v-else-if="kind === 'select'"
@@ -128,6 +138,7 @@ function onUpdate(value: unknown) {
         <textarea
           v-else-if="kind === 'json'"
           class="nt-config-field__json"
+          :aria-invalid="error ? 'true' : undefined"
           :value="textValue"
           :placeholder="field.placeholder"
           :disabled="disabled"
@@ -142,6 +153,7 @@ function onUpdate(value: unknown) {
             >清除</NtButton
           >
         </div>
+        <span v-if="kind === 'json' && error" role="alert" class="nt-config-field__error">{{ error }}</span>
       </div>
       <span v-if="field.unit && (kind === 'number' || kind === 'int')" class="nt-config-field__unit">{{ field.unit }}</span>
       <NtBadge v-if="showModified" tone="accent" dot :title="defaultTitle">已修改</NtBadge>
@@ -151,6 +163,10 @@ function onUpdate(value: unknown) {
 </template>
 
 <style scoped>
+.nt-config-field__error {
+  color: var(--nt-danger);
+  font-size: var(--nt-fs-caption);
+}
 .nt-config-field {
   display: flex;
   flex-direction: column;

@@ -12,8 +12,8 @@ import (
 	"server/ent/limitpremium"
 	"server/ent/marketbreadth"
 	"server/ent/marketdata"
-	"server/ent/sectorheat"
 	"server/ent/seatstats"
+	"server/ent/sectorheat"
 	"server/ent/stockfactor"
 	"server/pkg/market"
 	"server/pkg/tradecal"
@@ -246,13 +246,16 @@ func (r *Repo) BreadthRange(ctx context.Context, from, to time.Time) ([]biz.Brea
 // LhbSeatRange 读 [from,to) 区间内的 lhb_seat 行（symbol+交易日+席位名），供胜率聚合。
 func (r *Repo) LhbSeatRange(ctx context.Context, from, to time.Time) ([]biz.SeatRecord, error) {
 	var rows []struct {
-		Symbol    string    `json:"symbol"`
-		TradeDate time.Time `json:"trade_date"`
-		SeatName  string    `json:"seat_name"`
+		Symbol     string    `json:"symbol"`
+		TradeDate  time.Time `json:"trade_date"`
+		SeatName   string    `json:"seat_name"`
+		Reason     string    `json:"reason"`
+		BuyAmount  float64   `json:"buy_amount"`
+		SellAmount float64   `json:"sell_amount"`
 	}
 	err := r.db.LhbSeat.Query().
 		Where(lhbseat.TradeDateGTE(market.DateOf(from)), lhbseat.TradeDateLT(market.DateOf(to))).
-		Select(lhbseat.FieldSymbol, lhbseat.FieldTradeDate, lhbseat.FieldSeatName).
+		Select(lhbseat.FieldSymbol, lhbseat.FieldTradeDate, lhbseat.FieldSeatName, lhbseat.FieldReason, lhbseat.FieldBuyAmount, lhbseat.FieldSellAmount).
 		Scan(ctx, &rows)
 	if err != nil {
 		return nil, err
@@ -261,7 +264,40 @@ func (r *Repo) LhbSeatRange(ctx context.Context, from, to time.Time) ([]biz.Seat
 	for _, row := range rows {
 		out = append(out, biz.SeatRecord{
 			Symbol: row.Symbol, Day: row.TradeDate.In(tradecal.Shanghai()), Seat: row.SeatName,
+			Reason: row.Reason, NetBuy: row.BuyAmount - row.SellAmount,
 		})
+	}
+	return out, nil
+}
+
+// SeatDailyCloses 分榜按需查询，只读取上榜证券在窗口内的有效日线收盘。
+func (r *Repo) SeatDailyCloses(ctx context.Context, from, to time.Time, seats []biz.SeatRecord) (map[string][]market.DayBar, error) {
+	set := map[string]bool{}
+	var symbols []string
+	for _, seat := range seats {
+		if !set[seat.Symbol] {
+			symbols = append(symbols, seat.Symbol)
+			set[seat.Symbol] = true
+		}
+	}
+	out := make(map[string][]market.DayBar, len(symbols))
+	for lo := 0; lo < len(symbols); lo += 500 {
+		var bars []struct {
+			Symbol  string    `json:"symbol"`
+			BarTime time.Time `json:"bar_time"`
+			Close   float64   `json:"close"`
+		}
+		err := r.db.MarketData.Query().Where(
+			marketdata.SymbolIn(symbols[lo:min(lo+500, len(symbols))]...),
+			marketdata.FreqEQ("1d"), marketdata.BarTimeGTE(from), marketdata.BarTimeLT(to),
+			marketdata.OpenNotNil(), marketdata.HighNotNil(), marketdata.LowNotNil(), marketdata.CloseGT(0),
+		).Select(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldClose).Scan(ctx, &bars)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bars {
+			out[b.Symbol] = append(out[b.Symbol], market.DayBar{Symbol: b.Symbol, Time: b.BarTime.In(tradecal.Shanghai()), Close: b.Close})
+		}
 	}
 	return out, nil
 }

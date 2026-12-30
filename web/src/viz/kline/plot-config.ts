@@ -296,7 +296,7 @@ export interface BollPoints {
   lower: (number | null)[]
 }
 
-export function computeBoll(closes: readonly (number | null | undefined)[], period = 20, stdDev = 2): BollPoints {
+export function computeBoll(closes: readonly (number | null | undefined)[], period = 20, stdDev = 2, sample = false): BollPoints {
   const n = closes.length
   const upper: (number | null)[] = new Array(n).fill(null)
   const mid: (number | null)[] = new Array(n).fill(null)
@@ -320,7 +320,7 @@ export function computeBoll(closes: readonly (number | null | undefined)[], peri
       const diff = (closes[j] as number) - mean
       variance += diff * diff
     }
-    const sd = Math.sqrt(variance / period)
+    const sd = Math.sqrt(variance / (sample ? period - 1 : period))
     mid[i] = mean
     upper[i] = mean + stdDev * sd
     lower[i] = mean - stdDev * sd
@@ -328,12 +328,29 @@ export function computeBoll(closes: readonly (number | null | undefined)[], peri
   return { upper, mid, lower }
 }
 
-export function computeVWAP(rows: readonly NormalizedBarRow[]): (number | null)[] {
+/** chartTime 已把分钟时间戳偏移至上海时间，日线则为交易日期。 */
+export function tradingDayKey(time: string | number): string | number {
+  if (typeof time === 'string') return time.slice(0, 10)
+  return Math.floor(time / 86400)
+}
+
+export function computeVWAP(rows: readonly NormalizedBarRow[], freq?: string): (number | null)[] {
+  // M02 §4.1 日线逐日计算，缺额或无成交时不沿用上一交易日的价格。
+  if (freq === '1d') {
+    return rows.map(({ amount, volume }) =>
+      isFiniteNum(amount) && amount > 0 && isFiniteNum(volume) && volume > 0 ? amount / volume : null,
+    )
+  }
+  const intraday = freq === 'ts' || freq?.endsWith('m')
   const out: (number | null)[] = new Array(rows.length).fill(null)
   let cumPV = 0
   let cumVol = 0
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
+    if (intraday && i > 0 && tradingDayKey(row.time) !== tradingDayKey(rows[i - 1].time)) {
+      cumPV = 0
+      cumVol = 0
+    }
     const vol = row.volume
     if (vol == null || !Number.isFinite(vol) || vol <= 0) {
       out[i] = cumVol > 0 ? cumPV / cumVol : null
@@ -501,6 +518,7 @@ export function evaluateMainPlot(
   indicatorByTime: ReadonlyMap<string | number, MarketIndicator>,
   factorByTime: ReadonlyMap<string | number, Record<string, number | null | undefined>>,
   allowClientFallback: boolean,
+  freq?: string,
 ): Record<string, SeriesValuePoint[]> {
   const closes = rows.map((r) => r.close)
 
@@ -526,7 +544,7 @@ export function evaluateMainPlot(
       return { upper: u, mid: m, lower: l }
     }
     if (spec.compute === 'boll') {
-      const boll = computeBoll(closes, period, stdDev)
+      const boll = computeBoll(closes, period, stdDev, freq === '1d')
       const toPts = (arr: (number | null)[]) =>
         rows
           .map((row, idx) => (arr[idx] == null ? null : { time: row.time, value: arr[idx]! }))
@@ -551,7 +569,7 @@ export function evaluateMainPlot(
   let computed: (number | null)[] = []
   if (spec.compute === 'ma') computed = computeSMA(closes, spec.params?.period ?? 5)
   else if (spec.compute === 'ema') computed = computeEMA(closes, spec.params?.period ?? 12)
-  else if (spec.compute === 'vwap') computed = computeVWAP(rows)
+  else if (spec.compute === 'vwap') computed = computeVWAP(rows, freq)
 
   return {
     main: rows
@@ -636,6 +654,7 @@ export function evaluateMainPlotLast(
   spec: MainPlotSpec,
   rows: readonly NormalizedBarRow[],
   factorPatch?: Record<string, number | null | undefined>,
+  freq?: string,
 ): Record<string, number | null> {
   if (!rows.length) return {}
   const closes = rows.map((r) => r.close)
@@ -652,7 +671,7 @@ export function evaluateMainPlotLast(
     }
     if (spec.compute === 'boll' && closes.length >= period) {
       const slice = closes.slice(closes.length - period)
-      const boll = computeBoll(slice, period, stdDev)
+      const boll = computeBoll(slice, period, stdDev, freq === '1d')
       const idx = slice.length - 1
       return { upper: boll.upper[idx], mid: boll.mid[idx], lower: boll.lower[idx] }
     }
@@ -679,7 +698,7 @@ export function evaluateMainPlotLast(
     return { main: ema[lastIdx] }
   }
   if (spec.compute === 'vwap') {
-    const vwap = computeVWAP(rows)
+    const vwap = computeVWAP(rows, freq)
     return { main: vwap[lastIdx] }
   }
   return { main: null }

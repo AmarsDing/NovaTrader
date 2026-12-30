@@ -152,7 +152,11 @@ func handleSectorRoles(uc *biz.Usecase) khttp.HandlerFunc {
 		}
 		sectorCode := firstNonEmpty(q.Get("sector"), q.Get("sector_code"))
 
-		report, err := uc.SectorRoles(r.Context(), day, sectorCode, top, asOf)
+		classify := uc.SectorRoles
+		if q.Get("view") == "screener" {
+			classify = uc.ScreenerRoles
+		}
+		report, err := classify(r.Context(), day, sectorCode, top, asOf)
 		if err != nil {
 			return writeMicroJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "failed to classify sector roles: " + err.Error()})
 		}

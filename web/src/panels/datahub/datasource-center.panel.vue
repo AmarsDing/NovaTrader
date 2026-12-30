@@ -9,7 +9,7 @@
  * 服务端判「未登记的参数键」时原文透出并禁用写控件；凭证永不回显明文（secret_set 布尔）。
  * 拖拽排序留 P1（HTML5 draggable 标记位），P0 用「上移/下移」零依赖。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   getQuality,
   getSourceCatalog,
@@ -23,6 +23,7 @@ import {
   getConfigSnapshot,
   previewConfig,
   saveConfig,
+  type ConfigPreview,
   type ConfigSnapshot,
 } from '@/api/config'
 import { ApiError } from '@/api/http'
@@ -33,6 +34,7 @@ import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtInput from '@/ui/NtInput.vue'
+import NtModal from '@/ui/NtModal.vue'
 import NtSelect from '@/ui/NtSelect.vue'
 import NtStatusDot from '@/ui/NtStatusDot.vue'
 import NtSwitch from '@/ui/NtSwitch.vue'
@@ -66,7 +68,7 @@ const snapshot = ref<ConfigSnapshot | null>(null)
 const loading = ref(false)
 const error = ref('')
 const hint = ref('')
-const saving = ref('')
+const saving = ref(false)
 
 /** 键能力探测：W1 键族未落地时服务端判「未登记的参数键」，原文透出、写控件标灰。 */
 interface Capability {
@@ -214,7 +216,7 @@ function setCardRate(card: WallCard, field: 'qps' | 'quota', value: string) {
   draftOf(card.manifest.id)[field] = value
 }
 
-async function saveCard(card: WallCard) {
+async function previewCard(card: WallCard) {
   const id = card.manifest.id
   const d = wallDraft.value[id]
   if (!d || auth.isViewer()) return
@@ -224,12 +226,7 @@ async function saveCard(card: WallCard) {
   if (d.qps && capQpsQuota.value.state === 'ok') values[`app.ds.${id}.qps`] = d.qps
   if (d.quota && capQpsQuota.value.state === 'ok') values[`app.ds.${id}.quota`] = d.quota
   if (Object.keys(values).length === 0) return
-  await saveWithPreview(values, id, async () => {
-    const next = { ...wallDraft.value }
-    delete next[id]
-    wallDraft.value = next
-    sources.value = await listSources()
-  })
+  await startPreview('source', id, values)
 }
 
 /* ------------------------------------------------------------------ */
@@ -316,63 +313,118 @@ function addOptions(row: DomainRow) {
   return row.candidates.filter((c) => !chain.includes(c)).map((c) => ({ value: c, label: c }))
 }
 
-async function saveChain(row: DomainRow) {
+async function previewChain(row: DomainRow) {
   if (auth.isViewer() || capChain.value.state !== 'ok') return
   const draft = chainDraft.value[row.name]
   if (!draft || draft.length === 0) return
-  await saveWithPreview({ [`app.domain.${row.name}.sources`]: JSON.stringify(draft) }, row.name, async () => {
-    const next = { ...chainDraft.value }
-    delete next[row.name]
-    chainDraft.value = next
-  })
+  await startPreview('domain', row.name, { [`app.domain.${row.name}.sources`]: JSON.stringify(draft) })
 }
 
 /** 清覆盖回 yaml 默认：空串是 ValidatePatch 的 canonical 清除写法。 */
 async function clearChain(row: DomainRow) {
   if (auth.isViewer() || capChain.value.state !== 'ok') return
-  await saveWithPreview({ [`app.domain.${row.name}.sources`]: '' }, row.name, async () => {
-    const next = { ...chainDraft.value }
-    delete next[row.name]
-    chainDraft.value = next
-  })
+  await startPreview('domain', row.name, { [`app.domain.${row.name}.sources`]: '' })
 }
 
 /* ------------------------------------------------------------------ */
 /* 保存与能力探测                                                        */
 /* ------------------------------------------------------------------ */
 
-async function saveWithPreview(values: Record<string, string>, tag: string, after?: () => Promise<void>) {
+interface PendingEdit {
+  kind: 'source' | 'domain'
+  tag: string
+  values: Record<string, string>
+  base: number
+  impact?: ConfigPreview
+  failure?: string
+}
+
+const pending = ref<PendingEdit | null>(null)
+let previewTrigger: HTMLElement | null = null
+const canConfirm = computed(() => {
+  const edit = pending.value
+  return !!edit?.impact && !edit.failure && !edit.impact.invalidatesPlans && edit.impact.changes.length > 0
+    && edit.base === snapshot.value?.revision && !auth.isViewer()
+})
+
+function discardEdit() {
+  const edit = pending.value
+  if (!edit) return
+  if (edit.kind === 'source') delete wallDraft.value[edit.tag]
+  else delete chainDraft.value[edit.tag]
+  pending.value = null
+  // 清除草稿后预览按钮会被禁用，弹层无法回焦时退回同一张卡的编辑控件。
+  const trigger = previewTrigger
+  previewTrigger = null
+  void nextTick(() => {
+    if (!trigger?.isConnected || !trigger.matches(':disabled')) return
+    const scope = trigger.closest('.wall__card, .chain')
+    const field = scope?.querySelector<HTMLElement>('input[type="number"]:enabled') ?? scope?.querySelector<HTMLElement>('button:enabled')
+    field?.focus({ preventScroll: true })
+  })
+}
+
+function cancelPreview() {
+  if (saving.value) return
+  discardEdit()
+  hint.value = '已取消预览，当前项已恢复原值'
+}
+
+function editError(edit: PendingEdit, err: unknown): string {
+  if (err instanceof ApiError && err.status === 409) return '配置版本已变化，请取消后刷新并重新核对。'
+  if (Object.keys(edit.values).some((key) => /\.(token|key)$/.test(key))) return '凭证变更失败，请取消后检查输入和权限。'
+  return messageOf(err)
+}
+
+async function startPreview(kind: PendingEdit['kind'], tag: string, values: Record<string, string>) {
+  if (loading.value || saving.value || pending.value || auth.isViewer()) return
   const base = snapshot.value?.revision
   if (base == null) {
     error.value = '配置快照未就绪，先刷新'
     return
   }
-  saving.value = tag
   error.value = ''
   hint.value = ''
+  previewTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  pending.value = { kind, tag, values, base }
+  const edit = pending.value
   try {
     const preview = await previewConfig(values, base)
-    if (preview.invalidatesPlans) {
-      error.value = '该改动会使在途计划失效，已拦下（先处理计划再改）'
+    if (pending.value !== edit) return
+    if (preview.baseRevision !== base || preview.changes.some((c) => !Object.hasOwn(values, c.key))) {
+      edit.failure = '预览与当前变更不一致，请取消后刷新。'
       return
     }
-    const next = await saveConfig(values, base)
-    snapshot.value = next
-    hint.value = `已保存（revision ${next.revision}），采集侧约 5 秒内生效`
-    await after?.()
+    edit.impact = preview
   } catch (err) {
-    if (err instanceof ApiError && err.status === 409) {
-      error.value = '配置已被他人改动（revision 冲突），已重读最新快照，请重试'
-      try {
-        snapshot.value = await getConfigSnapshot()
-      } catch {
-        /* 快照重读失败由下一轮操作再报 */
-      }
-    } else {
-      error.value = messageOf(err)
+    if (pending.value === edit) edit.failure = editError(edit, err)
+  }
+}
+
+async function confirmSave() {
+  const edit = pending.value
+  if (!edit || !canConfirm.value || saving.value) return
+  saving.value = true
+  try {
+    const next = await saveConfig(edit.values, edit.base)
+    if (next.revision <= edit.base) {
+      edit.failure = '未收到新版本，请取消后刷新核对。'
+      return
     }
+    snapshot.value = next
+    discardEdit()
+    hint.value = `已保存 #${next.revision}，服务加载状态待核验`
+    if (edit.kind === 'source') {
+      try {
+        sources.value = await listSources()
+      } catch {
+        error.value = '数据源状态刷新失败，请重试。'
+      }
+    }
+  } catch (err) {
+    edit.failure = editError(edit, err)
   } finally {
-    saving.value = ''
+    saving.value = false
   }
 }
 
@@ -450,7 +502,7 @@ onMounted(load)
   <!-- W4b 三段式：筛选条=NtTabs 页签迁入（零伪造筛选维度，页签即本面板唯一分段轴）→ 主体=三页签内容 → 无抽屉（三页签已分段，详情走 datasource-health 面板）。 -->
   <NtAdminScaffold title="数据源中心">
     <template #actions>
-      <NtButton size="sm" :loading="loading" @click="load">刷新</NtButton>
+      <NtButton size="sm" :loading="loading" :disabled="saving || !!pending" @click="load">刷新</NtButton>
     </template>
     <template #filter>
       <NtTabs v-model="tab" :items="tabItems" />
@@ -461,7 +513,7 @@ onMounted(load)
     </template>
     <div class="dc-body">
       <NtErrorGuide :error="error" />
-      <p v-if="hint" class="nt-note">{{ hint }}</p>
+      <p class="dc-status" role="status">{{ hint }}</p>
 
     <!-- ============================== 页签 A：源墙 ============================== -->
     <section v-if="tab === 'wall'" class="wall">
@@ -525,8 +577,8 @@ onMounted(load)
               />
             </div>
             <div class="wall__row">
-              <NtButton size="sm" :disabled="!isDirty(card)" :loading="saving === card.manifest.id" @click="saveCard(card)">
-                保存
+              <NtButton size="sm" :disabled="loading || saving || !isDirty(card)" @click="previewCard(card)">
+                预览变更
               </NtButton>
             </div>
           </div>
@@ -557,10 +609,10 @@ onMounted(load)
         </ol>
         <div v-if="!auth.isViewer() && capChain.state === 'ok'" class="chain__edit">
           <NtSelect :options="addOptions(row)" placeholder="加挂候选源" @update:model-value="addChain(row, $event)" />
-          <NtButton size="sm" :disabled="!chainDirty(row) || editChain(row).length === 0" :loading="saving === row.name" @click="saveChain(row)">
-            保存
+          <NtButton size="sm" :disabled="loading || saving || !chainDirty(row) || editChain(row).length === 0" @click="previewChain(row)">
+            预览变更
           </NtButton>
-          <NtButton v-if="row.overridden" size="sm" :loading="saving === row.name" @click="clearChain(row)">恢复 yaml 默认</NtButton>
+          <NtButton v-if="row.overridden" size="sm" :disabled="loading || saving" @click="clearChain(row)">预览恢复默认</NtButton>
           <span class="wall__hint">链长 1–6，候选必须支持该域；保存后 5 秒内生效。</span>
         </div>
       </div>
@@ -586,6 +638,31 @@ onMounted(load)
       </section>
     </section>
     </div>
+    <NtModal :open="!!pending" title="数据源变更预览" width="560px" :closable="!saving" @update:open="cancelPreview">
+      <div v-if="pending" class="dc-preview" aria-live="polite">
+        <strong>{{ pending.tag }} · 基于版本 #{{ pending.base }}</strong>
+        <p v-if="pending.failure" class="dc-preview__warning" role="alert">{{ pending.failure }}</p>
+        <template v-else-if="pending.impact">
+          <p v-if="!pending.impact.changes.length">没有配置变更</p>
+          <div v-for="change in pending.impact.changes" :key="change.key" class="dc-preview__row">
+            <code>{{ change.key }}</code>
+            <strong v-if="change.secret || /\.(token|key)$/.test(change.key)">替换凭证</strong>
+            <code v-else class="dc-preview__diff">{{ change.before || '未覆盖' }} → {{ change.after || '恢复默认' }}</code>
+          </div>
+          <p>目标服务 · {{ pending.impact.services.join('、') || '—' }}</p>
+          <p v-for="effect in pending.impact.knownEffects" :key="effect">{{ effect }}</p>
+          <p v-for="effect in pending.impact.unknownEffects" :key="effect">{{ effect }}</p>
+          <p v-if="pending.impact.invalidatesPlans" class="dc-preview__warning" role="alert">
+            该变更会使在途计划失效，已禁止保存。
+          </p>
+        </template>
+        <p v-else>正在核对变更…</p>
+      </div>
+      <template #footer>
+        <NtButton variant="quiet" :disabled="saving" @click="cancelPreview">取消预览</NtButton>
+        <NtButton variant="primary" :disabled="!canConfirm" :loading="saving" @click="confirmSave">确认保存</NtButton>
+      </template>
+    </NtModal>
   </NtAdminScaffold>
 </template>
 
@@ -602,6 +679,42 @@ onMounted(load)
   font-size: var(--nt-fs-caption);
   color: var(--nt-text-3);
   flex: 1 1 100%;
+}
+.dc-status {
+  margin: 0;
+  color: var(--nt-text-2);
+}
+.dc-status:empty {
+  display: none;
+}
+.dc-preview {
+  display: grid;
+  gap: 12px;
+  color: var(--nt-text-2);
+  font-size: var(--nt-fs-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dc-preview p {
+  margin: 0;
+}
+.dc-preview strong,
+.dc-preview__diff {
+  color: var(--nt-text-1);
+}
+.dc-preview__row {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: var(--nt-radius-s);
+  background: var(--nt-data-bg);
+}
+.dc-preview code {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.dc-preview__warning {
+  color: var(--nt-warn);
 }
 
 /* W0-3b/FE-D1：健康页签单元格着色已随 NtSourceTable 收口迁移，面板零散写告警色（G4 棘轮方向）。 */

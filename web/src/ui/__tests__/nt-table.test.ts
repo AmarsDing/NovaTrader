@@ -189,6 +189,32 @@ describe('NtTable Pro 自动与显式虚拟滚动', () => {
       volume: i,
     }))
 
+  it('不将空态 78px 当成数据行，299 行加载后首中末段都能覆盖视口', async () => {
+    const bounds = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLTableRowElement) {
+      return { height: this.hasAttribute('data-row-index') ? 27 : 78 } as DOMRect
+    })
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(635)
+    const w = mount(NtTable<Row>, { props: { columns: cols(), rows: [], virtual: true, height: '100%' } })
+    try {
+      await nextTick()
+      await w.setProps({ rows: makeRows(299) })
+      await nextTick()
+      await nextTick()
+      for (const offset of [0, 450, 3900, 299 * 27 - 635]) {
+        w.element.scrollTop = offset
+        await w.trigger('scroll')
+        const rendered = w.findAll('tr[data-row-index]')
+        expect(rendered.length).toBeGreaterThanOrEqual(24)
+        expect(Number(rendered[0]!.attributes('data-row-index'))).toBeLessThanOrEqual(Math.floor(offset / 27))
+        expect(Number(rendered.at(-1)!.attributes('data-row-index'))).toBeGreaterThanOrEqual(Math.ceil((offset + 635) / 27) - 1)
+      }
+    } finally {
+      w.unmount()
+      bounds.mockRestore()
+      height.mockRestore()
+    }
+  })
+
   it('行数 > 80 且未传 virtual：自动启用虚拟滚动与 spacer', async () => {
     const w = mount(NtTable<Row>, {
       props: { columns: cols(), rows: makeRows(120), rowHeight: 26 },

@@ -94,6 +94,13 @@ docker run --rm \
     chown -R "$HOST_UID:$HOST_GID" /src/dist || true
   '
 cp -a "$SRC_DIR/web/dist" "$WEB_CTX/dist"
+# 可选的当期研究截面。仅复制由 kronos_snapshot.py 导出的上行次数，
+# 原始日线、逐路径审计文件及模型权重不进入 Web 镜像。
+if [ -n "${NT_KRONOS_SNAPSHOT:-}" ]; then
+  test -s "$NT_KRONOS_SNAPSHOT" || { echo "研究截面文件缺失或为空" >&2; exit 1; }
+  mkdir -p "$WEB_CTX/dist/research"
+  cp "$NT_KRONOS_SNAPSHOT" "$WEB_CTX/dist/research/kronos.json"
+fi
 cp "$DEPLOY_DIR/docker/web.nginx.conf" "$WEB_CTX/web.nginx.conf"
 cp "$DEPLOY_DIR/docker/web-entrypoint.sh" "$WEB_CTX/web-entrypoint.sh"
 cp "$DEPLOY_DIR/docker/Dockerfile.web" "$WEB_CTX/Dockerfile"

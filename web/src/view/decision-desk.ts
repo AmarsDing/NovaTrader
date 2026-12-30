@@ -375,10 +375,19 @@ export function riskRewardOf(ticket: {
 }
 
 export type DeskTicketSortKey = 'score' | 'time' | 'rr'
+export type RadarFilter = 'all' | 'gold' | 'buy' | 'warn'
 
 /** 票据展示有效分：降级走规则分，否则走四维综合分。 */
 export function effectiveTicketScore(ticket: Pick<DeskTicket, 'degraded' | 'ruleScore' | 'score'>): number | null {
   return ticket.degraded ? ticket.ruleScore : ticket.score
+}
+
+/** 实时队列与只读历史共用筛选口径。降级高分不得进入黄金组。 */
+export function matchesRadarFilter(ticket: DeskTicket, filter: RadarFilter): boolean {
+  if (filter === 'gold') return (effectiveTicketScore(ticket) ?? 0) >= 80 && !ticket.degraded && !ticket.objections.length
+  if (filter === 'buy') return ticket.side === 'buy'
+  if (filter === 'warn') return ticket.objections.length > 0 || ticket.degraded || ticket.votes.some((v) => v.against)
+  return true
 }
 
 /**

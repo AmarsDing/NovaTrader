@@ -312,7 +312,7 @@ onBeforeUnmount(() => {
           class="tstrip__verdict"
           :class="offline ? 'is-offline' : verdict.tone === 'block' ? 'is-block' : 'is-ok'"
         >
-          {{ offline ? '离线' : verdict.label }}
+          {{ offline ? '离线' : verdict.label }} · {{ book === 'LIVE' ? '实盘' : '模拟' }}
         </span>
       </button>
 
@@ -327,7 +327,7 @@ onBeforeUnmount(() => {
         <div class="tstrip__pop-head">
           <div class="tstrip__pop-pnl">
             <span class="tstrip__pop-k">{{ heroLabel }}</span>
-            <span class="tstrip__pop-book mono">{{ book }}</span>
+            <span class="tstrip__pop-book mono">{{ book }} · {{ SESSION_TEXT[marketSession] }}</span>
             <strong class="tstrip__pop-val mono" :class="pnlToneClass">{{ pnlDisplay }}</strong>
           </div>
           <div class="tstrip__pop-sub mono">
@@ -1040,10 +1040,7 @@ onBeforeUnmount(() => {
 
 @container (max-width: 1120px) {
   .tstrip {
-    height: auto;
-    max-height: none;
-    padding: 4px 8px;
-    flex-wrap: wrap;
+    gap: 4px;
   }
 
   .tstrip__sep {
@@ -1053,5 +1050,36 @@ onBeforeUnmount(() => {
   .tstrip__pop-pulse {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 智脑并排时保留时段、链路结论和刷新入口，节点详情从链路按钮展开。 */
+@container (max-width: 960px) {
+  .tstrip__dots,
+  .tstrip__chain-lbl,
+  .tstrip:has(.tstrip__lock) .tstrip__clock {
+    display: none;
+  }
+
+  .tstrip__kpis {
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .tstrip__chain-btn,
+  .tstrip__pill {
+    padding-inline: 4px;
+    gap: 4px;
+  }
+}
+
+@container (max-width: 759px) {
+  .tstrip {
+    height: auto;
+    max-height: none;
+    padding: 4px 8px;
+    flex-wrap: wrap;
+  }
+
 }
 </style>

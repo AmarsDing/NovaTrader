@@ -118,20 +118,20 @@ const killText = computed(() =>
 /** 实盘授权级别严格绑定 useAdmissionStore()（彻底消除写死 LIVE · 未授权）。 */
 const authzText = computed(() => {
   if (account.book !== 'LIVE') return 'SIM 撮合'
-  if (!admission.checkedAt && !admission.liveEnabled) return 'LIVE · 待核对'
+  if (admission.uncertain || !admission.checkedAt) return 'LIVE · 待核对'
   if (admission.liveEnabled && admission.brokerConnected) return 'LIVE · 已授权'
   if (admission.liveEnabled && !admission.brokerConnected) return 'LIVE · 通道离线'
   return 'LIVE · 未授权'
 })
 const authzClass = computed(() => {
   if (account.book !== 'LIVE') return 'accent'
-  if (!admission.checkedAt && !admission.liveEnabled) return 'muted'
+  if (admission.uncertain || !admission.checkedAt) return 'muted'
   if (admission.liveEnabled && admission.brokerConnected) return 'warn'
   return 'danger'
 })
 const authzHint = computed(() => {
   if (account.book !== 'LIVE') return '模拟账本撮合授权在位；点击进入执行舱'
-  if (!admission.checkedAt && !admission.liveEnabled) return '正在核对实盘准入信封（GetAdmission）'
+  if (admission.uncertain || !admission.checkedAt) return '正在核对实盘准入信封（GetAdmission）'
   if (admission.liveEnabled && admission.brokerConnected) return '实盘准入与券商通道均就绪（逐单二次确认生效）'
   if (admission.liveEnabled && !admission.brokerConnected) return '实盘准入已开启但券商通道离线，暂不可提交'
   return '实盘执行通道尚未获准或未完成 20 日模拟盘准入，提交保持禁用；切换到 SIM 可继续模拟'

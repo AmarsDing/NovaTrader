@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"server/pkg/tradecal"
 	"sort"
 	"strings"
 	"time"
@@ -110,12 +111,12 @@ type LifecyclePolicy struct {
 	DefaultMaxTCABps     float64 `json:"default_max_tca_bps"`      // 默认 <= 25.0 bps
 
 	// S5 -> S6 衰退自动降权 + DDG-DA 重训触发
-	MinRolling60dIC     float64 `json:"min_rolling_60d_ic"`     // 触发线: < 0.0
-	DrawdownDegradeMult float64 `json:"drawdown_degrade_mult"`  // 触发线: > 1.2 * HistMaxDD
-	MaxPSI              float64 `json:"max_psi"`                // 触发线: >= 0.25
-	SingleTriggerCut    float64 `json:"single_trigger_cut"`     // 单项触发权重乘数（默认 0.50）
-	MultiTriggerCut     float64 `json:"multi_trigger_cut"`      // 多项同时触发权重乘数（默认 0.25）
-	SeverePSITreshold   float64 `json:"severe_psi_threshold"`   // 严重漂移 PSI（默认 0.40）
+	MinRolling60dIC     float64 `json:"min_rolling_60d_ic"`    // 触发线: < 0.0
+	DrawdownDegradeMult float64 `json:"drawdown_degrade_mult"` // 触发线: > 1.2 * HistMaxDD
+	MaxPSI              float64 `json:"max_psi"`               // 触发线: >= 0.25
+	SingleTriggerCut    float64 `json:"single_trigger_cut"`    // 单项触发权重乘数（默认 0.50）
+	MultiTriggerCut     float64 `json:"multi_trigger_cut"`     // 多项同时触发权重乘数（默认 0.25）
+	SeverePSITreshold   float64 `json:"severe_psi_threshold"`  // 严重漂移 PSI（默认 0.40）
 
 	// S6 -> Retired 淘汰门禁
 	RetireAfterUnderperformDays int `json:"retire_after_underperform_days"` // 默认 >= 30 交易日
@@ -935,7 +936,10 @@ func buildStrategySignalEquity(sigs []ArenaSignalRecord) []backtest.EquityPoint 
 		if sg.PnlPct == nil || !isFiniteFloat(*sg.PnlPct) {
 			continue
 		}
-		k := sg.Time.Format("2006-01-02")
+		if open, err := tradecal.Default.Open(sg.Time); err != nil || !open {
+			continue
+		}
+		k := backtest.Day(sg.Time).Format("2006-01-02")
 		// trade_signal.pnl_pct 是百分数（3.2 = +3.2%），复利前必须换成小数；
 		// 直接用会把 +3.2% 的单日当成 +320%，把 -1.2% 当成归零。
 		byDay[k] = append(byDay[k], *sg.PnlPct/100)
@@ -1316,8 +1320,8 @@ type Metric28Item struct {
 	Key       string   `json:"key"`
 	Pillar    string   `json:"pillar"`
 	Label     string   `json:"label"`
-	Value     *float64 `json:"value"` // nil 表示缺失/不可算（前端渲染 "—"）
-	Unit      string   `json:"unit"`  // pct | ratio | bps | days | prob | bool | count
+	Value     *float64 `json:"value"`  // nil 表示缺失/不可算（前端渲染 "—"）
+	Unit      string   `json:"unit"`   // pct | ratio | bps | days | prob | bool | count
 	Status    string   `json:"status"` // ok | warn | fail | missing
 	Threshold string   `json:"threshold"`
 	Note      string   `json:"note,omitempty"`
@@ -1349,31 +1353,31 @@ type Metrics28Request struct {
 	CrossSections []backtest.CrossSectionSlice `json:"cross_sections,omitempty"`
 	HorizonIC     []backtest.HorizonIC         `json:"horizon_ic,omitempty"`
 	// HoldingDays 是 CrossSections 里前瞻收益的持有交易日数，用来修正标签重叠。缺省为 1。
-	HoldingDays int `json:"holding_days,omitempty"`
-	TCAOrders     []backtest.TCAOrder          `json:"tca_orders,omitempty"`
-	Excursions    []backtest.TradeExcursion    `json:"excursions,omitempty"`
-	RegimeTags    []backtest.RegimeTag         `json:"regime_tags,omitempty"`
-	OverrideAlpha *float64                     `json:"override_alpha,omitempty"`
-	ECE           *float64                     `json:"ece,omitempty"`
+	HoldingDays   int                       `json:"holding_days,omitempty"`
+	TCAOrders     []backtest.TCAOrder       `json:"tca_orders,omitempty"`
+	Excursions    []backtest.TradeExcursion `json:"excursions,omitempty"`
+	RegimeTags    []backtest.RegimeTag      `json:"regime_tags,omitempty"`
+	OverrideAlpha *float64                  `json:"override_alpha,omitempty"`
+	ECE           *float64                  `json:"ece,omitempty"`
 }
 
 // Metrics28Report 是六大支柱 28 项机构级指标的统一输出。
 type Metrics28Report struct {
-	AsOf           string                    `json:"as_of"`
-	Strategy       string                    `json:"strategy,omitempty"`
-	TaskID         *int                      `json:"task_id,omitempty"`
-	TotalCount     int                       `json:"total_count"`
-	AvailableCount int                       `json:"available_count"`
-	MissingCount   int                       `json:"missing_count"`
-	PassCount      int                       `json:"pass_count"`
-	WarnCount      int                       `json:"warn_count"`
-	FailCount      int                       `json:"fail_count"`
-	Pillars        []PillarSummary           `json:"pillars"`
-	Metrics        []Metric28Item            `json:"metrics"`
-	RankIC         *backtest.RankICResult    `json:"rank_ic,omitempty"`
-	TCA            *backtest.TCASummary      `json:"tca,omitempty"`
+	AsOf           string                     `json:"as_of"`
+	Strategy       string                     `json:"strategy,omitempty"`
+	TaskID         *int                       `json:"task_id,omitempty"`
+	TotalCount     int                        `json:"total_count"`
+	AvailableCount int                        `json:"available_count"`
+	MissingCount   int                        `json:"missing_count"`
+	PassCount      int                        `json:"pass_count"`
+	WarnCount      int                        `json:"warn_count"`
+	FailCount      int                        `json:"fail_count"`
+	Pillars        []PillarSummary            `json:"pillars"`
+	Metrics        []Metric28Item             `json:"metrics"`
+	RankIC         *backtest.RankICResult     `json:"rank_ic,omitempty"`
+	TCA            *backtest.TCASummary       `json:"tca,omitempty"`
 	Excursion      *backtest.ExcursionSummary `json:"excursion,omitempty"`
-	RegimeMatrix   *backtest.RegimeMatrix    `json:"regime_matrix,omitempty"`
+	RegimeMatrix   *backtest.RegimeMatrix     `json:"regime_matrix,omitempty"`
 }
 
 // ComputeMetrics28 根据已提供的序列或回测报告计算六大支柱 28 项机构指标。

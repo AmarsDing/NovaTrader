@@ -296,8 +296,18 @@ func Run[T any](ctx context.Context, p *Pipeline, domain string, opt RunOptions,
 	applySourceSwitches(ctx, p, p.get)
 	applySourceLimits(ctx, p, p.get)
 	applyDomainChains(ctx, p, p.get)
+	return runEntries(ctx, p, domain, opt, ds.activeChain(), 0, fetch, check)
+}
+
+// runEntries 只操作这轮已冻结的链，保留原限流、配额、断路器和告警优先级。
+func runEntries[T any](ctx context.Context, p *Pipeline, domain string, opt RunOptions, chain []*entry, offset int,
+	fetch func(context.Context, Source) (T, error), check func(T) error) (T, string, error) {
+	var zero T
 	failed := map[string]string{}
-	for i, e := range ds.activeChain() {
+	for i, e := range chain {
+		if err := ctx.Err(); err != nil {
+			return zero, "", err
+		}
 		st := e.state
 		name := st.src.Name()
 		if opt.Only != "" && name != opt.Only {
@@ -331,17 +341,19 @@ func Run[T any](ctx context.Context, p *Pipeline, domain string, opt RunOptions,
 			e.breaker.Release()
 			continue
 		}
-		if err == nil && check != nil {
+		badBatch := false
+		if ctx.Err() == nil && err == nil && check != nil {
 			err = check(v)
+			badBatch = err != nil
 		}
 		latency := p.now().Sub(now)
-		if err != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			e.breaker.Release()
 			return zero, "", ctx.Err()
 		}
 		p.health.record(domain, name, latency, err, p.now())
-		if tr, changed := e.breaker.Record(err == nil, p.now()); changed {
-			p.notifyTransition(ctx, domain, name, i, tr, err)
+		if tr, changed := e.breaker.record(err == nil, p.now(), domain == DomainSnapshot && (badBatch || errors.Is(err, context.DeadlineExceeded))); changed {
+			p.notifyTransition(ctx, domain, name, offset+i, tr, err)
 		}
 		if err == nil {
 			return v, name, nil
@@ -458,7 +470,7 @@ func sameChain(a, b []*entry) bool {
 
 // EachSource 快照遍历已注册源：fn(name, src, enabled, cfg) 锁外调用。
 // sources map 构建后不再写、enabled 是 atomic，无需加锁；cfg 为静态源配置
-//（Official/Timeout 等，供巡检与 Run 门禁同语义判断）。不暴露内部 map。
+// （Official/Timeout 等，供巡检与 Run 门禁同语义判断）。不暴露内部 map。
 func (p *Pipeline) EachSource(fn func(name string, src Source, enabled bool, cfg SourceConfig)) {
 	if fn == nil {
 		return
@@ -484,7 +496,7 @@ func call[T any](ctx context.Context, st *sourceState, opt RunOptions,
 	if opt.Budget > 0 {
 		timeout = opt.Budget
 	}
-	if opt.Timeout > 0 && opt.Timeout < timeout {
+	if opt.Timeout > 0 && (timeout <= 0 || opt.Timeout < timeout) {
 		timeout = opt.Timeout
 	}
 	if timeout <= 0 {

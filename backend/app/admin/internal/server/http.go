@@ -36,10 +36,13 @@ func NewHTTPServer(c *conf.Admin, settings gateway.Settings, audit *data.AuditSt
 	if c.Http.Addr != "" {
 		opts = append(opts, khttp.Address(c.Http.Addr))
 	}
+	// Kratos 的全局超时会在代理的 SSE 预算到期前取消上游。将同等的普通
+	// 请求超时移到外层过滤器，流式研判由网关设限并继承浏览器断开信号。
+	timeout := time.Second
 	if c.Http.Timeout != nil {
-		opts = append(opts, khttp.Timeout(c.Http.Timeout.AsDuration()))
+		timeout = c.Http.Timeout.AsDuration()
 	}
-	opts = append(opts, khttp.Filter(withCORS(settings), metricsFilter))
+	opts = append(opts, khttp.Timeout(0), khttp.Filter(withCORS(settings), metricsFilter, gateway.RequestDeadline(timeout)))
 	srv := khttp.NewServer(opts...)
 	srv.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -12,6 +12,7 @@ import type { Bar } from '@/api/market'
 import type { ScoreVsPnl } from '@/api/strategy'
 import type { EquityPoint } from '@/api/types/backtest'
 import { useAccountStore } from '@/stores/account'
+import { selectEvolutionTab } from '@/panels/strategy/evolution-prefs'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
@@ -59,6 +60,11 @@ const emit = defineEmits<{
   (e: 'select-trough-date', date: string): void
 }>()
 
+function openEvolution(tab: 'shadow' | 'proposal') {
+  selectEvolutionTab(tab)
+  emit('open-panel', 'evolution')
+}
+
 const account = useAccountStore()
 const activeBook = computed<ReviewBook>(() => props.book ?? (account.book === 'LIVE' ? 'LIVE' : 'SIM'))
 
@@ -98,6 +104,7 @@ async function loadNav(force = false) {
 
 async function loadBenchmark(force = false) {
   const seq = ++benchSeq
+  benchBars.value = []
   const code = props.benchmark
   const win = props.windowDays
   const settled = await withOfflineSettlement(() => fetchBenchmarkBarsDedup(code, win, force), {
@@ -176,7 +183,7 @@ onBeforeUnmount(() => {
   periodSeq += 1
 })
 
-watch(periodKind, () => void loadPeriod(false))
+watch(periodKind, () => void loadPeriod(true))
 watch([activeBook, () => props.windowDays], () => {
   void loadNav(false)
   void loadBenchmark(false)
@@ -435,7 +442,7 @@ function jumpToReplayDate(date: string) {
           <NtBadge v-if="shadow.state === 'offline'" tone="warn">离线待同步</NtBadge>
         </div>
         <div class="nt-card-head__actions">
-          <button type="button" class="nd-link" @click="emit('open-panel', 'evolution')">影子进化</button>
+          <button type="button" class="nd-link" @click="openEvolution('shadow')">影子进化</button>
         </div>
       </header>
       <div class="perf__body">
@@ -497,11 +504,10 @@ function jumpToReplayDate(date: string) {
           </div>
           <NtButton size="sm" variant="quiet" @click="loadPeriod(true)">手动重试</NtButton>
         </div>
-        <div v-else-if="period.state === 'offline'" class="inset-note">
-          <NtMissing label="—" reason="离线待同步" />
-          <span class="t3">周报 / 月报待后端同步</span>
+        <div v-else-if="period.state === 'offline' || period.state === 'error'" class="inset-note" role="alert">
+          <span>{{ periodKind === 'week' ? '周报' : '月报' }}查询失败 · {{ period.msg }}</span>
+          <NtButton size="sm" variant="quiet" @click="loadPeriod(true)">重试查询</NtButton>
         </div>
-        <p v-else-if="period.state === 'error'" class="muted">周期报告没有返回</p>
         <template v-else-if="period.data">
           <div class="perf-kpis">
             <div class="perf-kpi perf-kpi--focal">
@@ -510,7 +516,7 @@ function jumpToReplayDate(date: string) {
                 <template v-if="activePeriodBook?.ret != null">{{ signedPct(activePeriodBook.ret, 2) }}</template>
                 <NtMissing v-else label="—" :reason="`${activeBook} 账本期间无净值`" />
               </span>
-              <span class="perf-kpi__s mono">{{ activePeriodBook ? `${activePeriodBook.days} 个交易日` : '—' }}</span>
+              <span class="perf-kpi__s mono">{{ activePeriodBook ? `记录 ${activePeriodBook.days} 天` : '—' }}</span>
             </div>
             <div class="perf-kpi">
               <span class="perf-kpi__k">期间回撤</span>
@@ -551,7 +557,7 @@ function jumpToReplayDate(date: string) {
           </ul>
           <p class="links">
             <button type="button" class="nd-link" @click="emit('open-panel', 'backtest')">回测</button>
-            <button type="button" class="nd-link" @click="emit('open-panel', 'evolution')">进化提案</button>
+            <button type="button" class="nd-link" @click="openEvolution('proposal')">进化提案</button>
           </p>
         </template>
       </div>

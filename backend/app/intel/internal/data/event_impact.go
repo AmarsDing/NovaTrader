@@ -30,7 +30,14 @@ var (
 // ── Narrative Threads & 9D Event Impact Profiles ─────────────────────────────
 
 func (r *repo) ListNarrativeThreads(ctx context.Context, f biz.NarrativeFilter) ([]biz.NarrativeThread, error) {
-	q := r.client.NarrativeThread.Query()
+	if f.Now.IsZero() {
+		f.Now = time.Now()
+	}
+	// Threads are updated in place. An older version cannot be reconstructed
+	// from today's row, so exclude it before ordering and limiting the page.
+	q := r.client.NarrativeThread.Query().Where(
+		narrativethread.CreatedAtLTE(f.Now), narrativethread.UpdatedAtLTE(f.Now),
+	)
 	if f.Stage != "" {
 		st := biz.NormalizeLifecycleStage(f.Stage)
 		if st == biz.StageBudding {
@@ -43,13 +50,9 @@ func (r *repo) ListNarrativeThreads(ctx context.Context, f biz.NarrativeFilter) 
 		q.Where(narrativethread.TaxonomyCodeEQ(strings.ToUpper(strings.TrimSpace(f.Taxonomy))))
 	}
 	if f.ActiveOnly {
-		now := f.Now
-		if now.IsZero() {
-			now = time.Now()
-		}
 		q.Where(narrativethread.Or(
 			narrativethread.ActiveUntilIsNil(),
-			narrativethread.ActiveUntilGTE(now),
+			narrativethread.ActiveUntilGTE(f.Now),
 		))
 	}
 	rows, err := q.Order(narrativethread.ByUpdatedAt(sql.OrderDesc()), narrativethread.ByID(sql.OrderDesc())).
@@ -62,34 +65,54 @@ func (r *repo) ListNarrativeThreads(ctx context.Context, f biz.NarrativeFilter) 
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 	}
-	counts, err := r.threadEventCounts(ctx, ids)
+	stats, err := r.threadEventStats(ctx, ids, f.Now)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]biz.NarrativeThread, 0, len(rows))
 	for _, row := range rows {
 		t := toNarrativeThread(row)
-		t.EventCount = counts[row.ID]
+		t.EventCount = stats[row.ID].count
+		t.ProfileID = stats[row.ID].profileID
+		t.EffectiveImpact = stats[row.ID].impact
 		out = append(out, t)
 	}
 	return out, nil
 }
 
-func (r *repo) threadEventCounts(ctx context.Context, threadIDs []int) (map[int]int, error) {
-	out := make(map[int]int, len(threadIDs))
+type threadStats struct {
+	count, profileID int
+	impact           *float64
+}
+
+func (r *repo) threadEventStats(ctx context.Context, threadIDs []int, asOf time.Time) (map[int]threadStats, error) {
+	out := make(map[int]threadStats, len(threadIDs))
 	if len(threadIDs) == 0 {
 		return out, nil
 	}
 	rows, err := r.client.EventImpactProfile.Query().
-		Where(eventimpactprofile.ThreadIDIn(threadIDs...)).
-		Select(eventimpactprofile.FieldThreadID).
+		Where(eventimpactprofile.ThreadIDIn(threadIDs...), eventimpactprofile.CreatedAtLTE(asOf), eventimpactprofile.UpdatedAtLTE(asOf)).
+		Order(eventimpactprofile.ByCreatedAt(sql.OrderDesc()), eventimpactprofile.ByID(sql.OrderDesc())).
+		Select(eventimpactprofile.FieldThreadID, eventimpactprofile.FieldID, eventimpactprofile.FieldCreatedAt,
+			eventimpactprofile.FieldInitialMagnitude, eventimpactprofile.FieldHorizonType, eventimpactprofile.FieldDecayModel,
+			eventimpactprofile.FieldHalfLifeHours, eventimpactprofile.FieldRegimeAtEvent, eventimpactprofile.FieldPricedInRatio).
 		All(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
 		if row.ThreadID != nil {
-			out[*row.ThreadID]++
+			s := out[*row.ThreadID]
+			if s.count == 0 {
+				s.profileID = row.ID
+				profile := toEventImpactProfile(row)
+				biz.EnrichProfileView(&profile, asOf)
+				if profile.CurrentDecay != nil {
+					s.impact = &profile.CurrentDecay.EffectiveImpact
+				}
+			}
+			s.count++
+			out[*row.ThreadID] = s
 		}
 	}
 	return out, nil
@@ -356,7 +379,7 @@ func (r *repo) ListRecentEventProfiles(ctx context.Context, w biz.ProfileWindow)
 		))
 	}
 	if !w.Until.IsZero() {
-		q.Where(eventimpactprofile.CreatedAtLTE(w.Until))
+		q.Where(eventimpactprofile.CreatedAtLTE(w.Until), eventimpactprofile.UpdatedAtLTE(w.Until))
 	}
 	limit := w.Limit
 	if limit <= 0 {
@@ -375,8 +398,11 @@ func (r *repo) ListRecentEventProfiles(ctx context.Context, w biz.ProfileWindow)
 	}
 	titles := map[int]string{}
 	if len(clusterIDs) > 0 {
-		if clusters, cerr := r.client.IntelCluster.Query().
-			Where(intelcluster.IDIn(clusterIDs...)).
+		query := r.client.IntelCluster.Query().Where(intelcluster.IDIn(clusterIDs...))
+		if !w.Until.IsZero() {
+			query.Where(intelcluster.LastSeenLTE(w.Until))
+		}
+		if clusters, cerr := query.
 			Select(intelcluster.FieldID, intelcluster.FieldTitle).
 			All(ctx); cerr == nil {
 			for _, c := range clusters {

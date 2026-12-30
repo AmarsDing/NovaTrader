@@ -49,7 +49,7 @@ import {
   type HitlTicket,
 } from '@/api/hitl'
 import { listCalendar, type CalendarEvent } from '@/api/intel'
-import { getRegRisk, listLimits, type LimitBoard, type QuoteView, type RegRisk } from '@/api/market'
+import { getBars, getRegRisk, listLimits, type LimitBoard, type QuoteView, type RegRisk } from '@/api/market'
 import { listLhbSeatProfiles, type LhbSeatProfile } from '@/api/regime'
 import { getDriverAttributions, type DriverAttribution } from '@/api/strategy'
 import NtDebatePanel, {
@@ -65,6 +65,7 @@ import { useSecurityStore } from '@/stores/security'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtEmpty from '@/ui/NtEmpty.vue'
+import NtModal from '@/ui/NtModal.vue'
 import NtHint from '@/ui/NtHint.vue'
 import { getShellBridge } from '@/ui/shell-bridge'
 import { useToast } from '@/ui/useToast'
@@ -75,6 +76,7 @@ import { serverNow } from '@/utils/server-clock'
 import { formatDate, parseTime } from '@/utils/time'
 import type { DeskTicket } from '@/view/decision-desk'
 import NtAttributionWaterfall, { type ShapDriverItem } from '@/viz/NtAttributionWaterfall.vue'
+import DeckDebateHistory from './DeckDebateHistory.vue'
 
 const HITL_DEFAULT_TTL_SEC = 180
 const HITL_POLL_MS = 15_000
@@ -147,6 +149,19 @@ const limitBoards = ref<LimitBoard[] | null>(null)
 const regRisk = ref<RegRisk | null>(null)
 const lhbSeats = ref<LhbSeatProfile[] | null>(null)
 
+const dailyBias = ref<{ close: number; ma5: number; time: string } | null>(null)
+const detail = ref<{ title: string; text: string } | null>(null)
+
+function showDriver(item: ShapDriverItem) {
+  const contribution = item.contribution == null ? '—' : (item.contribution * 100).toFixed(2) + ' 个百分点'
+  detail.value = { title: item.label, text: '原值 ' + (item.rawValue ?? '—') + ' · 贡献 ' + contribution }
+}
+
+function showFlag(item: RedFlagItem) {
+  const threshold = item.threshold ? ' · 阈值 ' + item.threshold : ''
+  detail.value = { title: item.label, text: (item.value ?? '未返回') + threshold + '。' + (item.detail ?? '') }
+}
+
 let evidenceSeq = 0
 let evidenceCtrl: AbortController | null = null
 
@@ -156,12 +171,14 @@ async function loadEvidenceForSymbol(sym: string, forceRetry = false) {
   evidenceCtrl = ctrl
   const seq = ++evidenceSeq
 
+  dailyBias.value = null
+  detail.value = null
+  attribution.value = null
+  calendarEvents.value = null
+  limitBoards.value = null
+  regRisk.value = null
+  lhbSeats.value = null
   if (!sym) {
-    attribution.value = null
-    calendarEvents.value = null
-    limitBoards.value = null
-    regRisk.value = null
-    lhbSeats.value = null
     attributionLoading.value = false
     return
   }
@@ -171,7 +188,7 @@ async function loadEvidenceForSymbol(sym: string, forceRetry = false) {
   const today = formatDate(serverNow())
   const endDate = formatDate(serverNow() + 30 * 86_400_000)
 
-  const [attrRes, calRes, limRes, regRes, lhbRes] = await Promise.all([
+  const [attrRes, calRes, limRes, regRes, lhbRes, barsRes] = await Promise.all([
     typeof getDriverAttributions === 'function'
       ? withOfflineSettlement((sig) => getDriverAttributions(sym, 5, { signal: sig }), opts)
       : Promise.resolve({ ok: false as const, data: null }),
@@ -187,10 +204,20 @@ async function loadEvidenceForSymbol(sym: string, forceRetry = false) {
     typeof listLhbSeatProfiles === 'function'
       ? withOfflineSettlement(() => listLhbSeatProfiles({ limit: 50 }), opts)
       : Promise.resolve({ ok: false as const, data: null }),
+    withOfflineSettlement((sig) => getBars(sym, '1d', { limit: 5 }, { signal: sig }), opts),
   ])
 
   if (disposed || seq !== evidenceSeq || ctrl.signal.aborted) return
   attributionLoading.value = false
+  if (barsRes.ok) {
+    const bars = [...barsRes.data].sort((a, b) => a.time.localeCompare(b.time)).slice(-5)
+    const latest = bars.at(-1)
+    if (latest?.close && new Set(bars.map((bar) => bar.time)).size === 5 &&
+      bars.every((bar) => bar.time && bar.close != null && bar.close > 0 && Number.isFinite(bar.close))) {
+      const ma5 = bars.reduce((sum, bar) => sum + bar.close!, 0) / 5
+      dailyBias.value = { close: latest.close, time: latest.time, ma5 }
+    }
+  }
   attribution.value = attrRes.ok ? attrRes.data.latest : null
   calendarEvents.value = calRes.ok ? calRes.data : null
   limitBoards.value = limRes.ok ? limRes.data : null
@@ -243,20 +270,21 @@ const redFlagItems = computed<RedFlagItem[]>(() => {
   const items: RedFlagItem[] = []
   const sym = activeSymbol.value
   const sec = sym ? security.get(sym) : null
-  const q = props.quote
-
-  // 1. 日内乖离率（仅在真实行情返回时计算，无数据时保持 missing）
-  if (q?.found && q.last > 0 && q.prevClose > 0) {
-    const pct = q.pctChg
-    items.push({
-      key: 'bias_rate',
-      label: '日内乖离',
-      value: `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`,
-      threshold: '≤15%',
-      status: Math.abs(pct) > 15 ? 'fail' : Math.abs(pct) > 9 ? 'warn' : 'pass',
-      veto: Math.abs(pct) > 15,
-    })
-  }
+  const q = props.quote?.symbol.toUpperCase() === sym ? props.quote : null
+  // 同日K口径，取不复权日线末价与包含该日的五日均价。
+  const daily = dailyBias.value
+  const pct = daily ? (daily.close / daily.ma5 - 1) * 100 : null
+  items.push({
+    key: 'bias_rate',
+    label: 'MA5 乖离',
+    value: pct == null ? null : (pct > 0 ? '+' : '') + pct.toFixed(2) + '%',
+    threshold: '绝对值≤15%',
+    status: pct == null ? 'missing' : Math.abs(pct) > 15 ? 'fail' : Math.abs(pct) > 9 ? 'warn' : 'pass',
+    veto: pct != null && Math.abs(pct) > 15,
+    detail: daily
+      ? daily.time.slice(0, 10) + ' 日线收盘 ' + daily.close.toFixed(2) + ' 相对 MA5 ' + daily.ma5.toFixed(2) + ' 的偏离。绝对值超过 9% 警戒，超过 15% 否决。'
+      : '未取得五根有效日线，无法计算收盘价相对 MA5 的偏离。',
+  })
 
   // 2. 解禁 / 减持（来自真实 listCalendar 未来 30 日事件日历）
   if (calendarEvents.value !== null) {
@@ -307,6 +335,7 @@ const redFlagItems = computed<RedFlagItem[]>(() => {
     items.push({
       key: 'broken_rate',
       label: '炸板率',
+      detail: '全市场炸板率超过 30% 警戒，超过 45% 否决。',
       value: ratioPct(br, 1),
       threshold: '≤30%',
       status: br > 0.45 ? 'fail' : br > 0.3 ? 'warn' : 'pass',
@@ -314,16 +343,17 @@ const redFlagItems = computed<RedFlagItem[]>(() => {
     })
   }
 
-  // 5. 封成比（来自真实 listLimits('UP') 封单额 ÷ 成交额或流通市值）
+  // 5. 封成比（封单额 ÷ 成交额），缺少成交额时不得换用流通市值。
   if (limitBoards.value !== null && sym) {
     const hit = limitBoards.value.find((b) => b.symbol.toUpperCase() === sym)
     if (hit && hit.sealAmount != null && hit.sealAmount > 0) {
-      const denom = q?.found && q.amount > 0 ? q.amount : q?.found && q.circMv > 0 ? q.circMv : null
+      const denom = q?.found && q.amount > 0 ? q.amount : null
       if (denom != null && denom > 0) {
         const ratio = hit.sealAmount / denom
         items.push({
           key: 'seal_to_amount',
           label: '封成比',
+          detail: '封单额除以成交额，低于 1.5% 警戒，低于 1% 否决。',
           value: ratioPct(ratio, 2),
           threshold: '≥1.5%',
           status: ratio < 0.01 ? 'fail' : ratio < 0.015 ? 'warn' : 'pass',
@@ -341,6 +371,7 @@ const redFlagItems = computed<RedFlagItem[]>(() => {
     items.push({
       key: 'quant_lasa_ratio',
       label: '量化/拉萨席位占比',
+      detail: '全市场席位样本中量化和拉萨席位数量占比，样本数 ' + total + '。超过 35% 警戒，超过 50% 否决。',
       value: ratioPct(ratio, 1),
       threshold: '≤35%',
       status: ratio > 0.5 ? 'fail' : ratio > 0.35 ? 'warn' : 'pass',
@@ -821,6 +852,8 @@ onBeforeUnmount(() => {
           :loading="attributionLoading && !shapDrivers.length"
           embedded
           title="因子归因瀑布"
+          hide-veto-banner
+          @select-driver="showDriver"
         />
         <NtRedFlagChecklist
           :items="redFlagItems"
@@ -828,22 +861,29 @@ onBeforeUnmount(() => {
           compact
           embedded
           title="排雷核对清单"
+          @select-item="showFlag"
         />
+        <NtModal :open="detail !== null" :title="detail?.title" @update:open="detail = null">
+          <div class="mono">{{ activeSymbol }}</div>
+          <p>{{ detail?.text }}</p>
+        </NtModal>
       </div>
 
       <!-- Tab 2: 红蓝对抗 -->
       <div v-else-if="activeTab === 'debate'" class="edock__pane" role="tabpanel" aria-label="红蓝对抗">
-        <NtDebatePanel
-          :bull="bullReport"
-          :bear="bearReport"
-          :judge="judgeReport"
-          :degraded="Boolean(ticket?.degraded)"
-          embedded
-          @select-citation="handleSelectCitation"
-        />
-        <div class="edock__ai-bar">
-          <NtButton size="sm" variant="ghost" @click="emit('open-ai')">✦ 唤起智脑深度红蓝辩论</NtButton>
-        </div>
+        <DeckDebateHistory :key="JSON.stringify([activeSymbol, ticket?.id, ticket?.traceId])">
+          <template #actions>
+            <NtButton size="sm" variant="ghost" @click="emit('open-ai')">✦ 深度辩论</NtButton>
+          </template>
+          <NtDebatePanel
+            :bull="bullReport"
+            :bear="bearReport"
+            :judge="judgeReport"
+            :degraded="Boolean(ticket?.degraded)"
+            embedded
+            @select-citation="handleSelectCitation"
+          />
+        </DeckDebateHistory>
       </div>
 
       <!-- Tab 3: HITL L2 裁决票 -->
@@ -1164,13 +1204,6 @@ onBeforeUnmount(() => {
   font-size: var(--nt-fs-micro);
   color: var(--nt-danger);
   line-height: 1.4;
-}
-
-.edock__ai-bar {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 4px;
-  border-top: 1px solid var(--nt-border-0);
 }
 
 .edock__offline {

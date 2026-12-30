@@ -147,20 +147,31 @@ type Day struct {
 	Reasons         map[string]int `json:"reasons"`
 }
 
+// Observation 仅供定位最新一拍采样原因；禁止把旧样本当作当前权限或实时行情。
+type Observation struct {
+	At            time.Time `json:"observed_at"`
+	UniverseKnown bool      `json:"universe_known"`
+	Universe      *int      `json:"universe"`
+	Fresh         *int      `json:"fresh"`
+	Intents       *int      `json:"unresolved_intents"`
+	Mode          string    `json:"risk_mode"`
+	Kill          *bool     `json:"kill_active"`
+}
 type Report struct {
-	Version                int       `json:"version"`
-	AccountType            string    `json:"account_type"`
-	AccountID              string    `json:"account_id"`
-	EvaluatedAt            time.Time `json:"evaluated_at"`
-	RequiredDays           int       `json:"required_days"`
-	ConsecutiveDays        int       `json:"consecutive_days"`
-	LatestClosedTradingDay string    `json:"latest_closed_trading_day"`
-	RunEvidenceReady       bool      `json:"run_evidence_ready"`
-	LiveEnabled            bool      `json:"live_enabled"`
-	Days                   []Day     `json:"days"`
-	Reasons                []string  `json:"reasons"`
-	OtherRequiredEvidence  []string  `json:"other_required_evidence"`
-	Policy                 string    `json:"policy"`
+	Latest                 *Observation `json:"latest_observation,omitempty"`
+	Version                int          `json:"version"`
+	AccountType            string       `json:"account_type"`
+	AccountID              string       `json:"account_id"`
+	EvaluatedAt            time.Time    `json:"evaluated_at"`
+	RequiredDays           int          `json:"required_days"`
+	ConsecutiveDays        int          `json:"consecutive_days"`
+	LatestClosedTradingDay string       `json:"latest_closed_trading_day"`
+	RunEvidenceReady       bool         `json:"run_evidence_ready"`
+	LiveEnabled            bool         `json:"live_enabled"`
+	Days                   []Day        `json:"days"`
+	Reasons                []string     `json:"reasons"`
+	OtherRequiredEvidence  []string     `json:"other_required_evidence"`
+	Policy                 string       `json:"policy"`
 }
 
 func closingWindow(at time.Time) bool {
@@ -287,6 +298,9 @@ func Evaluate(cal *tradecal.Calendar, now time.Time, samples []Sample, requiredD
 	grouped := map[string][]Sample{}
 	for _, s := range samples {
 		grouped[s.TradingDay] = append(grouped[s.TradingDay], s)
+		if !s.ObservedAt.IsZero() && !s.ObservedAt.After(now) && (out.Latest == nil || s.ObservedAt.After(out.Latest.At)) && s.Verify() == nil {
+			out.Latest = &Observation{At: s.ObservedAt, UniverseKnown: s.UniverseKnown, Universe: s.UniverseCount, Fresh: s.FreshRows, Intents: s.UnresolvedIntents, Mode: s.RiskMode, Kill: s.KillActive}
+		}
 	}
 	d := anchor
 	continuous := true

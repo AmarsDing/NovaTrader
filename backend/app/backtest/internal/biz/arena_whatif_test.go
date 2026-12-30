@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -142,11 +143,56 @@ func TestArenaLeaderboardAndTwoLevelDrillDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sDetail.Entry.SimAdmission.CompletedDays != 12 || sDetail.Entry.SimAdmission.ProgressPct != 60.0 {
+	if sDetail.Entry.SimAdmission.CompletedDays != 0 || sDetail.Entry.SimAdmission.ProgressPct != 0 || sDetail.Entry.SimAdmission.Ready {
 		t.Fatalf("unexpected strategy sim progress: %+v", sDetail.Entry.SimAdmission)
 	}
 	if len(sDetail.AdmissionItems) == 0 || len(sDetail.Records) != 1 || sDetail.Records[0].DecisionID == nil || *sDetail.Records[0].DecisionID != did1 {
 		t.Fatalf("unexpected strategy drill-down: %+v", sDetail)
+	}
+}
+
+func TestArenaModelDrillDownUsesLeaderboardGroups(t *testing.T) {
+	ctx := context.Background()
+	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	gain, loss := 0.01, -0.02
+	repo := &stubArenaRepo{shadows: []Shadow{
+		{DecisionID: 1, Model: "", DecidedAt: day, RetT1: &gain},
+		{DecisionID: 2, Model: " alpha ", DecidedAt: day, RetT1: &loss},
+		{DecisionID: 3, Model: "\t　 ", DecidedAt: day.AddDate(0, 0, 1), RetT1: &gain},
+		{DecisionID: 4, Model: "alpha", DecidedAt: day.AddDate(0, 0, 1), RetT1: &loss},
+	}}
+	uc := NewUsecase(repo, nil, nil, Settings{PaperDays: 20}, nil, nil)
+	board, err := uc.ArenaLeaderboard(ctx, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(board.Entries) != 2 {
+		t.Fatalf("unexpected model groups: %+v", board.Entries)
+	}
+	for _, e := range board.Entries {
+		wantID, wantReturn := 3, 0.0201
+		switch e.ID {
+		case "model:unknown_model":
+		case "model:alpha":
+			wantID, wantReturn = 4, -0.0396
+		default:
+			t.Fatalf("unexpected model id %q", e.ID)
+		}
+		d, err := uc.ArenaEntryDetail(ctx, e.ID, 1)
+		if err != nil {
+			t.Fatalf("%s: %v", e.ID, err)
+		}
+		if d.Entry.ID != e.ID || d.Entry.TradeCount != 2 || d.Entry.SimAdmission.CompletedDays != 2 ||
+			len(d.Records) != 1 || d.Records[0].DecisionID == nil || *d.Records[0].DecisionID != wantID {
+			t.Fatalf("%s: incorrect group or record limit: %+v", e.ID, d)
+		}
+		if len(d.Curve) != 2 || d.Curve[1].CumReturn != wantReturn ||
+			e.TotalReturn == nil || math.Abs(*e.TotalReturn-wantReturn) > 1e-9 {
+			t.Fatalf("%s: unexpected returns: %+v", e.ID, d.Curve)
+		}
+	}
+	if _, err := uc.ArenaEntryDetail(ctx, "model:missing", 30); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing model returned %v", err)
 	}
 }
 
@@ -255,8 +301,8 @@ func TestArenaLeaderboardPerStrategyIsolation(t *testing.T) {
 		byID[e.ID] = e
 	}
 	eA, eB := byID["strategy:"+sA], byID["strategy:"+sB]
-	if eA.SimAdmission.CompletedDays != 5 || eA.SimAdmission.ProgressPct != 25.0 {
-		t.Fatalf("strategy A should derive 5 isolated signal days (25%%), got %+v", eA.SimAdmission)
+	if eA.SimAdmission.CompletedDays != 3 || eA.SimAdmission.ProgressPct != 15.0 {
+		t.Fatalf("strategy A should derive 3 open trading days (15%%), got %+v", eA.SimAdmission)
 	}
 	if eB.SimAdmission.CompletedDays != 0 || eB.SimAdmission.Stage != "S1_BACKTEST_ONLY" {
 		t.Fatalf("strategy B with 0 signals must NOT borrow global 15d paper curve, got %+v", eB.SimAdmission)
@@ -266,8 +312,8 @@ func TestArenaLeaderboardPerStrategyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(detailA.Curve) != 5 {
-		t.Fatalf("expected 5-point isolated curve for strategy A, got %d", len(detailA.Curve))
+	if len(detailA.Curve) != 3 {
+		t.Fatalf("expected 3-point isolated curve for strategy A, got %d", len(detailA.Curve))
 	}
 }
 

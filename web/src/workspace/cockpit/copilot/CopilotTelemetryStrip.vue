@@ -36,7 +36,7 @@ const tokenText = computed(() => formatTokenCount(props.telemetry.totalTokens))
 
 const statusTagText = computed<string | null>(() => {
   if (isPaused.value) return '已暂停'
-  if (isAborted.value) return '已中止'
+  if (isAborted.value) return '本地已中止'
   if (props.idle) return '待命'
   return null
 })
@@ -65,7 +65,7 @@ function stageTooltip(stage: PipelineStageItem): string {
   const parts = [stage.label]
   const map: Record<string, string> = {
     pending: props.idle ? '待命就绪' : '待执行',
-    running: '执行中',
+    running: isAborted.value ? '停止前执行中' : '执行中',
     done: '已完成',
     degraded: '降级完成',
     failed: '失败',
@@ -195,19 +195,13 @@ function stageTooltip(stage: PipelineStageItem): string {
 .stage-track {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
   min-width: 0;
   flex: 1 1 auto;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.stage-track::-webkit-scrollbar {
-  display: none;
 }
 
 .stage-node {
@@ -307,6 +301,21 @@ function stageTooltip(stage: PipelineStageItem): string {
 
 .stage-label {
   white-space: nowrap;
+}
+
+@container (max-width: 375px) {
+  .stage-track {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stage-node { justify-content: space-between; }
+  .stage-node:nth-child(even) .stage-connector { display: none; }
+}
+
+.is-aborted .stage-dot--running,
+.is-paused .stage-dot--running {
+  animation: none;
+  background: var(--nt-border-2);
 }
 
 .ready-tag {

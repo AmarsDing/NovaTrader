@@ -76,7 +76,9 @@ const signalDetail = ref<Record<string, unknown> | null>(null)
 let loadSeq = 0
 let disposed = false
 
+const eventOnly = computed(() => props.seed?.status === 'intraday_event' && !props.seed.signalId && !props.seed.decisionId)
 const modalTitle = computed(() => {
+  if (eventOnly.value) return '盘中事件快照'
   if (!props.seed) return 'AI 决策快照'
   const idPart = props.seed.decisionId != null ? ` #${props.seed.decisionId}` : ''
   return `AI 决策快照${idPart}`
@@ -296,13 +298,18 @@ function signedPct(v: number | null | undefined): string {
           <NtBadge :tone="sideMeta.tone">{{ sideMeta.label }}</NtBadge>
           <NtBadge v-if="seed.decisionId != null" tone="ai">decision_id #{{ seed.decisionId }}</NtBadge>
           <NtBadge v-if="seed.signalId != null" tone="neutral">signal #{{ seed.signalId }}</NtBadge>
-          <NtBadge v-if="seed.status" tone="neutral">{{ seed.status }}</NtBadge>
+          <NtBadge v-if="seed.status" tone="neutral">{{ eventOnly ? '盘中异动' : seed.status }}</NtBadge>
         </div>
         <div v-if="showInspectBtn" class="snap__actions">
           <NtButton size="sm" variant="primary" @click="emit('inspect-symbol', seed.symbol)">查看盘口与风控</NtButton>
         </div>
       </header>
 
+      <div v-if="eventOnly" class="snap__block">
+        <span class="mono">{{ seed.decidedAt ? clock(seed.decidedAt) : '—' }} · {{ seed.reason }}</span>
+        <span>该行情事件没有关联的交易信号或决策记录，无法提供 AI 维度评分。</span>
+      </div>
+      <template v-else>
       <div class="snap__kpis">
         <div class="snap__kpi">
           <span class="snap__k">决策时间</span>
@@ -425,6 +432,7 @@ function signedPct(v: number | null | undefined): string {
         </header>
         <pre class="snap__pre">{{ JSON.stringify(signalDetail, null, 2) }}</pre>
       </section>
+      </template>
     </div>
   </NtModal>
 </template>

@@ -18,13 +18,15 @@ export const MUTATION_DEBOUNCE_MS = 800
 export interface DockLayoutBundle {
   __ntBundle: 1
   dock: unknown
+  deskId?: string
   linkGroups: Record<string, SymbolLinkGroup>
 }
 
-export function createLayoutBundle(dock: unknown, linkGroups: Record<string, SymbolLinkGroup>): DockLayoutBundle {
+export function createLayoutBundle(dock: unknown, linkGroups: Record<string, SymbolLinkGroup>, deskId = ''): DockLayoutBundle {
   return {
     __ntBundle: 1,
     dock,
+    deskId,
     linkGroups: { ...linkGroups },
   }
 }

@@ -20,6 +20,7 @@ import NtSkeleton from '@/ui/NtSkeleton.vue'
 import NtTable, { type NtTableColumn } from '@/ui/NtTable.vue'
 import { compactAmount, pnlClass } from '@/utils/format'
 import { serverNow } from '@/utils/server-clock'
+import { formatDateTime } from '@/utils/time'
 import {
   buildSeatQuadrantPoints,
   computeSeatExpectedEdge,
@@ -138,9 +139,9 @@ const resolvedTradeDate = computed(() => {
   if (props.tradeDate) return props.tradeDate
   const fromItem = props.items.find((it) => it.tradeDate)?.tradeDate
   if (fromItem) return fromItem
-  const fromUpdated = props.items.find((it) => it.updatedAt)?.updatedAt?.slice(0, 10)
-  return fromUpdated || ''
+  return ''
 })
+const profileUpdate = computed(() => props.items.map(row => formatDateTime(row.updatedAt)).sort().at(-1) || '')
 
 const dateStamp = computed(() => formatLhbDateStamp(resolvedTradeDate.value, props.nowMs ?? serverNow()))
 
@@ -252,9 +253,10 @@ function winRateClass(val: number | null): string {
       <div class="lhb-card__title-wrap">
         <h2 class="lhb-card__title">龙虎榜四维席位生态</h2>
         <NtHint
-          text="将龙虎榜营业部按资金生态分为机构专用、顶级游资、高频量化席位与拉萨散户天团四维，展示 T+1/T+5 胜率、平均溢价与席位协同信号。盘中固定标明「T-1 龙虎榜」防止与实时资金流混淆；量化/拉萨陷阱统一汇总至顶栏「预警」弹框。"
+          :text="`累计画像按样本数取前 120 个席位，不代表当日上榜数。画像最近更新 ${profileUpdate || '—'}。T+5 来自交易日统计快照，按席位匹配。未标明榜期的画像归入 1 日榜。`"
         />
         <NtBadge
+          v-if="resolvedTradeDate"
           :tone="dateStamp.isTMinusOne ? 'warn' : 'neutral'"
           class="lhb-date-stamp mono"
           :title="dateStamp.tooltip"
@@ -263,7 +265,6 @@ function winRateClass(val: number | null): string {
         </NtBadge>
         <NtBadge v-if="offline && hasCachedData" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
-        <span v-else-if="items.length" class="lhb-card__cnt mono">{{ filteredItems.length }}</span>
       </div>
 
       <div class="lhb-card__tools">
@@ -302,9 +303,8 @@ function winRateClass(val: number | null): string {
         size="sm"
         @update:model-value="onTagSelect"
       />
-      <span class="lhb-scope-note mono">
-        {{ activeScope === '3d' ? '3日累计龙虎榜口径（独立隔离）' : '1日龙虎榜口径' }}
-      </span>
+      <span class="lhb-scope-note mono">累计画像</span>
+      <span v-if="items.length" class="lhb-card__cnt mono">{{ filteredItems.length }}</span>
     </div>
 
     <!-- 四维席位生态概览带（严格没取到 != 0：离线或无样本显示 —） -->
@@ -577,6 +577,7 @@ function winRateClass(val: number | null): string {
 }
 
 .lhb-scope-note {
+  margin-left: auto;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
@@ -795,7 +796,7 @@ function winRateClass(val: number | null): string {
 .lhb-quad__svg {
   width: 100%;
   flex: 1 1 0;
-  min-height: 112px;
+  min-height: 0;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-0);
   background: var(--nt-data-inset);

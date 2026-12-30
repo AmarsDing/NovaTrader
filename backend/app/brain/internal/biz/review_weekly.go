@@ -416,14 +416,17 @@ func (uc *Usecase) GenerateWeeklyReview(ctx context.Context, day time.Time) (ret
 	stats["degraded"] = degraded
 	observedDegraded = degraded
 
-	model := strings.Join(models, ",")
+	model := reviewModelID(models)
+	stats["models"] = models
+	stats["prompts"] = tags
+	stats["quality"] = reviewQuality(1, 1-len(models), len(missingSet))
 	if err := uc.reviews.SaveReviewWithEvent(pctx, weekEnd, reviewWeekKind, withDisclosure(summary), stats, lessons, model, trace, title); err != nil {
 		return fmt.Errorf("brain: save weekly review: %w", err)
 	}
 	if err := uc.decisions.Finish(pctx, decisionID, DecisionRecord{
 		Kind: "review_ai_week", TraceID: trace,
 		Content:       toMap(map[string]any{"summary": summary, "lessons": lessons, "days": briefs}),
-		PromptVersion: strings.Join(tags, ","), Model: model,
+		PromptVersion: reviewModelID(tags), Model: model,
 		Degraded: degraded, LatencyMS: int(uc.now().Sub(start).Milliseconds()),
 	}); err != nil {
 		return fmt.Errorf("brain: finish decision: %w", err)

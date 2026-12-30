@@ -1,6 +1,7 @@
 package market
 
 import (
+	"math"
 	"time"
 
 	"server/pkg/tradecal"
@@ -98,16 +99,17 @@ type Aggregator struct {
 	symbol string
 	day    time.Time
 
-	cur      *Bar
-	last     *Bar // 最近一根已封口的线
-	baseVol  int64
-	baseAmt  float64
-	dayHigh  float64
-	dayLow   float64
-	dayOpen  float64
-	lastPx   float64
-	tradedOK bool // 当天有过成交，停牌股不补平线
-	partial  bool // 当前线从中途开始接收，量额不完整，不输出
+	cur       *Bar
+	last      *Bar // 最近一根已封口的线
+	lastTrade *Bar // 最近一根有成交的完整分钟，跨零成交分钟的同额订正仍归入此根
+	baseVol   int64
+	baseAmt   float64
+	dayHigh   float64
+	dayLow    float64
+	dayOpen   float64
+	lastPx    float64
+	tradedOK  bool // 当天有过成交，停牌股不补平线
+	partial   bool // 当前线从中途开始接收，量额不完整，不输出
 	// lastPartial 表示最近封口的线就是那根不完整的线，晚到成交也不能把它发出去。
 	lastPartial bool
 	partialPx   float64 // 不完整的线封口时的收盘价，等引擎取走
@@ -119,6 +121,106 @@ func NewAggregator(symbol string) *Aggregator {
 
 func (a *Aggregator) reset(day time.Time) {
 	*a = Aggregator{symbol: a.symbol, day: day}
+}
+
+// 量额必须同时增长。允许成交额四舍五入到元的误差，不能用整手取整或切源后的量纲变化解释异常均价。
+func amountInRange(volume int64, amount, low, high float64) bool {
+	if volume <= 0 || amount <= 0 || !isFinite(amount) || low <= 0 || !isFinite(low) || !isFinite(high) || high < low {
+		return false
+	}
+	// 日内累计差分、股数乘价格都会产生浮点尾差。常规量级预留 0.00001 元，
+	// 大额按相邻浮点数间距取两倍，最多 0.0005 元，不能放过真正多出的一分钱。
+	eps := min(0.0005, max(0.00001, 2*(math.Nextafter(amount, math.Inf(1))-amount)))
+	return amount >= float64(volume)*low-1-eps && amount <= float64(volume)*high+1+eps
+}
+
+// 腾讯整手取整与新浪精确股数可相差半手。只在同一笔累计成交额下允许用精确股数纠正回退。
+func exactShareCorrection(prev, next Snapshot) bool {
+	return prev.Source == "tencent" && next.Source == "sina" && prev.Volume%100 == 0 &&
+		prev.Amount > 0 && math.Abs(next.Amount-prev.Amount) <= 0.5 &&
+		next.Volume >= prev.Volume-50 && next.Volume <= prev.Volume+50 &&
+		amountInRange(next.Volume, next.Amount, next.Low, next.High)
+}
+
+func ignoreQuoteRegression(prev, next Snapshot) bool {
+	if !isAfterAuctionLock(prev.Time) {
+		return false
+	}
+	if exactShareCorrection(prev, next) {
+		return false
+	}
+	return next.Volume < prev.Volume || next.Amount < prev.Amount ||
+		(prev.Amount > 0 && (next.Volume == prev.Volume) != (next.Amount == prev.Amount))
+}
+
+// correctShares 只处理同额切源的精确股数订正。订正属于已有成交，不能把差额带入下一分钟。
+// 未封口时原地修改，已封口时返回需要覆盖的分钟。只有不完整基线可用时仅更新基线。
+func (a *Aggregator) correctShares(prev, next Snapshot) (Bar, bool) {
+	if prev.Volume == next.Volume && prev.Amount == next.Amount {
+		return Bar{}, false
+	}
+	if a.cur != nil && a.cur.Volume > 0 {
+		// Push 会按基线重算同一分钟的量额。跨分钟时要在 emit 之前订正。
+		a.cur.Volume, a.cur.Amount = next.Volume-a.baseVol, next.Amount-a.baseAmt
+		if a.cur.Volume <= 0 || a.cur.Amount <= 0 {
+			a.partial = true
+			a.cur.Volume, a.cur.Amount = 0, 0
+			a.baseVol, a.baseAmt = next.Volume, next.Amount
+		}
+		return Bar{}, false
+	}
+	if a.cur == nil && a.last == nil {
+		return Bar{}, false
+	}
+	dv, da := next.Volume-a.baseVol, next.Amount-a.baseAmt
+	a.baseVol, a.baseAmt = next.Volume, next.Amount
+	b := a.lastTrade
+	if b == nil || b.Volume+dv <= 0 || b.Amount+da <= 0 {
+		return Bar{}, false
+	}
+	b.Volume += dv
+	b.Amount += da
+	return *b, true
+}
+
+// 只隔离能由手/股百倍错位解释的快照。换算应由采集端完成，引擎不猜测缺失量额。
+func mismatchedShareUnits(s Snapshot) bool {
+	if s.Volume <= 0 || s.Amount <= 0 || amountInRange(s.Volume, s.Amount, s.Low, s.High) {
+		return false
+	}
+	return (s.Volume%100 == 0 && amountInRange(s.Volume/100, s.Amount, s.Low, s.High)) ||
+		(s.Volume <= math.MaxInt64/100 && amountInRange(s.Volume*100, s.Amount, s.Low, s.High))
+}
+
+func validMorning(b Bar) bool {
+	return b.Low <= b.Open && b.Open <= b.High && b.Low <= b.Close && b.Close <= b.High &&
+		amountInRange(b.Volume, b.Amount, b.Low, b.High)
+}
+
+func compatibleAfternoon(b Bar, pm time.Time, s Snapshot) bool {
+	if s.Last < s.Low || s.Last > s.High || !amountInRange(s.Volume, s.Amount, s.Low, s.High) {
+		return false
+	}
+	// 已错过 13:00 时只校验当前帧本身，不能因上午数据可疑而阻断整个下午。
+	if !s.Time.Before(pm.Add(time.Minute)) {
+		return true
+	}
+	if s.Low > b.Low || s.High < b.High || (s.Open > 0 && s.Open != b.Open) ||
+		s.Volume < b.Volume || s.Amount < b.Amount {
+		return false
+	}
+	if s.Volume == b.Volume {
+		return s.Amount == b.Amount && s.Last == b.Close
+	}
+	return amountInRange(s.Volume-b.Volume, s.Amount-b.Amount, s.Low, s.High)
+}
+
+func (a *Aggregator) resumeAfternoon(b Bar, slot time.Time, s Snapshot) {
+	a.reset(s.Time)
+	a.baseVol, a.baseAmt = b.Volume, b.Amount
+	a.dayHigh, a.dayLow = b.High, b.Low
+	// 在 Push 记录日开盘价之前用午后第一笔可见价格开线。只将新刷出的日内极值并入。
+	a.open(slot, s)
 }
 
 // StartMidSession 声明从 s 这一帧开始接收（盘中重启）。s 的累计量额发生在此之前，只作基线，
@@ -168,13 +270,16 @@ func (a *Aggregator) Push(s Snapshot) []Bar {
 	switch {
 	case a.cur == nil && a.last != nil && !slot.After(a.last.Time):
 		// 已封口的线收到晚到成交：修正后再发一次，由写库 upsert 覆盖。
-		if s.Volume > a.baseVol && !a.lastPartial {
+		if a.lastPartial && slot.Equal(a.last.Time) && s.Volume > a.baseVol && s.Amount >= a.baseAmt {
+			a.baseVol, a.baseAmt = s.Volume, s.Amount // 不完整分钟只修正下一根的基线
+		}
+		if !a.lastPartial && slot.Equal(a.last.Time) && s.Volume > a.baseVol && s.Amount > a.baseAmt {
 			fixed := *a.last
 			a.apply(&fixed, s, false)
 			fixed.Volume += s.Volume - a.baseVol
 			fixed.Amount += s.Amount - a.baseAmt
 			a.baseVol, a.baseAmt = s.Volume, s.Amount
-			a.last = &fixed
+			a.last, a.lastTrade = &fixed, &fixed
 			out = append(out, fixed)
 		}
 		a.observe(s)
@@ -186,7 +291,17 @@ func (a *Aggregator) Push(s Snapshot) []Bar {
 		out = a.emit(out)
 	}
 	if a.cur == nil {
-		out = append(out, a.fillUntil(slot)...)
+		if a.last != nil {
+			if next, ok := NextSlot(a.last.Time); ok && slot.After(next) {
+				// 只有前后累计与成交价都没变才可确认零成交。断流期间的成交无法分摊，
+				// 恢复的第一分钟仅用于重新建立基线。
+				if !a.lastPartial && a.tradedOK && s.Volume == a.baseVol && s.Amount == a.baseAmt && s.Last == a.last.Close {
+					out = append(out, a.fillUntil(slot)...)
+				} else {
+					a.partial = true
+				}
+			}
+		}
 		a.open(slot, s)
 	}
 	a.apply(a.cur, s, true)
@@ -194,22 +309,12 @@ func (a *Aggregator) Push(s Snapshot) []Bar {
 	return out
 }
 
-// Flush 在 now 时封口到期的线，并为没有新成交的分钟补平线。
+// Flush 只封口有快照的分钟。仅经过墙钟时间无法确认停更期间是否有成交。
 func (a *Aggregator) Flush(now time.Time, grace time.Duration) []Bar {
-	var out []Bar
 	if a.cur != nil && (slotDue(a.cur.Time, now, grace) || !sameDay(a.cur.Time, now)) {
-		out = a.emit(out)
+		return a.emit(nil)
 	}
-	if a.day.IsZero() || !sameDay(a.day, now) || !a.tradedOK || a.last == nil {
-		return out
-	}
-	for {
-		next, ok := NextSlot(a.last.Time)
-		if !ok || !slotDue(next, now, grace) {
-			return out
-		}
-		out = append(out, a.flat(next))
-	}
+	return nil
 }
 
 func (a *Aggregator) observe(s Snapshot) {
@@ -234,6 +339,12 @@ func (a *Aggregator) open(slot time.Time, s Snapshot) {
 
 // apply 把快照并入线。日内最高 / 最低被刷新时，说明这 3 秒内出现过新极值，用它修正本根高低点。
 func (a *Aggregator) apply(b *Bar, s Snapshot, cumulative bool) {
+	// 14:59 封口前可能只有上一笔报价。若第一笔成交是已由量额验证的收盘竞价，
+	// 上一笔报价不属于该分钟的开高低；晚到覆盖和正常封口都应按竞价价起线。
+	if b.Volume == 0 && b.Amount == 0 && s.Volume > a.baseVol && SlotIndex(b.Time) == BarsPerDay &&
+		!s.Time.Before(closeTime(s.Time)) && amountInRange(s.Volume-a.baseVol, s.Amount-a.baseAmt, s.Last, s.Last) {
+		b.Open, b.High, b.Low, b.Close = s.Last, s.Last, s.Last, s.Last
+	}
 	if s.Last > 0 {
 		if s.Last > b.High {
 			b.High = s.Last
@@ -283,12 +394,17 @@ func (a *Aggregator) close() Bar {
 	a.baseVol += b.Volume
 	a.baseAmt += b.Amount
 	a.last, a.lastPartial = &b, a.partial
+	if a.partial {
+		a.lastTrade = nil
+	} else if b.Volume > 0 && b.Amount > 0 {
+		a.lastTrade = &b
+	}
 	a.cur = nil
 	return b
 }
 
 func (a *Aggregator) fillUntil(slot time.Time) []Bar {
-	if a.last == nil || !a.tradedOK {
+	if a.last == nil || !a.tradedOK || a.lastPartial {
 		return nil
 	}
 	var out []Bar

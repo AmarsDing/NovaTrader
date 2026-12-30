@@ -66,6 +66,7 @@ type ApprovedOrder struct {
 
 // RefInfo 是盘中不变的个股信息。Industry 在信号和持仓没带板块时补上。
 type RefInfo struct {
+	StatusAsOf time.Time // 名录更新日，只允许当日确认的停牌豁免持仓断流计时
 	Industry   string
 	ST         bool
 	Suspended  bool

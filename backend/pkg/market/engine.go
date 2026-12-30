@@ -3,6 +3,7 @@ package market
 import (
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,12 +47,13 @@ type stockState struct {
 	auction  *Snapshot
 	values   Values
 	stale    bool
-	flagged  bool // 源自己标了 stale，与按年龄判断的过期分开
-	idle     bool // 被判过期且当日无成交：多半是停牌，不计入全市场断流比例
-	restore  []LimitBoard // 重启时从库里读回的当日涨跌停，建 tracker 时恢复
-	closed   bool // 当日日线已提交进指标状态
-	loaded   bool // Static security identity came from the successful stock-basic warmup.
-	recent   ring // 最近几根分钟线收盘，算急拉和指数 5 分钟涨跌
+	flagged  bool                 // 源自己标了 stale，与按年龄判断的过期分开
+	idle     bool                 // 被判过期且当日无成交：多半是停牌，不计入全市场断流比例
+	restore  []LimitBoard         // 重启时从库里读回的当日涨跌停，建 tracker 时恢复
+	morning  *Bar                 // 午休重启后待接续的上午累计，不能当作单根分钟发布
+	closed   bool                 // 当日日线已提交进指标状态
+	loaded   bool                 // Static security identity came from the successful stock-basic warmup.
+	recent   ring                 // 最近几根分钟线收盘，算急拉和指数 5 分钟涨跌
 	alertAt  map[string]time.Time // 同类异动 5 分钟去重（vibe watch.ts 口径），竞价落定清零
 }
 
@@ -65,8 +67,6 @@ const (
 	staleCrossAfter = time.Minute
 	// staleBurstShare：超过这一比例的股票同时过期，说明是整条行情断了，不必等到 staleCrossAfter。
 	staleBurstShare = 0.5
-	// coldStartWindow：开盘后才启动的引擎，前这段时间里首次见到的股票按中途接入处理。
-	coldStartWindow = 30 * time.Second
 )
 
 const (
@@ -112,23 +112,40 @@ func (st *stockState) pushCloses(bars []Bar) {
 
 // Update 是一轮快照的处理结果。
 type Update struct {
-	Bars    []Bar
-	Limits  []LimitEvent
-	Alerts  []Alert
-	Changed []string // 本轮因子有变化的代码
-	Expired int
+	Bars            []Bar
+	RejectedMinutes []RejectedMinute
+	Limits          []LimitEvent
+	Alerts          []Alert
+	Changed         []string // 本轮因子有变化的代码
+	Expired         int
+}
+
+// RejectedMinute 保留隔离的分钟和当日已知价格边界，用于行情质量记录。
+type RejectedMinute struct {
+	Bar             Bar
+	DayLow, DayHigh float64
+}
+
+// 只在增量不可能由当日成交构成时隔离。快照可能漏掉分钟内短暂成交的价格，
+// 不能用快照推导的分钟高低点否决真实成交。保留聚合器的累计基线和晚到订正能力。
+func (u *Update) appendMinute(a *Aggregator, b Bar) {
+	if (b.Volume == 0) != (b.Amount == 0) ||
+		(b.Volume > 0 && a.dayLow > 0 && a.dayHigh >= a.dayLow &&
+			!amountInRange(b.Volume, b.Amount, a.dayLow, a.dayHigh)) {
+		u.RejectedMinutes = append(u.RejectedMinutes, RejectedMinute{Bar: b, DayLow: a.dayLow, DayHigh: a.dayHigh})
+		return
+	}
+	u.Bars = append(u.Bars, b)
 }
 
 // Engine 保存全市场当天的实时状态。方法并发安全。
 type Engine struct {
-	mu     sync.RWMutex
-	day    time.Time
-	cfg    EngineConfig
-	stocks map[string]*stockState
-	index  *stockState
-	// firstRound 是第一轮处理的时刻，用来识别盘中重启。
-	firstRound time.Time
-	dataTime   time.Time
+	mu       sync.RWMutex
+	day      time.Time
+	cfg      EngineConfig
+	stocks   map[string]*stockState
+	index    *stockState
+	dataTime time.Time
 }
 
 // NewEngine 建一个交易日的引擎。
@@ -213,10 +230,53 @@ func (e *Engine) DataTime() time.Time {
 	return e.dataTime
 }
 
-// midSession 判断首次见到的股票是否属于盘中重启后接入。
-func (e *Engine) midSession(now time.Time) bool {
-	open := e.day.Add(9*time.Hour + 31*time.Minute)
-	return !e.firstRound.Before(open) && now.Sub(e.firstRound) <= coldStartWindow
+// RestoreMorning 在 Load 后、Process 前载入当日 09:30–11:29 的汇总，时间为末根起点。
+// 调用方须先验证 120 根连续、同源且已封口。只存为基线，不生成快照、平线或收盘事件。
+func (e *Engine) RestoreMorning(b Bar) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.stocks[b.Symbol]
+	if st == nil || st.hasLast || st.morning != nil || !b.Time.Equal(e.day.Add(11*time.Hour+29*time.Minute)) ||
+		!validMorning(b) {
+		return false
+	}
+	st.morning = &b
+	return true
+}
+
+func (e *Engine) pushMinute(st *stockState, s Snapshot, now time.Time) []Bar {
+	// 开盘竞价由 observeAuction 单独处理。首次连续交易帧才决定本股的分钟基线。
+	if s.Time.Before(e.day.Add(9*time.Hour + 30*time.Minute)) {
+		return nil
+	}
+	if st != e.index && s.Volume > 0 && s.Amount <= 0 {
+		return nil // 只有价格和成交量，不能为这一分钟建立量额基线
+	}
+	if b := st.morning; b != nil {
+		pm := e.day.Add(13 * time.Hour)
+		if s.Time.Before(pm) {
+			return nil // 午休读到的缓存只更新行情，不能重写已封口的 11:29
+		}
+		firstMinute := s.Time.Before(pm.Add(time.Minute))
+		if st.agg.day.IsZero() {
+			if firstMinute {
+				st.agg.resumeAfternoon(*b, pm, s)
+			} else {
+				// 13:00 缺失时，不能把中间所有成交算入接入的第一分钟。
+				st.agg.StartMidSession(s)
+			}
+		}
+		if !firstMinute {
+			st.morning = nil
+		}
+	} else if st.agg.day.IsZero() && !s.Time.Before(e.day.Add(9*time.Hour+31*time.Minute)) {
+		// 午休重启后缓存的 11:29 快照可能早于最后一笔，不能代替已校验的上午汇总。
+		if !now.Before(e.day.Add(11*time.Hour+30*time.Minute)) && s.Time.Before(e.day.Add(13*time.Hour)) {
+			return nil
+		}
+		st.agg.StartMidSession(s)
+	}
+	return st.agg.Push(s)
 }
 
 // alignAdj 在除权除息日修正今日复权因子。日线因子只到前一交易日，当天的昨收已经是除权参考价，
@@ -250,9 +310,9 @@ func (e *Engine) Process(snaps []Snapshot, now time.Time) Update {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var up Update
-	if e.firstRound.IsZero() {
-		e.firstRound = now
-	}
+	pm := e.day.Add(13 * time.Hour)
+	open := e.day.Add(9*time.Hour + 30*time.Minute)
+	closeAt := closeTime(e.day)
 	for i := range snaps {
 		s := snaps[i]
 		if !sameDay(s.Time, e.day) {
@@ -267,29 +327,61 @@ func (e *Engine) Process(snaps []Snapshot, now time.Time) Update {
 		default:
 			continue
 		}
-		if s.ExpiredInSession(now, e.cfg.StaleAfter) {
+		// 腾讯收盘后的北交所总额可能与竞价成交口径不同，不能将差额压入
+		// 14:59。行情服务仍保留原始价格；合成分钟和日线需等待可核验的收盘帧。
+		if s.Source == "tencent" && strings.HasSuffix(s.Symbol, ".BJ") && !s.Time.Before(closeAt) {
+			if !st.hasLast || st.last.Time.Before(closeAt) {
+				st.stale, st.flagged = true, true
+				up.Expired++
+			}
+			continue
+		}
+		// 已取到收盘帧后，切源或补采失败不能把日线退回竞价中间态。
+		if st.hasLast && !st.last.Time.Before(closeAt) && (s.Stale || s.Time.Before(closeAt)) {
+			continue
+		}
+		if s.ExpiredInSession(now, e.cfg.StaleAfter) || !isFinite(s.Last) || (s.Last <= 0 && !s.Time.Before(open)) ||
+			(st != e.index && (!isFinite(s.Amount) || s.Amount < 0 || s.Volume < 0 ||
+				(s.Volume == 0 && s.Amount > 0) || mismatchedShareUnits(s))) ||
+			(st.morning != nil && !s.Time.Before(pm) && !compatibleAfternoon(*st.morning, pm, s)) {
 			st.stale, st.flagged = true, s.Stale
 			st.idle = s.Volume == 0 && !s.Stale
 			up.Expired++
 			continue
 		}
-		st.stale, st.flagged, st.idle = false, false, false
+		if st.hasLast && st != e.index {
+			if exactShareCorrection(s, st.last) {
+				// 同一成交切到整手源时沿用已知的精确累计，保留新帧的时刻与盘口。
+				s.Volume, s.Amount = st.last.Volume, st.last.Amount
+				s.Source = st.last.Source
+			}
+			if ignoreQuoteRegression(st.last, s) {
+				continue
+			}
+		}
+		st.stale = st != e.index && !s.Time.Before(closeAt) && s.Volume > 0 && s.Amount <= 0
+		st.flagged, st.idle = false, false
 		if s.Time.After(e.dataTime) {
 			e.dataTime = s.Time
 		}
-		if st.hasLast && !s.Time.After(st.last.Time) && s.Volume == st.last.Volume {
+		if st.hasLast && !s.Time.After(st.last.Time) && s.Volume == st.last.Volume && s.Amount == st.last.Amount {
 			continue
 		}
-		if !st.hasLast && e.midSession(now) {
-			st.agg.StartMidSession(s)
+		if st.hasLast && st != e.index && exactShareCorrection(st.last, s) {
+			// 已封口分钟订正仅替换存量，不重复推进收盘价窗口。
+			if fixed, ok := st.agg.correctShares(st.last, s); ok {
+				up.appendMinute(st.agg, fixed)
+			}
 		}
-		closed := st.agg.Push(s)
+		closed := e.pushMinute(st, s, now)
 		st.pushCloses(closed)
 		st.last, st.hasLast = s, true
 		if st == e.index {
 			continue
 		}
-		up.Bars = append(up.Bars, closed...)
+		for _, b := range closed {
+			up.appendMinute(st.agg, b)
+		}
 		e.observeAuction(st, s)
 		if st.lim == nil && s.PreClose > 0 {
 			st.lim = e.newTracker(st.info, s.PreClose)
@@ -497,13 +589,20 @@ func SlotIndexAt(t time.Time) int {
 
 // Flush 封口到期的分钟线。
 func (e *Engine) Flush(now time.Time) []Bar {
+	return e.FlushUpdate(now).Bars
+}
+
+// FlushUpdate 同时返回隔离记录，生产落库调用方应处理这些记录。
+func (e *Engine) FlushUpdate(now time.Time) Update {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var out []Bar
+	var out Update
 	for _, st := range e.stocks {
 		bars := st.agg.Flush(now, e.cfg.BarGrace)
 		st.pushCloses(bars)
-		out = append(out, bars...)
+		for _, b := range bars {
+			out.appendMinute(st.agg, b)
+		}
 	}
 	e.index.pushCloses(e.index.agg.Flush(now, e.cfg.BarGrace))
 	return out
@@ -579,10 +678,10 @@ func (e *Engine) stockDays() []StockDay {
 		}
 		s := st.last
 		d := StockDay{
-			Symbol:     st.info.Symbol,
-			ST:         st.info.ST,
-			Amount:     s.Amount,
-			Suspended:  st.info.Suspended || s.Volume == 0,
+			Symbol:    st.info.Symbol,
+			ST:        st.info.ST,
+			Amount:    s.Amount,
+			Suspended: st.info.Suspended || s.Volume == 0,
 			// 「昨日涨停」统计只算昨日真有交易的票，停牌前的涨停不算
 			PrevSealed: st.info.PrevConsecutive > 0 && !st.info.StreakCarried,
 		}
@@ -711,8 +810,12 @@ func (e *Engine) CloseDay() ([]DayBar, []FactorRow) {
 			continue
 		}
 		b := e.todayBar(st)
+		b.Incomplete = st.last.Time.Before(asOf) || b.Amount <= 0 || !isFinite(b.Amount)
 		var v Values
-		if st.closed {
+		if b.Incomplete {
+			// 留出重试空间，未确认的日线不得提前推进指标窗口。
+			v = e.preview(st)
+		} else if st.closed {
 			v = st.values
 		} else {
 			v = st.ind.Push(b).Rebase(st.info.Adj)
@@ -721,7 +824,7 @@ func (e *Engine) CloseDay() ([]DayBar, []FactorRow) {
 			st.closed = true
 		}
 		bars = append(bars, b)
-		rows = append(rows, FactorRow{Symbol: sym, AsOf: asOf, Values: copyValues(v), Stale: st.stale})
+		rows = append(rows, FactorRow{Symbol: sym, AsOf: asOf, Values: copyValues(v), Stale: st.stale || b.Incomplete})
 	}
 	return bars, rows
 }

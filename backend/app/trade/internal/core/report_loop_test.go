@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func orderRow(sid, state string, volume, filled int) map[string]any {
 
 func fillRow(sid, execID string, qty int) map[string]any {
 	return map[string]any{"sid": sid, "exec_id": execID, "symbol": "SHSE.600000", "kind": "FILL",
-		"order_business": "1", "price": "10.00", "amount": "4000.00", "volume": qty}
+		"order_business": "1", "price": "10.00", "amount": fmt.Sprintf("%d.00", qty*10), "volume": qty}
 }
 
 func reportRunner(t *testing.T, src ReportSource) (*Runner, *biz.MemStore, *brokerif.Tracker) {

@@ -300,14 +300,16 @@ const nowTick = ref(serverNow())
 let tickTimer: ReturnType<typeof setInterval> | undefined
 
 /** 租约行视图：剩余毫秒按 1s tick 递减；<=0 视为已失效（后端惰性剔除，读口下次返回即缺席）。 */
-const leaseRows = computed(() =>
-  leases.value.map((row) => ({
+const leaseRows = computed(() => {
+  // owner 只参与内部匹配与列表复用。其他名单按当前列表顺序编号，不展示账号或进程标识。
+  let otherIndex = 0
+  return leases.value.map((row) => ({
     owner: row.owner,
     count: row.symbols.length,
     remain: Date.parse(row.expiresAt) - nowTick.value,
-    mine: row.owner === ownerName.value,
-  })),
-)
+    label: row.owner === ownerName.value ? '本机名单' : `其他名单 ${++otherIndex}`,
+  }))
+})
 
 async function loadLeases() {
   const res = await withOfflineSettlement(() => getWatchlist(), { timeoutMs: 3500 })
@@ -517,7 +519,7 @@ onBeforeUnmount(() => {
       </div>
       <ul v-if="leaseRows.length" class="leases">
         <li v-for="row in leaseRows" :key="row.owner" class="lease" :class="{ 'lease--dead': row.remain <= 0 }">
-          <span class="lease__owner">{{ row.owner }}<template v-if="row.mine">（本机）</template></span>
+          <span class="lease__owner">{{ row.label }}</span>
           <span class="lease__count">{{ row.count }} 只</span>
           <span v-if="row.remain > 0" class="lease__remain">剩余 {{ fmtRemain(row.remain) }}</span>
           <span v-else class="lease__dead">已失效，重新登记恢复推送</span>

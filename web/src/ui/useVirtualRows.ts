@@ -44,6 +44,7 @@ export function useVirtualRows(opts: {
   total: Ref<number>
   rowHeight: Ref<number>
   viewportRef: Ref<HTMLElement | null>
+  onViewportResize?: () => void
   overscan?: number
 }): {
   window: ComputedRef<VirtualWindow>
@@ -114,7 +115,10 @@ export function useVirtualRows(opts: {
       if (!on || !el) return
       measure()
       if (typeof ResizeObserver !== 'undefined') {
-        ro = new ResizeObserver(measure)
+        ro = new ResizeObserver(() => {
+          measure()
+          opts.onViewportResize?.()
+        })
         ro.observe(el)
       }
     },

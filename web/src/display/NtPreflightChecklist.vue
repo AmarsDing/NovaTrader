@@ -16,6 +16,8 @@ const emit = defineEmits<{ (e: 'navigate', deeplink: string): void }>()
 /** 必堵项未就位数——直接汇入 utils/preflight.blockingGaps（与宿主锁提交同一实现，双口径漂移归零）。 */
 const gaps = computed(() => blockingGaps(props.items))
 
+const unresolved = computed(() => props.items.filter(i => i.blocking === false && i.state !== 'ok').length)
+
 function stateText(it: PreflightItem): string {
   return GATE_STATE_LABEL[it.state] || it.state
 }
@@ -31,7 +33,7 @@ function pctOf(it: PreflightItem): number | null {
 <template>
   <section class="nt-preflight">
     <p class="nt-preflight__sum" :class="gaps.length ? 'is-bad' : 'is-ok'">
-      {{ props.title ? props.title + '：' : '' }}{{ gaps.length ? `还有 ${gaps.length} 项未达，先按下面提示逐项处理` : '前置检查全部就位' }}
+      {{ props.title ? props.title + '：' : '' }}{{ gaps.length ? `还有 ${gaps.length} 项未达，先按下面提示逐项处理` : unresolved ? `必需项已就绪，仍有 ${unresolved} 项提示待核对` : '前置检查全部就位' }}
     </p>
     <p v-if="!props.items.length" class="nt-preflight__empty">本动作无需前置检查项。</p>
     <ul v-else class="nt-preflight__list">

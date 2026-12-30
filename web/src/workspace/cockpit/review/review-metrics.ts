@@ -1367,12 +1367,14 @@ export function parseWalkForwardReport(
   let peak = 0
   const stitchedEquity: EquityPoint[] = rawEq.map((pt) => {
     const eq = num(pick(pt, 'equity'))
+    // 此处是指数净值，缺日线时后端会给出零占位；策略本身的零收益仍需保留。
+    const benchmark = num(pick(pt, 'benchmark'))
     if (eq != null && eq > peak) peak = eq
     const dd = num(pick(pt, 'drawdown')) ?? (eq != null && peak > 0 ? -(1 - eq / peak) : null)
     return {
       day: String(pick(pt, 'day') ?? '').slice(0, 10),
       equity: eq,
-      benchmark: num(pick(pt, 'benchmark')),
+      benchmark: benchmark != null && benchmark > 0 ? benchmark : null,
       drawdown: dd,
     }
   })
@@ -2052,6 +2054,9 @@ export function computeLocalWhatIf(
 export interface ReviewExportPayload {
   date: string
   book?: string
+  windowDays?: number
+  benchmarkLabel?: string
+  reportError?: string
   title?: string
   frozen?: FrozenEmotion | null
   premium?: PremiumSummary | null
@@ -2082,7 +2087,11 @@ function fmtNum(v: number | null | undefined, digits = 2): string {
 
 /** 生成结构化复盘 Markdown 快照（含 Walk-Forward、Brinson 与基准归因；所有缺失项严格显示 —）。 */
 export function buildReviewMarkdown(payload: ReviewExportPayload): string {
-  const scopeNote = payload.book ? ` · 账本：${payload.book}` : ''
+  const scopeNote = [
+    payload.book && `账本：${payload.book}`,
+    payload.windowDays && `回看窗口：${payload.windowDays}D`,
+    payload.benchmarkLabel && `基准：${payload.benchmarkLabel}`,
+  ].filter(Boolean).map((s) => ` · ${s}`).join('')
   const lines: string[] = [
     `# ${payload.title || 'NovaTrader 复盘与绩效快照'} (${payload.date})`,
     '',
@@ -2090,7 +2099,8 @@ export function buildReviewMarkdown(payload: ReviewExportPayload): string {
     '',
   ]
 
-  if (payload.frozen) {
+  if (payload.reportError) lines.push(`> 查询异常 · ${payload.reportError}`, '')
+  if (payload.frozen?.date === payload.date) {
     const f = payload.frozen
     const sealText = f.sealRate == null ? '—' : f.sealRate > 1 ? `${f.sealRate.toFixed(1)}%` : fmtRatio(f.sealRate, 1)
     lines.push(
@@ -2103,25 +2113,27 @@ export function buildReviewMarkdown(payload: ReviewExportPayload): string {
     )
   }
 
-  if (payload.premium?.summary) {
+  if (payload.premium?.tradeDate === payload.date && payload.premium.summary?.tradeDate === payload.date) {
     const s = payload.premium.summary
     lines.push(
       '## 2. 昨日涨停今日溢价',
       '',
-      `- 样本：${s.sample} · 再涨停：${s.limitAgain} · 开盘溢价：${fmtPct(s.openAvg)} · 最高溢价：${fmtPct(s.highAvg)} · 收盘溢价：${s.hasClose ? fmtPct(s.closeAvg) : '—'}`,
+      `- 溢价日：${s.tradeDate} · 基准日：${s.baseDate || '—'}`,
+      `- 样本：${s.sample} · 再涨停：${s.hasClose ? s.limitAgain : '—'} · 开盘溢价：${fmtPct(s.openAvg)} · 最高溢价：${fmtPct(s.highAvg)} · 收盘溢价：${s.hasClose ? fmtPct(s.closeAvg) : '—'}`,
       '',
     )
-  }
+  } else if (payload.windowDays) lines.push(`## 2. 昨日涨停今日溢价`, '', `- ${payload.date} · 未取得当日溢价`, '')
 
   if (payload.institutional) {
     const inst = payload.institutional
+    if (payload.windowDays) lines.push('> 以下为导出时的账户、策略与回测快照，历史复盘日仅用于收盘定稿和溢价。', '')
     lines.push(
       `## 3. 28 项机构级深水指标（已就绪 ${inst.availableCount}/${inst.totalCount}）`,
       '',
       '| 指标 | 读数 | 说明 |',
       '| :--- | ---: | :--- |',
     )
-    for (const item of inst.metrics.filter((m) => m.featured || m.value !== null)) {
+    for (const item of inst.metrics) {
       lines.push(`| ${item.label} | ${formatMetricValue(item)} | ${item.value === null ? item.missingReason : item.shortLabel} |`)
     }
     if (inst.extra.skewness != null || inst.extra.excessKurtosis != null) {
@@ -2230,7 +2242,7 @@ export function buildReviewMarkdown(payload: ReviewExportPayload): string {
 
   if (payload.review?.lessons?.length) {
     // 教训要点只有 AI 复盘才有；导出后看不到页面标识，写进正文。
-    lines.push('## 10. 明日纪律', '', `> ${AI_DISCLOSURE}`, '')
+    lines.push(`## 10. 明日纪律（报告日 ${payload.review.date}）`, '', `> ${AI_DISCLOSURE}`, '')
     payload.review.lessons.forEach((l, i) => lines.push(`${i + 1}. ${l}`))
     lines.push('')
   }
@@ -2258,7 +2270,7 @@ export function downloadMarkdownSnapshot(payload: ReviewExportPayload, filename?
 }
 
 /** 渲染曜石 Obsidian 主题 PNG 复盘快照卡片（1280×860，含 10 项核心指标 + Walk-Forward + Brinson + Arena + 四象限 + Regime，零裸色）。 */
-export function exportReviewPngSnapshot(payload: ReviewExportPayload, filename?: string): boolean {
+export async function exportReviewPngSnapshot(payload: ReviewExportPayload, filename?: string): Promise<boolean> {
   if (typeof document === 'undefined') return false
   const canvas = document.createElement('canvas')
   const W = 1280
@@ -2289,8 +2301,13 @@ export function exportReviewPngSnapshot(payload: ReviewExportPayload, filename?:
 
   ctx.fillStyle = p.accent
   ctx.font = '600 13px "IBM Plex Mono", Consolas, monospace'
-  const badgeText = `${payload.book || 'SIM'} · ${payload.date || '—'}`
-  ctx.fillText(badgeText, W - 210, 56)
+  const badgeText = [
+    payload.book || 'SIM', payload.date || '—', payload.windowDays && `${payload.windowDays}D`,
+    payload.benchmarkLabel || payload.benchmark?.benchmarkCode,
+  ].filter(Boolean).join(' · ')
+  ctx.textAlign = 'right'
+  ctx.fillText(badgeText, W - 44, 56)
+  ctx.textAlign = 'left'
 
   ctx.strokeStyle = p.border1
   ctx.beginPath()
@@ -2302,7 +2319,7 @@ export function exportReviewPngSnapshot(payload: ReviewExportPayload, filename?:
   const featured = (payload.institutional?.metrics ?? []).filter((m) => m.featured).slice(0, 10)
   ctx.fillStyle = p.text2
   ctx.font = '600 12px "Inter", "Noto Sans SC", sans-serif'
-  ctx.fillText('核心 10 项机构深水指标（没取到 ≠ 0）', 44, 96)
+  ctx.fillText(`核心指标节选 ${featured.length}/${payload.institutional?.totalCount ?? '—'} · 导出时的账户与策略快照 · 缺失值显示 —`, 44, 96)
 
   const cardW = (W - 88 - 4 * 12) / 5
   featured.forEach((m, idx) => {
@@ -2486,9 +2503,9 @@ export function exportReviewPngSnapshot(payload: ReviewExportPayload, filename?:
   const safeDate = (payload.date || 'snapshot').replace(/[^0-9A-Za-z_-]/g, '_')
   const name = filename || `NovaTrader-Review-${safeDate}.png`
   if (typeof canvas.toBlob === 'function') {
-    canvas.toBlob((blob) => {
-      if (blob) downloadBlob(blob, name)
-    }, 'image/png')
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) return false
+    downloadBlob(blob, name)
     return true
   }
   return false

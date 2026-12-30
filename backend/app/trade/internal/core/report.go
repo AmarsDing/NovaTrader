@@ -133,6 +133,10 @@ func (r *Runner) reportOnce(ctx context.Context) (tick reportTick) {
 		if qmtActive {
 			return r.qmtReportOnce(ctx)
 		}
+		if r.e != nil && r.e.HasStore() {
+			r.e.SetBrokerConnected(false)
+			return reportTick{dormant: true, reason: "主通道离线，禁止归并其他账户回报"}
+		}
 		if r.reportSource() == nil {
 			st, _ := r.live.QMTTracker.Current()
 			return reportTick{dormant: true, reason: "MiniQMT 未连接（" + string(st) + "），回报轮询休眠"}
@@ -223,7 +227,7 @@ func qmtSnapshotToBrokerReport(snap qmt.AccountSnapshot, evs []qmt.BrokerEvent) 
 	if snap.ObservedAt > 0 {
 		asOf = time.Unix(int64(snap.ObservedAt), 0)
 	}
-	rep := biz.BrokerReport{
+	rep := biz.BrokerReport{Channel: biz.ChannelQMT, SnapshotReady: true,
 		Account: snap.AccountID,
 		AsOf:    asOf,
 		Orders: biz.ReportSection[biz.BrokerOrderReport]{
@@ -273,6 +277,7 @@ func qmtSnapshotToBrokerReport(snap qmt.AccountSnapshot, evs []qmt.BrokerEvent) 
 			Side:         strings.ToLower(strings.TrimSpace(o.Side)),
 			State:        strings.ToUpper(strings.TrimSpace(o.State)),
 			Price:        o.Price,
+			PriceType:    o.PriceType,
 			Volume:       o.Volume,
 			Filled:       o.FilledVolume,
 			RejectDetail: o.Reason,
@@ -369,7 +374,7 @@ func parseBrokerReport(raw json.RawMessage, account string) (biz.BrokerReport, e
 	if err != nil {
 		return biz.BrokerReport{}, err
 	}
-	rep := biz.BrokerReport{Account: snap.AccountID, AsOf: snap.Observed}
+	rep := biz.BrokerReport{Account: snap.AccountID, AsOf: snap.Observed, Channel: biz.ChannelEMFile, SnapshotReady: snap.Ready}
 	rep.Orders.Ready = snap.Orders.Ready()
 	rep.Orders.Reason = sectionReason("order_status.csv", snap.Orders.Available, snap.Orders.Fresh, snap.Orders.Reason)
 	for _, row := range snap.Orders.Records {

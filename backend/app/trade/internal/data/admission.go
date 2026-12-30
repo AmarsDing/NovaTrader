@@ -123,6 +123,9 @@ func (r *Repo) collectAdmissionMarket(ctx context.Context, now time.Time, s *adm
 	}
 	sourceKnown := false
 	for _, h := range health {
+		if h.Source == "tdx_tcp" || h.Source == "tdx_local" {
+			continue
+		}
 		if h.LastSuccessAt != nil && h.LastSuccessAt.In(tradecal.Shanghai()).Format("2006-01-02") == day && !h.LastSuccessAt.After(now.Add(time.Second)) {
 			sourceKnown = true
 		}

@@ -10,9 +10,10 @@
  *   离线或探针缺席时诚实标注 'unknown'（「没取到 ≠ 0」）。
  * 纯视觉组件（禁引 store / router）。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { DataSource, SourceCatalog } from '@/api/datahub'
 import type { OpsReadiness, ReadinessGate } from '@/api/ops'
+import NtHint from '@/ui/NtHint.vue'
 import { sourceStatus } from '@/display/source-rows'
 import { datahubDomainLabel } from '@/utils/format'
 import { IMPACT_MAP, type ImpactEntry } from '@/view/impact-map'
@@ -28,6 +29,7 @@ const props = withDefaults(
     /** 紧凑型中心离线模式（与 offline 等价触发，并以紧凑条呈现，无虚线大框）。 */
     hubOffline?: boolean
     offlineReason?: string
+    collectDisabled?: boolean
   }>(),
   { readiness: null, offline: false, hubOffline: false, offlineReason: '' },
 )
@@ -48,7 +50,7 @@ export interface TopoSelectPayload {
 }
 
 const emit = defineEmits<{
-  (e: 'select-node', payload: TopoSelectPayload): void
+  (e: 'select-node', payload: TopoSelectPayload | null): void
   (e: 'collect-domain', domain: string): void
 }>()
 
@@ -446,15 +448,18 @@ const domToEngEdges = computed<TopoEdge[]>(() => {
   return edges
 })
 
-function toggleFocus(key: string, payload?: TopoSelectPayload) {
+function toggleFocus(key: string) {
   focusKey.value = focusKey.value === key ? '' : key
-  if (payload) {
-    emit('select-node', payload)
-  }
+}
+
+function clearFocus() {
+  focusKey.value = ''
 }
 
 const focusedInfo = computed<TopoSelectPayload | null>(() => {
-  if (!focusKey.value) return null
+  if (!focusKey.value || !allSourceIds.value.length) return null
+  if (viewMode.value === 'heat' && !focusKey.value.startsWith('d:')) return null
+  if (!sourceNodes.value.length && !domainNodes.value.length) return null
   if (focusKey.value.startsWith('s:')) {
     const id = focusKey.value.slice(2)
     const node = sourceNodes.value.find((n) => n.id === id)
@@ -475,6 +480,17 @@ const focusedInfo = computed<TopoSelectPayload | null>(() => {
   }
   return null
 })
+
+watch(focusedInfo, (node) => {
+  if (!node) clearFocus()
+  emit('select-node', node)
+})
+
+function collectVisibleDomain(id: string, fromSelection = false) {
+  if (isOffline.value || props.collectDisabled || !domainNodes.value.some((node) => node.id === id)) return
+  if (fromSelection && (focusedInfo.value?.kind !== 'domain' || focusedInfo.value.id !== id)) return
+  emit('collect-domain', id)
+}
 
 interface HeatCellSummary {
   state: EdgeState | 'none'
@@ -597,6 +613,7 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
       </div>
 
       <div class="topo-bar__right">
+        <NtHint class="topo-legend-hint" text="链路状态包括主用、备用、半开、熔断与未知。状态筛选仅应用于源和域。" />
         <span class="topo-legend" aria-hidden="true">
           <i class="lg lg--serving" />主用
           <i class="lg lg--standby" />备用
@@ -627,7 +644,7 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
 
       <div v-else class="topo-view-stage" :data-view-mode="viewMode">
         <div v-if="viewMode === 'heat'" class="topo-heat" role="region" aria-label="源×域链路热力矩阵">
-          <table class="topo-heat__tbl">
+          <table class="topo-heat__tbl" :style="{ zoom }">
             <thead>
               <tr>
                 <th>数据域</th>
@@ -641,7 +658,8 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
                   <button
                     type="button"
                     class="topo-heat__dom"
-                    @click="toggleFocus(`d:${row.domain.id}`, { kind: 'domain', id: row.domain.id, label: row.domain.label, status: row.domain.status, statusText: row.domain.statusText })"
+                    :aria-pressed="focusKey === `d:${row.domain.id}`"
+                    @click="toggleFocus(`d:${row.domain.id}`)"
                   >
                     {{ row.domain.label }}
                   </button>
@@ -655,7 +673,8 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
                   <button
                     type="button"
                     class="topo-ctl"
-                    @click="emit('collect-domain', row.domain.id)"
+                    :disabled="isOffline || collectDisabled"
+                    @click="collectVisibleDomain(row.domain.id)"
                   >
                     补采
                   </button>
@@ -735,9 +754,9 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
             role="button"
             :aria-pressed="focusKey === `s:${n.id}`"
             :aria-label="`数据源 ${n.label}，状态 ${n.statusText}`"
-            @click="toggleFocus(`s:${n.id}`, { kind: 'source', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
-            @keydown.enter.prevent="toggleFocus(`s:${n.id}`, { kind: 'source', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
-            @keydown.space.prevent="toggleFocus(`s:${n.id}`, { kind: 'source', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+            @click="toggleFocus(`s:${n.id}`)"
+            @keydown.enter.prevent="toggleFocus(`s:${n.id}`)"
+            @keydown.space.prevent="toggleFocus(`s:${n.id}`)"
           >
             <title>{{ n.label }} · {{ n.statusText }}</title>
             <rect :x="COL_X[0]" :y="n.y" :width="NODE_W" :height="NODE_H" rx="6" class="node__box" />
@@ -755,9 +774,9 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
             role="button"
             :aria-pressed="focusKey === `d:${n.id}`"
             :aria-label="`数据域 ${n.label}，状态 ${n.statusText}`"
-            @click="toggleFocus(`d:${n.id}`, { kind: 'domain', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
-            @keydown.enter.prevent="toggleFocus(`d:${n.id}`, { kind: 'domain', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
-            @keydown.space.prevent="toggleFocus(`d:${n.id}`, { kind: 'domain', id: n.id, label: n.label, status: n.status, statusText: n.statusText })"
+            @click="toggleFocus(`d:${n.id}`)"
+            @keydown.enter.prevent="toggleFocus(`d:${n.id}`)"
+            @keydown.space.prevent="toggleFocus(`d:${n.id}`)"
           >
             <title>{{ n.label }} ({{ n.id }}) · {{ n.statusText }}</title>
             <rect :x="COL_X[1]" :y="n.y" :width="NODE_W" :height="NODE_H" rx="6" class="node__box" />
@@ -776,9 +795,9 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
             role="button"
             :aria-pressed="focusKey === `e:${n.id}`"
             :aria-label="`${n.label}，状态 ${n.statusText}`"
-            @click="toggleFocus(`e:${n.id}`, { kind: 'engine', id: n.id, label: n.label, status: n.status, statusText: n.statusText, why: n.why })"
-            @keydown.enter.prevent="toggleFocus(`e:${n.id}`, { kind: 'engine', id: n.id, label: n.label, status: n.status, statusText: n.statusText, why: n.why })"
-            @keydown.space.prevent="toggleFocus(`e:${n.id}`, { kind: 'engine', id: n.id, label: n.label, status: n.status, statusText: n.statusText, why: n.why })"
+            @click="toggleFocus(`e:${n.id}`)"
+            @keydown.enter.prevent="toggleFocus(`e:${n.id}`)"
+            @keydown.space.prevent="toggleFocus(`e:${n.id}`)"
           >
             <title>{{ n.label }} · {{ n.statusText }}{{ n.why ? `（${n.why}）` : '' }}</title>
             <rect :x="COL_X[2]" :y="n.y" :width="ENG_W" :height="ENG_H" rx="6" class="node__box" />
@@ -787,28 +806,32 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
             <text :x="COL_X[2] + ENG_W - 10" :y="n.y + 23" text-anchor="end" class="node__status mono">{{ n.statusText }}</text>
           </g>
         </svg>
-
-        <div v-if="focusedInfo" class="topo-inspector" role="region" aria-label="节点检查栏">
-          <span class="topo-inspector__kind mono">{{ focusedInfo.kind.toUpperCase() }}</span>
-          <strong class="topo-inspector__title">{{ focusedInfo.label }}</strong>
-          <span class="topo-inspector__status mono" :class="`is-${focusedInfo.status}`">{{ focusedInfo.statusText }}</span>
-          <span v-if="focusedInfo.why" class="topo-inspector__why">{{ focusedInfo.why }}</span>
-          <button
-            v-if="focusedInfo.kind === 'domain'"
-            type="button"
-            class="topo-ctl"
-            @click="emit('collect-domain', focusedInfo.id)"
-          >
-            补采该域
-          </button>
-        </div>
       </div>
     </div>
+    <slot v-if="focusedInfo" name="inspector" :node="focusedInfo" :close="clearFocus" :collect="collectVisibleDomain">
+      <div class="topo-inspector" role="region" aria-label="节点检查栏">
+        <span class="topo-inspector__kind mono">{{ focusedInfo.kind.toUpperCase() }}</span>
+        <strong class="topo-inspector__title">{{ focusedInfo.label }}</strong>
+        <span class="topo-inspector__status mono" :class="`is-${focusedInfo.status}`">{{ focusedInfo.statusText }}</span>
+        <span v-if="focusedInfo.why" class="topo-inspector__why">{{ focusedInfo.why }}</span>
+        <button
+          v-if="focusedInfo.kind === 'domain'"
+          type="button"
+          class="topo-ctl"
+          :disabled="isOffline || collectDisabled"
+          @click="collectVisibleDomain(focusedInfo.id, true)"
+        >
+          补采该域
+        </button>
+      </div>
+    </slot>
   </div>
 </template>
 
 <style scoped>
 .topo-root {
+  container: topology / inline-size;
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: 8px;
   min-width: 0;
@@ -846,6 +869,19 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;
+}
+
+.topo-legend-hint {
+  display: none;
+}
+
+@container topology (max-width: 1280px) {
+  .topo-legend {
+    display: none;
+  }
+  .topo-legend-hint {
+    display: inline-flex;
+  }
 }
 
 .lg {
@@ -1090,6 +1126,7 @@ const svgHeightPx = computed(() => Math.round(contentHeight.value * zoom.value))
   cursor: pointer;
 }
 
+.topo-heat__dom[aria-pressed="true"],
 .topo-heat__dom:hover {
   color: var(--nt-accent);
 }

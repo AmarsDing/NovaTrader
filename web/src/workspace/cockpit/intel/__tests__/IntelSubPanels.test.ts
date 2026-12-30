@@ -195,15 +195,49 @@ describe('Intel 子面板 Wave 2 Track C（连板梯队/炸板池、事件日历
     expect(w.emitted('pick')?.[0]).toEqual(['600519.SH'])
   })
 
-  it('IntelSeats 展示 T-1 龙虎榜戳、1日/3日口径隔离，离线瞬时收敛', async () => {
+  it('IntelSeats 离线无快照不展示虚假的 T-1 龙虎榜日期', async () => {
     m.getSeatStats.mockRejectedValue(new TypeError('Failed to fetch'))
     const w = mount(IntelSeats, {
       props: { nowMs: Date.parse('2026-12-24T10:30:00+08:00') },
     })
     await flushPromises()
 
-    expect(w.text()).toContain('T-1 龙虎榜')
+    expect(w.text()).not.toContain('T-1 龙虎榜')
     expect(w.text()).toContain('暂无数据 · 离线')
+  })
+
+  it('IntelSeats 切换单日和三日榜时隔离上榜次数与净买额', async () => {
+    m.getSeatStats.mockResolvedValueOnce({
+      tradeDate: '2026-12-23', found: true, asOf: '2026-12-23T16:00:00+08:00',
+      rows: [
+        { seat: '机构专用', scope: '1d', sample: 321, sampleT5: 0, netBuyAmount: 2500 },
+        { seat: '机构专用', scope: '3d', sample: 123, sampleT5: 0, netBuyAmount: -1100 },
+      ],
+    })
+    const w = mount(IntelSeats)
+    await flushPromises()
+    expect(m.getSeatStats).toHaveBeenLastCalledWith('', 30, expect.anything(), true)
+    expect(w.get('tbody').text()).toContain('321')
+    expect(w.get('tbody').text()).not.toContain('123')
+    await w.findAll('button').find((button) => button.text().includes('3日榜'))!.trigger('click')
+    expect(w.get('tbody').text()).toContain('123')
+    expect(w.get('tbody').text()).not.toContain('321')
+    expect(w.get('tbody').text()).toContain('-')
+    w.unmount()
+  })
+
+  it('IntelSeats 有交易日快照才标 T-1，并区分没有独立快照的 3 日榜', async () => {
+    m.getSeatStats.mockResolvedValue({
+      tradeDate: '2026-12-23', found: true, asOf: '2026-12-23T16:00:00+08:00',
+      rows: [{ seat: '机构专用', seatName: '机构专用', sample: 5, lookback: 60, sampleT5: 3 }],
+    })
+    const w = mount(IntelSeats, { props: { nowMs: Date.parse('2026-12-24T10:30:00+08:00') } })
+    await flushPromises()
+    expect(w.text()).toContain('T-1 龙虎榜')
+    await w.findAll('button').find((button) => button.text().includes('3日榜'))!.trigger('click')
+    expect(w.text()).toContain('未提供独立的 3 日榜统计')
+    expect(w.text()).not.toContain('T-1 龙虎榜')
+    w.unmount()
   })
 
   it('IntelMine 识别问询/减持/解禁公告标「雷区」，并区分接口异常与空态', async () => {

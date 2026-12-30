@@ -102,6 +102,7 @@ export function aggregateLadderMini(boards: LimitBoard[], ladder: LadderSummary 
     }))
   return {
     sealed: sealed.length,
+    asOf: boards[0]?.asOf || '',
     broken: broken.length,
     sealRate: total > 0 ? sealed.length / total : null,
     tiers,

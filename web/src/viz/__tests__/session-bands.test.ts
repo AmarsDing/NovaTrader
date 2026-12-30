@@ -10,6 +10,13 @@ const t = (text: string): number => {
 }
 
 describe('竞价时段窗', () => {
+  it('周线与日线保留上海交易日期，分钟线保留时刻', () => {
+    const stamp = '2026-12-28T16:00:00Z'
+    expect(chartTime(stamp, '1w')).toBe('2026-12-29')
+    expect(chartTime(stamp, '1d')).toBe('2026-12-29')
+    expect(typeof chartTime(stamp, '60m')).toBe('number')
+  })
+
   it('chartTime 的 +8h 平移秒 → 上海历当日分钟', () => {
     expect(minuteOfDay(t('2026-10-19 09:18'))).toBe(9 * 60 + 18)
     expect(minuteOfDay(t('2026-10-19 15:00'))).toBe(15 * 60)

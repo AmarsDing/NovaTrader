@@ -51,9 +51,10 @@ type MinBar struct {
 
 // NameSpan 是一段时间内的证券名称。End 为零表示至今。
 type NameSpan struct {
-	Name  string
-	Start time.Time
-	End   time.Time
+	Observed bool `json:",omitempty"` // 证券名录的当时观测，非变更公告
+	Name     string
+	Start    time.Time
+	End      time.Time
 }
 
 // PhasePoint 是某一时刻的情绪阶段（M02 market_sentiment）。

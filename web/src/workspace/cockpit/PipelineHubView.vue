@@ -47,7 +47,7 @@ import { downDomains, impactOf, impactUnion } from '@/view/impact-map'
 import PipeBackfill from '@/workspace/cockpit/PipeBackfill.vue'
 import PipeModelUsage from '@/workspace/cockpit/PipeModelUsage.vue'
 import PipeTaskRuns from '@/workspace/cockpit/PipeTaskRuns.vue'
-import NtPipelineTopology, { type TopoSelectPayload } from '@/viz/NtPipelineTopology.vue'
+import NtPipelineTopology from '@/viz/NtPipelineTopology.vue'
 import { useAuthStore } from '@/stores/auth'
 import { clock, datahubDomainLabel, messageOf, ratioPct, strategyLabel } from '@/utils/format'
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
@@ -95,7 +95,6 @@ const statusFilter = ref<'all' | 'issue' | 'live' | 'off'>('all')
 const categoryFilter = ref<'all' | 'market' | 'intel' | 'flow_risk'>('all')
 const sourceNameFilter = ref('')
 const showAllSources = ref(false)
-const selectedTopoNode = ref<TopoSelectPayload | null>(null)
 const nowMs = ref(serverNow())
 
 /** 顶栏溢出操作菜单（保持 .pipe-head 严格 34px nowrap） */
@@ -517,14 +516,6 @@ function toggleMoreMenu(event: MouseEvent) {
   moreMenuOpen.value = true
 }
 
-function onTopoSelectNode(payload: TopoSelectPayload) {
-  if (selectedTopoNode.value?.kind === payload.kind && selectedTopoNode.value?.id === payload.id) {
-    selectedTopoNode.value = null
-    return
-  }
-  selectedTopoNode.value = payload
-}
-
 function repairQualityIssue(q: QualityIssue) {
   if (auth.isViewer() || isHubOffline.value) return
   if (q.domain && BACKFILL_DOMAIN_SET.has(q.domain) && q.tradeDate) {
@@ -811,8 +802,8 @@ async function loadAll(force = false) {
     withOfflineSettlement(() => getOpsBrokerFiles(), opts),
   ])
 
+  if (opts.signal.aborted) return
   loading.value = false
-  if (activeCtrl.signal.aborted) return
   nowMs.value = serverNow()
 
   catalog.value = catRes.ok ? catRes.data : null
@@ -904,7 +895,7 @@ async function refreshAll() {
 }
 
 async function runCollect(domain: string) {
-  if (auth.isViewer() || collecting.value) return
+  if (auth.isViewer() || isHubOffline.value || collecting.value) return
   collecting.value = domain
   try {
     const res = await withOfflineSettlement(() => collectDomain(domain), {
@@ -1130,55 +1121,58 @@ onBeforeUnmount(() => {
           :offline="isHubOffline"
           :hub-offline="isHubOffline"
           :offline-reason="hubOfflineDetail"
-          @select-node="onTopoSelectNode"
+          :collect-disabled="auth.isViewer() || !!collecting"
           @collect-domain="runCollect"
-        />
-        <div v-if="selectedTopoNode" class="pipe-topo-actions" role="region" aria-label="拓扑选中节点操作">
-          <span class="pipe-topo-actions__lbl">
-            <NtBadge :tone="selectedTopoNode.status === 'ok' ? 'success' : selectedTopoNode.status === 'down' ? 'danger' : selectedTopoNode.status === 'warn' ? 'warn' : 'neutral'" dot>
-              {{ selectedTopoNode.statusText }}
-            </NtBadge>
-            <strong>{{ selectedTopoNode.label }}</strong>
-            <span v-if="selectedTopoNode.why" class="t2">{{ selectedTopoNode.why }}</span>
-          </span>
-          <div class="pipe-topo-actions__btns">
-            <NtButton
-              v-if="selectedTopoNode.kind === 'domain'"
-              size="sm"
-              variant="primary"
-              :loading="collecting === selectedTopoNode.id"
-              :disabled="isHubOffline || auth.isViewer()"
-              @click="runCollect(selectedTopoNode.id)"
-            >
-              补采该域
-            </NtButton>
-            <NtButton
-              v-if="selectedTopoNode.kind === 'source'"
-              size="sm"
-              variant="ghost"
-              @click="sourceNameFilter = sourceNameFilter === selectedTopoNode.id ? '' : selectedTopoNode.id"
-            >
-              {{ sourceNameFilter === selectedTopoNode.id ? '取消筛选源' : '筛选该源' }}
-            </NtButton>
-            <NtButton
-              v-if="selectedTopoNode.kind === 'domain' || selectedTopoNode.kind === 'source'"
-              size="sm"
-              variant="ghost"
-              @click="emit('open-panel', 'datasource-center')"
-            >
-              配置源
-            </NtButton>
-            <NtButton
-              v-if="selectedTopoNode.kind === 'engine'"
-              size="sm"
-              variant="ghost"
-              @click="readinessOpen = true"
-            >
-              查看就绪闸门
-            </NtButton>
-            <NtButton size="sm" variant="quiet" @click="selectedTopoNode = null">关闭</NtButton>
-          </div>
-        </div>
+        >
+          <template #inspector="{ node: selectedTopoNode, close, collect }">
+            <div class="pipe-topo-actions" role="region" aria-live="polite" aria-label="拓扑选中节点操作">
+              <span class="pipe-topo-actions__lbl">
+                <NtBadge :tone="selectedTopoNode.status === 'ok' ? 'success' : selectedTopoNode.status === 'down' ? 'danger' : selectedTopoNode.status === 'warn' ? 'warn' : 'neutral'" dot>
+                  {{ selectedTopoNode.statusText }}
+                </NtBadge>
+                <strong>{{ selectedTopoNode.label }}</strong>
+                <span v-if="selectedTopoNode.why" class="t2">{{ selectedTopoNode.why }}</span>
+              </span>
+              <div class="pipe-topo-actions__btns">
+                <NtButton
+                  v-if="selectedTopoNode.kind === 'domain'"
+                  size="sm"
+                  variant="primary"
+                  :loading="collecting === selectedTopoNode.id"
+                  :disabled="isHubOffline || auth.isViewer() || !!collecting"
+                  @click="collect(selectedTopoNode.id, true)"
+                >
+                  补采该域
+                </NtButton>
+                <NtButton
+                  v-if="selectedTopoNode.kind === 'source'"
+                  size="sm"
+                  variant="ghost"
+                  @click="sourceNameFilter = sourceNameFilter === selectedTopoNode.id ? '' : selectedTopoNode.id"
+                >
+                  {{ sourceNameFilter === selectedTopoNode.id ? '取消筛选源' : '筛选该源' }}
+                </NtButton>
+                <NtButton
+                  v-if="selectedTopoNode.kind === 'domain' || selectedTopoNode.kind === 'source'"
+                  size="sm"
+                  variant="ghost"
+                  @click="emit('open-panel', 'datasource-center')"
+                >
+                  配置源
+                </NtButton>
+                <NtButton
+                  v-if="selectedTopoNode.kind === 'engine'"
+                  size="sm"
+                  variant="ghost"
+                  @click="readinessOpen = true"
+                >
+                  查看就绪闸门
+                </NtButton>
+                <NtButton size="sm" variant="quiet" @click="close">关闭</NtButton>
+              </div>
+            </div>
+          </template>
+        </NtPipelineTopology>
       </div>
     </section>
 
@@ -1250,7 +1244,7 @@ onBeforeUnmount(() => {
             当前筛选条件下无匹配数据源。
           </div>
 
-          <div v-else class="src-scroll">
+          <div v-else class="src-scroll" tabindex="0" role="region" aria-label="数据源状态，可横向滚动">
             <table class="nd-tbl src-tbl">
               <thead>
                 <tr>
@@ -1879,8 +1873,26 @@ onBeforeUnmount(() => {
 }
 
 .src-tbl th:last-child,
-.src-tbl td:last-child {
+.src-tbl td:last-child,
+.qual-tbl th:last-child,
+.qual-tbl td:last-child {
+  position: sticky;
+  right: 0;
   padding-right: 12px;
+  border-left: 1px solid var(--nt-border-1);
+  background: var(--nt-data-bg);
+  white-space: nowrap;
+}
+
+.src-tbl th:last-child,
+.qual-tbl th:last-child {
+  z-index: 2;
+  background: var(--nt-bg-1);
+}
+
+.src-scroll:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: -2px;
 }
 
 .src-row--failover td:first-child {
@@ -2044,6 +2056,7 @@ onBeforeUnmount(() => {
 .qual-scroll {
   max-height: 210px;
   overflow: auto;
+  container-type: inline-size;
 }
 
 .qual-tbl th {
@@ -2067,9 +2080,17 @@ onBeforeUnmount(() => {
   padding-left: 12px;
 }
 
-.qual-tbl th:last-child,
-.qual-tbl td:last-child {
-  padding-right: 12px;
+/* 窄卡片收紧列间距，给命中次数和固定操作列留出完整宽度。 */
+@container (max-width: 660px) {
+  .qual-tbl th:not(:first-child, :last-child),
+  .qual-tbl td:not(:first-child, :last-child) {
+    padding-inline: 4px;
+  }
+
+  .qual-tbl td.wrap {
+    min-width: 112px;
+    overflow-wrap: anywhere;
+  }
 }
 
 .qual-check {
@@ -2078,6 +2099,8 @@ onBeforeUnmount(() => {
 }
 
 .qual-date {
+  display: block;
+  white-space: nowrap;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
 }

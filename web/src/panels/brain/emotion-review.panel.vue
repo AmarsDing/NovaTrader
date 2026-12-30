@@ -100,6 +100,16 @@ const checkTableRows = computed<CheckRow[]>(() =>
   checks.value.map((c) => ({ ...c, rowKey: `${c.checkDate}-${c.source}` })),
 )
 
+function candidateReason(check: PredictionCheck, symbol: string): string {
+  const candidate = check.candidates.find((item) => item.symbol === symbol)
+  if (!candidate) return '—'
+  const reason = candidate.reason.trim()
+  const text = candidate.text.trim()
+  // 晨报的 text 可能是首条证据编号，交易信号的 text 则是入场条件。
+  if (check.source === 'briefing') return reason || (/^[NF]:\S+$/.test(text) ? '—' : text) || '—'
+  return text || reason || '—'
+}
+
 interface AISegment {
   text?: string
   points?: string[]
@@ -499,10 +509,12 @@ onMounted(() => void load())
           <tbody>
             <tr v-for="r in c.results" :key="r.symbol">
               <td><SymbolName v-if="r.symbol" :code="r.symbol" mode="inline" /><template v-else>—</template></td>
-              <td class="muted">{{ c.candidates.find((x) => x.symbol === r.symbol)?.text || c.candidates.find((x) => x.symbol === r.symbol)?.reason || '—' }}</td>
+              <td class="muted">{{ candidateReason(c, r.symbol) }}</td>
               <td class="r" :class="r.pct != null && r.pct > 0 ? 'up' : r.pct != null && r.pct < 0 ? 'down' : ''">{{ r.pct == null ? '没取到' : ppText(r.pct) }}</td>
               <td class="r">
                 <NtBadge v-if="r.relimit" tone="danger" dot>涨停</NtBadge>
+                <span v-else-if="r.pct == null" class="muted">没取到</span>
+                <span v-else-if="r.pct === 0">持平</span>
                 <NtBadge v-else-if="r.hit" tone="neutral">收涨</NtBadge>
                 <span v-else class="down">走弱</span>
               </td>

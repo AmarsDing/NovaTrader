@@ -75,12 +75,20 @@ func (r *checkpointRepo) Get(ctx context.Context, threadID string) (*biz.RunChec
 }
 
 func (r *checkpointRepo) ListUnfinished(ctx context.Context, limit int) ([]*biz.RunCheckpoint, error) {
+	return r.list(ctx, limit, biz.StatusRunning, biz.StatusPaused)
+}
+
+func (r *checkpointRepo) ListRecent(ctx context.Context, limit int) ([]*biz.RunCheckpoint, error) {
+	return r.list(ctx, limit, biz.StatusRunning, biz.StatusPaused, biz.StatusDone)
+}
+
+func (r *checkpointRepo) list(ctx context.Context, limit int, statuses ...string) ([]*biz.RunCheckpoint, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := r.db.BrainRunCheckpoint.Query().
-		Where(brainruncheckpoint.StatusIn(biz.StatusRunning, biz.StatusPaused)).
-		Order(brainruncheckpoint.ByUpdatedAt(entsql.OrderDesc())).
+		Where(brainruncheckpoint.StatusIn(statuses...)).
+		Order(brainruncheckpoint.ByUpdatedAt(entsql.OrderDesc()), brainruncheckpoint.ByThreadID()).
 		Limit(limit).
 		All(ctx)
 	if err != nil {

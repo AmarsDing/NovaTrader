@@ -23,6 +23,25 @@ func newImpactUsecase(now time.Time) (*Usecase, *fullMemStore) {
 
 var flowNow = time.Date(2026, 12, 24, 10, 30, 0, 0, tradecal.Shanghai())
 
+func TestNarrativePITExcludesFutureVersions(t *testing.T) {
+	u, st := newImpactUsecase(flowNow)
+	cutoff := flowNow.Add(-24 * time.Hour)
+	st.threads[1] = &NarrativeThread{ID: 1, CreatedAt: cutoff, UpdatedAt: cutoff}
+	st.threads[2] = &NarrativeThread{ID: 2, CreatedAt: flowNow, UpdatedAt: flowNow}
+	st.threads[3] = &NarrativeThread{ID: 3, CreatedAt: cutoff, UpdatedAt: flowNow}
+	st.threads[4] = &NarrativeThread{ID: 4, CreatedAt: cutoff}
+	st.threads[5] = &NarrativeThread{ID: 5, UpdatedAt: cutoff}
+	ctx := context.Background()
+	rows, err := u.ListNarratives(ctx, NarrativeFilter{Now: cutoff})
+	if err != nil || len(rows) != 1 || rows[0].ID != 1 {
+		t.Fatalf("unexpected PIT result: %+v, %v", rows, err)
+	}
+	st.profiles[4] = &EventImpactProfile{ID: 4, CreatedAt: cutoff, UpdatedAt: flowNow}
+	if _, err := u.GetEventImpactRef(ctx, EventRef{ID: 4, Type: EventIDProfile}, cutoff); err != ErrNotFound {
+		t.Fatalf("future profile should be hidden: %v", err)
+	}
+}
+
 func analyze(t *testing.T, u *Usecase, in EventAnalyzeInput) *EventImpactProfile {
 	t.Helper()
 	if in.PublishTime.IsZero() {

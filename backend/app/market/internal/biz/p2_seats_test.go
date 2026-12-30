@@ -13,6 +13,34 @@ import (
 
 /* p2.go 席位胜率时序（目录册增补 B2）的单元测试。 */
 
+func TestSeatStatsSplitScopes(t *testing.T) {
+	day := shDay(2026, 10, 20)
+	d := shDay(2026, 10, 19)
+	repo := &fakeRepo{seatRange: []SeatRecord{
+		{Symbol: "A", Day: d, Seat: "Z", Reason: "非S证券连续三个交易日内收盘价格涨幅偏离值累计达到20%的证券", NetBuy: 17},
+		{Symbol: "A", Day: d, Seat: "Z", Reason: "连续3个交易日累计", NetBuy: -2},
+		{Symbol: "B", Day: d, Seat: "Z", Reason: "当日换手率达到20%的前5只股票", NetBuy: -5},
+		{Symbol: "A", Day: d, Seat: "Z", Reason: "未知", NetBuy: 99},
+		{Symbol: "A", Day: d, Seat: "Y", Reason: "日换手率", NetBuy: 1},
+	}, hist: map[string][]market.DayBar{"A": {{Time: d, Close: 10}, {Time: day, Close: 11}}}}
+	uc := NewUsecase(repo, nil, nil, NewConfig(nil), log.DefaultLogger)
+	report, err := uc.SeatStatsByScope(context.Background(), day, 2, true)
+	if err != nil || !report.Found || len(report.Rows) != 3 {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+	three, one := report.Rows[0], report.Rows[2]
+	if three.Scope != "3d" || three.Sample != 2 || *three.NetBuy != 15 || *three.WinRateT1 != 1 || three.WinRateT5 != nil {
+		t.Fatalf("three=%+v", three)
+	}
+	if one.Scope != "1d" || one.Seat != "Z" || one.Sample != 1 || *one.NetBuy != -5 || one.WinRateT1 != nil {
+		t.Fatalf("one=%+v", one)
+	}
+	top, err := uc.SeatStatsByScope(context.Background(), day, 1, true)
+	if err != nil || len(top.Rows) != 2 || top.Rows[1].Seat != "Y" {
+		t.Fatalf("top=%+v err=%v", top, err)
+	}
+}
+
 func TestSeatStatsCloseAggregates(t *testing.T) {
 	// 样本日期全取真实交易日（2026-10-09 五 / 12 一 / 13 二 / 14 三 / 15 四 / 16 五 / 19 一 / 20 二）。
 	hist := map[string][]market.DayBar{

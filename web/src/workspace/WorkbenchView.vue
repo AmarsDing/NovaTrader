@@ -11,7 +11,7 @@
  * - 注册 ui/ & display/ 纯接口桥接器（registerShellBridge），ConfigCenter & FunctionIndexOverlay 接入 useOverlay() LIFO 栈；
  * - 账号切换时调用 resetHistory() 清空布局撤销栈；Dockview popout 窗口同步挂接右键抑制与桌面热键护栏。
  */
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { request } from '@/api/http'
 import type { AutonomyLevel } from '@/api/hitl'
@@ -40,6 +40,8 @@ import { clock, messageOf } from '@/utils/format'
 import { can, isPublicResearch, product } from '@/utils/product'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { registerShellBridge } from '@/ui/shell-bridge'
+import NtModal from '@/ui/NtModal.vue'
+import { createModalFocus } from '@/ui/modal-focus'
 import { useOverlay } from '@/ui/useOverlay'
 import { useToast } from '@/ui/useToast'
 import { isLive, link, restartLink } from '@/ws/hub'
@@ -56,7 +58,7 @@ import type { IconName } from '@/ui/icons'
 import { startWatchdog } from './connection-watchdog'
 import { getWorkbench } from './inject'
 import { resetHistory } from './layout-history'
-import { allPanelLinkGroups, basePanelId, hydratePanelLinkGroups } from './panel-registry'
+import { allPanelLinkGroups, basePanelId, getPanel, hydratePanelLinkGroups, listPanels } from './panel-registry'
 import {
   attachDesktopWindowGuardrails,
   startHotkeys,
@@ -194,7 +196,17 @@ const dock = ref<InstanceType<typeof DockHost> | null>(null)
 const cockpitScrollRef = ref<HTMLElement | null>(null)
 const palette = ref<InstanceType<typeof CommandPalette> | null>(null)
 const help = ref<InstanceType<typeof FunctionIndexOverlay> | null>(null)
-const configOverlay = useOverlay(() => closeConfig())
+const configOverlay = useOverlay(() => closeConfig(), { blocking: true })
+const configRoot = ref<HTMLElement | null>(null)
+const configFocus = createModalFocus()
+const configCategory = ref<string>()
+const configEditor = ref<{ requestClose?: () => void } | null>(null)
+const panelCount = computed(() => listPanels().length)
+const detailPanel = shallowRef<ReturnType<typeof getPanel>>()
+const detailComponent = computed(() => {
+  const def = detailPanel.value
+  return def && defineAsyncComponent(def.loader)
+})
 const configOpen = configOverlay.visible
 // 公开研究模式只有多屏行情工作台：驾驶舱五航道都围绕信号、研判与交易。
 const workspaceMode = ref<WorkspaceMode>(isPublicResearch.value ? 'dock' : readMode())
@@ -488,11 +500,12 @@ function accountKey(): string {
 }
 
 async function hydrateWorkspacePrefs() {
+  const owner = accountKey()
   const localCache = readLocalWorkspacePrefs()
   let effective = localCache
   try {
     const raw = asObj(await request('/api/workspace/prefs'))
-    if (disposed) return
+    if (disposed || owner !== accountKey()) return
     if (raw.found === true) {
       effective = {
         dock_layouts: asObj(raw.dock_layouts),
@@ -507,7 +520,7 @@ async function hydrateWorkspacePrefs() {
     // 后端未启用或离线时静默降级使用 localStorage 缓存。
   }
 
-  if (disposed) return
+  if (disposed || owner !== accountKey()) return
 
   const dockLayouts = effective.dock_layouts
   if (dockLayouts.linkGroups && typeof dockLayouts.linkGroups === 'object') {
@@ -577,6 +590,7 @@ let stopHotkeys: (() => void) | undefined
 let stopPopoutAppearance: (() => void) | undefined
 
 function setWorkspaceMode(next: WorkspaceMode) {
+  detailPanel.value = undefined
   if (isPublicResearch.value) next = 'dock'
   workspaceMode.value = next
   try {
@@ -594,6 +608,7 @@ function toggleWorkspaceMode() {
 }
 
 function selectMission(tab: MissionTab) {
+  detailPanel.value = undefined
   missionTab.value = tab
   simpleHome.value = false
   if (workspaceMode.value !== 'cockpit') setWorkspaceMode('cockpit')
@@ -607,14 +622,38 @@ function selectMission(tab: MissionTab) {
   }
 }
 
-function openConfig() {
+function focusConfig() {
+  if (!configOpen.value) return
+  const root = configRoot.value
+  configFocus.activate(root, closeConfig, {
+    esc: false,
+    isTop: configOverlay.isTopModal,
+    initial: root?.querySelector<HTMLElement>('.cfg__head > button') ?? root,
+  })
+}
+
+// 组件异步加载时先让遮罩接管 Tab，挂载后再将焦点移到关闭按钮。
+watch(configEditor, (editor) => {
+  if (editor && document.activeElement === configRoot.value) focusConfig()
+}, { flush: 'post' })
+
+function openConfig(event?: Event) {
+  const category = (event as CustomEvent<{ category?: unknown }> | undefined)?.detail?.category
+  configCategory.value = typeof category === 'string' ? category : undefined
   if (!configOverlay.visible.value) {
     configPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     configOverlay.open()
+    void nextTick(focusConfig)
   }
 }
 
 function closeConfig() {
+  if (configEditor.value?.requestClose) configEditor.value.requestClose()
+  else finishConfigClose()
+}
+
+function finishConfigClose() {
+  configFocus.deactivate(false)
   configOverlay.close()
   if (configPreviousFocus && typeof configPreviousFocus.focus === 'function') {
     configPreviousFocus.focus()
@@ -717,11 +756,7 @@ function navigateIntent(intent: WorkspaceIntent) {
       return
 
     case 'notify':
-      if (workspaceMode.value === 'cockpit') {
-        selectMission('intel')
-      } else {
-        dock.value?.openPanel('notify-center')
-      }
+      openDetail('notify-center')
       return
 
     case 'panel': {
@@ -744,11 +779,15 @@ function navigateIntent(intent: WorkspaceIntent) {
           })
           return
         }
+        // 带代码的交易和行情意图保留驾驶舱联动。独立功能打开同名面板，
+        // 避免同一航道内的“日报 / 回测 / 配置”只滚回页面顶部。
         const lane = PANEL_TO_MISSION[baseId]
-        if (lane) {
-          selectMission(lane)
-          return
+        if (lane === 'command' || (baseId === 'intel' && intent.params?.symbol)) {
+          selectMission(lane ?? 'intel')
+        } else {
+          openDetail(baseId, intent.params)
         }
+        return
       }
       setWorkspaceMode('dock')
       dock.value?.openPanel(intent.panelId, intent.params)
@@ -757,8 +796,32 @@ function navigateIntent(intent: WorkspaceIntent) {
   }
 }
 
+function openDetail(panelId: string, params?: Record<string, unknown>) {
+  const def = getPanel(panelId)
+  if (!def) {
+    void toast.info('此面板当前不可用')
+    return
+  }
+  if (def.id === 'settings') {
+    openConfig()
+    return
+  }
+  if (workspaceMode.value === 'dock') {
+    dock.value?.openPanel(panelId, params)
+    return
+  }
+  if (typeof params?.symbol === 'string' && params.symbol) {
+    symbolStore.setSymbol(params.symbol, 'panel-detail')
+  }
+  detailPanel.value = def
+}
+
 function openLegacyPanel(panelId: string, params?: Record<string, unknown>) {
-  navigateIntent({ kind: 'panel', panelId, params })
+  if (panelId === 'signals' || params?.side || panelId === 'trade-bar') {
+    navigateIntent({ kind: 'panel', panelId, params })
+    return
+  }
+  openDetail(panelId, params)
 }
 
 function inspectSymbolInCommand(code: string, source = 'review-hub') {
@@ -766,8 +829,10 @@ function inspectSymbolInCommand(code: string, source = 'review-hub') {
 }
 
 function onStatusBarNavigate(target: 'trade' | 'notify' | 'risk' | 'pipeline') {
-  if (target === 'trade') navigateIntent({ kind: 'panel', panelId: 'trade-bar' })
-  else if (target === 'risk') navigateIntent({ kind: 'panel', panelId: 'risk-chain' })
+  if (target === 'trade') {
+    navigateIntent({ kind: 'panel', panelId: 'trade-bar' })
+    toast.info('已定位下单执行', '仅查看执行面板，交易授权未变更。')
+  } else if (target === 'risk') navigateIntent({ kind: 'panel', panelId: 'risk-chain' })
   else if (target === 'pipeline') navigateIntent({ kind: 'panel', panelId: 'ops' })
   else navigateIntent({ kind: 'notify' })
 }
@@ -891,7 +956,8 @@ onMounted(() => {
   regimeStore.startSync()
   admissionStore.ensureFresh()
   void refreshRegimeHistory()
-  void hydrateWorkspacePrefs()
+  const initialRoute = route.fullPath
+  const prefsReady = hydrateWorkspacePrefs()
   stopHotkeys = startHotkeys({
     dock: () => dock.value?.getApi() ?? null,
     openKillSwitch: () => window.dispatchEvent(new CustomEvent('nt:kill-switch')),
@@ -925,7 +991,12 @@ onMounted(() => {
   window.addEventListener('nt:open-config', openConfig)
   window.addEventListener('nt:open-help', onOpenHelp)
   window.addEventListener('nt:workspace-prefs-dirty', scheduleWorkspacePrefsPush)
-  consumeDeepLink()
+  // 先恢复布局，再消费直达链接，避免晚到的云端快照移除目标页签。
+  if (route.params.id) {
+    void prefsReady.then(() => {
+      if (!disposed && route.fullPath === initialRoute) consumeDeepLink()
+    })
+  }
 })
 
 onBeforeUnmount(() => {
@@ -1018,7 +1089,7 @@ watch(() => route.fullPath, consumeDeepLink)
           v-if="!isPublicResearch"
           type="button"
           class="rail__item"
-          :title="isSimple ? '切到专业视图：五航道与 27 面板（Shift+V）' : '切到简洁视图：只看今天该看什么、持仓、信号、风险（Shift+V）'"
+          :title="isSimple ? '切到专业视图：五航道与全部面板（Shift+V）' : '切到简洁视图：只看今天该看什么、持仓、信号、风险（Shift+V）'"
           @click="toggleViewLevel"
         >
           <NtIcon :name="isSimple ? 'expand' : 'menu'" :size="20" />
@@ -1030,7 +1101,7 @@ watch(() => route.fullPath, consumeDeepLink)
           class="rail__item"
           :class="{ active: workspaceMode === 'dock' }"
           :aria-pressed="workspaceMode === 'dock'"
-          title="专家多屏：27 个面板自由布局"
+          :title="`专家多屏：${panelCount} 个面板自由布局`"
           @click="toggleWorkspaceMode"
         >
           <NtIcon name="dashboard" :size="20" />
@@ -1136,11 +1207,23 @@ watch(() => route.fullPath, consumeDeepLink)
       ref="help"
       :workspace-mode="workspaceMode"
       :mission-tab="missionTab"
-      @select-panel="(id) => navigateIntent({ kind: 'panel', panelId: id })"
+      @select-panel="openDetail"
       @select-lane="selectMission"
     />
+    <NtModal
+      :open="!!detailPanel"
+      :title="detailPanel?.title"
+      width="94vw"
+      @update:open="detailPanel = undefined"
+    >
+      <div v-if="detailComponent" class="detail-panel nt-panel-host">
+        <component :is="detailComponent" />
+      </div>
+    </NtModal>
     <div
       v-if="configOpen"
+      ref="configRoot"
+      tabindex="-1"
       class="config-mask"
       role="dialog"
       aria-modal="true"
@@ -1148,7 +1231,7 @@ watch(() => route.fullPath, consumeDeepLink)
       :style="{ zIndex: configOverlay.zIndex.value }"
       @mousedown.self="closeConfig()"
     >
-      <ConfigCenter overlay @close="closeConfig()" />
+      <ConfigCenter ref="configEditor" overlay :initial-category="configCategory" @close="finishConfigClose" />
     </div>
     <AlertCenter :workspace-mode="workspaceMode" @navigate-detail="onAlertDetail" />
     <F10Drawer />
@@ -1500,6 +1583,13 @@ watch(() => route.fullPath, consumeDeepLink)
   .cockpit-scroll {
     padding: 8px;
   }
+}
+
+.detail-panel {
+  min-width: 0;
+  height: 72dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .config-mask {

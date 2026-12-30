@@ -878,17 +878,19 @@ func ClassifyNarrativeLifecycle(m LifecycleMetrics) string {
 // ── Domain Models & Storage Port ─────────────────────────────────────────────
 
 type NarrativeThread struct {
-	ID             int        `json:"id"`
-	ThreadKey      string     `json:"thread_key"`
-	Title          string     `json:"title"`
-	TaxonomyCode   string     `json:"taxonomy_code"`
-	LifecycleStage string     `json:"lifecycle_stage"`
-	ViralVelocity  *float64   `json:"viral_velocity"`
-	PosteriorProb  *float64   `json:"posterior_prob"`
-	ActiveUntil    *time.Time `json:"active_until,omitempty"`
-	EventCount     int        `json:"event_count,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID              int        `json:"id"`
+	ThreadKey       string     `json:"thread_key"`
+	Title           string     `json:"title"`
+	TaxonomyCode    string     `json:"taxonomy_code"`
+	LifecycleStage  string     `json:"lifecycle_stage"`
+	ViralVelocity   *float64   `json:"viral_velocity"`
+	PosteriorProb   *float64   `json:"posterior_prob"`
+	ActiveUntil     *time.Time `json:"active_until,omitempty"`
+	EventCount      int        `json:"event_count,omitempty"`
+	ProfileID       int        `json:"profile_id,omitempty"`
+	EffectiveImpact *float64   `json:"effective_impact,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type EventImpactProfile struct {
@@ -1109,7 +1111,7 @@ type ProfileWindow struct {
 
 // Contains 判断画像是否落在窗口内，供存储实现共用。
 func (w ProfileWindow) Contains(p EventImpactProfile) bool {
-	if !w.Until.IsZero() && p.CreatedAt.After(w.Until) {
+	if !w.Until.IsZero() && (p.CreatedAt.After(w.Until) || p.UpdatedAt.After(w.Until)) {
 		return false
 	}
 	if !p.CreatedAt.Before(w.Since) {
@@ -1148,7 +1150,8 @@ func (u *Usecase) ListNarratives(ctx context.Context, f NarrativeFilter) ([]Narr
 	if err != nil {
 		return nil, err
 	}
-	if f.Now.IsZero() {
+	asOfRequested := !f.Now.IsZero()
+	if !asOfRequested {
 		f.Now = u.Now()
 	}
 	if f.Limit <= 0 {
@@ -1159,10 +1162,19 @@ func (u *Usecase) ListNarratives(ctx context.Context, f NarrativeFilter) ([]Narr
 	if err != nil {
 		return nil, err
 	}
-	for i := range rows {
-		rows[i].LifecycleStage = NormalizeLifecycleStage(rows[i].LifecycleStage)
+	visible := make([]NarrativeThread, 0, len(rows))
+	for _, row := range rows {
+		// 只有时间戳齐全的版本才能证明在指定时点已有这条记录。
+		if asOfRequested && (row.CreatedAt.IsZero() || row.UpdatedAt.IsZero()) {
+			continue
+		}
+		if row.CreatedAt.After(f.Now) || row.UpdatedAt.After(f.Now) {
+			continue
+		}
+		row.LifecycleStage = NormalizeLifecycleStage(row.LifecycleStage)
+		visible = append(visible, row)
 	}
-	return rows, nil
+	return visible, nil
 }
 
 // AnalyzeAndPersistEvent runs the full 9D Event Impact pipeline:
@@ -1190,7 +1202,7 @@ func (u *Usecase) AnalyzeAndPersistEvent(ctx context.Context, in EventAnalyzeInp
 		return nil, gerr
 	}
 	if prev != nil && prev.HumanVerified {
-		return u.GetEventImpact(ctx, in.ClusterID, now)
+		return u.GetEventImpact(ctx, in.ClusterID, time.Time{})
 	}
 
 	tax := ClassifyTaxonomy(in.Title, in.Content)
@@ -1395,11 +1407,12 @@ func (u *Usecase) GetEventImpactRef(ctx context.Context, ref EventRef, asOf time
 	if err != nil {
 		return nil, err
 	}
+	historical := !asOf.IsZero()
 	if asOf.IsZero() {
 		asOf = u.Now()
 	}
 	prof, id, err := u.resolveRef(ctx, store, ref)
-	if errorsIsNotFound(err) && id > 0 {
+	if errorsIsNotFound(err) && id > 0 && !historical {
 		// On-demand fallback: synthesize 9D profile from existing intel_cluster if present.
 		title, kind, source, sent, imp, firstSeen, cerr := store.GetClusterMeta(ctx, id)
 		if cerr != nil {
@@ -1418,19 +1431,24 @@ func (u *Usecase) GetEventImpactRef(ctx context.Context, ref EventRef, asOf time
 	if err != nil {
 		return nil, err
 	}
-	if title, _, _, _, _, _, cerr := store.GetClusterMeta(ctx, prof.ClusterID); cerr == nil && title != "" {
-		prof.Title = title
+	if prof.CreatedAt.After(asOf) || prof.UpdatedAt.After(asOf) {
+		return nil, ErrNotFound
+	}
+	if !historical {
+		if title, _, _, _, _, _, cerr := store.GetClusterMeta(ctx, prof.ClusterID); cerr == nil && title != "" {
+			prof.Title = title
+		}
 	}
 	EnrichProfileView(prof, asOf)
 	if prof.ThreadID != nil && *prof.ThreadID > 0 {
-		if nt, terr := store.GetNarrativeThread(ctx, *prof.ThreadID); terr == nil {
+		if nt, terr := store.GetNarrativeThread(ctx, *prof.ThreadID); terr == nil && !nt.CreatedAt.After(asOf) && !nt.UpdatedAt.After(asOf) {
 			nt.LifecycleStage = NormalizeLifecycleStage(nt.LifecycleStage)
 			prof.Narrative = nt
 		}
 	}
 	if cgStore, ok := u.repo.(CausalGraphStore); ok {
 		if hits, herr := cgStore.ListPropagationHits(ctx, prof.ID); herr == nil {
-			prof.Propagations = hits
+			prof.Propagations = visiblePropagationHits(hits, asOf)
 		}
 		if es, eerr := u.QueryEventStudy(ctx, SimilarEventQuery{TaxonomyCode: prof.TaxonomyCode, ExcludeProfileID: prof.ID, AsOf: asOf}); eerr == nil {
 			prof.EventStudy = &es
@@ -1476,7 +1494,7 @@ func (u *Usecase) CalibrateEventImpact(ctx context.Context, id int, in EventCali
 			return nil, fmt.Errorf("%w: 编号 %d 同时是事件簇和另一条画像，请用 id_type 指明 cluster / profile / news", ErrInvalid, id)
 		}
 	}
-	prof, err := u.GetEventImpactRef(ctx, ref, now)
+	prof, err := u.GetEventImpactRef(ctx, ref, time.Time{})
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -42,6 +43,13 @@ func orderRequestHash(req PlaceRequest, book string) string {
 		Volume, Revision                                             int
 	}{book, strings.TrimSpace(req.Symbol), strings.ToLower(strings.TrimSpace(req.Side)), strings.ToLower(strings.TrimSpace(req.Source)), req.Operator, req.SignalID, req.StrategyVersion, req.PlanID, req.Price, req.Volume, req.PlanRevision})
 }
+
+// 只标记首个交易副作用之前的确定性拒绝。账本写失败、风控已调用、提交不明一律不适用。
+type inputRejected struct{ cause error }
+
+func (r inputRejected) Error() string { return r.cause.Error() }
+func (r inputRejected) Unwrap() error { return r.cause }
+
 func (e *Engine) placeDurable(ctx context.Context, req PlaceRequest) (Order, error) {
 	book, err := bookOf(req.Account)
 	if err != nil {
@@ -92,6 +100,9 @@ func (e *Engine) placeDurable(ctx context.Context, req PlaceRequest) (Order, err
 		if found {
 			return o, nil
 		}
+		if in.State == "reviewed_no_execution" || in.State == "rejected" {
+			return Order{}, fmt.Errorf("%w: 原意图已明确未执行，幂等键保留", ErrInvalid)
+		}
 		return Order{}, fmt.Errorf("%w: 原意图 %s 状态 %s，需核原单", ErrUncertain, in.ClientOrderID, in.State)
 	}
 	var out Order
@@ -106,7 +117,16 @@ func (e *Engine) placeDurable(ctx context.Context, req PlaceRequest) (Order, err
 	if err != nil {
 		// Never retry a risk-approved or commit-ambiguous intent with a new ID.
 		if !store.InLedger(ctx) {
-			_ = store.FinishIntentDetached(ctx, in.ClientOrderID, "unknown", "执行中断；仅核对原订单")
+			var early inputRejected
+			if errors.As(err, &early) && errors.Is(err, ErrInvalid) {
+				if failure := store.FinishIntentDetached(ctx, in.ClientOrderID, "rejected", early.Error()); failure != nil {
+					return Order{}, fmt.Errorf("%w: 保存拒绝结果失败: %v", ErrExecutionInterrupted, failure)
+				}
+				return Order{}, early.cause
+			}
+			if failure := store.FinishIntentDetached(ctx, in.ClientOrderID, "unknown", "执行中断；仅核对原订单"); failure != nil {
+				return Order{}, fmt.Errorf("%w: %w", ErrExecutionInterrupted, errors.Join(err, failure))
+			}
 		}
 		return Order{}, fmt.Errorf("%w: %w", ErrExecutionInterrupted, err)
 	}

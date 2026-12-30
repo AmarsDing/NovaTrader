@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import NotifyCenter from '../notify/notify-center.panel.vue'
 import { useSymbolStore } from '@/stores/symbol'
+import { useNotifyStore } from '@/stores/notify'
 
 const mock = vi.hoisted(() => ({ req: vi.fn(), push: null as null | ((msg: unknown) => void), openPanel: vi.fn() }))
 vi.mock('@/api/http', () => ({ request: mock.req }))
@@ -75,6 +76,7 @@ describe('通知中心（三层密度）', () => {
     await mountPanel()
     expect(wrapper!.findAll('.nc-row')).toHaveLength(2)
     expect(wrapper!.findAll('.nc-row.unread')).toHaveLength(1)
+    expect(useNotifyStore().unread).toBe(1)
     expect(wrapper!.find('.nc-row.unread').classes()).toContain('unread')
     /* 已读行 opacity 必须为 1（不再用整行透明度压对比度）。 */
     const readRow = wrapper!.findAll('.nc-row')[1]

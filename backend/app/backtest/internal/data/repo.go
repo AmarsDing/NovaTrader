@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	"golang.org/x/sync/singleflight"
 
 	"server/app/backtest/internal/biz"
 	"server/ent"
@@ -26,10 +31,14 @@ import (
 	"server/ent/tradesignal"
 	"server/pkg/backtest"
 	"server/pkg/params"
+	"server/pkg/tradecal"
 )
 
 // Repo 实现 biz.Repo。
-type Repo struct{ client *ent.Client }
+type Repo struct {
+	client      *ent.Client
+	equityReads singleflight.Group
+}
 
 func NewRepo(client *ent.Client) *Repo { return &Repo{client: client} }
 
@@ -362,7 +371,7 @@ func (r *Repo) MaxShadowDecision(ctx context.Context) (int, error) {
 
 func (r *Repo) NewDecisions(ctx context.Context, afterID, limit int) ([]biz.Shadow, error) {
 	rows, err := r.client.AgentDecision.Query().
-		Where(agentdecision.IDGT(afterID), agentdecision.SymbolNEQ(""), agentdecision.Discarded(false)).
+		Where(agentdecision.IDGT(afterID), agentdecision.SymbolNEQ(""), agentdecision.Discarded(false), agentdecision.AiDegraded(false), agentdecision.ModelNEQ("")).
 		Order(ent.Asc(agentdecision.FieldID)).
 		Limit(limit).
 		All(ctx)
@@ -397,10 +406,25 @@ func (r *Repo) InsertShadows(ctx context.Context, rows []biz.Shadow) error {
 	return nil
 }
 
-func (r *Repo) OpenShadows(ctx context.Context) ([]biz.Shadow, error) {
+// 降级、废弃或无法追溯到模型调用的决策保留原始记录，不进入实绩或重算队列。
+func eligibleShadow(s *entsql.Selector) {
+	d := entsql.Table(agentdecision.Table).As("original_decision")
+	s.Join(d).On(s.C(shadowsignal.FieldDecisionID), d.C(agentdecision.FieldID))
+	s.Where(entsql.And(
+		entsql.EQ(d.C(agentdecision.FieldAiDegraded), false), entsql.EQ(d.C(agentdecision.FieldDiscarded), false),
+		entsql.NEQ(d.C(agentdecision.FieldModel), ""),
+		entsql.ColumnsEQ(s.C(shadowsignal.FieldModel), d.C(agentdecision.FieldModel)),
+		entsql.ColumnsEQ(s.C(shadowsignal.FieldSymbol), d.C(agentdecision.FieldSymbol)),
+		entsql.ColumnsEQ(s.C(shadowsignal.FieldPromptVersion), d.C(agentdecision.FieldPromptVersion))))
+}
+
+func (r *Repo) OpenShadowPage(ctx context.Context, afterID, limit int) ([]biz.Shadow, error) {
+	if limit < 1 || limit > 500 {
+		limit = 500
+	}
 	rows, err := r.client.ShadowSignal.Query().
-		// 旧口径的行也要重开一次，把 ret_t1 换成可成交口径。
-		Where(shadowsignal.Or(shadowsignal.StatusNEQ("done"), shadowsignal.RetBasisLT(biz.ShadowRetBasis))).
+		Where(shadowsignal.IDGT(afterID)).Limit(limit).
+		Where(eligibleShadow, shadowsignal.Or(shadowsignal.StatusNEQ("done"), shadowsignal.RetBasisLT(biz.ShadowRetBasis))).
 		Order(ent.Asc(shadowsignal.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -423,7 +447,7 @@ func (r *Repo) UpdateShadow(ctx context.Context, s biz.Shadow) error {
 }
 
 func (r *Repo) Shadows(ctx context.Context, f biz.ShadowFilter) ([]biz.Shadow, error) {
-	q := r.client.ShadowSignal.Query()
+	q := r.client.ShadowSignal.Query().Where(eligibleShadow, shadowsignal.RetBasisGTE(biz.ShadowRetBasis), shadowsignal.RetT1NotNil())
 	if f.Model != "" {
 		q = q.Where(shadowsignal.ModelEQ(f.Model))
 	}
@@ -442,7 +466,8 @@ func (r *Repo) Shadows(ctx context.Context, f biz.ShadowFilter) ([]biz.Shadow, e
 	if f.From.IsZero() && f.To.IsZero() {
 		q = q.Limit(50000)
 	}
-	rows, err := q.Order(ent.Asc(shadowsignal.FieldDecidedAt)).All(ctx)
+	rows, err := q.Order(ent.Desc(shadowsignal.FieldDecidedAt), ent.Desc(shadowsignal.FieldID)).All(ctx)
+	slices.Reverse(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -610,6 +635,26 @@ func feedbackKey(day time.Time, code, strategy string, signal *int) string {
 }
 
 func (r *Repo) Equity(ctx context.Context, book string, from, to time.Time) ([]backtest.EquityPoint, error) {
+	// 只合并同一时间窗内的并发读取，不缓存账户真值。历史请求不跨账本或截止日共用。
+	if !to.IsZero() {
+		to = backtest.Day(to)
+	}
+	key := book + "|" + from.UTC().Format(time.RFC3339Nano) + "|" + to.UTC().Format(time.RFC3339Nano)
+	res := r.equityReads.DoChan(key, func() (any, error) {
+		return r.readEquity(ctx, book, from, to)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case v := <-res:
+		if v.Err != nil {
+			return nil, v.Err
+		}
+		return slices.Clone(v.Val.([]backtest.EquityPoint)), nil
+	}
+}
+
+func (r *Repo) readEquity(ctx context.Context, book string, from, to time.Time) ([]backtest.EquityPoint, error) {
 	q := r.client.AccountSnapshot.Query().Where(accountsnapshot.BookEQ(book))
 	if !from.IsZero() {
 		q = q.Where(accountsnapshot.SnapshotTimeGTE(from))
@@ -617,13 +662,31 @@ func (r *Repo) Equity(ctx context.Context, book string, from, to time.Time) ([]b
 	if !to.IsZero() {
 		q = q.Where(accountsnapshot.SnapshotTimeLT(to.AddDate(0, 0, 1)))
 	}
-	rows, err := q.Order(ent.Asc(accountsnapshot.FieldSnapshotTime)).All(ctx)
+	// 赛马榜的多条曲线会并行读同一账本。按上海自然日取末笔，避免反复传输全部盘中快照。
+	var rows []struct {
+		SnapshotTime time.Time `json:"snapshot_time"`
+		TotalEquity  float64   `json:"total_equity"`
+	}
+	err := q.Aggregate(func(s *entsql.Selector) string {
+		if s.Dialect() != dialect.Postgres {
+			s.OrderBy(accountsnapshot.FieldSnapshotTime, accountsnapshot.FieldID)
+			return accountsnapshot.FieldSnapshotTime
+		}
+		const day = "(snapshot_time AT TIME ZONE 'Asia/Shanghai')::date"
+		s.OrderBy(day, entsql.Desc(accountsnapshot.FieldSnapshotTime), entsql.Desc(accountsnapshot.FieldID))
+		return "DISTINCT ON (" + day + ") snapshot_time"
+	}, func(*entsql.Selector) string {
+		return accountsnapshot.FieldTotalEquity
+	}).Scan(ctx, &rows)
 	if err != nil {
 		return nil, err
 	}
 	var out []backtest.EquityPoint
 	for _, row := range rows {
 		d := backtest.Day(row.SnapshotTime)
+		if open, err := tradecal.Default.Open(d); err != nil || !open {
+			continue
+		}
 		p := backtest.EquityPoint{Day: d, Equity: row.TotalEquity}
 		if n := len(out); n > 0 && out[n-1].Day.Equal(d) {
 			out[n-1] = p

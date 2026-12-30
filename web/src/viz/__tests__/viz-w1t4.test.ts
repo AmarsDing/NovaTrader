@@ -46,7 +46,7 @@ const mocks = vi.hoisted(() => {
   const volume = makeSeries()
   const lineSeriesList: ReturnType<typeof makeSeries>[] = []
   const priceScales: Record<string, { applyOptions: ReturnType<typeof vi.fn> }> = {}
-  const custom = makeSeries()
+  const custom = { ...makeSeries(), setSeriesOrder: vi.fn() }
   const markersInstances: Array<{ host: unknown; setMarkers: ReturnType<typeof vi.fn> }> = []
   const watermark = { applyOptions: vi.fn() }
   const fitContent = vi.fn()
@@ -381,6 +381,39 @@ describe('NtKline W1-T4 增强：网格/十字线/右键菜单/分时VWAP/Esc守
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
     await nextTick()
     expect(hlineBtn.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('隐藏工具栏时由外部开关绘制和移除筹码峰与四条成本线，保留行情序列', async () => {
+    const w = mount(NtKline, {
+      props: {
+        bars: sampleBars(8), symbol: '600519.SH', showToolbar: false, volumeProfileEnabled: false,
+        chipBands: { peakPrice: 10.5, cost70Lo: 10.2, cost70Hi: 10.8, cost90Lo: 10.1, cost90Hi: 10.9 },
+      },
+    })
+    wrappers.push(w)
+    const summary = '[data-testid="kline-chip-summary"]'
+    expect(w.find(summary).exists()).toBe(false)
+    const { createPriceLine, removePriceLine, setData } = mocks.candle
+    createPriceLine.mockClear()
+    setData.mockClear()
+    await w.setProps({ volumeProfileEnabled: true })
+    expect(w.get(summary).text()).toContain('10.50')
+    expect(createPriceLine.mock.calls.map(([options]) => options)).toMatchObject([
+      { title: '筹码峰', price: 10.5 },
+      { title: '70%下沿', price: 10.2 },
+      { title: '70%上沿', price: 10.8 },
+      { title: '90%下沿', price: 10.1 },
+      { title: '90%上沿', price: 10.9 },
+    ])
+    const lines = createPriceLine.mock.results.map(result => result.value)
+    await w.setProps({ volumeProfileEnabled: false })
+    expect(w.find(summary).exists()).toBe(false)
+    for (const line of lines) expect(removePriceLine).toHaveBeenCalledWith(line)
+    expect(setData).not.toHaveBeenCalled()
+    await w.setProps({ volumeProfileEnabled: true, chipBands: null })
+    expect(w.find('[data-testid="kline-volume-profile"]').exists()).toBe(true)
+    await w.setProps({ volumeProfileEnabled: false })
+    expect(w.find('[data-testid="kline-volume-profile"]').exists()).toBe(false)
   })
 
   it('支持诚实标量筹码带与显式标注的「可见K线成交量分布」', async () => {

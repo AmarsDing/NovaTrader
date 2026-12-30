@@ -36,7 +36,7 @@ func (e *Engine) accountSnapshot(ctx context.Context, book string) (AccountView,
 		Reconciliation: accountstate.Reconciliation{Status: "matched", AsOf: now},
 	}
 	if book == BookLive {
-		if e.set.BrokerConnected && e.liveStartupReconciled && !cash.OpenHalted {
+		if e.set.BrokerConnected && e.liveProofLocked() && !cash.OpenHalted {
 			s.Reconciliation.Status, s.Reconciliation.Reason = "matched", ""
 			if !e.liveLastReconciledAt.IsZero() {
 				s.Reconciliation.AsOf = e.liveLastReconciledAt

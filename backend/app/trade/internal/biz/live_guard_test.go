@@ -104,6 +104,7 @@ func TestConfirmNeverReroutesToOtherChannel(t *testing.T) {
 	up := true
 	e, mem := newLiveEngine(t, nil, decAt(24, 10, 0))
 	e.AttachLiveBroker(&FallbackLiveBroker{Primary: NewQMTLiveBroker(q), PrimaryReady: func() bool { return up }, Fallback: NewEMFileLiveBroker(em)})
+	verifyTestChannel(t, e)
 	placeLiveManual(t, e, "d1", "600519.SH", 10, 100)
 	up = false
 	if _, err := e.Confirm(context.Background(), "d1"); err == nil {
@@ -113,6 +114,7 @@ func TestConfirmNeverReroutesToOtherChannel(t *testing.T) {
 		t.Fatalf("order leaked to another account: %+v emfile=%d", o, em.submitCount())
 	}
 	up = true
+	verifyTestChannel(t, e)
 	if o, err := e.Confirm(context.Background(), "d1"); err != nil || o.Channel != ChannelQMT || len(q.orders) != 1 {
 		t.Fatalf("recovered channel must accept the confirm: %+v %v", o, err)
 	}
@@ -188,6 +190,7 @@ func TestLiveStopLossChaseInheritsConfirmAndWaitsForFills(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(61 * time.Second)
+	verifyTestChannel(t, e)
 	if err := e.SweepWorking(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +354,21 @@ func TestReconcileExplainsNormalMarketState(t *testing.T) {
 	run := func(t *testing.T, e *Engine, in ThreeWayReconcileInput) ThreeWayReconcileResult {
 		t.Helper()
 		in.Account = "LIVE"
+		in.Channel = e.LiveChannelName()
+		if in.AsOf.IsZero() {
+			in.AsOf = e.clock()
+		}
+		if in.AsOf.After(e.clock()) {
+			e.now = func() time.Time { return in.AsOf }
+		}
+		if !in.CashReady {
+			cash, err := e.cash(ctx, BookLive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Cash.Available = cash.Cash
+		}
+		in.CashReady, in.PositionsReady, in.OrdersReady, in.TradesReady = true, true, true, true
 		r, err := e.ReconcileThreeWay(ctx, in)
 		if err != nil {
 			t.Fatal(err)
@@ -373,7 +391,7 @@ func TestReconcileExplainsNormalMarketState(t *testing.T) {
 		seedHolding(mem, "600519.SH", 1000, 1000)
 		mem.orders["s1"] = Order{ClientOrderID: "s1", Book: BookLive, Symbol: "600519.SH", Side: "sell", Status: StatusSubmitted, Volume: 600, Price: 11, CreatedAt: at}
 		in := ThreeWayReconcileInput{PositionsReady: true, Positions: []RemotePosition{{"600519.SH", 1000, 400}}, OrdersReady: true,
-			Orders: []BrokerOrderReport{{SID: "s1", Symbol: "600519.SH", Side: "sell", State: "ACKNOWLEDGED", Volume: 600}}}
+			Orders: []BrokerOrderReport{{SID: "s1", Symbol: "600519.SH", Side: "sell", State: "ACKNOWLEDGED", Volume: 600, Price: 11}}}
 		if r := run(t, e, in); !r.Matched {
 			t.Fatalf("%+v", r)
 		}

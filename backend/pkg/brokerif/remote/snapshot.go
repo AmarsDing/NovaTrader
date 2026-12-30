@@ -31,7 +31,17 @@ type SnapshotReport[T any] struct {
 // Ready 判定某一类回报是否可用于入账/对账：追加流只要 available，全量流
 // 还必须新鲜（mtime 在 max_age 内）。没取到/过期一律 false，调用方跳过该节。
 func (r SnapshotReport[T]) Ready() bool {
-	return r.Available && (r.Fresh == nil || *r.Fresh)
+	if !r.Available || r.Records == nil {
+		return false
+	}
+	if r.Fresh != nil {
+		return *r.Fresh
+	}
+	switch any(r.Records).(type) {
+	case []ExecutionRow:
+		return true
+	}
+	return false
 }
 
 type OrderRow struct {

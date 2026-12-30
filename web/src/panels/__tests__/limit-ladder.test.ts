@@ -140,6 +140,27 @@ const DEEP_STUBS = {
   SymbolName: { props: ['code'], template: '<span class="sym">{{ code }}</span>' },
 }
 
+it('溢价缺收盘、最高值排末且不冒充零，真实平盘仍保留', async () => {
+  setActivePinia(createPinia())
+  vi.mocked(request).mockImplementation(async <T>(path: string): Promise<T> => {
+    if (path === '/api/market/limit-premium') return {
+      found: true, summary: { sample: 2, hasClose: true },
+      rows: [
+        { symbol: '600001', baseClose: 10, open: 11, openPremium: 0.1, hasClose: false },
+        { symbol: '600002', baseClose: 10, close: 10, closePremium: 0, hasClose: true },
+      ],
+    } as T
+    return { items: [], total: [], found: false } as T
+  })
+  const wrapper = shallowMount(LimitLadder, { global: { stubs: DEEP_STUBS } })
+  await flushPromises()
+  await wrapper.findAll('.nt-tabs__item')[2]!.trigger('click')
+  const { rows } = wrapper.findComponent(NtTable).props() as { rows: unknown[] }
+  expect(rows[0]).toMatchObject({ symbol: '600002', closePremium: 0, highPremium: null, openPremium: null })
+  expect(rows[1]).toMatchObject({ symbol: '600001', closePremium: null, highPremium: null, openPremium: 0.1 })
+  wrapper.unmount()
+})
+
 it('三页签：默认高度梯队带行内首封时间，封板时间线按首封升序、缺时点排末段显「—」', async () => {
   mockBoards()
   const wrapper = shallowMount(LimitLadder, { global: { stubs: DEEP_STUBS } })

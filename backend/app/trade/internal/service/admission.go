@@ -22,6 +22,8 @@ func NewAdmissionService(trade *TradeService) *AdmissionService { return &Admiss
 // admissionReply 统一拼装证据回执：报告 JSON 原样透传（时间戳/哈希零损耗），
 // live_enabled/broker_connected 如实取双闸当前状态（T05）。
 func admissionReply(e *biz.Engine, r admission.Report) (*v1.AdmissionEvidenceReply, error) {
+	// 报告仅描述纸面证据。实际授权只从外层信封读取。
+	r.LiveEnabled = false
 	p, err := json.Marshal(r)
 	if err != nil {
 		return nil, err

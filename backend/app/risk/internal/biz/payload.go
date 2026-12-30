@@ -25,9 +25,11 @@ type OrderActionPayload struct {
 
 // SnapshotMetaPayload 是 market.snapshot（M01 每轮快照写完后发）。全市场心跳，持仓停牌时也能证明行情还在。
 type SnapshotMetaPayload struct {
-	AsOf  time.Time `json:"as_of"`
-	Count int       `json:"count"`
-	Stale bool      `json:"stale"`
+	Partial  bool      `json:"partial"`
+	Coverage *float64  `json:"coverage,omitempty"`
+	AsOf     time.Time `json:"as_of"`
+	Count    int       `json:"count"`
+	Stale    bool      `json:"stale"`
 }
 
 // StatePayload 是 market.state（M02 pkg/market.State）。index_pct 单位是百分数，broken_rate 是 0–1。

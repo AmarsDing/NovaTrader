@@ -187,17 +187,18 @@ describe('ensure 批量补齐', () => {
 })
 
 describe('LRU 与持久化', () => {
-  it('3000 条封顶：超量按 updatedAt 最旧淘汰', () => {
+  it('内存保留 8000 条，持久化限 3000 条', () => {
     const sec = useSecurityStore()
-    // 字典填充主路是批量 put（首屏全量/缺名批量），一次性 3001 条即可判淘汰顺序。
-    sec.put(Array.from({ length: 3001 }, (_, i) => ({ code: `${600000 + i}.SH`, name: `N${i}`, updatedAt: i })))
-    expect(sec.basics.size).toBe(3000)
+    // 字典填充主路是批量 put（首屏全量/缺名批量），一次性 8001 条即可判淘汰顺序。
+    sec.put(Array.from({ length: 8001 }, (_, i) => ({ code: `${600000 + i}.SH`, name: `N${i}`, updatedAt: i })))
+    expect(sec.basics.size).toBe(8000)
+    expect(JSON.parse(localStorage.getItem('nt.secbasic.v1') ?? '[]')).toHaveLength(3000)
     // updatedAt=0 的最老条目被淘汰，最新一条保留。
     expect(sec.basics.has('600000.SH')).toBe(false)
-    expect(sec.basics.has('603000.SH')).toBe(true)
+    expect(sec.basics.has('608000.SH')).toBe(true)
     // 再来一条新码（写入时刻最新，seenAt 判据下必留）：留新汰旧，现存最老的 600001 被挤掉。
     sec.put([{ code: '699999.SH', name: 'X' }])
-    expect(sec.basics.size).toBe(3000)
+    expect(sec.basics.size).toBe(8000)
     expect(sec.basics.has('699999.SH')).toBe(true)
     expect(sec.basics.has('600001.SH')).toBe(false)
   })

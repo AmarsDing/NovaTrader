@@ -15,7 +15,7 @@ import type {
   Metrics28Report,
   TcaCalibrationReport,
 } from '@/api/deep'
-import NtBadge from '@/ui/NtBadge.vue'
+import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
@@ -52,6 +52,8 @@ const toast = useToast()
 type TcaSource = 'all' | 'live' | 'sim'
 
 const source = ref<TcaSource>('all')
+// /trade/tca/live 是实时统计，实际账本只由 account 决定。「全部」的附加遥测跟随工作区账本。
+const telemetryBook = computed(() => source.value === 'all' ? props.book : source.value === 'live' ? 'LIVE' : 'SIM')
 const loading = ref(false)
 const calibrating = ref(false)
 const offline = ref(false)
@@ -225,13 +227,28 @@ const bucketRows = computed<NormalizedBucketRow[]>(() => {
   return matched
 })
 
+// 模拟成交也能计算 IS，是否完成校准以各分桶的独立证据为准。
+const calibrationBadge = computed<{ text: string; tone: BadgeTone } | null>(() => {
+  if (offline.value) return { text: '离线待同步', tone: 'warn' }
+  if (!report.value) return null
+  if (report.value.degraded) return { text: '样本缺省', tone: 'warn' }
+  const rows = bucketRows.value
+  const count = rows.filter((row) => row.calibrated).length
+  if (count === rows.length && count > 0) return { text: '已校准', tone: 'success' }
+  if (count > 0) return { text: '部分校准', tone: 'warn' }
+  if (rows.some((row) => row.confidence === 'sim_only_not_evidence')) {
+    return { text: report.value.source === 'sim' ? '仅模拟' : '待实盘样本', tone: 'warn' }
+  }
+  return { text: '待样本', tone: 'neutral' }
+})
+
 /** 生成只读 sim/match.go 参数校准 Diff 预览（永不自动写文件）。 */
 const simMatchDiffText = computed(() => {
   const calibrated = bucketRows.value.filter((b) => b.simTicks != null || b.simVolCap != null)
   if (!calibrated.length) return ''
   const lines = [
     '// sim/match.go · LiquidityBucketRule 建议校准 Diff（只读预览，需人工审阅后应用）',
-    `// strategy=${props.strategy || 'default'} task_id=${props.taskId ?? 'latest'} book=${props.book}`,
+    `// strategy=${props.strategy || 'default'} task_id=${props.taskId ?? 'latest'} source=${source.value} book=${telemetryBook.value}`,
   ]
   for (const row of calibrated) {
     lines.push(`@@ bucket: ${row.key} (${row.label}) [confidence=${row.confidence || 'unknown'}] @@`)
@@ -313,6 +330,7 @@ function safeDeepFn<K extends keyof typeof deepApi>(key: K): ((typeof deepApi)[K
 
 async function load(force = false) {
   const seq = ++reqSeq
+  const account = telemetryBook.value
   loading.value = true
   error.value = ''
   const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
@@ -334,7 +352,7 @@ async function load(force = false) {
     : Promise.resolve({ ok: false as const, offline: false, reason: 'fetchTcaCalibration unavailable' })
   const livePromise = liveFn
     ? withOfflineSettlement(
-        (signal) => liveFn({ account: props.book }, { signal }),
+        (signal) => liveFn({ account }, { signal }),
         opts,
       )
     : Promise.resolve(null)
@@ -343,12 +361,18 @@ async function load(force = false) {
   if (disposed || seq !== reqSeq) return
   loading.value = false
 
-  if (liveSettled && liveSettled.ok) {
-    liveTca.value = liveSettled.data
+  liveTca.value = liveSettled?.ok && liveSettled.data.account === account ? liveSettled.data : null
+  if (liveSettled?.ok && !liveTca.value) {
+    error.value = '实时统计账本不匹配'
   }
   if (settled.ok) {
     offline.value = false
     offlineReason.value = ''
+    if (settled.data.source !== source.value) {
+      report.value = null
+      error.value = '校准数据来源不匹配'
+      return
+    }
     report.value = settled.data
     emit('loaded', settled.data)
     return
@@ -372,7 +396,7 @@ async function triggerCalibration() {
       strategy: props.strategy || undefined,
       task_id: props.taskId,
       source: source.value,
-      account: props.book,
+      account: telemetryBook.value,
       window_days: props.windowDays,
     }
     const runCalFn = safeDeepFn('runTcaCalibration')
@@ -382,10 +406,17 @@ async function triggerCalibration() {
       })
       if (disposed || seq !== reqSeq) return
       if (calRes.ok) {
+        if (calRes.data.source !== source.value) {
+          error.value = '校准数据来源不匹配'
+          return
+        }
         report.value = calRes.data
         offline.value = false
         emit('loaded', calRes.data)
-        toast.success('TCA 即时校准完成', `总 IS ${fmtBps(calRes.data.totalIsBps)}`)
+        const status = calibrationBadge.value
+        const total = `总 IS ${fmtBps(calRes.data.totalIsBps)}`
+        if (status?.tone === 'success') toast.success('TCA 即时校准完成', total)
+        else toast.info(`TCA · ${status?.text ?? '待样本'}`, total)
       } else {
         error.value = calRes.offline ? '后端离线，无法执行即时校准' : calRes.reason
       }
@@ -415,6 +446,8 @@ async function copyDiff() {
 }
 
 watch([source, () => props.strategy, () => props.taskId, () => props.book, () => props.windowDays], () => {
+  liveTca.value = null
+  report.value = null
   void load(false)
 })
 
@@ -436,9 +469,9 @@ onBeforeUnmount(() => {
         <NtHint
           text="Perold 四维 Implementation Shortfall 实现缺口（延迟 + 盘口滑点 + 漏单机会成本 + 双边税费）与逐笔 MFE/MAE 退出效率归因，支持实盘 Live TCA 遥测与 sim/match.go 撮合参数 Diff 预览（只读不自动改写）。"
         />
-        <NtBadge v-if="offline" tone="warn">离线待同步</NtBadge>
-        <NtBadge v-else-if="report?.degraded" tone="warn">样本缺省</NtBadge>
-        <NtBadge v-else-if="report && report.totalIsBps != null" tone="success">已校准</NtBadge>
+        <NtBadge v-if="calibrationBadge" :tone="calibrationBadge.tone" role="status" aria-live="polite">
+          {{ calibrationBadge.text }}
+        </NtBadge>
       </div>
       <div class="nt-card-head__actions">
         <NtButton size="sm" variant="quiet" :loading="calibrating" @click="triggerCalibration">重算校准</NtButton>
@@ -453,7 +486,7 @@ onBeforeUnmount(() => {
         <button type="button" class="nd-seg__btn" :aria-pressed="source === 'sim'" @click="source = 'sim'">模拟</button>
       </div>
       <span v-if="liveTca && liveTca.validOrders != null" class="tca__live-meta mono" data-testid="live-tca-strip">
-        Live Perold: {{ liveTca.validOrders }}/{{ liveTca.totalOrders ?? '—' }}单 · VWAP滑点 {{ fmtBps(liveTca.avgVwapSlippageBps) }} · 参与率 {{ liveTca.avgParticipationRate != null ? ratioPct(liveTca.avgParticipationRate, 1) : '—' }}
+        {{ liveTca.account }} Perold · {{ liveTca.validOrders }}/{{ liveTca.totalOrders ?? '—' }}单 · VWAP滑点 {{ fmtBps(liveTca.avgVwapSlippageBps) }} · 参与率 {{ liveTca.avgParticipationRate != null ? ratioPct(liveTca.avgParticipationRate, 1) : '—' }}
       </span>
     </div>
 

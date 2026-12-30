@@ -88,6 +88,16 @@ function makeThread(overrides: Partial<NarrativeThread> = {}): NarrativeThread {
 }
 
 describe('narrative-metrics 纯函数', () => {
+  it('列表自带的 PIT 分值和画像编号可在详情加载前排序，缺分排在零分后', () => {
+    const items = buildRadarItems([
+      makeThread({ id: 1, threadKey: 'a', title: '未知' }),
+      makeThread({ id: 2, threadKey: 'b', title: '零分', effectiveImpact: 0 }),
+      makeThread({ id: 3, threadKey: 'c', title: '负分', effectiveImpact: -3.5, profileId: '991' }),
+    ], {})
+    const { primary } = sortAndPartitionRadar(items, 'impact')
+    expect(primary.map((i) => i.effectiveImpact)).toEqual([-3.5, 0, null])
+    expect(primary[0]?.profileId).toBe(991)
+  })
   it('严格遵守「没取到 ≠ 0」：缺失半衰期或初始强度时返回空衰减曲线，缺失 Priced-in 返回 null', () => {
     expect(buildHalfLifeSparkline(null)).toEqual([])
     expect(buildHalfLifeSparkline(makeProfile({ halfLifeHours: null, currentDecay: null }))).toEqual([])

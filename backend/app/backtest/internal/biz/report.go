@@ -235,6 +235,8 @@ func (uc *Usecase) Admission(ctx context.Context, strategy string) ([]AdmissionI
 	switch {
 	case opt == nil || opt.Summary == nil:
 		oos.Status, oos.Detail = Fail, "没有成功的参数搜索或滚动前推任务"
+	case opt.Summary.Rounds == 0:
+		oos.Status, oos.Detail = Fail, fmt.Sprintf("任务 #%d 未完成买卖回合，不足以验证样本外退出", opt.ID)
 	case opt.Summary.OOSDecay:
 		oos.Status, oos.Detail = Fail, fmt.Sprintf("任务 #%d 标了样本外衰减", opt.ID)
 	default:
@@ -242,7 +244,7 @@ func (uc *Usecase) Admission(ctx context.Context, strategy string) ([]AdmissionI
 	}
 	items = append(items, oos)
 
-	eq, err := uc.repo.Equity(ctx, "paper", time.Time{}, uc.now())
+	eq, _, err := uc.resolveStrategyPaperEquity(ctx, strategy, 200)
 	if err != nil {
 		return nil, false, err
 	}
@@ -253,9 +255,9 @@ func (uc *Usecase) Admission(ctx context.Context, strategy string) ([]AdmissionI
 	} else {
 		pd.Status = Fail
 	}
-	pd.Detail = fmt.Sprintf("已有 %d 个交易日的账户快照", len(eq))
+	pd.Detail = fmt.Sprintf("本策略有 %d 个交易日的独立观察", len(eq))
 	if len(eq) == 0 {
-		pdd.Status, pdd.Detail = Fail, "没有模拟盘账户快照"
+		pdd.Status, pdd.Detail = Fail, "缺少独立净值或已结算收益"
 	} else if dd := drawdown(eq); dd <= c.PaperMaxDrawdown {
 		pdd.Status, pdd.Detail = Pass, fmt.Sprintf("最大回撤 %.1f%% ≤ %.0f%%", dd*100, c.PaperMaxDrawdown*100)
 	} else {

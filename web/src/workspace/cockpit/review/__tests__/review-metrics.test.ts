@@ -229,8 +229,13 @@ describe('review-metrics · What-If 本地确定性预演与 Markdown 导出', (
     const snap = buildInstitutionalSnapshot({})
     const md = buildReviewMarkdown({
       date: '2026-12-24',
+      windowDays: 60,
+      benchmarkLabel: '中证500',
       institutional: snap,
     })
+    expect(md).toContain('60D')
+    expect(md).toContain('中证500')
+    for (const item of snap.metrics) expect(md).toContain(`| ${item.label} |`)
     expect(md).toContain('NovaTrader 复盘与绩效快照 (2026-12-24)')
     expect(md).toContain('28 项机构级深水指标')
     expect(md).toContain('5 态 Regime 绩效矩阵')

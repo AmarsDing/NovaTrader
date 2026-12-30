@@ -185,3 +185,7 @@ export function serverDate(): Date {
 export function startServerClock(): void {
   live.start()
 }
+
+export function stopServerClock(): void {
+  live.stop()
+}

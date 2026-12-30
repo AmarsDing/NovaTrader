@@ -80,7 +80,7 @@ export const useAuthStore = defineStore('auth', () => {
       mustChangePassword.value = false
     }
     // 刷新后令牌还在，但登录回调不会再走。这里把 2003 实时通道拉起来，否则顶栏一直停在「未连接」。
-    if (t) startLink()
+    if (t && !t.startsWith('local-')) startLink()
   }
 
   async function clear() {
@@ -131,7 +131,7 @@ export const useAuthStore = defineStore('auth', () => {
     })
     error.value = ''
     canLocal.value = false
-    startLink()
+    stopLink()
     return true
   }
 

@@ -446,8 +446,8 @@ describe('Panorama 深度机构简报页签（PanoQuote / PanoFundamentals / Pan
       degradeReasons: [],
       window: { code: 'W2', name: '早盘主攻窗', timeRange: '09:35-10:30', semantics: '', riskBias: 'high_alpha', windowIndex: 2 },
       ofiWobi: { ofi: -1.42, rawOfi: -140, level1Ofi: -0.9, wobi: -0.25, top5Obi: -0.31, levelsUsed: 5, degraded: false, source: 'l2', degradeReason: '', available: true },
-      vpin: { vpin: 0.612, percentileRank: 0.94, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
-      fakeBreakout: { detected: true, confidence: 0.86, reasons: ['价格新高但 OFI 翻负'], newHigh: true, degraded: false, top5Obi: -0.31, cancelToTradeRatio: 0.45, vpinPercentile: 0.94 },
+      vpin: { vpin: 0.612, percentileRank: 94, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
+      fakeBreakout: { detected: true, confidence: 0.86, reasons: ['价格新高但 OFI 翻负'], newHigh: true, degraded: false, top5Obi: -0.31, cancelToTradeRatio: 0.45, vpinPercentile: 94 },
       ewmaCusum: { posCusum: 0.4, negCusum: 1.9, maxCusum: 1.9, zScore: -2.1, threshold: 3, driftDetected: false, direction: 'down', samples: 40, available: true },
       bocpd: { changePointProb: 0.72, instantCpProb: 0.25, mapRunLength: 8, expectedRunLength: 10, probSeries: [], samples: 40, available: true },
     })
@@ -619,8 +619,8 @@ describe('Panorama 深度机构简报页签（PanoQuote / PanoFundamentals / Pan
       degradeReasons: [],
       window: { code: 'W2', name: '早盘主攻窗', timeRange: '', semantics: '', riskBias: 'high_alpha', windowIndex: 2 },
       ofiWobi: { ofi: 1.2, rawOfi: 120, level1Ofi: 0.8, wobi: 0.3, top5Obi: 0.2, levelsUsed: 5, degraded: false, source: 'l2', degradeReason: '', available: true },
-      vpin: { vpin: 0.42, percentileRank: 0.8, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [0.2, 0.3, 0.42], available: true },
-      fakeBreakout: { detected: false, confidence: 0.1, reasons: [], newHigh: false, degraded: false, top5Obi: 0.2, cancelToTradeRatio: 0.48, vpinPercentile: 0.8 },
+      vpin: { vpin: 0.42, percentileRank: 80, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [0.2, 0.3, 0.42], available: true },
+      fakeBreakout: { detected: false, confidence: 0.1, reasons: [], newHigh: false, degraded: false, top5Obi: 0.2, cancelToTradeRatio: 0.48, vpinPercentile: 80 },
       capitalDivergence: {
         available: true,
         priceReturnPct: 2.5,
@@ -813,6 +813,33 @@ describe('W3-T2 回归锁定：F10 <KeepAlive> / F10 开关 / 3位 ETF / 无百�
     expect(marketMocks.getQuote.mock.calls.length).toBe(initialQuoteCalls)
   })
 
+  it('Alt+2 切换资金页后按 Esc 将焦点还给 F10 入口', async () => {
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    try {
+      trigger.focus()
+      const f10 = useF10Store()
+      const w = mount(F10Drawer, {
+        attachTo: document.body,
+        global: { stubs: { PanoQuote: true, PanoMoney: true } },
+      })
+      mountedWrappers.push(w)
+      f10.openFor('600519.SH', 'quote')
+      await flushPromises()
+      const sheet = document.querySelector<HTMLElement>('.f10-drawer')!
+      expect(document.activeElement).toBe(sheet)
+      sheet.dispatchEvent(new KeyboardEvent('keydown', { key: '2', altKey: true, bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(f10.tab).toBe('chips')
+      sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(f10.open).toBe(false)
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+    } finally {
+      trigger.remove()
+    }
+  })
+
   it('F10 热键开关关闭严格 preventDefault()（含输入框聚焦态），修饰键与 IME 组字态不误关', async () => {
     const f10 = useF10Store()
     f10.openFor('600519.SH', 'quote')
@@ -995,8 +1022,8 @@ describe('W3-T2 回归锁定：F10 <KeepAlive> / F10 开关 / 3位 ETF / 无百�
       degradeReasons: [],
       window: { code: 'W2', name: '早盘主攻窗', timeRange: '', semantics: '', riskBias: 'high_alpha', windowIndex: 2 },
       ofiWobi: { ofi: 0.5, rawOfi: 50, level1Ofi: 0.4, wobi: 0.1, top5Obi: 0.1, levelsUsed: 5, degraded: false, source: 'l2', degradeReason: '', available: true },
-      vpin: { vpin: 0.3, percentileRank: 0.5, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
-      fakeBreakout: { detected: false, confidence: 0, reasons: [], newHigh: false, degraded: false, top5Obi: 0.1, cancelToTradeRatio: null, vpinPercentile: 0.5 },
+      vpin: { vpin: 0.3, percentileRank: 50, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
+      fakeBreakout: { detected: false, confidence: 0, reasons: [], newHigh: false, degraded: false, top5Obi: 0.1, cancelToTradeRatio: null, vpinPercentile: 50 },
       capitalDivergence: {
         available: true,
         priceReturnPct: 1.2,

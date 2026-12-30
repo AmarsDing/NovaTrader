@@ -472,6 +472,12 @@ func (e *Engine) AutoConsume(ctx context.Context, s AutoSignal, gates AutoGates)
 	}
 	plan, err := e.CreatePlan(ctx, s.SignalID, "SIM", "", 0)
 	if err != nil {
+		// 计划在校验阶段被明确拒绝，不会进入授权或下单。网络与提交错误仍保留待核对状态。
+		if errors.Is(err, ErrInvalid) {
+			if saveErr := durable.FinishIntent(ctx, claim.ClientOrderID, "rejected", err.Error()); saveErr != nil {
+				return AutoOutcome{}, errors.Join(err, saveErr)
+			}
+		}
 		return AutoOutcome{}, err
 	}
 	plan, err = e.AuthorizePlan(ctx, plan.Plan.PlanID, plan.Plan.Revision, "sim_auto", "auto")

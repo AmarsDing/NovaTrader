@@ -161,7 +161,7 @@ message Candidate {
   string miss_reason = 8;
   double rule_score = 9;
   double ai_score = 10;
-  double final_score = 11;
+  optional double final_score = 11; // 未评分时省略，已评分的 0 分保留
   int64 signal_id = 12;
   double ref_price = 13;
   // 后验收益，未出时 has_* 为假

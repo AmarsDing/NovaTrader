@@ -338,15 +338,15 @@ export function buildRadarItems(
     const profile = candidate && profileMatchesThread(candidate, t) ? candidate : null
 
     const effectiveImpact =
-      profile?.currentDecay?.effectiveImpact ?? profile?.currentDecay?.rawDecayed ?? profile?.initialMagnitude ?? null
+      t.effectiveImpact ?? profile?.currentDecay?.effectiveImpact ?? profile?.currentDecay?.rawDecayed ?? null
     const pricedInPct = normalizePricedInPct(profile?.leakage?.pricedInRatio ?? profile?.pricedInRatio)
     const halfLifeHours = profile?.currentDecay?.effectiveHalfLifeHours ?? profile?.halfLifeHours ?? null
     const noveltyPct = normalizeNoveltyPct(profile?.noveltyScore)
 
     return {
       key,
-      profileId: profile?.id ?? null,
-      clusterId: profile?.clusterId ?? null,
+      profileId: profile?.id ?? (Number.isSafeInteger(Number(t.profileId)) && Number(t.profileId) > 0 ? Number(t.profileId) : null),
+      clusterId: profile?.clusterId ?? (Number.isSafeInteger(Number(t.clusterId)) && Number(t.clusterId) > 0 ? Number(t.clusterId) : null),
       threadId: t.id,
       threadKey: t.threadKey,
       title: profile?.title || t.title || t.threadKey || '未命名叙事',

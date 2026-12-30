@@ -30,7 +30,7 @@ func (e *Engine) recoverIntents(ctx context.Context) error {
 				return err
 			}
 			state, reason := "unknown", "未找到可证明结果的原订单；保留意图，等待核对"
-			if found {
+			if found && o.Book == book && o.ClientOrderID == i.ClientOrderID {
 				state = o.Status
 				reason = o.Reason
 			}

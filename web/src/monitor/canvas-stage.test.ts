@@ -8,6 +8,7 @@ import {
   hitNode,
   hitEdge,
   isTrunkEdge,
+  overviewBounds,
   reCurve,
   releaseCanvas,
   screenToWorld,
@@ -241,6 +242,27 @@ describe('拖动与重连', () => {
 
 describe('视口变换', () => {
   const bounds = { x: 0, y: 0, w: 1200, h: 480 }
+
+  it.each([[1440, 558], [1280, 458]])('异步长接入列与漏斗加载后，%i×%i 重置仍完整显示核心链路', (w, h) => {
+    const initial = buildStage(buildScene(emptyInput(), 1_000_000))
+    const graph = funnelGraph()
+    const source = graph.nodes.find((item) => item.id === 'source:tdx')!
+    for (let i = 0; i < 67; i++) graph.nodes.push({ ...source, id: `source:feed-${i}` })
+    const loaded = buildStage(graph)
+    const view = fitTransform(overviewBounds(loaded), w, h)
+    expect(view).toEqual(fitTransform(overviewBounds(initial), w, h))
+    expect(loaded.bounds.h).toBeGreaterThan(4000)
+    expect(loaded.nodes.filter((item) => item.domain === 'source')).toHaveLength(68)
+    const core = loaded.nodes.filter((item) => item.domain !== 'source' || item.id === 'source:tdx')
+    for (const rect of [...core.map((item) => item.rect), loaded.funnel!.hit]) {
+      const start = worldToScreen(view, rect)
+      const end = worldToScreen(view, { x: rect.x + rect.w, y: rect.y + rect.h })
+      expect(start.x).toBeGreaterThanOrEqual(0)
+      expect(start.y).toBeGreaterThanOrEqual(0)
+      expect(end.x).toBeLessThanOrEqual(w)
+      expect(end.y).toBeLessThanOrEqual(h)
+    }
+  })
 
   it('fit 把场景居中且完整可见', () => {
     const view = fitTransform(bounds, 1000, 500)

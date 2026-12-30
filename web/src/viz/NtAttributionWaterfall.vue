@@ -41,6 +41,7 @@ const props = withDefaults(
   defineProps<{
     drivers?: ShapDriverItem[]
     vetoPassed?: boolean
+    hideVetoBanner?: boolean
     vetoReasons?: string[]
     baseScore?: number | null
     finalScore?: number | null
@@ -61,6 +62,7 @@ const props = withDefaults(
   {
     drivers: () => [],
     vetoPassed: true,
+    hideVetoBanner: false,
     vetoReasons: () => [],
     baseScore: null,
     finalScore: null,
@@ -204,7 +206,7 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
       </div>
     </header>
 
-    <div v-if="isVetoed" class="nt-shap__veto" role="alert">
+    <div v-if="isVetoed && !hideVetoBanner" class="nt-shap__veto" role="alert">
       <div class="nt-shap__veto-head">
         <span class="nt-shap__veto-tag">VETO 红牌</span>
         <strong class="nt-shap__veto-title">已否决 · 触发 {{ vetoCount }} 项风险红线</strong>
@@ -366,12 +368,7 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
             {{ slot.label }}
             <NtHint v-if="slot.note" :text="slot.note" />
           </span>
-          <span class="nt-shap__missing-track" aria-hidden="true">
-            <span class="nt-shap__missing-tag">未覆盖/降级近似</span>
-          </span>
-          <span class="nt-shap__missing-val mono">
-            <NtMissing label="—" :reason="slot.note || '未覆盖'" />
-          </span>
+          <span class="nt-shap__missing-tag">— 未覆盖/降级近似</span>
         </div>
       </div>
 
@@ -548,12 +545,12 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
 }
 
 .nt-shap__body.is-dimmed {
-  opacity: 0.48;
+  color: var(--nt-text-2);
 }
 
 .nt-shap__axis-head {
   display: grid;
-  grid-template-columns: minmax(84px, 1fr) minmax(88px, 1.4fr) 54px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   padding: 0 6px 4px;
@@ -625,7 +622,7 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
 
 .nt-shap__row {
   display: grid;
-  grid-template-columns: minmax(84px, 1fr) minmax(88px, 1.4fr) 54px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   flex: 1;
@@ -787,7 +784,7 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
 
 .nt-shap__missing-slot {
   display: grid;
-  grid-template-columns: minmax(84px, 1fr) minmax(88px, 1.4fr) 54px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   min-height: 26px;
@@ -802,32 +799,15 @@ const residualText = computed(() => (residual.value !== null ? formatContributio
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--nt-fs-caption);
-  color: var(--nt-text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nt-shap__missing-track {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 16px;
-  min-width: 0;
+  color: var(--nt-text-2);
 }
 
 .nt-shap__missing-tag {
   font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
+  color: var(--nt-text-2);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nt-shap__missing-val {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .nt-shap__reconcile {

@@ -61,6 +61,7 @@ type CausalPathStep struct {
 }
 
 type PropagationHit struct {
+	CreatedAt       time.Time        `json:"-"`
 	ID              int              `json:"id,omitempty"`
 	ProfileID       int              `json:"profile_id,omitempty"`
 	TargetNodeID    int              `json:"target_node_id"`
@@ -77,6 +78,16 @@ type PropagationHit struct {
 	HistWinRate     *float64         `json:"hist_win_rate"`
 	HistSampleN     int              `json:"hist_sample_n"`
 	Insufficient    bool             `json:"insufficient_sample"`
+}
+
+func visiblePropagationHits(hits []PropagationHit, cutoff time.Time) []PropagationHit {
+	visible := make([]PropagationHit, 0, len(hits))
+	for _, hit := range hits {
+		if !hit.CreatedAt.After(cutoff) {
+			visible = append(visible, hit)
+		}
+	}
+	return visible
 }
 
 type EdgeOverrideInput struct {
@@ -1029,6 +1040,9 @@ func (u *Usecase) ComputeHoldingShock(ctx context.Context, book string, asOf tim
 		}
 	}
 
+	for id, hits := range hitsByProfile {
+		hitsByProfile[id] = visiblePropagationHits(hits, asOf)
+	}
 	eventTypes := map[int]string{}
 	if h := u.historyStore(); h != nil {
 		if m, terr := h.ClusterEventTypes(ctx, clusterIDs); terr == nil {

@@ -409,7 +409,7 @@ func (g *Gate) runTest(ctx context.Context, key, value, credential string) testR
 				withheld = true
 			}
 		}
-		res := testModelEndpoint(ctx, value, credential)
+		res := probeModel(ctx, value, credential, g.storedPlain(ctx, "app.brain."+tier+".model"))
 		if withheld {
 			if res.Code == "401" || res.Code == "403" {
 				res.Code = "key_required"
@@ -419,7 +419,7 @@ func (g *Gate) runTest(ctx context.Context, key, value, credential string) testR
 		return res
 	case strings.HasPrefix(key, "app.brain.") && strings.HasSuffix(key, ".key"):
 		tier := strings.TrimSuffix(strings.TrimPrefix(key, "app.brain."), ".key")
-		return testModelEndpoint(ctx, g.storedPlain(ctx, "app.brain."+tier+".url"), value)
+		return probeModel(ctx, g.storedPlain(ctx, "app.brain."+tier+".url"), value, g.storedPlain(ctx, "app.brain."+tier+".model"))
 	case key == KeyAllowedOrigins:
 		return testOrigins(value)
 	case key == KeyMetricsToken:
@@ -592,6 +592,22 @@ func testTavily(ctx context.Context, token string) testResult {
 }
 
 func testModelEndpoint(ctx context.Context, rawURL, key string) testResult {
+	return probeModel(ctx, rawURL, key, "")
+}
+
+// 方舟 Agent Plan 的套餐密钥可调用对话，但不一定有查询模型目录的权限。
+// 仅对确切的套餐端点发最小探测请求，不附带用户文本、行情或持仓。
+func modelProbe(rawURL, model string) (string, string, any) {
+	if rawURL == "https://ark.cn-beijing.volces.com/api/plan/v3" && strings.TrimSpace(model) != "" {
+		return http.MethodPost, rawURL + "/chat/completions", map[string]any{
+			"model": model, "max_tokens": 16,
+			"messages": []map[string]string{{"role": "user", "content": "Reply OK."}},
+		}
+	}
+	return http.MethodGet, rawURL + "/models", nil
+}
+
+func probeModel(ctx context.Context, rawURL, key, model string) testResult {
 	rawURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	if rawURL == "" {
 		return testResult{Code: "missing", Message: "未填写模型地址"}
@@ -604,7 +620,8 @@ func testModelEndpoint(ctx context.Context, rawURL, key string) testResult {
 	if key != "" {
 		headers["Authorization"] = "Bearer " + key
 	}
-	body, status, err := doJSON(ctx, http.MethodGet, rawURL+"/models", headers, nil)
+	method, target, payload := modelProbe(rawURL, model)
+	body, status, err := doJSON(ctx, method, target, headers, payload)
 	if err != nil {
 		if isTimeout(err) {
 			return testResult{Code: "timeout", Message: "8 秒内无响应，检查地址与出网"}
@@ -613,11 +630,22 @@ func testModelEndpoint(ctx context.Context, rawURL, key string) testResult {
 	}
 	switch {
 	case status == 200:
-		_ = body
+		if method == http.MethodPost {
+			var reply struct {
+				Choices []json.RawMessage `json:"choices"`
+			}
+			if json.Unmarshal(body, &reply) != nil || len(reply.Choices) == 0 {
+				return testResult{Code: "invalid", Message: "未收到有效的对话接口响应"}
+			}
+			return testResult{OK: true, Code: "ok", Message: "Agent Plan 对话接口可用，已用保存的模型完成短请求"}
+		}
 		return testResult{OK: true, Code: "ok", Message: "地址可达且鉴权通过"}
 	case status == 401 || status == 403:
 		return testResult{Code: strconv.Itoa(status), Message: "密钥不匹配或无权限"}
 	case status == 404:
+		if method == http.MethodPost {
+			return testResult{Code: "404", Message: "对话接口或保存的模型不可用"}
+		}
 		return testResult{Code: "404", Message: "地址不是 OpenAI 兼容端点（缺少 /v1/models）"}
 	case status >= 500:
 		return testResult{Code: "upstream_" + strconv.Itoa(status), Message: "模型服务内部错误"}

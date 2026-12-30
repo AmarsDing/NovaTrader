@@ -98,8 +98,8 @@ function resolve(key: string, input: MonitorInput, date: Date): Pick<HudCellView
     }
     case 'miss': {
       if (!input.candidates?.ok) return { face: '候选未返回', sub: '', tone: 'flat' }
-      const top = topReason(input.candidates.items.map((item) => item.missReason))
-      return { face: String(input.candidates.items.length), sub: top, tone: 'flat' }
+      const missed = input.candidates.items.map((item) => item.missReason).filter(Boolean)
+      return { face: String(missed.length), sub: topReason(missed), tone: 'flat' }
     }
     case 'risk': {
       const risk = input.risk

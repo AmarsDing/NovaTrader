@@ -12,6 +12,7 @@ import DeckChartWorkspace, {
   BOCPD_WARN_THRESHOLD,
   defaultDeckChartFreq,
 } from '../DeckChartWorkspace.vue'
+import { highVpin, vpinLabel, vpinPercentile } from '../vpin'
 import DeckOpsDrawer from '../DeckOpsDrawer.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -77,7 +78,7 @@ vi.mock('@/ws/hub', () => ({
 
 const NtKlineStub = {
   name: 'NtKline',
-  props: ['bars', 'mode', 'freq', 'symbol', 'kronos', 'kronosEnabled', 'showToolbar', 'changePoints', 'divergenceBands', 'plotConfig', 'chipBands', 'interactiveLines'],
+  props: ['bars', 'mode', 'freq', 'symbol', 'kronos', 'kronosEnabled', 'showToolbar', 'changePoints', 'divergenceBands', 'plotConfig', 'chipBands', 'volumeProfileEnabled', 'interactiveLines'],
   emits: ['toggle-kronos', 'adjust-price-line'],
   setup(_: unknown, { expose }: { expose: (exp: Record<string, unknown>) => void }) {
     expose({ updateLast: mocks.updateLastSpy, refit: mocks.refitSpy })
@@ -144,8 +145,8 @@ function makeMicro(symbol: string, bocpdProb = 0.72): SymbolMicrostructureReport
     degradeReasons: [],
     window: { code: 'W2', name: '主升确认', timeRange: '09:45-10:30', semantics: '', riskBias: 'high_alpha', windowIndex: 2 },
     ofiWobi: { ofi: -0.62, rawOfi: -100, level1Ofi: -0.5, wobi: -0.4, top5Obi: -0.5, levelsUsed: 5, degraded: false, source: 'l1', degradeReason: '', available: true },
-    vpin: { vpin: 0.81, percentileRank: 0.93, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
-    fakeBreakout: { detected: false, confidence: null, reasons: [], newHigh: false, degraded: false, top5Obi: -0.5, cancelToTradeRatio: 1.2, vpinPercentile: 0.93 },
+    vpin: { vpin: 0.81, percentileRank: 93, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
+    fakeBreakout: { detected: false, confidence: null, reasons: [], newHigh: false, degraded: false, top5Obi: -0.5, cancelToTradeRatio: 1.2, vpinPercentile: 93 },
     ewmaCusum: { posCusum: 0.1, negCusum: 2.1, maxCusum: 2.1, zScore: -1.8, threshold: 2.5, driftDetected: false, direction: 'none', samples: 30, available: true },
     bocpd: { changePointProb: bocpdProb, instantCpProb: bocpdProb, mapRunLength: 4, expectedRunLength: 5, probSeries: [], samples: 30, available: true },
   }
@@ -182,6 +183,48 @@ afterEach(() => {
 })
 
 describe('DeckChartWorkspace W2-TB', () => {
+  it('作战筹码开关同步主图，关闭清空，数据缺失时展示量分布', async () => {
+    wrapper = mount(DeckChartWorkspace, {
+      props: { symbol: '600519.SH', quote: null, ticket: null, position: null, microstructure: null },
+      global: { stubs: { NtKline: NtKlineStub } },
+    })
+    await flushPromises()
+    const chart = wrapper.findComponent(NtKlineStub)
+    const button = wrapper.get('[data-testid="chip-overlay-btn"]')
+    expect(chart.props()).toMatchObject({ showToolbar: false, volumeProfileEnabled: false, chipBands: null })
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.text()).toContain('1,492.00')
+    expect(chart.props()).toMatchObject({
+      volumeProfileEnabled: true,
+      chipBands: { peakPrice: 1492, cost70Lo: 1450, cost70Hi: 1510, cost90Lo: 1420, cost90Hi: 1540 },
+    })
+    await button.trigger('click')
+    expect(chart.props()).toMatchObject({ volumeProfileEnabled: false, chipBands: null })
+    expect(button.attributes('aria-pressed')).toBe('false')
+
+    mocks.getChipDistribution.mockResolvedValueOnce({ status: 'missing' })
+    await button.trigger('click')
+    await flushPromises()
+    expect(chart.props()).toMatchObject({ volumeProfileEnabled: true, chipBands: null })
+    expect(button.text()).toContain('可视区量分布')
+  })
+
+  it.each([
+    [0.94, 'P0.94', false],
+    [65.96, 'P65.96', false],
+    [89, 'P89', false],
+    [90, 'P90', true],
+    [100, 'P100', true],
+    [101, '—', false],
+  ] as const)('uses the 0–100 VPIN percentile %s', (rank, label, high) => {
+    const report = makeMicro('600519.SH', 0.72)
+    report.vpin.percentileRank = rank
+    expect(vpinLabel(vpinPercentile(report))).toBe(label)
+    expect(highVpin(vpinPercentile(report))).toBe(high)
+  })
+
   it('auto-defaults to ts during 09:15-10:00 CST and 5m outside, wires WS market ticks via BarAggregator -> NtKline.updateLast(), shows muted Kronos —, unified BOCPD, and 更多▾ 1m/15m/30m/60m', async () => {
     expect(defaultDeckChartFreq(new Date('2026-12-24T09:20:00+08:00').getTime())).toBe('ts')
     expect(defaultDeckChartFreq(new Date('2026-12-24T09:59:00+08:00').getTime())).toBe('ts')

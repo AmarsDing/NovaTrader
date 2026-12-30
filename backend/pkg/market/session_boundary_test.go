@@ -97,13 +97,14 @@ func TestMidSessionRestart(t *testing.T) {
 	}
 }
 
-// 引擎从开盘就在运行时，10:15 才首笔成交的冷门股仍按正常口径成线。
+// 本股在上一分钟有未成交快照，10:15 才首笔成交的冷门股仍按正常口径成线。
 func TestLateFirstTradeIsNotRestart(t *testing.T) {
 	e := NewEngine(engineDay(), EngineConfig{StaleAfter: 10 * time.Second})
 	mk := func(sym, hms string, vol int64) Snapshot {
-		return Snapshot{Symbol: sym, Time: at(hms), AsOf: at(hms), PreClose: 10, Open: 10, High: 10, Low: 10, Last: 10, Volume: vol, Bid: lvl(9.99, 1, 0, 0), Ask: lvl(10, 1, 0, 0)}
+		return Snapshot{Symbol: sym, Time: at(hms), AsOf: at(hms), PreClose: 10, Open: 10, High: 10, Low: 10, Last: 10, Volume: vol, Amount: float64(vol) * 10, Bid: lvl(9.99, 1, 0, 0), Ask: lvl(10, 1, 0, 0)}
 	}
 	e.Process([]Snapshot{mk("600000.SH", "09:30:03", 100)}, at("09:30:03"))
+	e.Process([]Snapshot{mk("600001.SH", "10:14:58", 0)}, at("10:14:58"))
 	e.Process([]Snapshot{mk("600001.SH", "10:15:03", 500)}, at("10:15:03"))
 	up := e.Process([]Snapshot{mk("600001.SH", "10:16:03", 700)}, at("10:16:03"))
 	if len(up.Bars) != 1 || up.Bars[0].Volume != 500 {
@@ -249,7 +250,7 @@ func TestCloseCrossSectionIsNotStale(t *testing.T) {
 	mk := func(src, wrote string, last float64, vol int64) []Snapshot {
 		var ss []Snapshot
 		for i := 0; i < 20; i++ {
-			ss = append(ss, Snapshot{Symbol: fmt.Sprintf("60%04d.SH", i), Time: at(src), AsOf: at(wrote), PreClose: 10, Open: 10, High: 10.5, Low: 10, Last: last, Volume: vol, Bid: lvl(9.99, 1, 0, 0), Ask: lvl(10.6, 1, 0, 0)})
+			ss = append(ss, Snapshot{Symbol: fmt.Sprintf("60%04d.SH", i), Time: at(src), AsOf: at(wrote), PreClose: 10, Open: 10, High: 10.5, Low: 10, Last: last, Volume: vol, Amount: float64(vol) * last, Bid: lvl(9.99, 1, 0, 0), Ask: lvl(10.6, 1, 0, 0)})
 		}
 		return ss
 	}

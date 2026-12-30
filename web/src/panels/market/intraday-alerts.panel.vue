@@ -92,6 +92,15 @@ const shown = computed<AlertTableRow[]>(() =>
     .map((r) => ({ ...r, rowKey: `${r.symbol}-${r.kind}-${r.time}` })),
 )
 
+const emptyMessage = computed(() => {
+  if (loading.value) return '读取中…'
+  if (error.value) return '异动读取失败，请重试'
+  if (rows.value.length) return '当前类别筛选下无异动'
+  if (watchOnly.value) return '当前筛选下候选股无异动，可关闭「只看候选」查看全市场'
+  if (minPct.value > 0) return '当前幅度下无异动，可切换至「全部」'
+  return '当日暂无异动记录'
+})
+
 const latestAt = computed<number | null>(() => {
   let best = NaN
   for (const r of rows.value) {
@@ -298,7 +307,7 @@ watch(
           virtual
           clickable
           height="100%"
-          :empty="loading ? '读取中…' : rows.length ? '当前类别筛选下无异动' : '当日无异动（或非交易日 / 引擎未产出）'"
+          :empty="emptyMessage"
           @row-click="onRowClick"
         >
           <template #cell-time="{ row }">

@@ -150,7 +150,7 @@ const SWAP: Partial<Record<BandKey, HudCellDef[]>> = {
     { key: 'close:countdown', label: '距收盘', select: 'book:center', spark: '' },
   ],
   postmarket: [
-    { key: 'gap:winrate', label: '今日胜率', select: 'post:desk', spark: '' },
+    { key: 'gap:winrate', label: '近期胜率', select: 'post:desk', spark: '' },
     { key: 'gap:attribution', label: '盈亏归因最大维', select: 'dim:synth', spark: '' },
     { key: 'gap:correlation', label: '评分相关性', select: 'dim:synth', spark: '' },
   ],

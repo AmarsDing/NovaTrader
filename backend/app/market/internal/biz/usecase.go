@@ -194,6 +194,24 @@ func (u *Usecase) Warmup(ctx context.Context, now time.Time) error {
 			adj[info.Symbol] = 1
 		}
 	}
+	// 午间重启后，用完整早盘恢复午后第一根的累计量额基线。
+	if elapsed := now.Sub(day); elapsed >= 11*time.Hour+30*time.Minute && elapsed < 13*time.Hour+time.Minute {
+		if repo, ok := u.repo.(interface {
+			MorningBars(context.Context, time.Time) ([]market.Bar, error)
+		}); ok {
+			if morning, err := repo.MorningBars(ctx, day); err != nil {
+				u.log.Warnf("warmup: morning bars: %v", err)
+			} else {
+				restored := 0
+				for _, b := range morning {
+					if eng.RestoreMorning(b) {
+						restored++
+					}
+				}
+				u.log.Infof("warmup: restored morning totals for %d stocks", restored)
+			}
+		}
+	}
 	// 开盘后才建引擎说明是盘中重启：把当日已记录的封板时刻、开板次数接回来。
 	// 只认本服务自己写的、as_of 不晚于现在的行。读失败不挡预热。
 	if now.Sub(day) > 9*time.Hour+30*time.Minute {
@@ -324,7 +342,24 @@ func (u *Usecase) Refresh(ctx context.Context, now time.Time) error {
 	for i := 0; i < up.Expired; i++ {
 		mExpired.Inc()
 	}
-	bars := append(up.Bars, eng.Flush(now)...)
+	flushed := eng.FlushUpdate(now)
+	bars := append(up.Bars, flushed.Bars...)
+	if skipped := append(up.RejectedMinutes, flushed.RejectedMinutes...); len(skipped) > 0 {
+		issues := make([]QualityIssue, 0, len(skipped))
+		for _, r := range skipped {
+			b := r.Bar
+			issues = append(issues, QualityIssue{
+				Domain: "market", Check: "minute_turnover", Symbol: b.Symbol, TradeDate: eng.Day(),
+				Severity: "warn", Source: "market.aggregation",
+				Message: fmt.Sprintf("%s 分钟成交量额与日内价格区间不符，已隔离待核", b.Time.Format("15:04")),
+				Detail:  map[string]any{"slot": b.Time, "volume": b.Volume, "amount": b.Amount, "day_low": r.DayLow, "day_high": r.DayHigh},
+			})
+		}
+		if err := u.repo.SaveIssues(ctx, issues); err != nil {
+			mErrors.Inc()
+			u.log.Errorf("save %d minute turnover issues (first %s %s): %v", len(issues), issues[0].Symbol, issues[0].Message, err)
+		}
+	}
 	if len(bars) > 0 {
 		if err := u.repo.SaveMinuteBars(ctx, bars, u.adjFor(eng, bars)); err != nil {
 			mErrors.Inc()
@@ -687,6 +722,15 @@ func (u *Usecase) Close(ctx context.Context, now time.Time) error {
 		u.log.Warnf("close refresh: %v", err)
 	}
 	daily, rows := eng.CloseDay()
+	incomplete := 0
+	for _, b := range daily {
+		if b.Incomplete {
+			incomplete++
+		}
+	}
+	if incomplete > 0 {
+		u.log.Warnf("收盘撮合快照缺失 %d/%d，保留不完整日线 market_partial，收盘因子已标记过期", incomplete, len(daily))
+	}
 	if err := u.repo.SaveDailyIfAbsent(ctx, daily); err != nil {
 		return fmt.Errorf("close daily bars: %w", err)
 	}

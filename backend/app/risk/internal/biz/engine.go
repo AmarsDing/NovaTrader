@@ -84,6 +84,7 @@ type Engine struct {
 	blacklistAt   time.Time
 
 	lastQuoteAt  time.Time
+	heldQuoteAt  map[string]time.Time
 	tradingSince time.Time
 
 	reservations map[string]reservation
@@ -575,7 +576,7 @@ func (e *Engine) storeQuotes(m map[string]Snapshot) {
 	for sym, s := range m {
 		e.cache[sym] = cachedQuote{snap: s, fetched: now}
 		at := (market.Snapshot{Time: s.Time, AsOf: s.AsOf}).FreshnessTime()
-		if !s.Stale && !s.Time.After(now.Add(time.Minute)) && !s.AsOf.After(now.Add(time.Minute)) && at.After(e.lastQuoteAt) {
+		if !s.Stale && s.Last > 0 && !s.Time.IsZero() && !s.Time.After(now) && !s.AsOf.After(now) && at.After(e.lastQuoteAt) {
 			e.lastQuoteAt = at
 		}
 	}
@@ -1037,7 +1038,7 @@ func (e *Engine) OnIntelAlert(p IntelAlertPayload) {
 func (e *Engine) OnSnapshot(ctx context.Context, meta SnapshotMetaPayload) {
 	now := e.now()
 	e.mu.Lock()
-	if meta.Count > 0 && !meta.Stale && meta.AsOf.After(e.lastQuoteAt) {
+	if meta.Count > 0 && !meta.Stale && !meta.Partial && !meta.AsOf.After(now) && (meta.Coverage == nil || *meta.Coverage > 0 && *meta.Coverage <= 1) && meta.AsOf.After(e.lastQuoteAt) {
 		e.lastQuoteAt = meta.AsOf
 	}
 	e.mu.Unlock()
@@ -1167,8 +1168,10 @@ func (e *Engine) Tick(ctx context.Context) {
 	refDue := now.Sub(e.refAt) > refRefresh
 	blacklistDue := now.Sub(e.blacklistAt) > blacklistRefresh
 	down := false
+	var missingSymbol string
 	var since time.Duration
 	if !sess.Trading {
+		e.heldQuoteAt = nil
 		e.tradingSince = time.Time{}
 	} else {
 		if e.tradingSince.IsZero() {
@@ -1179,6 +1182,9 @@ func (e *Engine) Tick(ctx context.Context) {
 			base = e.tradingSince
 		}
 		since = now.Sub(base)
+		if symbol, age := e.heldSilence(now); age > since {
+			since, missingSymbol = age, symbol
+		}
 		down = !e.kill.Active && since > time.Duration(e.params.MarketDownSec)*time.Second && e.hasPositions()
 	}
 	unsaved := e.killUnsaved
@@ -1203,6 +1209,9 @@ func (e *Engine) Tick(ctx context.Context) {
 	}
 	if down {
 		reason := fmt.Sprintf("交易时段 %d 秒没有行情且有持仓", int(since.Seconds()))
+		if missingSymbol != "" {
+			reason = fmt.Sprintf("持仓 %s 已 %d 秒没有有效源行情", missingSymbol, int(since.Seconds()))
+		}
 		if _, err := e.TriggerKill(ctx, risk.KillFromMarket, reason, ""); err != nil {
 			e.log.Errorf("trigger kill switch: %v", err)
 		}
@@ -1235,6 +1244,42 @@ func (e *Engine) missingAnchor() bool {
 		}
 	}
 	return false
+}
+
+// heldSilence 持锁调用。指数、其他股票及无源时间的心跳均不能替代持仓行情。
+// 新持仓从首次看到仓位开始计时，午休清空，避免把买入前和休市时段计入断流。
+func (e *Engine) heldSilence(now time.Time) (string, time.Duration) {
+	active := map[string]time.Time{}
+	var oldest string
+	var age time.Duration
+	for _, account := range e.accounts {
+		for symbol, h := range account.Holdings {
+			if h.Quantity <= 0 {
+				continue
+			}
+			ref := e.ref[symbol]
+			if ref.Suspended && !ref.StatusAsOf.After(now) && e.dayKey(ref.StatusAsOf) == e.dayKey(now) {
+				continue
+			}
+			at := e.heldQuoteAt[symbol]
+			if at.IsZero() || at.Before(e.tradingSince) || at.After(now) {
+				at = now
+			}
+			v := e.cache[symbol].snap
+			if v.Symbol == symbol && v.Last > 0 && !v.Stale && !v.Time.IsZero() && !v.Time.After(now) && !v.AsOf.After(now) {
+				t := (market.Snapshot{Time: v.Time, AsOf: v.AsOf}).FreshnessTime()
+				if t.After(at) {
+					at = t
+				}
+			}
+			active[symbol] = at
+			if lag := now.Sub(at); lag > age || lag == age && symbol < oldest {
+				age, oldest = lag, symbol
+			}
+		}
+	}
+	e.heldQuoteAt = active
+	return oldest, age
 }
 
 // hasPositions 调用方持有锁。

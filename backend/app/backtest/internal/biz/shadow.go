@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"time"
 
@@ -34,28 +35,61 @@ func (uc *Usecase) SyncShadow(ctx context.Context) (added, updated int, err erro
 		added += len(rows)
 		after = rows[len(rows)-1].DecisionID
 	}
-	open, err := uc.repo.OpenShadows(ctx)
-	if err != nil {
-		return added, updated, err
-	}
 	closed, err := uc.LastClosed()
 	if err != nil {
 		return added, updated, err
 	}
-	for _, s := range open {
-		changed, err := uc.fillShadow(ctx, &s, closed)
+	// 对未到期的行也向前推进。已完成的新口径行不再入队，中断后只重查未完成记录。
+	const pageSize = 500
+	cursor, failed := 0, 0
+	var firstErr error
+	for {
+		open, err := uc.repo.OpenShadowPage(ctx, cursor, pageSize)
 		if err != nil {
-			uc.log.Warnf("shadow %d %s: %v", s.DecisionID, s.Symbol, err)
-			continue
+			return added, updated, err
 		}
-		if changed {
-			if err := uc.repo.UpdateShadow(ctx, s); err != nil {
-				return added, updated, err
+		cache := shadowPrices{days: make(map[time.Time][]time.Time), bars: make(map[shadowBarKey][]backtest.DayBar)}
+		for _, s := range open {
+			if s.ID <= cursor {
+				return added, updated, fmt.Errorf("影子重算游标未递增 id=%d", s.ID)
 			}
-			updated++
+			cursor = s.ID
+			changed, err := uc.fillShadowCached(ctx, &s, closed, cache)
+			if err != nil {
+				if ctx.Err() != nil {
+					return added, updated, ctx.Err()
+				}
+				if failed == 0 {
+					firstErr = fmt.Errorf("研判 %d %s: %w", s.DecisionID, s.Symbol, err)
+				}
+				failed++
+				continue
+			}
+			if changed {
+				if err := uc.repo.UpdateShadow(ctx, s); err != nil {
+					return added, updated, err
+				}
+				updated++
+			}
+		}
+		if len(open) < pageSize {
+			break
 		}
 	}
+	if failed > 0 {
+		return added, updated, fmt.Errorf("影子重算失败 %d 条，首项 %w", failed, firstErr)
+	}
 	return added, updated, nil
+}
+
+// 每页共享相同参考日的日历和证券价格路径。不得跨作业沿用旧行情。
+type shadowBarKey struct {
+	symbol   string
+	from, to time.Time
+}
+type shadowPrices struct {
+	days map[time.Time][]time.Time
+	bars map[shadowBarKey][]backtest.DayBar
 }
 
 // refDay 是研判之后第一个开盘的交易日：09:30 前的研判用当日，其余用下一交易日。
@@ -75,6 +109,10 @@ func refDay(decided time.Time) (time.Time, error) {
 
 // fillShadow 参考日记为第 1 日；ret_t1 取次日起首个有成交的交易日收盘，ret_t3、ret_t5 取第 3、第 5 日。第 N 个交易日停牌时用此前最近的收盘。收益按复权因子折算。
 func (uc *Usecase) fillShadow(ctx context.Context, s *Shadow, closed time.Time) (bool, error) {
+	return uc.fillShadowCached(ctx, s, closed, shadowPrices{})
+}
+
+func (uc *Usecase) fillShadowCached(ctx context.Context, s *Shadow, closed time.Time, cache shadowPrices) (bool, error) {
 	changed := false
 	if s.RetBasis < ShadowRetBasis && s.RetT1 != nil {
 		s.RetT1, changed = nil, true // 旧口径的值先清掉，行情不全时宁可显示没有
@@ -90,16 +128,34 @@ func (uc *Usecase) fillShadow(ctx context.Context, s *Shadow, closed time.Time) 
 	if ref.After(closed) {
 		return changed, nil
 	}
-	days, err := uc.src.TradingDays(ctx, *ref, closed)
-	if err != nil {
-		return changed, err
+	days, found := cache.days[*ref]
+	if !found {
+		var err error
+		days, err = uc.src.TradingDays(ctx, *ref, closed)
+		if err != nil {
+			return changed, err
+		}
+		if len(days) > 5 {
+			days = days[:5:5]
+		}
+		if cache.days != nil {
+			cache.days[*ref] = days
+		}
 	}
-	if len(days) > 5 {
-		days = days[:5]
+	if len(days) == 0 {
+		return changed, nil
 	}
-	bars, err := uc.repo.DayBars(ctx, s.Symbol, *ref, days[len(days)-1])
-	if err != nil {
-		return changed, err
+	key := shadowBarKey{s.Symbol, *ref, days[len(days)-1]}
+	bars, found := cache.bars[key]
+	if !found {
+		var err error
+		bars, err = uc.repo.DayBars(ctx, key.symbol, key.from, key.to)
+		if err != nil {
+			return changed, err
+		}
+		if cache.bars != nil {
+			cache.bars[key] = bars
+		}
 	}
 	if len(bars) == 0 || !bars[0].Day.Equal(*ref) {
 		return changed, nil

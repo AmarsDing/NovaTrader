@@ -2,6 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgconn"
 	"time"
 
 	"server/ent"
@@ -64,4 +68,74 @@ func (s EntStore) Finish(ctx context.Context, name string, slot time.Time, attem
 		upd.SetStatus("success").ClearError()
 	}
 	return upd.Exec(ctx)
+}
+
+// Reserve 短事务串行化同一业务时点的检查和登记。网络操作不占用事务。
+// 进程崩溃后仅在本次超时时间和收尾宽限耗尽后接管，旧实例不能覆盖新实例回执。
+func (s EntStore) Reserve(ctx context.Context, name string, slot time.Time, attempt int, timeout time.Duration) (int, bool, error) {
+	id, err := s.reserve(ctx, name, slot, attempt, timeout)
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "40001" {
+		return 0, false, nil
+	}
+	return id, id != 0 && err == nil, err
+}
+func (s EntStore) reserve(ctx context.Context, name string, slot time.Time, attempt int, timeout time.Duration) (int, error) {
+	tx, err := s.Client.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	last, err := tx.TaskRun.Query().Where(taskrun.TaskNameEQ(name), taskrun.SlotEQ(slot)).Order(ent.Desc(taskrun.FieldID)).First(ctx)
+	if err != nil && !ent.IsNotFound(err) {
+		return 0, err
+	}
+	if last != nil {
+		switch last.Status {
+		case "success", "partial", "degraded", "invalid":
+			return 0, nil
+		case "running":
+			if now.Before(last.StartedAt.Add(timeout + time.Minute)) {
+				return 0, nil
+			}
+			if err := tx.TaskRun.UpdateOneID(last.ID).SetStatus("failed").SetError("interrupted").SetFinishedAt(now).Exec(ctx); err != nil {
+				return 0, err
+			}
+		case "failed":
+			if attempt == 1 && last.FinishedAt != nil && now.Before(last.FinishedAt.Add(10*time.Minute)) {
+				return 0, nil
+			}
+		}
+	}
+	row, err := tx.TaskRun.Create().SetTaskName(name).SetSlot(slot).SetAttempt(attempt).SetStatus("running").SetStartedAt(now).Save(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return row.ID, tx.Commit()
+}
+func (s EntStore) Complete(ctx context.Context, id int, runErr error) error {
+	u := s.Client.TaskRun.Update().Where(taskrun.IDEQ(id), taskrun.StatusEQ("running")).SetFinishedAt(time.Now())
+	if runErr == nil {
+		u.SetStatus("success").ClearError()
+	} else {
+		status := "failed"
+		switch {
+		case errors.Is(runErr, Partial):
+			status = "partial"
+		case errors.Is(runErr, Degraded):
+			status = "degraded"
+		case ent.IsValidationError(runErr):
+			status = "invalid"
+		}
+		u.SetStatus(status).SetError(runErr.Error())
+	}
+	n, err := u.Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("调度记录 %d 已被接管", id)
+	}
+	return nil
 }

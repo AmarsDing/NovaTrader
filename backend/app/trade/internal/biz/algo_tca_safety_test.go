@@ -266,6 +266,11 @@ func TestAlgoExecutor_IcebergLimitSweepTWAPAndPOV(t *testing.T) {
 	}
 	for round := 0; round < 3; round++ {
 		curTime = baseTime.Add(time.Duration(round*2) * time.Minute)
+		if round > 0 {
+			if _, err := e.ApplyBar(ctx, "SIM", "600519.SH", Quote{Time: curTime, Open: 100, High: 100, Low: 100, Close: 100, Volume: 0, LimitUp: 110, LimitDown: 90}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		dispatched, err := e.Algo().Tick(ctx, curTime, qFn)
 		if err != nil || len(dispatched) != 1 || dispatched[0].Volume != 200 {
 			t.Fatalf("iceberg round %d dispatch: %+v err=%v", round, dispatched, err)

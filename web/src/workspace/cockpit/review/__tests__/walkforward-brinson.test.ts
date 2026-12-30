@@ -81,6 +81,18 @@ describe('2C-Hub-Review · Metrics28 水合、基准相对归因、Walk-Forward 
     expect(bm.alignedCurve[6]!.benchmark).toBeCloseTo(102)
   })
 
+  it('滚动验证缺少指数日线时过滤基准零占位，保留真实基准及零回撤', () => {
+    const wf = parseWalkForwardReport({
+      walk_forward: { windows: [{ test_start: '2026-12-23', test_end: '2026-12-24' }] },
+      equity: [
+        { day: '2026-12-23', equity: 1000000, benchmark: 0, drawdown: 0 },
+        { day: '2026-12-24', equity: 992445.67, benchmark: 1000000 },
+      ],
+    })
+    expect(wf?.stitchedEquity.map((point) => point.benchmark)).toEqual([null, 1000000])
+    expect(wf?.stitchedEquity[0]?.drawdown).toBe(0)
+  })
+
   it('parseWalkForwardReport 解析折间 IS/OOS、效率比、样本外衰减与参数变异系数', () => {
     const wf = parseWalkForwardReport(
       {

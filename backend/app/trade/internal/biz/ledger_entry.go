@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"server/pkg/market"
 	stockSymbol "server/pkg/symbol"
 	"time"
 )
@@ -52,6 +53,12 @@ func (e *Engine) ApplySourceBar(ctx context.Context, account, symbol string, q Q
 		}
 		if !start.After(last) {
 			return nil
+		}
+		if !last.IsZero() && market.DateOf(start).Equal(market.DateOf(last)) {
+			next, ok := market.NextSlot(last)
+			if !ok || !next.Equal(start) {
+				return fmt.Errorf("%w: %s 分钟断档 %s 至 %s，禁止跨缺口撮合", ErrInvalid, symbol, last.Format(time.RFC3339), start.Format(time.RFC3339))
+			}
 		}
 		out, err = e.applyBar(c, account, symbol, q)
 		if err != nil {

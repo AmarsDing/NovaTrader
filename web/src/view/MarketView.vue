@@ -27,6 +27,7 @@ import NtKline, {
   type PlotConfig,
 } from '@/viz/NtKline.vue'
 import { DEFAULT_PLOT_CONFIG } from '@/viz/kline/plot-config'
+import { parseKronosCloseForecast } from '@/viz/kline/kronos-fan'
 import NtIndexStrip from '@/display/NtIndexStrip.vue'
 import IntelRow from '@/display/IntelRow.vue'
 import SymbolName from '@/display/SymbolName.vue'
@@ -45,6 +46,7 @@ import {
 } from '@/utils/format'
 import { normalizeCode } from '@/utils/symbol'
 import { chartTime, parseTime } from '@/utils/time'
+import { compareMinuteVolume } from '@/utils/volume-check'
 import { router } from '@/router'
 import { usePanelLinkGroup, useSymbolStore } from '@/stores/symbol'
 import { useTradeStore } from '@/stores/trade'
@@ -112,6 +114,11 @@ let lastRawBarTime = ''
 const viewBars = shallowRef<Bar[]>([])
 const vwapSeries = shallowRef<VwapPoint[]>([])
 const quoteTail = ref<Bar | null>(null)
+const dailyReference = shallowRef<Bar[]>([])
+const volumeCheck = computed(() => {
+  if (freq.value !== '1m' || !quoteTail.value) return null
+  return compareMinuteVolume(rawBars.value.slice(-240), dailyReference.value)
+})
 const quotePrevClose = ref<number | null>(null)
 
 const indicators = ref<MarketIndicator[]>([])
@@ -122,6 +129,8 @@ const alertRules = ref<AlertRule[]>([])
 const changePoints = ref<ChangePointMarker[]>([])
 const kronosForecast = ref<KronosForecast | null>(null)
 const kronosEnabled = ref<boolean>(savedPrefs.kronos === '1')
+const kronosState = ref('暂无预测')
+let kronosSeq = 0
 const drawings = ref<KlineDrawing[]>([])
 const newsReady = ref(false)
 const fillsReady = ref(false)
@@ -425,6 +434,7 @@ function onUpdateDrawings(next: KlineDrawing[]) {
 
 function onToggleKronos(visible: boolean) {
   kronosEnabled.value = visible
+  kronosSeq += 1
   if (visible && symbol.value.trim()) {
     void loadKronosFor(symbol.value.trim())
   }
@@ -747,32 +757,21 @@ function normalizeKronosPayload(raw: unknown): KronosForecast | null {
 }
 
 async function loadKronosFor(code: string) {
+  const current = ++kronosSeq
+  const version = contextVersion
+  const isCurrent = () =>
+    !disposed && version === contextVersion && current === kronosSeq && kronosEnabled.value && code === symbol.value.trim()
+  kronosState.value = '读取中'
   try {
-    const rows = await getFactors(code, 'kronos')
-    if (disposed || code !== symbol.value.trim()) return
-    const first = rows.find((r) => r.symbol.toUpperCase() === code.toUpperCase()) ?? rows[0]
-    if (!first || !first.values.length) {
-      kronosForecast.value = null
-      return
-    }
-    const kv: Record<string, number | null> = {}
-    for (const item of first.values) kv[item.name] = item.value
-    const upsideProb = kv.kronos_up_prob ?? kv.upside_prob ?? null
-    const volatilityAmp = kv.kronos_vol_amp ?? kv.volatility_amp ?? null
-    if (upsideProb == null && volatilityAmp == null) {
-      kronosForecast.value = null
-      return
-    }
-    kronosForecast.value = {
-      points: [],
-      upsideProb,
-      volatilityAmp,
-      samples: 30,
-      model: 'Kronos',
-    }
+    const rows = await getFactors(code, 'close')
+    if (!isCurrent()) return
+    const first = rows.find((r) => r.symbol.toUpperCase() === code.toUpperCase())
+    kronosForecast.value = first && !first.stale ? parseKronosCloseForecast(first.values) : null
+    kronosState.value = first?.stale ? '预测已过期' : '暂无预测'
   } catch {
-    // Kronos 边车未就绪时不伪造数据（严守「没取到 != 0」）。
-    if (!disposed && code === symbol.value.trim()) kronosForecast.value = null
+    if (!isCurrent()) return
+    kronosForecast.value = null
+    kronosState.value = '读取失败'
   }
 }
 
@@ -814,13 +813,14 @@ async function readPage(key: string): Promise<boolean> {
   loading.value = true
   loaded.value = true
   error.value = ''
-  const [barRes, indRes, newsRes, fillRes, alertRes, incidentRes] = await Promise.allSettled([
+  const [barRes, indRes, newsRes, fillRes, alertRes, incidentRes, dailyRes] = await Promise.allSettled([
     getBars(code, apiFreqOf(freqAt), { limit: barFetchLimit(freqAt) }),
     freqAt === '1d' ? getIndicators(code) : Promise.resolve([]),
     timeline(code),
     listFills(accountAt),
     listAlertRules(),
     loadBocpdIncidents(code),
+    freqAt === '1m' ? getBars(code, '1d', { limit: 5 }) : Promise.resolve([]),
   ])
   if (
     disposed ||
@@ -833,6 +833,7 @@ async function readPage(key: string): Promise<boolean> {
     return false
   }
   const fetchedBars = barRes.status === 'fulfilled' ? barRes.value : []
+  dailyReference.value = dailyRes.status === 'fulfilled' ? dailyRes.value : []
   rawBars.value = fetchedBars
   lastRawBarTime = fetchedBars.length ? String(fetchedBars[fetchedBars.length - 1]!.time) : ''
   aggregator = createBarAggregator(freqAt)
@@ -882,6 +883,7 @@ watch(
   (next, before) => {
     contextVersion += 1
     rawBars.value = []
+    dailyReference.value = []
     lastRawBarTime = ''
     aggregator = createBarAggregator(freq.value)
     viewBars.value = []
@@ -894,6 +896,7 @@ watch(
     fills.value = []
     changePoints.value = []
     kronosForecast.value = null
+    kronosState.value = '暂无预测'
     newsReady.value = false
     fillsReady.value = false
     indicatorsReady.value = false
@@ -1067,7 +1070,10 @@ function onPushMessage(msg: WsPushMessage) {
     const sym = pick<string>(data, 'symbol', 'stock_code', 'code')
     if (!sym || sym.toUpperCase() === code.toUpperCase()) {
       const parsed = normalizeKronosPayload(data.kronos ?? data)
-      if (parsed) kronosForecast.value = parsed
+      if (parsed) {
+        kronosSeq += 1
+        kronosForecast.value = parsed
+      }
     }
   }
 
@@ -1237,7 +1243,8 @@ onBeforeUnmount(() => {
       <SymbolName :code="symbol.trim()" mode="stacked" />
       <span class="q-item">最近{{ currentFreqLabel }}</span>
       <span class="q-last" :class="[pnlClass(quote.change), qFlashClass]">{{ price(quote.last, symbol.trim()) }}</span>
-      <span class="q-chg" :class="pnlClass(quote.change)">
+      <span class="q-chg" :class="pnlClass(quote.change)" title="涨跌与振幅均以上一根 K 线收盘价为基准">
+        较上根收盘
         {{ quote.change != null ? (quote.change >= 0 ? '+' : '') + quote.change.toFixed(2) : '—' }}
         {{ quote.changePct != null ? (quote.changePct >= 0 ? '+' : '') + quote.changePct.toFixed(2) + '%' : '' }}
       </span>
@@ -1248,6 +1255,13 @@ onBeforeUnmount(() => {
       <span class="q-item">量 {{ compactAmount(quote.volume) }}</span>
       <span class="q-item">额 {{ compactAmount(quote.amount) }}</span>
       <span class="q-item q-time">{{ clock(quote.time) }}</span>
+    </div>
+
+    <div v-if="volumeCheck" class="volume-check" data-testid="volume-check">
+      <span>{{ volumeCheck.day }} · {{ volumeCheck.count }}/240 根</span>
+      <span>分钟合计 {{ volumeCheck.volumeText }}</span>
+      <span>日线 {{ volumeCheck.dailyText }}</span>
+      <strong :class="{ 'volume-check__warn': volumeCheck.warning }">{{ volumeCheck.message }}</strong>
     </div>
 
     <div class="market-body" :class="{ 'has-news': newsOpen }">
@@ -1293,10 +1307,11 @@ onBeforeUnmount(() => {
             :cost="klineCost"
             :kronos="kronosForecast"
             :kronos-enabled="kronosEnabled"
+            :kronos-state="kronosState"
             :crosshair-time="externalCrosshairTime"
             :watermark="viewBars.length ? symbol.trim() : ''"
             :symbol="symbol.trim()"
-            :freq="baseFreq"
+            :freq="freq"
             :mode="chartMode"
             :vwap="vwapSeries"
             :measure="measuring"
@@ -1339,6 +1354,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.market-page {
+  container-type: inline-size;
+  min-width: 0;
+  gap: var(--nt-sp-2);
+}
+
 .market-head {
   display: flex;
   align-items: center;
@@ -1347,7 +1368,6 @@ onBeforeUnmount(() => {
   height: 36px;
   min-height: 32px;
   max-height: 40px;
-  margin-bottom: var(--nt-sp-2);
 }
 
 .market-head__left {
@@ -1442,13 +1462,37 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: nowrap;
   gap: var(--nt-sp-2);
-  margin: var(--nt-sp-2) 0 var(--nt-sp-3);
-  overflow-x: auto;
-  scrollbar-width: none;
+  min-width: 0;
 }
 
-.market-toolbar::-webkit-scrollbar {
-  display: none;
+.market-toolbar :deep(.nt-select) {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-width: max-content;
+}
+
+@container (max-width: 1080px) {
+  .market-toolbar,
+  .market-toolbar .lv-chips {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .market-toolbar :deep(.nt-select) {
+    flex-grow: 1;
+  }
+}
+
+@container (max-width: 560px) {
+  .market-toolbar__sym {
+    flex: 1 0 100%;
+  }
+  .market-toolbar__sym :deep(.nt-input) {
+    flex: 1;
+  }
+  .market-toolbar .market-toolbar__actions {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
 }
 
 .market-toolbar__sym {
@@ -1497,6 +1541,21 @@ onBeforeUnmount(() => {
 
 .quote-strip::-webkit-scrollbar {
   display: none;
+}
+
+.volume-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nt-sp-1) var(--nt-sp-4);
+  margin: 0 var(--nt-sp-3) var(--nt-sp-3);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nt-fs-body);
+  color: var(--nt-text-2);
+}
+
+.volume-check__warn {
+  color: var(--nt-warn);
 }
 
 .q-last {

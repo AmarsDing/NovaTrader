@@ -128,6 +128,18 @@ const anchors = computed<MappedAnchor[]>(() => {
 })
 
 const selectedAnchorIdx = ref(0)
+// 只移动标签，价格点与事件收益始终按真实 bar 定位。右侧预留后续所有标签的宽度。
+const labelX = computed(() => {
+  const step = 40
+  let prev = PAD_L - step
+  return anchors.value.map((a, i, all) => {
+    const right = W - PAD_R - (all.length - i - 1) * step
+    prev = Math.min(right, Math.max(prev + step, xAt(a.barIdx)))
+    return prev
+  })
+})
+const points = computed(() => [...new Map(anchors.value.map(a => [a.barIdx, a])).values()])
+watch(() => props.symbol, () => { selectedAnchorIdx.value = 0 })
 watch(anchors, (next) => {
   if (selectedAnchorIdx.value >= next.length) selectedAnchorIdx.value = 0
 })
@@ -156,7 +168,7 @@ function fmtDelta(v: number | null): string {
 
     <template v-else>
       <div class="svg-box">
-        <svg :viewBox="`0 0 ${W} ${H}`" class="track-svg" role="img" :aria-label="`${symbol} 事件价格共振追踪轴`">
+        <svg :viewBox="`0 0 ${W} ${H}`" class="track-svg" role="group" :aria-label="`${symbol} 事件价格共振追踪轴`">
           <!-- Baseline -->
           <line
             :x1="PAD_L"
@@ -186,6 +198,15 @@ function fmtDelta(v: number | null): string {
           <path :d="linePath" class="curve-line" :class="isUp ? 'up' : 'down'" />
 
           <!-- Intel Anchors -->
+          <g aria-hidden="true" pointer-events="none">
+            <g v-for="a in points" :key="a.barIdx" :class="{ selected: a.barIdx === selectedAnchor?.barIdx }">
+              <line :x1="xAt(a.barIdx)" :y1="PAD_T" :x2="xAt(a.barIdx)" :y2="H - PAD_B" class="anchor__stem" />
+              <circle :cx="xAt(a.barIdx)" :cy="yAt(a.eventPrice)" :r="a.barIdx === selectedAnchor?.barIdx ? 6.5 : 4.8" class="anchor__dot" />
+            </g>
+            <line
+v-if="selectedAnchor" :x1="labelX[selectedAnchorIdx]" :y1="PAD_T"
+              :x2="xAt(selectedAnchor.barIdx)" :y2="yAt(selectedAnchor.eventPrice)" class="anchor__leader" />
+          </g>
           <g
             v-for="a in anchors"
             :key="a.tag"
@@ -193,20 +214,19 @@ function fmtDelta(v: number | null): string {
             :class="{ selected: a.index === selectedAnchorIdx, high: (a.item.importance ?? 0) >= 4 }"
             tabindex="0"
             role="button"
+            :aria-pressed="a.index === selectedAnchorIdx"
             :aria-label="`${a.tag} ${a.item.title}`"
             @click="selectedAnchorIdx = a.index"
             @keydown.enter.prevent="selectedAnchorIdx = a.index"
             @keydown.space.prevent="selectedAnchorIdx = a.index"
           >
-            <line :x1="xAt(a.barIdx)" :y1="PAD_T" :x2="xAt(a.barIdx)" :y2="H - PAD_B" class="anchor__stem" />
-            <circle :cx="xAt(a.barIdx)" :cy="yAt(a.eventPrice)" :r="a.index === selectedAnchorIdx ? 6.5 : 4.8" class="anchor__dot" />
-            <rect :x="xAt(a.barIdx) - 16" :y="PAD_T - 20" width="32" height="19" rx="9.5" class="anchor__pill" />
-            <text :x="xAt(a.barIdx)" :y="PAD_T - 6" text-anchor="middle" class="anchor__lbl mono">{{ a.tag }}</text>
+            <rect :x="labelX[a.index] - 16" :y="PAD_T - 20" width="32" height="19" rx="9.5" class="anchor__pill" />
+            <text :x="labelX[a.index]" :y="PAD_T - 6" text-anchor="middle" class="anchor__lbl mono">{{ a.tag }}</text>
           </g>
         </svg>
       </div>
 
-      <div v-if="selectedAnchor" class="anchor-card">
+      <div v-if="selectedAnchor" class="anchor-card" aria-live="polite">
         <div class="anchor-card__main">
           <div class="anchor-card__head">
             <span class="tag mono">{{ selectedAnchor.tag }}</span>
@@ -315,7 +335,7 @@ function fmtDelta(v: number | null): string {
 
 .anchor:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline-offset: 4px;
 }
 
 .anchor:focus-visible .anchor__pill {
@@ -323,9 +343,9 @@ function fmtDelta(v: number | null): string {
   stroke-width: 2.2;
 }
 
-.anchor:focus-visible .anchor__dot {
+.anchor__leader {
   stroke: var(--nt-accent);
-  stroke-width: 3;
+  stroke-width: 1.5;
 }
 
 .anchor__stem {
@@ -334,7 +354,7 @@ function fmtDelta(v: number | null): string {
   stroke-opacity: 0.45;
 }
 
-.anchor.selected .anchor__stem {
+.selected .anchor__stem {
   stroke-opacity: 0.95;
 }
 
@@ -344,8 +364,8 @@ function fmtDelta(v: number | null): string {
   stroke-width: 2;
 }
 
-.anchor.high .anchor__dot {
-  fill: var(--nt-ai);
+.anchor:hover .anchor__pill {
+  stroke-width: 2;
 }
 
 .anchor__pill {

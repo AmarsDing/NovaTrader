@@ -18,6 +18,7 @@ type DayBar struct {
 	Amount     float64
 	Adj        float64 // 后复权因子，0 视为 1
 	FloatShare int64   // 流通股本，0 时不算换手
+	Incomplete bool    // 盘后合成时未取得撮合结果
 }
 
 // Values 是一根线上的指标值。窗口不足的键不出现。

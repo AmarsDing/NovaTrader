@@ -50,6 +50,7 @@ import {
   type TicketLiveDistance,
 } from '@/view/decision-desk'
 import DeckSignalEvidence from '@/workspace/cockpit/DeckSignalEvidence.vue'
+import DeckExpiredSignals from './DeckExpiredSignals.vue'
 
 const VIRTUAL_THRESHOLD = 80
 
@@ -382,19 +383,31 @@ function orderedMembers(group: SectorRoleGroup): SectorRoleMember[] {
   return sorted.filter((m) => matchesQuery(m.symbol, m.name, group.sectorName))
 }
 
-const flatSectorSymbols = computed<string[]>(() => {
-  if (props.sectorRoles?.sectors.length) {
-    const out: string[] = []
-    for (const g of props.sectorRoles.sectors) {
-      for (const m of orderedMembers(g)) out.push(m.symbol)
-    }
-    return out
-  }
-  return props.fallbackSectors
-    .slice(0, 8)
-    .map((s) => s.leader)
-    .filter(Boolean)
-})
+const visibleSectors = computed(() =>
+  (props.sectorRoles?.sectors ?? [])
+    .map((group) => ({ ...group, members: orderedMembers(group) }))
+    .filter((group) => group.members.length),
+)
+const visibleFallback = computed(() => props.sectorRoles?.sectors.length
+  ? []
+  : props.fallbackSectors.slice(0, 8).filter((s) => matchesQuery(s.leader || '', s.name, s.code)),
+)
+const flatSectorSymbols = computed<string[]>(() => visibleSectors.value.length
+  ? visibleSectors.value.flatMap((group) => group.members.map((member) => member.symbol))
+  : visibleFallback.value.map((s) => s.leader).filter(Boolean),
+)
+
+const auctionLabels: Record<string, string> = {
+  one_word: '一字板', t_board: 'T 字板', early_seal: '早封', rotational_seal: '换手封',
+  tail_seal: '尾封', broken_seal: '炸板', none: '未封板',
+  withdraw_spoof_920: '锁单前撤单诱多', indicative_gap_drop_920: '锁单前高开回落',
+  negative_ramp_dump: '竞价走低抛压', one_word_underperform: '一字板不及预期',
+}
+
+function auctionLabel(value: string) {
+  if (!value) return '—'
+  return auctionLabels[value] || (/[\u4e00-\u9fff]/.test(value) ? value : '其他')
+}
 
 function fmtTe(val: number | null): string {
   if (val == null || !Number.isFinite(val)) return '—'
@@ -648,8 +661,9 @@ function handleSectorKeydown(ev: KeyboardEvent) {
         aria-label="清空筛选"
         @click="quickSearch = ''"
       >
-        ✕
+        清空筛选
       </button>
+      <DeckExpiredSignals v-if="activeTab === 'signals'" />
     </div>
 
     <!-- ══ Tab 1: 信号队列 ══ -->
@@ -762,7 +776,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
                 @click="emit('select-symbol', m.symbol, 'buy')"
               >
                 <div class="sig-row__top">
-                  <SymbolName :code="m.symbol" mode="inline" :clickable="false" />
+                  <SymbolName :code="m.symbol" :name="m.name" :title="m.name" mode="inline" :clickable="false" />
                   <NtBadge tone="warn">{{ missLabel(m.reason) }}</NtBadge>
                 </div>
                 <div class="sig-row__bot mono">
@@ -778,8 +792,8 @@ function handleSectorKeydown(ev: KeyboardEvent) {
               />
             </div>
           </div>
-          <div v-else class="scanner__blank">
-            {{ missed.length ? '当前筛选下没有漏选记录' : candidatesReady && !offline ? '当前无漏选候选记录' : '候选清单没读到，漏选未知' }}
+          <div v-else class="scanner__blank" role="status">
+            {{ missed.length ? '无匹配，请清空筛选' : candidatesReady && !offline ? '当前无漏选候选记录' : '候选清单没读到，漏选未知' }}
           </div>
         </template>
 
@@ -902,8 +916,8 @@ function handleSectorKeydown(ev: KeyboardEvent) {
               />
             </div>
           </div>
-          <div v-else class="scanner__blank">
-            {{ signalReady ? '当前筛选条件下暂无信号' : '等待策略信号同步（读数 —）' }}
+          <div v-else class="scanner__blank" role="status">
+            {{ tabTickets.length && quickSearch.trim() ? '无匹配，请清空筛选' : signalReady ? '当前筛选条件下暂无信号' : '等待策略信号同步（读数 —）' }}
           </div>
         </template>
       </div>
@@ -950,6 +964,12 @@ function handleSectorKeydown(ev: KeyboardEvent) {
         </div>
       </div>
 
+      <div v-if="!auctionOffline && auctionReport?.found" class="nt-card-subbar auc-scope mono" role="status">
+        <span>汇总 {{ auctionReport.totalCount ?? '—' }} · 列表 {{ auctionReport.items.length }}</span>
+        <span v-if="quickSearch.trim()">匹配 {{ filteredAuctionItems.length }}</span>
+        <span v-if="auctionReport.degraded" class="is-warn">降级</span>
+        <span v-if="auctionReport.stale" class="is-warn">过期</span>
+      </div>
       <div ref="auctionScrollRef" class="scanner__scroll scanner__scroll--flush" @scroll="onAuctionScroll">
         <div v-if="auctionOffline" class="nt-offline-state scanner__empty">
           <span class="nt-offline-state__badge">OFFLINE</span>
@@ -1041,7 +1061,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
               </div>
               <div class="auc-m">
                 <span class="auc-m__k">昨封成色</span>
-                <strong>{{ item.prevSealType || '—' }}</strong>
+                <strong :title="item.prevSealType">{{ auctionLabel(item.prevSealType) }}</strong>
               </div>
               <div class="auc-m">
                 <span class="auc-m__k">竞价额</span>
@@ -1062,7 +1082,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
             </div>
 
             <div v-if="item.trapFlags.length" class="auc-traps" aria-label="竞价陷阱标签">
-              <span v-for="flag in item.trapFlags" :key="flag" class="auc-trap-chip">{{ flag }}</span>
+              <span v-for="flag in item.trapFlags" :key="flag" class="auc-trap-chip" :title="flag">{{ auctionLabel(flag) }}</span>
             </div>
           </div>
           <div
@@ -1073,8 +1093,8 @@ function handleSectorKeydown(ev: KeyboardEvent) {
           />
         </div>
 
-        <div v-else class="scanner__blank">
-          {{ auctionLoading ? '正在加载竞价博弈截面…' : auctionError ? `竞价截面没读到：${auctionError}` : '暂无 09:15–09:25 竞价博弈样本（读数 —）' }}
+        <div v-else class="scanner__blank" role="status">
+          {{ auctionReport?.items.length && quickSearch.trim() ? '无匹配，请清空筛选' : auctionLoading ? '正在加载竞价博弈截面…' : auctionError ? `竞价截面没读到：${auctionError}` : '暂无 09:15–09:25 竞价博弈样本（读数 —）' }}
         </div>
       </div>
     </div>
@@ -1105,14 +1125,14 @@ function handleSectorKeydown(ev: KeyboardEvent) {
 
       <div ref="sectorScrollRef" class="scanner__scroll scanner__scroll--flush">
         <div
-          v-if="sectorRoles?.sectors.length"
+          v-if="visibleSectors.length"
           ref="sectorListRef"
           class="sec-groups"
           role="listbox"
           tabindex="0"
           aria-label="板块主线与角色位阶列表（支持 j/k/上下方向键遍历）"
         >
-          <article v-for="group in sectorRoles.sectors" :key="group.sectorCode || group.sectorName" class="sec-card">
+          <article v-for="group in visibleSectors" :key="group.sectorCode || group.sectorName" class="sec-card">
             <header class="sec-card__head">
               <div class="sec-card__name">
                 <strong>{{ group.sectorName || group.sectorCode }}</strong>
@@ -1154,7 +1174,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
 
             <div class="sec-members">
               <div
-                v-for="m in orderedMembers(group)"
+                v-for="m in group.members"
                 :key="m.symbol"
                 role="option"
                 tabindex="0"
@@ -1165,7 +1185,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
               >
                 <div class="sec-m__left">
                   <NtBadge :tone="roleBadgeOf(m).tone">{{ roleBadgeOf(m).label }}</NtBadge>
-                  <SymbolName :code="m.symbol" mode="inline" :clickable="false" />
+                  <SymbolName :code="m.symbol" :name="m.name" :title="m.name" mode="inline" :clickable="false" />
                   <span v-if="m.consecutive != null && m.consecutive > 0" class="sec-streak mono">
                     {{ m.consecutive }}板
                   </span>
@@ -1181,9 +1201,10 @@ function handleSectorKeydown(ev: KeyboardEvent) {
                     type="button"
                     class="scan-stage-btn"
                     title="一键预填买单至执行舱（仅试算，绝不自动下单）"
+                    aria-label="预填买单"
                     @click.stop="stageBuySymbol(m.symbol)"
                   >
-                    预填买单
+                    预填
                   </button>
                 </div>
               </div>
@@ -1193,7 +1214,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
 
         <!-- 当 sector-roles 为空（含离线）但存在缓存板块热力时，保留可见并诚实标注四角色/TE 缺失态 -->
         <div
-          v-else-if="fallbackSectors.length"
+          v-else-if="visibleFallback.length"
           ref="sectorListRef"
           class="sec-groups"
           role="listbox"
@@ -1204,7 +1225,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
             {{ sectorRolesOffline ? '四角色服务离线 · 展示缓存板块热力（TE —）：' : '四角色位阶与 TE 待产出，展示实时板块热力前排：' }}
           </div>
           <div
-            v-for="s in fallbackSectors.slice(0, 8)"
+            v-for="s in visibleFallback"
             :key="s.code || s.name"
             role="option"
             tabindex="0"
@@ -1226,13 +1247,16 @@ function handleSectorKeydown(ev: KeyboardEvent) {
           </div>
         </div>
 
+        <div v-else-if="quickSearch.trim() && (sectorRoles?.sectors.length || fallbackSectors.length)" class="scanner__blank" role="status">
+          无匹配，请清空筛选
+        </div>
         <div v-else-if="sectorRolesOffline" class="nt-offline-state scanner__empty">
           <span class="nt-offline-state__badge">OFFLINE</span>
           <span class="nt-offline-state__title">主线与四角色服务离线 · 读数 —</span>
           <span class="nt-offline-state__meta">{{ sectorRolesError || '板块位阶与传递熵数据未连接' }}</span>
         </div>
 
-        <div v-else class="scanner__blank">
+        <div v-else class="scanner__blank" role="status">
           {{ sectorRolesLoading ? '正在加载板块主线与位阶…' : sectorRolesError ? `板块主线没读到：${sectorRolesError}` : '暂无板块主线与四角色位阶数据（读数 —）' }}
         </div>
       </div>
@@ -1773,6 +1797,12 @@ function handleSectorKeydown(ev: KeyboardEvent) {
   color: inherit;
 }
 
+.auc-scope {
+  gap: 8px;
+  font-size: var(--nt-fs-micro);
+  color: var(--nt-text-2);
+}
+
 .auc-kpis {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1869,6 +1899,7 @@ function handleSectorKeydown(ev: KeyboardEvent) {
 
 .auc-m {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 4px;
@@ -2009,8 +2040,19 @@ function handleSectorKeydown(ev: KeyboardEvent) {
   border-left-color: var(--nt-accent);
 }
 
+.sec-m__left :deep(.sn),
+.auc-row__sym :deep(.sn) {
+  min-width: 0;
+}
+
+.sec-m__left :deep(.sn__code),
+.auc-row__sym :deep(.sn__code) {
+  flex-shrink: 0;
+}
+
 .sec-m__left {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;

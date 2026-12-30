@@ -6,6 +6,7 @@
  * - 模式感知跳转：发射 select-panel / select-lane 事件，不再在驾驶舱里盲目踢去 Dock。
  */
 import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue'
+import { createModalFocus } from '@/ui/modal-focus'
 import { useOverlay } from '@/ui/useOverlay'
 import { getWorkbench } from './inject'
 import { canPopout, listPanels } from './panel-registry'
@@ -38,7 +39,8 @@ const emit = defineEmits<{
 }>()
 
 const instance = getCurrentInstance()
-const overlay = useOverlay(() => close())
+const overlay = useOverlay(() => close(), { blocking: true })
+const focus = createModalFocus()
 
 /** 当前卡快照：只在 open 时取一次（聚焦面板可能随后切换，卡随操作定格）。 */
 const currentCard = ref<FunctionCard | null>(null)
@@ -67,12 +69,22 @@ function open(panelId?: string) {
     pinnedLabel.value = '当前面板（专家多屏）'
   }
   filter.value = ''
-  activeIndex.value = 0
+  const pinned = panelId ? cards.value.findIndex((card) => card.id === panelId) : -1
+  activeIndex.value = Math.max(0, pinned)
   overlay.open()
-  void nextTick(() => dialog.value?.querySelector('input')?.focus())
+  void nextTick(() => {
+    if (!visible.value || !dialog.value) return
+    focus.activate(dialog.value, close, {
+      initial: dialog.value.querySelector('input'),
+      esc: false,
+      isTop: overlay.isTopModal,
+    })
+    if (pinned >= 0) scrollToCard(pinned)
+  })
 }
 
 function close(restoreFocus = true) {
+  focus.deactivate(false)
   overlay.close()
   if (restoreFocus && previousFocus && typeof previousFocus.focus === 'function') {
     previousFocus.focus()
@@ -101,19 +113,16 @@ const glossaryHits = computed(() => searchGlossary(filter.value))
 
 watch(filtered, () => {
   activeIndex.value = 0
-})
+}, { flush: 'sync' })
 
-watch(activeIndex, (idx) => {
-  void nextTick(() => {
-    const el = dialog.value?.querySelector(`[data-help-idx="${idx}"]`)
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'nearest' })
-    }
-  })
-})
+function scrollToCard(idx: number) {
+  dialog.value?.querySelector(`[data-help-idx="${idx}"]`)?.scrollIntoView?.({ block: 'nearest' })
+}
+
+watch(activeIndex, (idx) => { void nextTick(() => scrollToCard(idx)) })
 
 function openPanelAndClose(card: FunctionCard) {
-  close(false)
+  close()
   if (instance?.vnode.props?.onSelectPanel) {
     emit('select-panel', card.id)
     return
@@ -136,7 +145,7 @@ function onDialogKeydown(event: KeyboardEvent) {
     if (filtered.value.length) activeIndex.value = (activeIndex.value - 1 + filtered.value.length) % filtered.value.length
   } else if (event.key === 'Enter') {
     const target = event.target as HTMLElement | null
-    if (target?.tagName.toLowerCase() === 'button') return
+    if (target?.closest('button, summary')) return
     const card = filtered.value[activeIndex.value]
     if (card) {
       event.preventDefault()
@@ -156,6 +165,7 @@ defineExpose({ open, close })
       <div
         ref="dialog"
         class="help"
+        tabindex="-1"
         role="dialog"
         aria-modal="true"
         aria-label="功能卡索引与热键速查"
@@ -216,33 +226,6 @@ defineExpose({ open, close })
           <p class="help__nocard">本面板未挂助记符，从下方目录开启任意功能。</p>
         </section>
 
-        <section class="help__syntax">
-          <p class="help__label">命令面板语法示例（Ctrl+K 或 /）</p>
-          <ul class="syntax-grid">
-            <li v-for="ex in SYNTAX_EXAMPLES" :key="ex.syntax">
-              <code class="syntax-code">{{ ex.syntax }}</code>
-              <span class="syntax-meaning">{{ ex.meaning }}</span>
-            </li>
-          </ul>
-        </section>
-
-        <section class="help__hotkeys">
-          <p class="help__label">全局热键</p>
-          <ul class="hotkeys">
-            <li v-for="row in HOTKEY_ROWS" :key="row.keys">
-              <span class="keys">{{ row.keys }}</span>
-              <span class="action">{{ row.action }}</span>
-            </li>
-          </ul>
-        </section>
-
-        <section class="help__policy">
-          <p class="help__label">桌面窗口与安全策略</p>
-          <ul class="policy-list">
-            <li v-for="note in WINDOW_POLICY_NOTES" :key="note">{{ note }}</li>
-          </ul>
-        </section>
-
         <section class="help__index">
           <p class="help__label">功能目录</p>
           <NtInput v-model="filter" aria-label="过滤功能与术语" placeholder="搜功能或术语，例如 止损、GRAI、风控（↑↓ 移动，Enter 打开）" type="search" />
@@ -265,6 +248,37 @@ defineExpose({ open, close })
             <li v-if="!filtered.length" class="index__empty">没有匹配的功能，看看下面的术语</li>
           </ul>
         </section>
+
+        <details class="reference">
+          <summary>命令示例、全局热键与窗口策略</summary>
+          <section class="help__syntax">
+            <p class="help__label">命令面板语法示例（Ctrl+K 或 /）</p>
+            <ul class="syntax-grid">
+              <li v-for="ex in SYNTAX_EXAMPLES" :key="ex.syntax">
+                <code class="syntax-code">{{ ex.syntax }}</code>
+                <span class="syntax-meaning">{{ ex.meaning }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="help__hotkeys">
+            <p class="help__label">全局热键</p>
+            <ul class="hotkeys">
+              <li v-for="row in HOTKEY_ROWS" :key="row.keys">
+                <span class="keys">{{ row.keys }}</span>
+                <span class="action">{{ row.action }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="help__policy">
+            <p class="help__label">桌面窗口与安全策略</p>
+            <ul class="policy-list">
+              <li v-for="note in WINDOW_POLICY_NOTES" :key="note">{{ note }}</li>
+            </ul>
+          </section>
+
+        </details>
 
         <section class="help__terms">
           <p class="help__label">术语解释（{{ glossaryHits.length }}）</p>
@@ -293,7 +307,7 @@ defineExpose({ open, close })
 }
 
 .help {
-  width: min(740px, 94vw);
+  width: min(840px, 94vw);
   max-height: 84vh;
   overflow: auto;
   padding: 16px;
@@ -307,6 +321,17 @@ defineExpose({ open, close })
   flex-direction: column;
   gap: 12px;
 }
+
+.help > * { flex: none; }
+.reference > summary {
+  cursor: pointer;
+  padding: 8px 0;
+  color: var(--nt-accent);
+  font-size: var(--nt-fs-caption);
+}
+.reference > section { margin: 12px 0; }
+.hotkeys li { min-width: 0; }
+.hotkeys .keys { max-width: 44%; white-space: normal; overflow-wrap: anywhere; }
 
 .help__nocard {
   margin: 0;

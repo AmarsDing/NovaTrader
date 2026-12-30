@@ -121,6 +121,25 @@ func (s *DatahubService) GetBackfill(ctx context.Context, req *v1.GetBackfillReq
 	return toJob(job), nil
 }
 
+func (s *DatahubService) ListBackfills(ctx context.Context, req *v1.ListBackfillsRequest) (*v1.ListBackfillsReply, error) {
+	limit := int(req.GetLimit())
+	if limit < 0 || limit > 100 {
+		return nil, kerrors.BadRequest("DATAHUB_INVALID", "回补查询条数须在 1 至 100 之间")
+	}
+	if limit == 0 {
+		limit = 10
+	}
+	jobs, err := s.c.RecentBackfills(ctx, limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	reply := &v1.ListBackfillsReply{Items: make([]*v1.BackfillJob, 0, len(jobs))}
+	for _, job := range jobs {
+		reply.Items = append(reply.Items, toJob(job))
+	}
+	return reply, nil
+}
+
 func (s *DatahubService) Collect(ctx context.Context, req *v1.CollectRequest) (*v1.CollectReply, error) {
 	if req.GetDomain() == "" {
 		return nil, kerrors.BadRequest("DATAHUB_INVALID", "domain is required")

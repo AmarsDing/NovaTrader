@@ -7,7 +7,7 @@
  * - 支持卡片按钮与右键菜单（NtContextMenu）一键人工校准（标为已定价 / 小作文 / 升级红警）；
  * - 低新颖度重复叙事自动折叠至底部紧凑计数器，按需展开。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import EvidenceTag from './EvidenceTag.vue'
 import { fmtRange } from './impact-text'
@@ -81,6 +81,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'select', item: NarrativeRadarItem): void
+  (e: 'clear-selection'): void
   (e: 'update:sortMode', mode: RadarSortMode): void
   (e: 'calibrate', payload: { item: NarrativeRadarItem; preset: CalibrationPresetKey }): void
   (e: 'generate-profile', item: NarrativeRadarItem): void
@@ -98,6 +99,16 @@ const filteredItems = computed(() => filterRadarItems(props.items, activeFilter.
 const partitioned = computed(() => sortAndPartitionRadar(filteredItems.value, props.sortMode))
 const visiblePrimary = computed(() => partitioned.value.primary)
 const foldedItems = computed(() => partitioned.value.folded)
+
+watch([filteredItems, () => props.selectedKey, () => props.loading], () => {
+  if (props.loading || !props.items.length) return
+  if (filteredItems.value.some((item) => item.key === props.selectedKey)) return
+  const next = visiblePrimary.value[0] ?? foldedItems.value[0]
+  if (next) {
+    if (!visiblePrimary.value.length) showFolded.value = true
+    emit('select', next)
+  } else if (props.selectedKey) emit('clear-selection')
+})
 
 function resetAllFilters() {
   activeFilter.value = 'all'
@@ -238,7 +249,7 @@ function formatImpact(val: number | null): string | null {
       <div class="radar__title-wrap">
         <h2 class="radar__title">叙事冲击雷达</h2>
         <NtHint
-          text="按衰减有效冲击分 I(t) 实时排序：含实锤 GPRA vs 威胁 GPRT、T1–T4 信源分层、贝叶斯后验概率 P(H|E)、半衰期衰减微折线与 Priced-in 进度。若事件前已兑现超 60%，标红「泄密预警」。支持生命周期阶段筛选与按需懒生成画像，右键或点「校准」可一键修正。"
+          text="按最新可见事件的衰减分 I(t) 绝对值降序排列。缺分项排在有分项之后，同分或均缺分时依次按后验概率、更新时间降序。"
         />
         <NtBadge v-if="offline && items.length" tone="warn" dot>离线缓存</NtBadge>
         <NtBadge v-else-if="offline" tone="warn" dot>离线</NtBadge>
@@ -277,8 +288,8 @@ function formatImpact(val: number | null): string | null {
       >
         {{ pill.label }}
       </button>
-      <span class="radar__subbar-sep" aria-hidden="true" />
-      <div class="radar__stages" role="group" aria-label="生命周期阶段筛选">
+    </div>
+    <div v-if="items.length" class="radar__stages" role="group" aria-label="生命周期阶段筛选">
         <button
           v-for="st in NARRATIVE_STAGE_FILTERS"
           :key="st.value"
@@ -290,7 +301,6 @@ function formatImpact(val: number | null): string | null {
         >
           {{ st.label }}
         </button>
-      </div>
     </div>
 
     <div v-if="offline && !items.length" class="radar__offline-slot" role="status">
@@ -488,7 +498,7 @@ function formatImpact(val: number | null): string | null {
               </button>
 
               <button
-                v-if="!item.profile && !readonly"
+                v-if="!item.profile && item.profileId == null && !readonly"
                 type="button"
                 class="ncard__gen-btn"
                 :disabled="offline || generatingKey === item.key"
@@ -664,35 +674,21 @@ function formatImpact(val: number | null): string | null {
   flex-shrink: 0;
 }
 
-.radar__filters {
+.radar__filters,
+.radar__stages {
   display: flex;
   align-items: center;
   gap: 4px;
   min-height: 28px;
   height: 28px;
   flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
   flex-shrink: 0;
 }
 
-.radar__filters::-webkit-scrollbar {
-  display: none;
-}
-
-.radar__subbar-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--nt-border-1);
-  flex-shrink: 0;
-  margin: 0 2px;
-}
-
-.radar__stages {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+.radar__filters .radar__filter-pill,
+.radar__stages .radar__stage-pill {
+  flex: 1 1 auto;
+  padding-inline: 4px;
 }
 
 .radar__filter-pill,

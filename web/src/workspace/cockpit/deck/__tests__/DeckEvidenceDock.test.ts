@@ -9,16 +9,23 @@ import type { DeskTicket } from '@/view/decision-desk'
 import DeckEvidenceDock, { HITL_REASON_TAGS } from '../DeckEvidenceDock.vue'
 
 const mock = vi.hoisted(() => ({
+  listBrainCheckpoints: vi.fn(),
+  getBrainCheckpoint: vi.fn(),
   listHitlPending: vi.fn(),
   decideHitlTicket: vi.fn(),
   getDriverAttributions: vi.fn(),
   listCalendar: vi.fn(),
+  getBars: vi.fn(),
   listLimits: vi.fn(),
   getRegRisk: vi.fn(),
   listLhbSeatProfiles: vi.fn(),
   toast: { success: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))
 
+vi.mock('@/api/sse-client', () => ({
+  listBrainCheckpoints: mock.listBrainCheckpoints,
+  getBrainCheckpoint: mock.getBrainCheckpoint,
+}))
 vi.mock('@/api/hitl', () => ({
   listHitlPending: mock.listHitlPending,
   decideHitlTicket: mock.decideHitlTicket,
@@ -30,6 +37,7 @@ vi.mock('@/api/intel', () => ({
   listCalendar: mock.listCalendar,
 }))
 vi.mock('@/api/market', () => ({
+  getBars: mock.getBars,
   listLimits: mock.listLimits,
   getRegRisk: mock.getRegRisk,
 }))
@@ -191,6 +199,7 @@ beforeEach(() => {
     latest: sampleAttribution(),
     items: [sampleAttribution()],
   })
+  mock.getBars.mockResolvedValue([1529, 1529, 1530, 1529.72, 1532.68].map((close, i) => ({ time: '2026-12-' + (20 + i), close })))
   mock.listCalendar.mockResolvedValue([])
   mock.listLimits.mockResolvedValue([
     { symbol: '600519.SH', tradeDate: '2026-12-24', direction: 'UP', status: 'SEALED', limitPrice: 1617, firstSealAt: '', lastSealAt: '', openCount: 0, sealAmount: 5e7, consecutive: 1, asOf: '' },
@@ -267,6 +276,8 @@ describe('DeckEvidenceDock', () => {
     expect(wrapper.text()).toContain('78.0%')
     expect(wrapper.text()).toContain('有效跌破 1450.00')
     expect(wrapper.text()).toContain('排雷核对清单')
+    expect(wrapper.text()).toContain('MA5 乖离')
+    expect(wrapper.text()).toContain('+0.17%')
     // Missing lhb_inst driver (value=null, contribution=0) shown as missing slot rather than 0
     expect(wrapper.text()).toContain('未覆盖/降级近似')
     // Real RedFlag sources populated
@@ -303,6 +314,45 @@ describe('DeckEvidenceDock', () => {
     expect(banner.text()).toContain('R07')
     expect(banner.text()).toContain('解禁/减持')
     expect(wrapper.find('[data-testid="vetoed-alpha-score"]').classes()).toContain('is-dimmed')
+  })
+
+  it('无日线不借用行情涨幅，红蓝对抗只显示当前环节的空态', async () => {
+    mock.getBars.mockResolvedValueOnce([])
+    wrapper = mount(DeckEvidenceDock, { props: { ticket: null, symbol: '600519.SH', quote: sampleQuote() } })
+    await flushPromises()
+    expect(wrapper.get('.nt-rf-cell').attributes('data-status')).toBe('missing')
+    await wrapper.get('.nt-rf-cell__trigger').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('.nt-modal__body')?.textContent).toContain('未取得五根有效日线')
+    await wrapper.findAll('.edock__tab')[1]!.trigger('click')
+    expect(wrapper.text()).toContain('尚未产出多方逻辑')
+    await wrapper.findAll('.nt-tabs__item')[2]!.trigger('click')
+    expect(wrapper.text()).toContain('尚未产出裁决与证伪红线')
+    expect(wrapper.text()).not.toContain('尚未产出多方逻辑')
+  })
+
+  it('历史研判只在点选后读取，切同一标的的票据也应退出，迟到回执不得串票', async () => {
+    const cp = {
+      symbol: '000881.SZ', threadId: 'old', mode: 'deep', kind: 'analyze', status: 'done',
+      completedStages: [{ stage: 'debate', output: { debate: { bull_thesis: [{ point: '历史内容' }] } } }],
+    }
+    let finish!: (value: typeof cp) => void
+    mock.listBrainCheckpoints.mockResolvedValue([cp])
+    mock.getBrainCheckpoint.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    wrapper = mount(DeckEvidenceDock, { props: { ticket: sampleDeskTicket(), symbol: '600519.SH', activeTab: 'debate' } })
+    await flushPromises()
+    expect(mock.listBrainCheckpoints).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="debate-history"]').trigger('click')
+    await flushPromises()
+    expect(mock.getBrainCheckpoint).toHaveBeenCalledWith('old')
+    expect(wrapper.text()).toContain('正在读取历史研判')
+    await wrapper.setProps({ ticket: sampleDeskTicket({ id: 'sig-new' }) })
+    finish(cp)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('历史内容')
+    expect(wrapper.text()).toContain('多方核心论点')
+    expect(wrapper.emitted('open-ai')).toBeUndefined()
+    expect(mock.decideHitlTicket).not.toHaveBeenCalled()
   })
 
   it('switches to 红蓝对抗 tab, derives honest validatorPassed, and wires @select-citation jump', async () => {

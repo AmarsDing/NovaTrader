@@ -250,6 +250,63 @@ func TestHTTPAnalyzeAndAskSSEEndpoints(t *testing.T) {
 	}
 }
 
+func TestHTTPCheckpointRecent(t *testing.T) {
+	ts, repo := newTestServer(&svcStubMarket{})
+	defer ts.Close()
+	for _, status := range []string{biz.StatusRunning, biz.StatusPaused, biz.StatusDone, biz.StatusAborted, biz.StatusFailed} {
+		if err := repo.Upsert(context.Background(), &biz.RunCheckpoint{
+			ThreadID: status, Status: status, Kind: "ask",
+			RequestMeta:     map[string]any{"question": "question text"},
+			CompletedStages: []biz.CompletedStage{{Stage: "ask", Output: map[string]any{"answer": "answer text"}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(path string, wantStatus int, dst any) {
+		t.Helper()
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("GET %s status = %d, want %d", path, resp.StatusCode, wantStatus)
+		}
+		if dst != nil {
+			if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var list struct {
+		Items []*biz.RunCheckpoint `json:"items"`
+	}
+	get("/api/brain/checkpoints?limit=30", http.StatusOK, &list)
+	if len(list.Items) != 2 || list.Items[0].Status != biz.StatusPaused || list.Items[1].Status != biz.StatusRunning {
+		t.Fatalf("unexpected unfinished list: %+v", list.Items)
+	}
+	list.Items = nil
+	get("/v1/brain/checkpoints?scope=recent&limit=5", http.StatusOK, &list)
+	if len(list.Items) != 3 || list.Items[0].Status != biz.StatusDone || list.Items[1].Status != biz.StatusPaused || list.Items[2].Status != biz.StatusRunning {
+		t.Fatalf("unexpected recent list: %+v", list.Items)
+	}
+	for _, item := range list.Items {
+		if item.RequestMeta != nil || len(item.CompletedStages) != 1 || item.CompletedStages[0].Output != nil {
+			t.Fatalf("expected summary without question or answer: %+v", item)
+		}
+	}
+	get("/api/brain/checkpoints?scope=recent&limit=1", http.StatusOK, &list)
+	if len(list.Items) != 1 || list.Items[0].ThreadID != biz.StatusDone {
+		t.Fatalf("unexpected limited recent list: %+v", list.Items)
+	}
+	var snapshot biz.RunCheckpoint
+	get("/api/brain/checkpoints/done", http.StatusOK, &snapshot)
+	if snapshot.RequestMeta["question"] != "question text" || len(snapshot.CompletedStages) != 1 || snapshot.CompletedStages[0].Output["answer"] != "answer text" {
+		t.Fatal("list stripped content from stored checkpoint")
+	}
+	get("/api/brain/checkpoints?scope=unknown", http.StatusBadRequest, nil)
+}
+
 func TestHTTPCheckpointEndpointsLifecycle(t *testing.T) {
 	mk := &svcStubMarket{failNews: true}
 	ts, cpRepo := newTestServer(mk)

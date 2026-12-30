@@ -53,6 +53,7 @@ export interface NarrativeThread {
   activeUntil: string
   eventCount: number | null
   profileId?: string
+  effectiveImpact?: number | null
   clusterId?: string
   createdAt: string
   updatedAt: string
@@ -351,6 +352,7 @@ function normalizeNarrative(raw: RawRecord): NarrativeThread {
     posteriorProb: num(pick(raw, 'posteriorProb', 'posterior_prob')),
     activeUntil: pick<string>(raw, 'activeUntil', 'active_until') || '',
     eventCount: num(pick(raw, 'eventCount', 'event_count')),
+    effectiveImpact: num(pick(raw, 'effectiveImpact', 'effective_impact')),
     ...(profileId !== undefined ? { profileId } : {}),
     ...(clusterId !== undefined ? { clusterId } : {}),
     createdAt: pick<string>(raw, 'createdAt', 'created_at') || '',

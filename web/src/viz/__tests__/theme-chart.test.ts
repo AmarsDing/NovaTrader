@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => {
   const markers = { setMarkers: vi.fn() }
   const watermark = { applyOptions: vi.fn() }
   /** 集合竞价色带 custom series：挂载即建（最底层），数据在 apply() 里按 freq 维护。 */
-  const custom = makeSeries()
+  const custom = { ...makeSeries(), setSeriesOrder: vi.fn() }
   /** addPane 生成的副图 mock：记录建出的序列，paneIndex 随 removePane 动态位移。 */
   const panes: {
     addSeries: ReturnType<typeof vi.fn>
@@ -387,6 +387,10 @@ describe('live chart theme', () => {
       },
     })
     wrappers.push(minute)
+    // 右轴首个价格源必须是蜡烛，竞价色带只占用最底绘制层。
+    expect(mocks.chart.addSeries.mock.calls[0][0]).toBe(mocks.defs.CandlestickSeries)
+    expect(mocks.chart.addSeries).toHaveBeenCalledBefore(mocks.chart.addCustomSeries)
+    expect(mocks.custom.setSeriesOrder).toHaveBeenCalledWith(0)
     expect(mocks.custom.setData.mock.lastCall?.[0]).toEqual([
       { time: chartTime('2026-10-19 09:18', '1m'), customValues: { band: 'morning' } },
     ])

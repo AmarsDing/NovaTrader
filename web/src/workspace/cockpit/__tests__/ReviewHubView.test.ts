@@ -7,6 +7,7 @@ import { resetReachabilityState } from '@/utils/offline-guard'
 
 const m = vi.hoisted(() => ({
   getLadder: vi.fn(),
+  getBars: vi.fn(),
   getLimitPremium: vi.fn(),
   listPredictionChecks: vi.fn(),
   getStrategyPerformance: vi.fn(),
@@ -35,7 +36,7 @@ const m = vi.hoisted(() => ({
 vi.mock('@/api/market', () => ({
   getLadder: m.getLadder,
   getLimitPremium: m.getLimitPremium,
-  getBars: vi.fn().mockResolvedValue([]),
+  getBars: m.getBars,
 }))
 vi.mock('@/api/brain', () => ({
   listPredictionChecks: m.listPredictionChecks,
@@ -91,6 +92,7 @@ vi.mock('@/stores/auth', () => ({
 }))
 
 import ReviewHubView from '../ReviewHubView.vue'
+import TradeReplayModal from '@/view/TradeReplayModal.vue'
 
 describe('ReviewHubView ⑤ 复盘与绩效', () => {
   beforeEach(() => {
@@ -373,6 +375,77 @@ describe('ReviewHubView ⑤ 复盘与绩效', () => {
     w.unmount()
   })
 
+  it('日期切换按复盘日请求溢价和晋级率，拒绝错日数据并隐藏未定稿最高价', async () => {
+    const latest = await m.getLimitPremium()
+    latest.days = [{ ...latest.summary, tradeDate: '2026-12-03' }]
+    latest.rows[0] = { ...latest.rows[0], hasClose: false, highPremium: 0 }
+    const w = mount(ReviewHubView, {
+      global: { stubs: { ReviewPerformance: true, ReviewJournal: true, ReviewReplay: true, NtEChart: true, NtEquityCurve: true } },
+    })
+    await flushPromises()
+    expect(w.findAll('.click-row td')[3]!.text()).toBe('—')
+    expect(w.find('.review-pre h3').text()).toBe('涨跌家数')
+    await w.findAll('[aria-label="选择复盘日"] button').find((b) => b.text() === '12-03')!.trigger('click')
+    await flushPromises()
+    expect(m.getLimitPremium).toHaveBeenLastCalledWith(5, 16, { tradeDate: '2026-12-03' })
+    expect(m.getLadder).toHaveBeenLastCalledWith(5, { to: '2026-12-03' })
+    expect(w.text()).toContain('溢价日期与复盘日不一致')
+    expect(w.find('.click-row').exists()).toBe(false)
+    expect(w.text()).not.toContain('样本 91')
+    expect(w.findAll('[aria-label="选择复盘日"] button')).toHaveLength(2)
+    w.unmount()
+  })
+
+  it.each([
+    { failure: Object.assign(new Error('周末日历未覆盖'), { status: 500 }), reason: 'HTTP 500 · 周末日历未覆盖' },
+    { failure: new TypeError('Failed to fetch'), reason: '离线或不可达' },
+  ])('AI 周报查询失败（$reason）就地说明原因，重试 404 才显示无存档', async ({ failure, reason }) => {
+    const w = mount(ReviewHubView, {
+      global: { stubs: { ReviewPerformance: true, ReviewJournal: true, ReviewReplay: true, NtEChart: true, NtEquityCurve: true } },
+    })
+    await flushPromises()
+    m.getProgramReview.mockRejectedValueOnce(failure)
+    await w.findAll('[role="tab"]').find((b) => b.text() === 'AI 周报')!.trigger('click')
+    await flushPromises()
+    const report = w.get('[aria-label="复盘报告"]')
+    expect(report.text()).toContain('AI 周报查询失败')
+    expect(report.text()).toContain(reason)
+    expect(report.text()).not.toContain('存档')
+    m.getProgramReview.mockRejectedValueOnce(Object.assign(new Error('not found: 2026-12-31 没有 kind=ai_week 的复盘'), { status: 404 }))
+    await report.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(report.text()).toContain('本周最后交易日 2026-12-31 暂无「AI 周报」存档')
+    expect(report.text()).not.toContain('离线待同步')
+    expect(report.find('[role="alert"]').exists()).toBe(false)
+    m.getProgramReview.mockResolvedValueOnce({ date: '2026-12-04', model: '', content: '未调用汇总模型', lessons: ['无可用要点'], statsJson: '{}' })
+    await report.findAll('[role="tab"]').find((b) => b.text() === 'AI 日复盘')!.trigger('click')
+    await flushPromises()
+    expect(report.text()).not.toContain('本周最后交易日')
+    expect(report.text()).toContain('未调用汇总模型')
+    expect(report.text()).not.toContain('明日纪律')
+    w.unmount()
+  })
+
+  it('5m 回放请求 1m 行情并将同一时段的分钟线合并后绘制', async () => {
+    m.getBars.mockResolvedValue([
+      { time: '2026-12-04T09:30:00+08:00', open: 10, high: 11, low: 9, close: 11, volume: 80, amount: 840 },
+      { time: '2026-12-04T09:31:00+08:00', open: 11, high: 12, low: 10, close: 12, volume: 90, amount: 990 },
+    ])
+    const w = mount(TradeReplayModal, {
+      props: {
+        open: true, initialFreq: '5m',
+        trades: [{ seq: 1, symbol: '003023.SZ', side: '', time: '2026-12-04T09:31:00+08:00', price: null, quantity: null, amount: null, pnl: null, reason: '开板异动' }],
+      },
+      global: { stubs: { NtModal: { template: '<div><slot /></div>' }, SymbolName: true, NtKline: true } },
+    })
+    await flushPromises()
+    expect(m.getBars).toHaveBeenCalledWith('003023.SZ', '1m', expect.any(Object), expect.any(Object))
+    const chart = w.getComponent({ name: 'NtKline' })
+    expect(chart.props('freq')).toBe('5m')
+    expect(chart.props('bars')).toMatchObject([{ open: 10, high: 12, low: 9, close: 12, volume: 170 }])
+    w.unmount()
+  })
+
   it('离线时仅渲染一个统一顶栏可达性条，上半区严格保持 4 槽 NtMissing 占位且不误报无存档，并响应 SIM/LIVE 账本切换', async () => {
     const netErr = new TypeError('Failed to fetch')
     m.getLadder.mockRejectedValue(netErr)
@@ -400,10 +473,18 @@ describe('ReviewHubView ⑤ 复盘与绩效', () => {
 
     // 仅存在 1 个顶栏统一离线横幅，子卡零 .nt-offline-state 堆叠
     expect(w.findAll('[data-testid="review-unified-offline-banner"]')).toHaveLength(1)
+    const banner = w.get('[data-testid="review-unified-offline-banner"]').text()
+    expect(banner).toContain('梯队、溢价、预测核对和策略表现')
+    expect(banner).not.toContain('admin')
+    expect(w.findAll('button').filter((button) => button.text() === '手动重试')).toHaveLength(1)
     expect(w.findAll('.nt-offline-state')).toHaveLength(0)
     // 严格遵守「没取到 ≠ 空」：离线时上半区不显示误导性空存档文案
     expect(w.text()).not.toContain('没有收盘情绪定稿存档')
     expect(w.text()).toContain('离线待同步')
+    expect(m.getProgramReview).not.toHaveBeenCalled()
+    const report = w.get('[aria-label="复盘报告"]')
+    expect(report.text()).toContain('离线待同步')
+    expect(report.text()).not.toContain('存档')
 
     // 切换账本 SIM -> LIVE 同步更新 useAccountStore().book
     const account = useAccountStore()

@@ -437,6 +437,17 @@ func TestUsecase_SectorRoles_HierarchyAndTransferEntropy(t *testing.T) {
 		t.Fatalf("expected 1 sector classification, got %+v", rep)
 	}
 	sec := rep.Sectors[0]
+	brief, err := uc.ScreenerRoles(context.Background(), day, "", 10, day.Add(15*time.Hour))
+	if err != nil || len(brief.Sectors) != 1 || len(brief.Sectors[0].Members) != len(sec.Members) {
+		t.Fatalf("screener lost members: %+v, %v", brief, err)
+	}
+	for i, full := range sec.Members {
+		short := brief.Sectors[0].Members[i]
+		if short.Symbol != full.Symbol || short.Role != full.Role || short.Score != full.Score ||
+			short.ContagionTE != nil || len(short.Warnings) != len(full.Warnings) {
+			t.Fatalf("different screener role: %+v vs %+v", short, full)
+		}
+	}
 	if sec.SectorCode != "BK01" || sec.SectorName != "算力芯片" {
 		t.Fatalf("unexpected sector metadata: %+v", sec)
 	}

@@ -504,6 +504,7 @@ func (r *repo) toPropagationHits(ctx context.Context, rows []*ent.EventPropagati
 	out := make([]biz.PropagationHit, 0, len(rows))
 	for _, row := range rows {
 		h := biz.PropagationHit{
+			CreatedAt:       row.CreatedAt,
 			ID:              row.ID,
 			ProfileID:       row.ProfileID,
 			TargetNodeID:    row.TargetNodeID,

@@ -37,6 +37,8 @@ export interface SchemaFormRow {
   id: string
   field: SchemaFormField
   value: string
+  baseline?: string
+  error?: string
   secretState?: SecretState
   /** 仅回末 4 位，用于「已配置 ····a1b2」；口令哈希不会下发。 */
   secretTail?: string
@@ -114,7 +116,7 @@ function wideOf(row: SchemaFormRow): boolean {
     <div v-else-if="layout === 'cards' && blocks" class="nt-schema-form__cards">
       <article v-for="block in blocks" :key="block.title" class="nt-schema-form__card">
         <header class="nt-schema-form__card-head">
-          <h3>{{ block.title }}</h3>
+          <h3 tabindex="-1">{{ block.title }}</h3>
         </header>
         <div class="nt-schema-form__card-body">
           <div
@@ -167,6 +169,9 @@ function wideOf(row: SchemaFormRow): boolean {
               </p>
               <NtInput
                 type="password"
+                :aria-label="row.field.label"
+                :invalid="!!row.error"
+                :hint="row.error"
                 :model-value="row.value"
                 :placeholder="row.secretState === 'set' ? '留空保留，输入替换' : '填写后保存生效'"
                 :disabled="disabled"
@@ -178,6 +183,8 @@ function wideOf(row: SchemaFormRow): boolean {
               :field="liteOf(row.field)"
               :model-value="row.value"
               :default-value="row.field.fallback"
+              :baseline="row.baseline"
+              :error="row.error"
               :disabled="disabled"
               :effective="row.effective"
               @update:model-value="onFieldValue(row, $event)"
@@ -194,7 +201,7 @@ function wideOf(row: SchemaFormRow): boolean {
     </div>
     <div v-else class="nt-schema-form__grid">
       <template v-for="(row, index) in rows" :key="row.id">
-        <h3 v-if="showSection(index)" class="nt-schema-form__sec">{{ row.field.section }}</h3>
+        <h3 v-if="showSection(index)" class="nt-schema-form__sec" tabindex="-1">{{ row.field.section }}</h3>
         <div class="nt-schema-form__field" :class="{ wide: wideOf(row) }" :data-field="row.field.key">
           <template v-if="row.field.kind === 'secret'">
             <div class="nt-schema-form__secret-head">
@@ -239,6 +246,9 @@ function wideOf(row: SchemaFormRow): boolean {
             </p>
             <NtInput
               type="password"
+              :aria-label="row.field.label"
+              :invalid="!!row.error"
+              :hint="row.error"
               :model-value="row.value"
               :placeholder="row.secretState === 'set' ? '留空保留，输入替换' : '填写后保存生效'"
               :disabled="disabled"
@@ -250,6 +260,8 @@ function wideOf(row: SchemaFormRow): boolean {
             :field="liteOf(row.field)"
             :model-value="row.value"
             :default-value="row.field.fallback"
+            :baseline="row.baseline"
+            :error="row.error"
             :disabled="disabled"
             :effective="row.effective"
             @update:model-value="onFieldValue(row, $event)"
@@ -268,10 +280,22 @@ function wideOf(row: SchemaFormRow): boolean {
 
 <style scoped>
 .nt-schema-form {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+
+@container (max-width: 559px) {
+  .nt-schema-form .nt-schema-form__grid,
+  .nt-schema-form .nt-schema-form__card-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.nt-schema-form h3 {
+  scroll-margin-top: 56px;
 }
 
 .nt-schema-form__error {

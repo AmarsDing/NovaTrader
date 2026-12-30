@@ -90,6 +90,10 @@ function isRead(m: NotifyMessage): boolean {
   return m.read || readSet.value.has(m.id)
 }
 
+watch([items, readIds], () => {
+  notify.setUnread(items.value.filter((m) => !isRead(m)).length)
+})
+
 function feedRow(f: FeedEntry): CenterRow {
   return {
     id: `${FEED_ID_PREFIX}${f.id}`,
@@ -231,11 +235,16 @@ const EMOTION: Record<string, { symbol: string; label: string }> = {
 
 function markOneRead(row: CenterRow) {
   const id = row.id
-  if (id.startsWith(FEED_ID_PREFIX) || id.startsWith(WS_ID_PREFIX)) return
-  if (readSet.value.has(id)) return
+  if (row.read || id.startsWith(FEED_ID_PREFIX)) return
+  if (id.startsWith(WS_ID_PREFIX)) {
+    items.value = items.value.map((m) => m.id === id ? { ...m, read: true } : m)
+    return
+  }
   readIds.value = capNotifReadIds([id, ...readIds.value])
   saveNotifReadIds(readIds.value)
-  void markReadServer([id]).catch(() => {})
+  void markReadServer([id]).catch((err) => {
+    error.value = `仅本机标为已读，服务端同步失败（${messageOf(err)}）`
+  })
 }
 
 async function load(force = false) {
@@ -340,7 +349,6 @@ function onPushMessage(msg: WsPushMessage) {
     if (anchor) newCount.value += 1
   }
   void restoreAnchor(anchor)
-  notify.markRead()
 }
 
 function jumpToTop() {
@@ -441,7 +449,6 @@ let offPush: (() => void) | undefined
 onMounted(() => {
   void load()
   notify.start()
-  notify.markRead()
   offPush = onPush(onPushMessage)
 })
 

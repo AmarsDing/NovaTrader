@@ -17,10 +17,15 @@ export const useAdmissionStore = defineStore('admission', () => {
   const checkedAt = ref(0)
   const error = ref('')
   const busy = ref(false)
+  let epoch = 0
+  let latest = 0
+  const uncertain = ref(false)
   let inflight: Promise<boolean> | null = null
   let timer: ReturnType<typeof setInterval> | null = null
 
   function applyEnvelope(env: AdmissionEnvelope): void {
+    epoch++
+    uncertain.value = false
     report.value = env.report
     liveEnabled.value = env.liveEnabled
     brokerConnected.value = env.brokerConnected
@@ -29,22 +34,30 @@ export const useAdmissionStore = defineStore('admission', () => {
   }
 
   /** 取数失败 fail-closed：证据与双闸旗标一并翻回，不沿用上一次的值虚报。 */
-  function refresh(): Promise<boolean> {
-    if (inflight) return inflight
+  function refresh(force = false): Promise<boolean> {
+    if (inflight && !force) return inflight
+    const version = ++epoch
+    const requestID = ++latest
     busy.value = true
     inflight = (async () => {
       try {
-        applyEnvelope(await getAdmission())
+        const env = await getAdmission()
+        if (version !== epoch) return false
+        applyEnvelope(env)
         return true
       } catch (err) {
+        if (version !== epoch) return false
+        checkedAt.value = 0
         report.value = null
         liveEnabled.value = false
         brokerConnected.value = false
         error.value = messageOf(err)
         return false
       } finally {
-        busy.value = false
-        inflight = null
+        if (requestID === latest) {
+          busy.value = false
+          inflight = null
+        }
       }
     })()
     return inflight
@@ -64,5 +77,13 @@ export const useAdmissionStore = defineStore('admission', () => {
     }, intervalMs)
   }
 
-  return { report, liveEnabled, brokerConnected, checkedAt, error, busy, applyEnvelope, refresh, ensureFresh, startPolling }
+  async function recheckMutation() {
+    uncertain.value = true
+    liveEnabled.value = false
+    brokerConnected.value = false
+    checkedAt.value = 0
+    return refresh(true)
+  }
+
+  return { uncertain, recheckMutation, report, liveEnabled, brokerConnected, checkedAt, error, busy, applyEnvelope, refresh, ensureFresh, startPolling }
 })

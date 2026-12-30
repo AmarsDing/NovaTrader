@@ -256,9 +256,12 @@ onMounted(() => void load())
 
       <template v-if="briefing">
         <NtReportCard :report="briefingReport" :title="`晨报决策 · ${briefing.date || date}`" />
+        <p v-if="!briefingReport?.riskPlan" class="nt-note">
+          {{ briefing.risks.length ? '本期晨报仅提供文字风险提示，未提供结构化风险计划。' : '本期晨报未提供风险提示或结构化风险计划。' }}
+        </p>
 
         <section v-if="briefing.risks.length" class="nt-panel">
-          <h2 class="nt-panel__title">风险</h2>
+          <h2 class="nt-panel__title">风险提示</h2>
           <ul class="plain">
             <li v-for="(r, i) in briefing.risks" :key="i">{{ r }}</li>
           </ul>

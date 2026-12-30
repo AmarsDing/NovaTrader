@@ -20,7 +20,7 @@ func TestThreeWayReconcileGhostOrderAndCashDeltaHaltsOpen(t *testing.T) {
 	// 1) 完全一致（含 0.005 元允许舍入误差 <= 0.01 元）→ 不阻断
 	res, err := e.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
 		Account:        "LIVE",
-		Channel:        ChannelQMT,
+		Channel:        ChannelEMFile,
 		AsOf:           base,
 		PositionsReady: true,
 		CashReady:      true,
@@ -35,7 +35,7 @@ func TestThreeWayReconcileGhostOrderAndCashDeltaHaltsOpen(t *testing.T) {
 	// 2) 资金差额 0.02 元 > 0.01 CNY → 阻断新开仓 OpenHalted=true
 	res, err = e.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
 		Account:        "LIVE",
-		Channel:        ChannelQMT,
+		Channel:        ChannelEMFile,
 		AsOf:           base.Add(5 * time.Second),
 		PositionsReady: true,
 		CashReady:      true,
@@ -58,9 +58,10 @@ func TestThreeWayReconcileGhostOrderAndCashDeltaHaltsOpen(t *testing.T) {
 		t.Fatalf("halted book must reject new buy: %+v err=%v", o, err)
 	}
 
+	e.now = func() time.Time { return base.Add(10 * time.Second) }
 	// 3) 即使后续一帧数据吻合，也不静默解禁（必须人工 ResolveReconcileHalt）
 	res, err = e.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
-		Account: "LIVE", Channel: ChannelQMT, AsOf: base.Add(10 * time.Second),
+		Account: "LIVE", Channel: ChannelEMFile, AsOf: base.Add(10 * time.Second),
 		PositionsReady: true, CashReady: true, Cash: BrokerCash{Available: 1_000_000},
 		OrdersReady: true, TradesReady: true,
 	})
@@ -74,7 +75,7 @@ func TestThreeWayReconcileGhostOrderAndCashDeltaHaltsOpen(t *testing.T) {
 		t.Fatalf("resolve halt failed: %+v err=%v", view, err)
 	}
 	res, err = e.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
-		Account: "LIVE", Channel: ChannelQMT, AsOf: base.Add(15 * time.Second),
+		Account: "LIVE", Channel: ChannelEMFile, AsOf: base.Add(15 * time.Second),
 		PositionsReady: true, CashReady: true, Cash: BrokerCash{Available: 1_000_000},
 		OrdersReady: true,
 		Orders: []BrokerOrderReport{{
@@ -96,7 +97,7 @@ func TestThreeWayReconcileTerminalDivergenceNaNAndAllUnready(t *testing.T) {
 
 	// (a) All four Ready flags false -> fail-closed (never Matched=true)
 	e1, _ := newLiveEngine(t, &fakeFileBroker{}, base)
-	r1, err := e1.ReconcileThreeWay(ctx, ThreeWayReconcileInput{Account: "LIVE", Channel: ChannelQMT, AsOf: base})
+	r1, err := e1.ReconcileThreeWay(ctx, ThreeWayReconcileInput{Account: "LIVE", Channel: ChannelEMFile, AsOf: base})
 	if err != nil || r1.Matched || !r1.OpenHalted {
 		t.Fatalf("all-unready must fail closed: %+v err=%v", r1, err)
 	}
@@ -104,7 +105,7 @@ func TestThreeWayReconcileTerminalDivergenceNaNAndAllUnready(t *testing.T) {
 	// (b) Broker cash NaN -> fail-closed
 	e2, _ := newLiveEngine(t, &fakeFileBroker{}, base)
 	r2, err := e2.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
-		Account: "LIVE", Channel: ChannelQMT, AsOf: base,
+		Account: "LIVE", Channel: ChannelEMFile, AsOf: base,
 		CashReady: true, Cash: BrokerCash{Available: math.NaN(), Frozen: 0},
 	})
 	if err != nil || r2.Matched || !r2.OpenHalted || r2.CashDelta != nil {
@@ -119,7 +120,7 @@ func TestThreeWayReconcileTerminalDivergenceNaNAndAllUnready(t *testing.T) {
 		t.Fatal(err)
 	}
 	r3, err := e3.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
-		Account: "LIVE", Channel: ChannelQMT, AsOf: base,
+		Account: "LIVE", Channel: ChannelEMFile, AsOf: base,
 		OrdersReady: true,
 		Orders:      []BrokerOrderReport{{SID: "term-1", Symbol: "600519.SH", Side: "buy", State: "ACKNOWLEDGED", Volume: 100}},
 	})
@@ -135,7 +136,7 @@ func TestThreeWayReconcileTerminalDivergenceNaNAndAllUnready(t *testing.T) {
 		t.Fatal(err)
 	}
 	r4, err := e4.ReconcileThreeWay(ctx, ThreeWayReconcileInput{
-		Account: "LIVE", Channel: ChannelQMT, AsOf: base,
+		Account: "LIVE", Channel: ChannelEMFile, AsOf: base,
 		OrdersReady: true,
 		Orders:      []BrokerOrderReport{{SID: "act-1", Symbol: "600519.SH", Side: "buy", State: "CANCELLED", Volume: 100}},
 	})

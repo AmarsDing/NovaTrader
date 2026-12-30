@@ -56,6 +56,7 @@ import { getWorkbench } from '@/workspace/inject'
 import { setPanelLinkGroup } from '@/workspace/panel-registry'
 import { dataFrame } from '@/ws/data-frame'
 import { onPush, subscribe, type WsPushMessage } from '@/ws/hub'
+import { useScreenerResearch } from './screener-kronos'
 
 type PresetKey = 'strong' | 'auction' | 'leader' | 'kronos' | 'etf'
 type BoardFilter = 'all' | 'main' | 'cyb' | 'kcb' | 'bj'
@@ -91,7 +92,8 @@ interface ScreenerRow {
   volumeRatio: number | null
   turnoverRate: number | null
   amount: number | null
-  kronosUpProb: number | null
+  onlineKronosUpProb: number | null
+  readonly kronosUpProb: number | null
   kronosVolAmp: number | null
   score: number | null
   /** 综合分口径归属：信号 / 竞价 / 板块 / ETF，避免异构分值混池无标注。 */
@@ -256,6 +258,7 @@ const f10Store = useF10Store()
 const aiRequestStore = useAiRequestStore()
 const toast = useToast()
 const reachability = useBackendReachability()
+const { session: research, refresh: refreshResearch, probability: researchProbability } = useScreenerResearch()
 
 const pageEl = ref<HTMLElement | null>(null)
 const panelId = ref('screener')
@@ -284,6 +287,7 @@ const rows = ref<ScreenerRow[]>([])
 const status = ref<SettlementStatus>('idle')
 const loading = ref(false)
 const errorText = ref('')
+const missingSources = ref<string[]>([])
 const offlineReason = ref('')
 const freshAt = ref<number | null>(null)
 const selectedSymbol = ref('')
@@ -433,7 +437,21 @@ function matchesPresetDomain(row: ScreenerRow, preset: PresetKey, relaxed: boole
   return true
 }
 
+function invertedRange(min: string, max: string) {
+  const low = parseBound(min)
+  const high = parseBound(max)
+  return low != null && high != null && low > high
+}
+
+const pctInvalid = computed(() => invertedRange(pctMin.value, pctMax.value))
+const turnoverInvalid = computed(() => invertedRange(turnoverMin.value, turnoverMax.value))
+const rangeError = computed(() => {
+  const fields = [pctInvalid.value && '涨幅', turnoverInvalid.value && '换手率'].filter(Boolean)
+  return fields.length ? `${fields.join('、')}下限不能高于上限，请调整区间` : ''
+})
+
 const filteredRows = computed<ScreenerRow[]>(() => {
+  if (rangeError.value) return []
   const pMin = parseBound(pctMin.value)
   const pMax = parseBound(pctMax.value)
   const vMin = parseBound(volRatioMin.value)
@@ -615,7 +633,6 @@ watch(
 function ensureRow(map: Map<string, ScreenerRow>, rawSymbol: string, name = '', isEtf = false): ScreenerRow | null {
   const code = normalizeCode(rawSymbol)
   if (!code) return null
-  if (name) securityStore.put([{ code, name }])
   let existing = map.get(code)
   if (!existing) {
     const basic = securityStore.get(code)
@@ -631,7 +648,10 @@ function ensureRow(map: Map<string, ScreenerRow>, rawSymbol: string, name = '', 
       volumeRatio: null,
       turnoverRate: null,
       amount: null,
-      kronosUpProb: null,
+      onlineKronosUpProb: null,
+      get kronosUpProb(): number | null {
+        return this.onlineKronosUpProb ?? (isEtf ? null : researchProbability(code))
+      },
       kronosVolAmp: null,
       score: null,
       scoreSource: isEtf ? 'etf' : '',
@@ -654,10 +674,18 @@ function ensureRow(map: Map<string, ScreenerRow>, rawSymbol: string, name = '', 
       asOf: '',
     }
     map.set(code, existing)
-  } else if (name && !existing.name) {
+  } else if (name) {
     existing.name = name
   }
   return existing
+}
+
+// 每次 put 都会持久化整份证券字典。先合并跨板块的同一代码，再一次性写入名称。
+function storeNames(list: ScreenerRow[]) {
+  const names = list
+    .filter((row) => row.name && row.name !== securityStore.get(row.symbol)?.name)
+    .map(({ symbol, name }) => ({ code: symbol, name }))
+  if (names.length) securityStore.put(names)
 }
 
 function applyScoreWithSource(row: ScreenerRow, nextScore: number | null, source: Exclude<ScoreSource, ''>) {
@@ -906,25 +934,23 @@ function compareByActiveSort(a: ScreenerRow, b: ScreenerRow): number {
   return dir === 'desc' ? -base : base
 }
 
-/** 批量补齐最多 100 只未核验非 ETF 标的的基础档案（ST/停牌），保障全池 Veto 准确收敛。 */
+/** 小集合按代码查，大集合读取全量字典。避免只为首屏提供名称及 ST/停牌核验。 */
 async function ensureUniverseBasics(pool: ScreenerRow[], seqAtStart: number, signal: AbortSignal): Promise<boolean> {
   const needBasics = pool
-    .filter((r) => !r.isEtf && !r.basicVerified && !basicsFetchedSymbols.has(r.symbol))
-    .slice(0, MAX_BASICS_BATCH)
+    .filter((r) => !r.isEtf && (!r.basicVerified || !securityStore.get(r.symbol)?.name) && !basicsFetchedSymbols.has(r.symbol))
     .map((r) => r.symbol)
   if (!needBasics.length || signal.aborted || disposed || seqAtStart !== loadSeq) return true
 
-  needBasics.forEach((s) => basicsFetchedSymbols.add(s))
   try {
-    const patches = await fetchSecurityBasics(needBasics)
+    const patches = await fetchSecurityBasics(needBasics.length > MAX_BASICS_BATCH ? undefined : needBasics)
     if (disposed || seqAtStart !== loadSeq || signal.aborted) return false
+    needBasics.forEach((s) => basicsFetchedSymbols.add(s))
     if (patches.length > 0) {
       securityStore.put(patches)
     }
     for (const row of pool) recomputeVeto(row)
     return true
   } catch (err) {
-    needBasics.forEach((s) => basicsFetchedSymbols.delete(s))
     if (isBackendOfflineError(err)) return false
     return true
   }
@@ -975,7 +1001,7 @@ async function enrichBatch(targetRows: ScreenerRow[], seqAtStart: number, runEnr
 
         if (factorsRes.status === 'fulfilled' && factorsRes.value.length > 0) {
           const telemetry = extractFactorsTelemetry(factorsRes.value)
-          if (telemetry.upProb !== null) row.kronosUpProb = telemetry.upProb
+          if (telemetry.upProb !== null) row.onlineKronosUpProb = telemetry.upProb
           if (telemetry.volAmp !== null) row.kronosVolAmp = telemetry.volAmp
           if (telemetry.volRatio !== null && row.volumeRatio === null) row.volumeRatio = telemetry.volRatio
         }
@@ -1000,7 +1026,7 @@ async function enrichBatch(targetRows: ScreenerRow[], seqAtStart: number, runEnr
 
 /**
  * 渐进式可见/排序切片补数（彻底消除 MAX_ENRICH_SYMBOLS=24 饿死问题）：
- * 1) 先批量 fetchSecurityBasics（最高 100 只）落位 ST/停牌基础核验；
+ * 1) 先批量 fetchSecurityBasics 落位名称与 ST/停牌基础核验；
  * 2) 优先补齐当前可视窗口（visibleStart 起）与排序前列，再分波渐进覆盖至多 100 只候选，
  *    确保 vetoOnly 预设下第 25+ 只候选不再永久滞留 Fail-Closed「待验」。
  */
@@ -1077,6 +1103,7 @@ async function loadData(forceRetry = false) {
 
   loading.value = true
   errorText.value = ''
+  missingSources.value = []
   if (forceRetry) {
     offlineReason.value = ''
   }
@@ -1117,6 +1144,7 @@ async function loadData(forceRetry = false) {
       }
     }
     const list = [...map.values()]
+    storeNames(list)
     rows.value = list
     status.value = 'ready'
     offlineReason.value = ''
@@ -1127,9 +1155,11 @@ async function loadData(forceRetry = false) {
     return
   }
 
+  // 截面与候选池独立加载，任一先到都能覆盖全表，不受在线补数批次限制。
+  void refreshResearch(ctrl.signal)
   // 多源并发拉取，全部纳入有界离线收敛，杜绝无限骨架屏
   const [rolesRes, auctionRes, limitsRes, signalsRes, candsRes] = await Promise.all([
-    withOfflineSettlement((sig) => fetchSectorRoles({ top: 12 }, { signal: sig }), settlementOpts),
+    withOfflineSettlement((sig) => fetchSectorRoles({ top: 12, view: 'screener' }, { signal: sig }), settlementOpts),
     withOfflineSettlement((sig) => fetchAuctionBoard({ top: 40 }, { signal: sig }), settlementOpts),
     withOfflineSettlement(() => listLimits('UP'), settlementOpts),
     withOfflineSettlement(() => listSignals(), settlementOpts),
@@ -1140,6 +1170,9 @@ async function loadData(forceRetry = false) {
 
   const results = [rolesRes, auctionRes, limitsRes, signalsRes, candsRes]
   const anyOk = results.some((r) => r.ok)
+  if (anyOk) {
+    missingSources.value = ['板块角色', '竞价', '涨停', '交易信号', '候选池'].filter((_, i) => !results[i]?.ok)
+  }
   if (!anyOk) {
     rows.value = []
     freshAt.value = null
@@ -1190,6 +1223,7 @@ async function loadData(forceRetry = false) {
   }
 
   const list = [...map.values()]
+  storeNames(list)
   securityStore.ensure(list.map((r) => r.symbol))
   rows.value = list
   status.value = 'ready'
@@ -1232,7 +1266,7 @@ function onWsPush(msg: WsPushMessage) {
     if (nextVolRatio !== null) target.volumeRatio = nextVolRatio
     if (nextTurnover !== null && nextTurnover > 0) target.turnoverRate = nextTurnover
     if (nextAmount !== null && nextAmount > 0) target.amount = nextAmount
-    if (nextKronos !== null) target.kronosUpProb = nextKronos
+    if (nextKronos !== null) target.onlineKronosUpProb = nextKronos
     if (nextKronosAmp !== null) target.kronosVolAmp = nextKronosAmp
     if (nextTradeStatus) target.tradeStatus = nextTradeStatus
     if (nextLast !== null && nextPct !== null) target.quoteVerified = true
@@ -1277,7 +1311,7 @@ function sendToBrain(row: ScreenerRow) {
   if (row.pctChg !== null) parts.push(`涨幅=${row.pctChg >= 0 ? '+' : ''}${row.pctChg.toFixed(2)}%`)
   if (row.gapSurprise !== null) parts.push(`竞价预期差=${row.gapSurprise >= 0 ? '+' : ''}${row.gapSurprise.toFixed(2)}%`)
   if (row.turnoverRate !== null) parts.push(`换手=${row.turnoverRate.toFixed(2)}%`)
-  if (row.kronosUpProb !== null) parts.push(`Kronos↑=${row.kronosUpProb.toFixed(1)}%`)
+  if (row.onlineKronosUpProb !== null) parts.push(`Kronos↑=${row.onlineKronosUpProb.toFixed(1)}%`)
   if (row.kronosVolAmp !== null) parts.push(`波动放大=${row.kronosVolAmp.toFixed(2)}×`)
   parts.push(`Veto=${row.vetoStatus === 'pass' ? '通过' : row.vetoStatus === 'veto' ? `拦截(${row.vetoReasons.join('、')})` : '待验'}`)
   aiRequestStore.ask('diagnose', row.symbol, parts.join('，'))
@@ -1384,8 +1418,12 @@ function scoreTooltip(row: ScreenerRow): string {
 
 function kronosTooltip(row: ScreenerRow): string {
   const prob = row.kronosUpProb !== null ? `${row.kronosUpProb.toFixed(1)}%` : '—'
+  if (row.onlineKronosUpProb === null) {
+    if (row.kronosUpProb === null || !research.value) return '暂无可用的 Kronos 上涨概率'
+    return `${research.value.detail} · 上涨 ${research.value.up.get(row.symbol)}/${research.value.paths}（${prob}）`
+  }
   const amp = row.kronosVolAmp !== null ? `${row.kronosVolAmp.toFixed(2)}×` : '—'
-  return `Kronos 上涨概率 ${prob} · 波动放大倍数 ${amp}`
+  return `Kronos 在线因子 · 上涨概率 ${prob} · 波动放大倍数 ${amp}`
 }
 
 function gapSurpriseTooltip(row: ScreenerRow): string {
@@ -1554,6 +1592,7 @@ onBeforeUnmount(() => {
         <span class="filter-label">涨幅%</span>
         <input
           v-model="pctMin"
+          :aria-invalid="pctInvalid"
           type="text"
           inputmode="decimal"
           class="filter-input"
@@ -1563,6 +1602,7 @@ onBeforeUnmount(() => {
         <span class="filter-tilde" aria-hidden="true">~</span>
         <input
           v-model="pctMax"
+          :aria-invalid="pctInvalid"
           type="text"
           inputmode="decimal"
           class="filter-input"
@@ -1588,6 +1628,7 @@ onBeforeUnmount(() => {
         <span class="filter-label">换手%</span>
         <input
           v-model="turnoverMin"
+          :aria-invalid="turnoverInvalid"
           type="text"
           inputmode="decimal"
           class="filter-input"
@@ -1597,6 +1638,7 @@ onBeforeUnmount(() => {
         <span class="filter-tilde" aria-hidden="true">~</span>
         <input
           v-model="turnoverMax"
+          :aria-invalid="turnoverInvalid"
           type="text"
           inputmode="decimal"
           class="filter-input"
@@ -1648,6 +1690,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="missingSources.length" class="source-gap" role="status">
+      <span>{{ missingSources.join('、') }}未加载，当前仅显示部分样本</span>
+      <NtButton size="sm" variant="quiet" icon="refresh" :loading="loading" @click="loadData(true)">重试</NtButton>
+    </div>
     <!-- 主数据区：离线即刻收敛结构化空态，在线呈现高密度虚拟滚动网格 -->
     <div class="screener-body" @scroll.capture.passive="onTableScrollCapture">
       <div v-if="isOffline" class="screener-offline-wrap">
@@ -1677,6 +1723,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div v-else-if="rangeError" role="alert" class="filter-error">{{ rangeError }}</div>
       <NtTable
         v-else
         class="screener-table"
@@ -1803,16 +1850,22 @@ onBeforeUnmount(() => {
     <footer class="screener-foot">
       <div class="screener-foot__metrics nt-tabular">
         <span>样本 <b>{{ isOffline ? '—' : universeCount }}</b></span>
-        <span>命中 <b>{{ isOffline ? '—' : filteredRows.length }}</b></span>
-        <span>Veto 通过 <b class="foot-pass">{{ isOffline ? '—' : vetoPassCount }}</b></span>
-        <span>Kronos <b class="foot-ai">{{ isOffline ? '—' : kronosCoveredCount }}</b></span>
+        <span>命中 <b>{{ isOffline || rangeError ? '—' : filteredRows.length }}</b></span>
+        <span>Veto 通过 <b class="foot-pass">{{ isOffline || rangeError ? '—' : vetoPassCount }}</b></span>
+        <span>Kronos <b class="foot-ai">{{ isOffline || rangeError ? '—' : kronosCoveredCount }}</b></span>
         <span class="foot-link">
           <span class="link-dot" :data-group="linkGroup" aria-hidden="true" />
           <span>{{ linkGroupMeta.glyph }} {{ linkGroupMeta.shortLabel }}</span>
           <b>{{ activeGroupSymbol || '—' }}</b>
         </span>
       </div>
-      <span class="screener-foot__hint">单击联动 · 双击 K 线 · 右键菜单</span>
+      <span
+        v-if="research && status === 'ready' && activePreset !== 'etf'"
+        class="screener-foot__research nt-tabular"
+        aria-live="polite"
+        :title="research.detail"
+      >仅研究 · Kronos-mini {{ research.asOf }} → {{ research.target }} · {{ research.paths }} 路径</span>
+      <span v-else class="screener-foot__hint">单击联动 · 双击 K 线 · 右键菜单</span>
     </footer>
 
     <!-- 行右键上下文菜单 -->
@@ -2132,6 +2185,27 @@ onBeforeUnmount(() => {
 .filter-input::placeholder {
   color: var(--nt-text-3);
   opacity: 1;
+}
+
+.filter-group:has([aria-invalid="true"]) {
+  border-color: var(--nt-danger);
+}
+
+.source-gap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nt-sp-2);
+  padding: var(--nt-sp-1) var(--nt-sp-3);
+  color: var(--nt-warn);
+  background: var(--nt-warn-soft);
+  font-size: var(--nt-fs-caption);
+}
+
+.filter-error {
+  padding: var(--nt-sp-3);
+  color: var(--nt-danger);
+  font-size: var(--nt-fs-caption);
 }
 
 .filter-actions {
@@ -2508,5 +2582,20 @@ onBeforeUnmount(() => {
 .screener-foot__hint {
   flex-shrink: 0;
   color: var(--nt-text-3);
+}
+
+.screener-foot__research {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--nt-font-mono);
+  color: var(--nt-ai);
+}
+
+@container (max-width: 780px) {
+  .screener-foot:has(.screener-foot__research) .foot-link {
+    display: none;
+  }
 }
 </style>

@@ -26,6 +26,7 @@ const (
 	Datahub_SetSourceEnabled_FullMethodName       = "/api.datahub.v1.Datahub/SetSourceEnabled"
 	Datahub_Backfill_FullMethodName               = "/api.datahub.v1.Datahub/Backfill"
 	Datahub_GetBackfill_FullMethodName            = "/api.datahub.v1.Datahub/GetBackfill"
+	Datahub_ListBackfills_FullMethodName          = "/api.datahub.v1.Datahub/ListBackfills"
 	Datahub_Collect_FullMethodName                = "/api.datahub.v1.Datahub/Collect"
 	Datahub_ListQualityIssues_FullMethodName      = "/api.datahub.v1.Datahub/ListQualityIssues"
 	Datahub_ListTaskRuns_FullMethodName           = "/api.datahub.v1.Datahub/ListTaskRuns"
@@ -43,6 +44,8 @@ type DatahubClient interface {
 	// 提交补数任务，异步执行。FR-01-05、FR-01-09。
 	Backfill(ctx context.Context, in *BackfillRequest, opts ...grpc.CallOption) (*BackfillJob, error)
 	GetBackfill(ctx context.Context, in *GetBackfillRequest, opts ...grpc.CallOption) (*BackfillJob, error)
+	// 最近创建的回补任务，包括进行中和已完成的任务。
+	ListBackfills(ctx context.Context, in *ListBackfillsRequest, opts ...grpc.CallOption) (*ListBackfillsReply, error)
 	// 立即采集一次某个数据域，结果同定时任务。
 	Collect(ctx context.Context, in *CollectRequest, opts ...grpc.CallOption) (*CollectReply, error)
 	// 最近的校验与对账问题。
@@ -101,6 +104,16 @@ func (c *datahubClient) GetBackfill(ctx context.Context, in *GetBackfillRequest,
 	return out, nil
 }
 
+func (c *datahubClient) ListBackfills(ctx context.Context, in *ListBackfillsRequest, opts ...grpc.CallOption) (*ListBackfillsReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListBackfillsReply)
+	err := c.cc.Invoke(ctx, Datahub_ListBackfills_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *datahubClient) Collect(ctx context.Context, in *CollectRequest, opts ...grpc.CallOption) (*CollectReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CollectReply)
@@ -152,6 +165,8 @@ type DatahubServer interface {
 	// 提交补数任务，异步执行。FR-01-05、FR-01-09。
 	Backfill(context.Context, *BackfillRequest) (*BackfillJob, error)
 	GetBackfill(context.Context, *GetBackfillRequest) (*BackfillJob, error)
+	// 最近创建的回补任务，包括进行中和已完成的任务。
+	ListBackfills(context.Context, *ListBackfillsRequest) (*ListBackfillsReply, error)
 	// 立即采集一次某个数据域，结果同定时任务。
 	Collect(context.Context, *CollectRequest) (*CollectReply, error)
 	// 最近的校验与对账问题。
@@ -181,6 +196,9 @@ func (UnimplementedDatahubServer) Backfill(context.Context, *BackfillRequest) (*
 }
 func (UnimplementedDatahubServer) GetBackfill(context.Context, *GetBackfillRequest) (*BackfillJob, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBackfill not implemented")
+}
+func (UnimplementedDatahubServer) ListBackfills(context.Context, *ListBackfillsRequest) (*ListBackfillsReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListBackfills not implemented")
 }
 func (UnimplementedDatahubServer) Collect(context.Context, *CollectRequest) (*CollectReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Collect not implemented")
@@ -287,6 +305,24 @@ func _Datahub_GetBackfill_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Datahub_ListBackfills_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListBackfillsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatahubServer).ListBackfills(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Datahub_ListBackfills_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatahubServer).ListBackfills(ctx, req.(*ListBackfillsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Datahub_Collect_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CollectRequest)
 	if err := dec(in); err != nil {
@@ -381,6 +417,10 @@ var Datahub_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBackfill",
 			Handler:    _Datahub_GetBackfill_Handler,
+		},
+		{
+			MethodName: "ListBackfills",
+			Handler:    _Datahub_ListBackfills_Handler,
 		},
 		{
 			MethodName: "Collect",

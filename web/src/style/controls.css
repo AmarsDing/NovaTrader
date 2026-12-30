@@ -61,7 +61,7 @@ textarea {
 
 /* 仅对无私有类名的原生 button 与标准 .nt-btn 施加密度高度与内边距，避免撑大紧凑页签/表头/胶囊/链接控件 */
 :where(button:not([class]):not([role='tab']):not([role='menuitem']):not([role='option'])),
-.nt-btn:not(.nt-btn--sm):not(.nt-btn--xs):not(.nt-btn--icon),
+.nt-btn:not(.nt-btn--sm):not(.nt-btn--xs):not(.nt-btn--icon):not(.nt-btn--lg),
 button.nt-btn-primary,
 button.nt-btn-ghost,
 button.nt-btn-danger,

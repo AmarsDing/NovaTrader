@@ -139,7 +139,7 @@ type AccountSnapshot struct {
 	Frozen     float64             `json:"frozen"`
 	Positions  []brokerif.Position `json:"positions"`
 	Orders     []OrderReceipt      `json:"orders"`
-	Trades     []TradeReceipt      `json:"trades,omitempty"`
+	Trades     []TradeReceipt      `json:"trades"`
 	ObservedAt float64             `json:"observed_at"`
 }
 
@@ -341,10 +341,22 @@ func (c *Client) Positions(ctx context.Context) ([]brokerif.Position, error) {
 
 // Snapshot 拉取资金、持仓、当日委托实时快照。
 func (c *Client) Snapshot(ctx context.Context) (AccountSnapshot, error) {
-	var out AccountSnapshot
-	if err := c.call(ctx, http.MethodGet, "/v1/qmt/snapshot", nil, &out, false); err != nil {
+	// 用指针区分缺字段与明确返回的零值，空数组与 null 也不可混用。
+	var raw struct {
+		AccountSnapshot
+		Balance   *float64 `json:"balance"`
+		Available *float64 `json:"available"`
+		Frozen    *float64 `json:"frozen"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/qmt/snapshot", nil, &raw, false); err != nil {
 		return AccountSnapshot{}, err
 	}
+	out := raw.AccountSnapshot
+	if raw.Balance == nil || raw.Available == nil || raw.Frozen == nil || out.ObservedAt <= 0 || out.Orders == nil || out.Trades == nil || out.Positions == nil {
+		c.noteFail()
+		return AccountSnapshot{}, errors.New("broker qmt: incomplete account snapshot")
+	}
+	out.Balance, out.Available, out.Frozen = *raw.Balance, *raw.Available, *raw.Frozen
 	if out.AccountID != c.account {
 		c.noteFail()
 		return AccountSnapshot{}, errors.New("broker qmt: snapshot account mismatch")

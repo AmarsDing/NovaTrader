@@ -14,6 +14,15 @@ export interface AdmissionDay {
   reasons: Record<string, number>
 }
 export interface AdmissionReport {
+  latest_observation?: {
+    observed_at: string
+    universe_known: boolean
+    universe: number | null
+    fresh: number | null
+    unresolved_intents: number | null
+    risk_mode: string
+    kill_active: boolean | null
+  }
   version: 1
   account_type: 'SIM'
   account_id: 'default'

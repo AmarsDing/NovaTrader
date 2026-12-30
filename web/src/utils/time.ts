@@ -128,13 +128,13 @@ export function inSession(value: unknown = new Date()): boolean {
 
 /**
  * lightweight-charts 的时间轴值。
- * 日线用 'YYYY-MM-DD'；分钟线用 UNIX 秒并且已按 UTC+8 平移，
+ * 日线和周线用 'YYYY-MM-DD'，分钟线用 UNIX 秒并且已按 UTC+8 平移，
  * 否则图表会整体差 8 小时。
  */
 export function chartTime(value: unknown, freq = '1d'): string | number | null {
   const date = parseTime(value)
   if (!date) return null
-  if (freq === '1d') return dateFmt.format(date)
+  if (freq === '1d' || freq === '1w') return dateFmt.format(date)
   return Math.floor(date.getTime() / 1000) + 8 * 3600
 }
 

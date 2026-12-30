@@ -79,7 +79,7 @@ func (r *candidateRepo) PoolSymbols(ctx context.Context, day time.Time, pool str
 
 func (r *candidateRepo) PendingOutcomes(ctx context.Context, since, today time.Time) ([]biz.Candidate, error) {
 	rows, err := r.d.client.StrategyCandidate.Query().
-		Where(strategycandidate.TradeDateGTE(since), strategycandidate.TradeDateLT(today), strategycandidate.RetT5IsNil()).
+		Where(strategycandidate.TradeDateGTE(since), strategycandidate.TradeDateLT(today), strategycandidate.Or(strategycandidate.RetT1IsNil(), strategycandidate.RetT3IsNil(), strategycandidate.RetT5IsNil())).
 		Order(strategycandidate.ByID()).
 		All(ctx)
 	if err != nil {

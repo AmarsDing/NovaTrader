@@ -77,6 +77,42 @@ describe('kline/plot-config 纯计算与声明式配置', () => {
     expect(vwap[5]!).toBeGreaterThan(12)
   })
 
+  it('日线 VWAP 缺指标时按当日成交额和量回补，增量更新不带入历史累计值', () => {
+    const bars = makeBars([10, 15, 20, 31])
+    bars[1].amount = null
+    bars[2].volume = 0
+    bars[3].amount = 39000
+    const spec = normalizePlotConfig().mainPlot.find((s) => s.id === 'vwap')!
+    expect(computeVWAP(bars, '1d')).toEqual([10, null, null, 30])
+    expect(evaluateMainPlot(spec, bars, new Map(), new Map(), true, '1d').main).toEqual([
+      { time: bars[0].time, value: 10 },
+      { time: bars[3].time, value: 30 },
+    ])
+    expect(evaluateMainPlotLast(spec, bars, undefined, '1d').main).toBe(30)
+    expect(evaluateMainPlotLast(spec, bars, { vwap: 30.1 }, '1d').main).toBe(30.1)
+  })
+
+  it('跨日分钟 VWAP 从首笔成交重算，午休不清零，周线仍保留窗口口径', () => {
+    const bars = makeBars([10, 20, 30, 40])
+    const seconds = [14 * 3600, 86400 + 34200, 86400 + 34800, 86400 + 46800]
+    bars.forEach((b, i) => { b.time = seconds[i] })
+    bars[1].volume = 0
+    const vwap = normalizePlotConfig().mainPlot.find((s) => s.id === 'vwap')!
+    const expected = (30 * 1200 + 40 * 1300) / 2500
+    expect(computeVWAP(bars, '5m')).toEqual([10, null, 30, expected])
+    expect(evaluateMainPlotLast(vwap, bars, undefined, '60m').main).toBe(expected)
+    expect(computeVWAP(bars, '1w')).toEqual(computeVWAP(bars))
+  })
+
+  it('日线 BOLL 缺指标时按样本标准差回补，增量与整图一致', () => {
+    const bars = makeBars([10, 11, 12])
+    const boll = { ...normalizePlotConfig().mainPlot.find((s) => s.id === 'boll')!, params: { period: 3, stdDev: 2 } }
+    const data = evaluateMainPlot(boll, bars, new Map(), new Map(), true, '1d')
+    expect(data.upper[0].value).toBe(13)
+    expect(data.lower[0].value).toBe(9)
+    expect(evaluateMainPlotLast(boll, bars, undefined, '1d')).toEqual({ upper: 13, mid: 11, lower: 9 })
+  })
+
   it('MACD / RSI / KDJ / 量比在有效窗口输出数值且无数据时返 null', () => {
     const closes = Array.from({ length: 30 }, (_, i) => 10 + Math.sin(i / 3) * 2 + i * 0.2)
     const bars = makeBars(closes)

@@ -235,7 +235,7 @@ func (e *Engine) SetBrokerConnected(v bool) {
 	e.set.BrokerConnected = v
 	if !v {
 		// 断线回落时重置启动对账标记，重连后必须重新通过启动三方对账才允许开仓。
-		e.liveStartupReconciled = false
+		e.clearLiveProofLocked()
 	}
 	e.mu.Unlock()
 }
@@ -243,7 +243,7 @@ func (e *Engine) SetBrokerConnected(v bool) {
 func (e *Engine) BrokerConnected() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.set.BrokerConnected
+	return e.set.BrokerConnected && (e.store == nil || e.liveProofLocked())
 }
 
 // GrantLive 打开 LIVE 总闸（M13-T05 唯一开闸路径）：
@@ -252,6 +252,8 @@ func (e *Engine) BrokerConnected() bool {
 //  3. 运行证据准入就绪（RunEvidenceReady ∧ 连续≥20 真实交易日，M09 决策3 门槛）；
 //  4. 先持久留痕（strategy_config 键）后翻闸门——留痕写不进去绝不生效。
 func (e *Engine) GrantLive(ctx context.Context, operator string) (admission.Report, error) {
+	e.liveGrantMu.Lock()
+	defer e.liveGrantMu.Unlock()
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
 		return admission.Report{}, fmt.Errorf("%w: 放行必须记录批准人", ErrInvalid)
@@ -291,8 +293,10 @@ func (e *Engine) GrantLive(ctx context.Context, operator string) (admission.Repo
 
 // RevokeLive 收权：同样要求已审计留痕且记录操作人。与放行相反，先关闸门再清持久留痕：
 // 收权是刹车，留痕清不掉（库忙、CAS 冲突）时本进程也必须立即停单，同时如实报错——
-// 持久授权仍在，重启会恢复放行，调用方须重试。
+// 持久授权仍在，启动时以较新的收权审计拦截旧授权，调用方仍须重试。
 func (e *Engine) RevokeLive(ctx context.Context, operator string) error {
+	e.liveGrantMu.Lock()
+	defer e.liveGrantMu.Unlock()
 	operator = strings.TrimSpace(operator)
 	if operator == "" {
 		return fmt.Errorf("%w: 收权必须记录操作人", ErrInvalid)
@@ -310,7 +314,7 @@ func (e *Engine) RevokeLive(ctx context.Context, operator string) error {
 	}
 	e.SetLiveEnabled(false)
 	if err := store.ClearLiveGrant(ctx); err != nil {
-		return fmt.Errorf("本次运行已停止实盘，但持久授权未清除，重启后会恢复，请重试收权: %w", err)
+		return fmt.Errorf("本次运行已停止实盘，但持久授权未清除，请重试收权并核对配置: %w", err)
 	}
 	return nil
 }

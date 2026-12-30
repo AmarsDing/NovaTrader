@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -74,12 +75,14 @@ type Engine struct {
 	liveBlocked           string     // 通道被准入声明停用的原因；非空时 LIVE 新单直接按此拒绝
 	liveStartupReconciled bool       // 实盘连接后是否已通过启动三方对账
 	liveLastReconciledAt  time.Time
+	liveProofChannel      string
 	evidenceOKUntil       time.Time // 运行证据「合格」结论的短缓存，见 runEvidenceReady
 	guard                 liveGuard // 实盘在途委托的进程内证据（发单/撤单时刻、退避），见 live_guard.go
 	hitl                  *HITLManager
 	cashRepo              *CashRepoManager
 	algo                  *AlgoExecutor
 	mu                    sync.Mutex
+	liveGrantMu           sync.Mutex
 	now                   func() time.Time
 	log                   *log.Helper
 	corpActionAt          map[string]time.Time // 各账本上次检查除权登记的时间
@@ -121,7 +124,7 @@ func (e *Engine) HasStore() bool { return e != nil && e.store != nil }
 func (e *Engine) LiveStartupReconciled() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.liveStartupReconciled
+	return e.liveProofLocked()
 }
 
 func (e *Engine) Place(ctx context.Context, req PlaceRequest) (Order, error) {
@@ -145,10 +148,10 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		return Order{}, fmt.Errorf("%w: 委托字段不完整", ErrInvalid)
 	}
 	if _, err := symbol.Parse(req.Symbol); err != nil {
-		return Order{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return Order{}, inputRejected{fmt.Errorf("%w: %v", ErrInvalid, err)}
 	}
 	if req.Side != string(brokerif.Buy) && req.Side != string(brokerif.Sell) {
-		return Order{}, fmt.Errorf("%w: 方向只能是 buy 或 sell", ErrInvalid)
+		return Order{}, inputRejected{fmt.Errorf("%w: 方向只能是 buy 或 sell", ErrInvalid)}
 	}
 	book, err := bookOf(req.Account)
 	if err != nil {
@@ -160,7 +163,7 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 		return existing, nil
 	}
 	if req.Source == "manual" && strings.TrimSpace(req.Operator) == "" {
-		return Order{}, fmt.Errorf("%w: 手动下单必须填写操作人", ErrInvalid)
+		return Order{}, inputRejected{fmt.Errorf("%w: 手动下单必须填写操作人", ErrInvalid)}
 	}
 	if req.SignalID != "" {
 		if validator, ok := e.store.(SignalOrderValidator); ok {
@@ -237,8 +240,14 @@ func (e *Engine) place(ctx context.Context, req PlaceRequest) (Order, error) {
 			// 三道闸过了但出口没装配是装配缺陷，fail-closed：宁可拒单也不让委托进无法执行的待确认窗。
 			return reject("实盘券商出口未装配")
 		}
+		if !e.liveProofLocked() || order.Channel != e.liveProofChannel {
+			return reject("当前实盘通道尚未通过完整三方对账")
+		}
 	}
 	if err := e.prepareDay(ctx, book, true, false); err != nil {
+		if errors.Is(err, ErrInvalid) {
+			return Order{}, inputRejected{err}
+		}
 		return Order{}, err
 	}
 	cash, err = e.cash(ctx, book)
@@ -450,7 +459,7 @@ func (e *Engine) Preview(ctx context.Context, req PlaceRequest) (OrderPreviewRes
 		reasons = append(reasons, "手动下单必须填写操作人")
 	}
 	if err == nil && book == BookLive {
-		if !e.set.BrokerConnected {
+		if !e.set.BrokerConnected || !e.liveProofLocked() {
 			reasons = append(reasons, "实盘柜台通道尚未接入或未完成对账")
 		}
 		if !e.set.LiveEnabled {
@@ -1011,6 +1020,9 @@ func (e *Engine) confirm(ctx context.Context, clientID string) (out Order, refus
 		}
 		if !e.set.BrokerConnected {
 			return Order{}, nil, fmt.Errorf("%w: 柜台通道未连接", ErrInvalid)
+		}
+		if !e.liveProofLocked() || order.Channel != e.liveProofChannel {
+			return Order{}, nil, fmt.Errorf("%w: 当前实盘通道须重新核对", ErrInvalid)
 		}
 		if err := e.liveChannelReady(order); err != nil {
 			return Order{}, nil, err

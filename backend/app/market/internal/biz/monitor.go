@@ -239,10 +239,14 @@ func (u *Usecase) IntradayAlerts(ctx context.Context, day time.Time, minPct floa
 			}
 		}
 		for _, s := range u.watch.Symbols(now) {
-			if !seen[s] {
+			if s != "" && !seen[s] {
 				seen[s] = true
 				out = append(out, s)
 			}
+		}
+		// 仓储将空代码列表解释为全市场。只看候选时空池应直接返回空结果。
+		if len(out) == 0 {
+			return []IntradayAlertRow{}, nil
 		}
 		symbols = out
 	}

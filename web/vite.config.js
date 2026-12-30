@@ -18,6 +18,7 @@ export default defineConfig({
   envPrefix: ['VITE_', 'TAURI_'],
   server: {
     // 统一号段 9410-9450：容器 Web 9410 / 本地 Dev 9411
+    host: '127.0.0.1',
     port: 9411,
     strictPort: true,
   },

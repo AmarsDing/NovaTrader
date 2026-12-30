@@ -16,6 +16,7 @@ export interface LadderMiniStep {
 }
 
 export interface LadderMiniModel {
+  asOf?: string
   sealed: number
   broken: number
   /** 封板率（sealed / (sealed+broken)）；总数为 0 时 null（显「—」，不冒充 0%）。 */
@@ -37,6 +38,7 @@ import { computed } from 'vue'
 import NtEmpty from '@/ui/NtEmpty.vue'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
 import { intText, ratioPct } from '@/utils/format'
+import { formatDateTime, formatMinute } from '@/utils/time'
 
 const props = withDefaults(
   defineProps<{
@@ -83,6 +85,10 @@ function tierTone(height: number): string {
       <p class="lmini__sealtext">
         封板率 <b>{{ ratioPct(model.sealRate, 0) }}</b>
         <span class="lmini__sealnum">封 {{ intText(model.sealed) }} / 炸 {{ intText(model.broken) }}</span>
+      </p>
+      <p class="lmini__sealtext nt-tabular">
+        涨停名单 <time :title="formatDateTime(model.asOf)">{{ formatMinute(model.asOf) || '—' }}</time>
+        · 炸板率 {{ ratioPct(total ? model.broken / total : null) }}（{{ model.broken }}/{{ total }}）
       </p>
     </div>
     <p v-if="!total" class="lmini__none">今日暂无涨停个股</p>

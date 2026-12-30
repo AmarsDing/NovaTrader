@@ -237,7 +237,7 @@ function onSelectTask(val: string | number) {
       <!-- 4 槽核心 KPI 1px 发丝线矩阵（至多 1 枚焦点数字走 --nt-text-0） -->
       <div class="wf__kpis">
         <div class="wf__kpi wf__kpi--focal">
-          <span class="wf__k">OOS 效率比 (E_OOS / E_IS)</span>
+          <span class="wf__k" title="样本外夏普 / 样本内夏普">OOS 效率比</span>
           <span
             class="wf__v mono"
             :class="
@@ -251,7 +251,7 @@ function onSelectTask(val: string | number) {
             "
           >
             <template v-if="summary?.sharpeEfficiencyRatio != null">{{ ratioPct(summary.sharpeEfficiencyRatio, 1) }}</template>
-            <NtMissing v-else label="—" :reason="offline ? '离线待同步' : '需正 IS 夏普的滚动前推任务'" />
+            <NtMissing v-else label="—" :reason="offline ? '离线待同步' : '需正样本内夏普'" />
           </span>
         </div>
 
@@ -281,7 +281,7 @@ function onSelectTask(val: string | number) {
               {{ summary.windows.length }} 折
               <small>· P{{ summary.purgeDays ?? '—' }}/E{{ summary.embargoDays ?? '—' }}</small>
             </template>
-            <NtMissing v-else label="—" :reason="offline ? '离线待同步' : '未运行 Walk-Forward'" />
+            <NtMissing v-else label="—" :reason="offline ? '离线待同步' : '未运行滚动验证'" />
           </span>
         </div>
       </div>
@@ -294,7 +294,7 @@ function onSelectTask(val: string | number) {
             <template v-if="monteCarlo?.runs != null">
               {{ monteCarlo.runs }} 次 · 块长 {{ monteCarlo.block ?? '—' }} · {{ monteCarlo.method || 'Politis-Romano' }}
             </template>
-            <template v-else>待报告下发 monte_carlo 分位数</template>
+            <template v-else>待生成分位数报告</template>
           </span>
         </header>
         <div class="wf__mc-grid">
@@ -308,21 +308,21 @@ function onSelectTask(val: string | number) {
                 <small>/</small>
                 <em :class="pnlClass(monteCarlo.returnP95)">{{ signedPct(monteCarlo.returnP95, 1) }}</em>
               </template>
-              <NtMissing v-else label="—" reason="报告未返回 Monte Carlo 分位数" />
+              <NtMissing v-else label="—" reason="暂无收益分位数" />
             </span>
           </div>
           <div class="wf__mc-cell">
             <span class="wf__k">回撤 CVaR 95%</span>
             <span class="wf__mc-val mono down">
               <template v-if="monteCarlo?.drawdownCVaR95 != null">{{ ddPct(monteCarlo.drawdownCVaR95, 2) }}</template>
-              <NtMissing v-else label="—" reason="未返回 drawdown_cvar95" />
+              <NtMissing v-else label="—" reason="暂无尾部回撤" />
             </span>
           </div>
           <div class="wf__mc-cell">
             <span class="wf__k">亏损概率 LossProb</span>
             <span class="wf__mc-val mono" :class="(monteCarlo?.lossProb ?? 0) >= 0.35 ? 'wf-bad' : ''">
               <template v-if="monteCarlo?.lossProb != null">{{ ratioPct(monteCarlo.lossProb, 1) }}</template>
-              <NtMissing v-else label="—" reason="未返回 loss_prob" />
+              <NtMissing v-else label="—" reason="暂无亏损概率" />
             </span>
           </div>
           <div class="wf__mc-cell">
@@ -331,7 +331,7 @@ function onSelectTask(val: string | number) {
             </span>
             <span class="wf__mc-val mono" :class="(monteCarlo?.ddBreach ?? 0) >= 0.2 ? 'wf-warn' : ''">
               <template v-if="monteCarlo?.ddBreach != null">{{ ratioPct(monteCarlo.ddBreach, 1) }}</template>
-              <NtMissing v-else label="—" reason="未返回 dd_breach" />
+              <NtMissing v-else label="—" reason="暂无破阈概率" />
             </span>
           </div>
         </div>
@@ -459,6 +459,7 @@ function onSelectTask(val: string | number) {
 
 .wf__body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 12px;
 }
@@ -484,6 +485,7 @@ function onSelectTask(val: string | number) {
 .wf__kpi,
 .wf__mc-cell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 8px 10px;
   background: var(--nt-data-bg);
@@ -524,7 +526,14 @@ function onSelectTask(val: string | number) {
   font-weight: 600;
   line-height: 20px;
   color: var(--nt-text-1);
-  white-space: nowrap;
+  white-space: normal;
+}
+
+.wf__mc-val :deep(.nt-missing-inline),
+.wf__v :deep(.nt-missing-inline) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wf__mc-val em {

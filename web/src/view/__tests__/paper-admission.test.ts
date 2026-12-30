@@ -123,7 +123,7 @@ it('W3c 授权模态：证据未达标锁提交，达标后走审计端点授权
     expect(revokeLive).not.toHaveBeenCalled()
     /* 回执即翻闸后真信：不再补 GET（初载+手动核验=2），界面直接翻「已开」。 */
     expect(vi.mocked(getAdmission).mock.calls.length).toBe(2)
-    expect(w.text()).toContain('实盘执行权限：已开')
+    expect(w.text()).toContain('实盘授权已开，柜台已核平')
   } finally {
     w.unmount()
   }
@@ -137,7 +137,7 @@ it('W3c 已开态：模态改收回确认（不再摆前置清单），确认走
   const w = mount(PaperAdmission)
   try {
     await flushPromises()
-    expect(w.text()).toContain('实盘执行权限：已开')
+    expect(w.text()).toContain('实盘授权已开，柜台已核平')
     await w
       .findAll('button')
       .find((b) => b.text().includes('已开'))!

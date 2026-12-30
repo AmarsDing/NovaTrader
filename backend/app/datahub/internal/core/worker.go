@@ -67,6 +67,9 @@ func (w *Worker) jobs() []scheduler.Job {
 	return []scheduler.Job{
 		{Name: "datahub.macro", Spec: "50 7 * * *", Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainMacro)},
 		{Name: "datahub.security", Spec: "0 8 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 2, Run: day(biz.DomainSecurity)},
+		// 盘前八点可能仍是昨日行情。集合竞价后和盘后再核验一次当日名录，不沿用过期时间。
+		{Name: "datahub.security_auction", Spec: "18 9 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 1, MaxDelay: 8 * time.Minute, Run: day(biz.DomainSecurity)},
+		{Name: "datahub.security_close", Spec: "12 15 * * *", TradingDayOnly: true, Timeout: 3 * time.Minute, Retry: 1, MaxDelay: 2 * time.Hour, Run: day(biz.DomainSecurity)},
 		// 板块成分逐板块抓（~500 个 × 3 类榜单）且东财客户端 QPS=2，5 分钟会稳定超时（D-05）；
 		// 实测一轮约 15 分钟，域预算 25 分钟、作业上限 30 分钟留出失败定性余量。
 		// 放 03:20 而不是 08:10：成分是 T-1 口径，早跑不影响正确性；3 次尝试即使全耗时也在
@@ -295,6 +298,19 @@ func (w *Worker) scheduleLoop(ctx context.Context) {
 	}
 }
 
+// 15:00 起交易日历已是 PostClose，撮合结果还在分批到达。给 15:05 定稿留两分钟。
+// 不延长交易时段，也不唤醒其他盘中采集器。
+func snapshotDue(sess tradecal.Session, now, lastClosePoll time.Time) bool {
+	if biz.InQuoteSession(sess) {
+		return true
+	}
+	if sess.Phase != tradecal.PostClose {
+		return false
+	}
+	t := now.In(tradecal.Shanghai())
+	return t.Minute() < 3 && now.Sub(lastClosePoll) >= 15*time.Second
+}
+
 func (w *Worker) snapshotLoop(ctx context.Context) {
 	defer w.wg.Done()
 	every := 3 * time.Second
@@ -303,6 +319,7 @@ func (w *Worker) snapshotLoop(ctx context.Context) {
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
+	var lastClosePoll time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -311,9 +328,13 @@ func (w *Worker) snapshotLoop(ctx context.Context) {
 			if !w.col.Pipeline().DomainEnabled(biz.DomainSnapshot) {
 				continue
 			}
-			sess, err := w.cal.SessionAt(time.Now())
-			if err != nil || !biz.InQuoteSession(sess) {
+			now := time.Now()
+			sess, err := w.cal.SessionAt(now)
+			if err != nil || !snapshotDue(sess, now, lastClosePoll) {
 				continue
+			}
+			if sess.Phase == tradecal.PostClose {
+				lastClosePoll = now
 			}
 			if _, err := w.col.CollectSnapshot(biz.OpenRunTrace(ctx)); err != nil && ctx.Err() == nil {
 				w.log.Errorf("snapshot: %v", err)

@@ -76,6 +76,7 @@ type Repo interface {
 	UpdateBackfill(ctx context.Context, job BackfillJob) error
 	GetBackfill(ctx context.Context, id int) (BackfillJob, error)
 	PendingBackfills(ctx context.Context) ([]BackfillJob, error)
+	RecentBackfills(ctx context.Context, limit int) ([]BackfillJob, error)
 	// ListBackfills 按域/状态/创建时间下界查补办任务（D10 sunk 确认与限频判断用；
 	// domain 空=不限域，statuses 空=不限状态）。含已终态任务，与 PendingBackfills 互补。
 	ListBackfills(ctx context.Context, domain string, statuses []string, since time.Time) ([]BackfillJob, error)

@@ -111,7 +111,11 @@ func NewRunner(uc *biz.Usecase, calibration biz.CalibrationRepo, store scheduler
 			Retry:          2,
 			MaxDelay:       90 * time.Minute,
 			Run: func(ctx context.Context) error {
-				return uc.GenerateAIReview(ctx, time.Now())
+				now := time.Now()
+				if err := uc.GenerateAIReview(ctx, now); err != nil {
+					return err
+				}
+				return reviewOutcome(ctx, uc, now, "ai")
 			},
 		},
 		// 15:55 AI 周报（P1-7b）：只在本 ISO 周最后一个交易日生成，落 kind=ai_week 并发 strategy.review 事件。
@@ -132,7 +136,10 @@ func NewRunner(uc *biz.Usecase, calibration biz.CalibrationRepo, store scheduler
 				if !last {
 					return nil // 非本周最后交易日，跳过（下个交易日还在本 ISO 周内）
 				}
-				return uc.GenerateWeeklyReview(ctx, now)
+				if err := uc.GenerateWeeklyReview(ctx, now); err != nil {
+					return err
+				}
+				return reviewOutcome(ctx, uc, now, "ai_week")
 			},
 		},
 		// 16:20 AI 分校准：当日日线落库后重算历史胜率。盘中首次用到时也会在后台算一次。
@@ -188,5 +195,20 @@ func (r *Runner) loop(ctx context.Context, every time.Duration, fn func(context.
 		case <-t.C:
 			fn(ctx)
 		}
+	}
+}
+
+func reviewOutcome(ctx context.Context, uc *biz.Usecase, day time.Time, kind string) error {
+	_, stats, _, _, _, err := uc.Review(ctx, day, kind)
+	if err != nil {
+		return err
+	}
+	switch stats["quality"] {
+	case "complete":
+		return nil
+	case "degraded":
+		return scheduler.Degraded
+	default:
+		return scheduler.Partial
 	}
 }

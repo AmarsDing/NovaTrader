@@ -8,13 +8,17 @@ import { classifyApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import NtButton from '@/ui/NtButton.vue'
 import NtInput from '@/ui/NtInput.vue'
-import { getHost, getHttpPort, getWsPort, setHost, setHttpPort, setWsPort } from '@/utils/endpoint'
+import { getHost, getHttpPort, getWsPort, setEndpoint } from '@/utils/endpoint'
+import { refreshProduct } from '@/utils/product'
+import NtHint from '@/ui/NtHint.vue'
 import { messageOf } from '@/utils/format'
 
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 
+const form = ref<HTMLFormElement | null>(null)
+const missing = ref<'username' | 'password' | ''>('')
 const username = ref('')
 const password = ref('')
 const host = ref(getHost())
@@ -36,6 +40,11 @@ const showStartHint = computed(
   () => Boolean(auth.error) && classifyApiError(auth.error).kind === 'network',
 )
 
+watch([username, password], () => {
+  missing.value = ''
+  auth.error = ''
+})
+
 function toggleNodeSettings() {
   nodeSettingsTouched.value = true
   nodeSettingsOpen.value = !nodeSettingsOpen.value
@@ -56,12 +65,15 @@ function goNext() {
 }
 
 function applyEndpoint() {
-  host.value = setHost(host.value)
-  httpPort.value = String(setHttpPort(httpPort.value))
-  wsPort.value = String(setWsPort(wsPort.value))
+  const endpoint = setEndpoint(host.value, httpPort.value, wsPort.value)
+  host.value = endpoint.host
+  httpPort.value = endpoint.httpPort
+  wsPort.value = endpoint.wsPort
 }
 
+let checkSeq = 0
 async function check() {
+  const seq = ++checkSeq
   try {
     applyEndpoint()
   } catch (err) {
@@ -69,18 +81,35 @@ async function check() {
     return
   }
   const port = getHttpPort()
-  health.value = (await healthz()) ? `${port} 可达` : `${port} 无响应`
+  health.value = '检测中'
+  const ok = await healthz()
+  if (seq === checkSeq) health.value = ok ? `${port} 可达` : `${port} 无响应`
 }
 
 async function onSubmit() {
+  if (auth.loading) return
+  missing.value = !username.value.trim() ? 'username' : !password.value ? 'password' : ''
+  if (missing.value) {
+    const field = missing.value === 'username' ? 'username' : 'current-password'
+    form.value?.querySelector<HTMLInputElement>(`input[autocomplete="${field}"]`)?.focus()
+    return
+  }
   try {
     applyEndpoint()
   } catch (err) {
+    ++checkSeq
     health.value = messageOf(err)
+    nodeSettingsOpen.value = true
     return
   }
   const ok = await auth.login(username.value, password.value)
-  if (ok) goNext()
+  if (ok) {
+    await refreshProduct()
+    if (auth.token) goNext()
+  } else if (showStartHint.value) {
+    ++checkSeq
+    health.value = '登录请求未连通'
+  }
 }
 
 async function onLocal() {
@@ -102,15 +131,15 @@ onMounted(check)
         </div>
       </div>
 
-      <form class="form" @submit.prevent="onSubmit">
-        <NtInput v-model="username" label="账号" placeholder="用户名 / 邮箱" autocomplete="username" />
-        <NtInput v-model="password" label="密码" type="password" placeholder="••••••••" autocomplete="current-password" />
+      <form ref="form" class="form" @submit.prevent="onSubmit">
+        <NtInput v-model="username" :invalid="missing === 'username'" label="账号" placeholder="用户名 / 邮箱" autocomplete="username" />
+        <NtInput v-model="password" :invalid="missing === 'password'" label="密码" type="password" placeholder="••••••••" autocomplete="current-password" />
 
         <div class="node-box">
           <div class="node-bar">
-            <p class="status" :class="`status--${healthTone}`" role="status" :title="`${health} · ${portLabel}`">
+            <p class="status" :class="`status--${healthTone}`" :role="healthTone === 'bad' ? 'alert' : 'status'" :title="`${health} · ${portLabel}`">
               <span class="status__dot" aria-hidden="true" />
-              <span>{{ healthTone === 'ok' ? '后台已连接' : healthTone === 'checking' ? '正在检测后台' : '连不上后台，请先启动后台服务' }}</span>
+              <span>{{ healthTone === 'ok' ? '后台已连接' : healthTone === 'checking' ? '正在检测后台' : health }}</span>
             </p>
             <button
               type="button"
@@ -122,6 +151,7 @@ onMounted(check)
               <span>连接设置</span>
               <span class="node-toggle__caret" :class="{ open: nodeSettingsOpen }" aria-hidden="true">▾</span>
             </button>
+            <NtHint text="网页版在当前会话保存登录令牌。使用公用电脑时，请在离开前退出账号。" />
           </div>
 
           <div v-if="nodeSettingsOpen" id="login-node-settings" class="node-panel">
@@ -133,15 +163,16 @@ onMounted(check)
           </div>
         </div>
 
-        <p v-if="auth.error" class="err" role="alert">{{ auth.error }}<span v-if="showStartHint">——先启动后台服务（admin）再登录</span></p>
+        <p v-if="missing" class="err" role="alert">{{ missing === 'username' ? '请输入账号' : '请输入密码' }}</p>
+        <p v-else-if="auth.error" class="err" role="alert">{{ showStartHint ? '登录请求失败，请检查连接设置后重试。' : auth.error }}</p>
 
-        <NtButton type="submit" variant="primary" block :loading="auth.loading">
+        <NtButton type="submit" variant="primary" size="lg" block :loading="auth.loading">
           {{ auth.loading ? '验证中…' : '登录' }}
         </NtButton>
         <NtButton v-if="auth.canLocal" block @click="onLocal">先进去看看（不连后台，没有真实数据）</NtButton>
       </form>
 
-      <p class="hint">登录凭证只保存在这台电脑的系统凭据库里。没连上后台时，界面会写「没取到」，不会编数字。</p>
+
     </div>
   </BlankLayout>
 </template>
@@ -252,6 +283,7 @@ onMounted(check)
 
 .status {
   margin: 0;
+  margin-right: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -281,10 +313,4 @@ onMounted(check)
   color: var(--nt-danger);
 }
 
-.hint {
-  margin: 16px 0 0;
-  font-size: var(--nt-fs-caption);
-  line-height: 1.5;
-  color: var(--nt-text-3);
-}
 </style>

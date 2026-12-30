@@ -98,7 +98,8 @@ func (uc *Usecase) scoreFactorShadow(ctx context.Context, repo FactorShadowRepo)
 		return 0, err
 	}
 	now := uc.now()
-	if !now.Before(backtest.Day(next).Add(shadowCloseBy)) {
+	deadline := backtest.Day(next).Add(shadowCloseBy)
+	if !now.Before(deadline) {
 		uc.log.Warnf("factor shadow: %s 已错过次日开盘前的打分时间，不补记", day.Format("2006-01-02"))
 		return 0, nil
 	}
@@ -123,7 +124,7 @@ func (uc *Usecase) scoreFactorShadow(ctx context.Context, repo FactorShadowRepo)
 	if len(todo) == 0 {
 		return 0, nil
 	}
-	p, gaps, err := uc.shadowPanel(ctx, day.AddDate(0, 0, -shadowLookback), day)
+	p, gaps, notes, err := uc.shadowPanel(ctx, day.AddDate(0, 0, -shadowLookback), day, true)
 	if err != nil {
 		return 0, err
 	}
@@ -131,7 +132,6 @@ func (uc *Usecase) scoreFactorShadow(ctx context.Context, repo FactorShadowRepo)
 	if last < 0 || !p.Days[last].Equal(day) {
 		return 0, fmt.Errorf("%w：%s 没有日线", ErrShadowNotReady, day.Format("2006-01-02"))
 	}
-	var notes []string
 	if gaps[last] {
 		return 0, fmt.Errorf("%w：%s 的日线不完整", ErrShadowNotReady, day.Format("2006-01-02"))
 	}
@@ -147,8 +147,13 @@ func (uc *Usecase) scoreFactorShadow(ctx context.Context, repo FactorShadowRepo)
 		if err != nil {
 			return false, err
 		}
+		scoredAt := uc.now()
+		if !scoredAt.Before(deadline) {
+			uc.log.Warnf("factor shadow: %s 计算完成时已过次日开盘前的打分时间，不补记", day.Format("2006-01-02"))
+			return false, nil
+		}
 		return repo.SaveFactorShadow(ctx, FactorShadowRun{
-			Day: day, Variant: variant, WeightID: factor.DailyComposite, WeightHash: hash, ScoredAt: uc.now(),
+			Day: day, Variant: variant, WeightID: factor.DailyComposite, WeightHash: hash, ScoredAt: scoredAt,
 			Universe: res.Universe, Scored: len(res.Rows), Notes: append(append(append([]string{}, notes...), res.Notes...), extra...),
 		}, res.Rows)
 	}
@@ -237,7 +242,7 @@ func (uc *Usecase) settleFactorShadow(ctx context.Context, repo FactorShadowRepo
 	if len(days) <= factor.ShadowHold+factor.ShadowRoll {
 		return 0, nil // 最早的一天也还没到期，不必读行情
 	}
-	p, gaps, err := uc.shadowPanel(ctx, first.AddDate(0, 0, -45), closed)
+	p, gaps, _, err := uc.shadowPanel(ctx, first.AddDate(0, 0, -45), closed, false)
 	if err != nil || len(p.Days) == 0 {
 		return 0, err
 	}
@@ -306,21 +311,33 @@ func countTrue(v []bool) int {
 }
 
 // shadowPanel 读沪深 A 股日线（与评测样本一致，不含北交所）。gaps 标出行情明显不全的交易日。
-func (uc *Usecase) shadowPanel(ctx context.Context, from, to time.Time) (*factor.Panel, []bool, error) {
+func (uc *Usecase) shadowPanel(ctx context.Context, from, to time.Time, scoring bool) (*factor.Panel, []bool, []string, error) {
 	days, err := uc.src.TradingDays(ctx, from, to)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	bars, err := uc.src.DailyBars(ctx, from, to)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	names, err := uc.src.Names(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	// 可选的短历史补充只给本次打分使用，不影响结算、其他数据源或行情库。
+	var notes []string
+	if scoring {
+		var note string
+		bars, note, err = shadowWarmup(ctx, days, bars, uc.now())
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("factor shadow: 预热日档校验失败: %w", err)
+		}
+		if note != "" {
+			notes = append(notes, note)
+		}
 	}
 	p, gaps := buildShadowPanel(days, bars, names)
-	return p, gaps, nil
+	return p, gaps, notes, nil
 }
 
 func buildShadowPanel(days []time.Time, bars map[string][]backtest.DayBar, names map[string][]backtest.NameSpan) (*factor.Panel, []bool) {

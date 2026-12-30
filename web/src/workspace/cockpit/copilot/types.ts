@@ -131,7 +131,7 @@ export function sliceRunes(text: string, max: number): string {
 /**
  * 将已勾选的上下文胶囊安全序列化到后端现有 `pane`（≤64 rune）与 `question`（≤500 rune）字段中：
  * - 未启用任何额外附件时保持原始 `paneBase` 与 `question` 原封不动；
- * - 启用附件时优先保留用户问题正文，将上下文前缀按剩余 rune 配额压缩拼入，严格不超后端上限。
+ * - 优先保留正文，只携带能完整放入的上下文及对应标签，避免半个价格或信号改变原意。
  */
 export function serializeAskWithContext(input: {
   question: string
@@ -146,41 +146,23 @@ export function serializeAskWithContext(input: {
   const rawQuestion = (input.question || '').trim()
   const active = input.attachments.filter((item) => item.enabled)
 
-  if (!active.length) {
-    return {
-      question: sliceRunes(rawQuestion, maxQ),
-      pane: sliceRunes(basePane, maxPane),
-      attachedCount: 0,
-    }
+  const body = sliceRunes(rawQuestion, maxQ)
+  const parts: string[] = []
+  const tags = new Set<string>([sliceRunes(basePane, maxPane)])
+  let remaining = maxQ - countRunes(body) - countRunes('[上下文]  | ')
+  for (const item of active) {
+    const part = `${item.label}:${item.summary}`.trim()
+    const cost = countRunes(part) + (parts.length ? 1 : 0)
+    const tag = item.paneTag.trim()
+    if (cost > remaining || (tag && !tags.has(tag) && countRunes([...tags, tag].join('|')) > maxPane)) continue
+    if (tag) tags.add(tag)
+    parts.push(part)
+    remaining -= cost
   }
-
-  const paneTags = active.map((a) => a.paneTag.trim()).filter(Boolean)
-  const pane = sliceRunes([basePane, ...new Set(paneTags)].join('|'), maxPane)
-
-  const qRunes = countRunes(rawQuestion)
-  if (qRunes >= maxQ) {
-    return { question: sliceRunes(rawQuestion, maxQ), pane, attachedCount: active.length }
-  }
-
-  const ctxParts = active
-    .map((a) => `${a.label}:${a.summary}`.trim())
-    .filter(Boolean)
-  if (!ctxParts.length) {
-    return { question: rawQuestion, pane, attachedCount: active.length }
-  }
-
-  const wrapperOverhead = countRunes('[上下文]  | ')
-  const budgetForCtx = maxQ - qRunes - wrapperOverhead
-  if (budgetForCtx <= 8) {
-    return { question: rawQuestion, pane, attachedCount: active.length }
-  }
-
-  const ctxBody = sliceRunes(ctxParts.join('；'), budgetForCtx)
-  const combined = `[上下文] ${ctxBody} | ${rawQuestion}`
   return {
-    question: sliceRunes(combined, maxQ),
-    pane,
-    attachedCount: active.length,
+    question: parts.length ? `[上下文] ${parts.join('；')} | ${body}` : body,
+    pane: [...tags].join('|'),
+    attachedCount: parts.length,
   }
 }
 
@@ -576,7 +558,10 @@ function toCitations(ids: unknown, validation?: SseValidationReport | null): Deb
 
 function extractInvalidationPrice(redline: string): number | null {
   if (!redline) return null
-  const m = redline.match(/(?:跌破|破位|止损|低于|下破|红线)[^\d]{0,6}(\d+(?:\.\d{1,3})?)\s*(?:元)?/)
+  // "跌破 MA10 的 6.5 元" 中的 10 是周期。"量比低于 1" 也不是价格。
+  // 只在同一条件内提取带元单位的价位，裸数字仅接受紧跟价格触发词的写法。
+  const m = redline.match(/(?:跌破|失守|破位|止损|低于|下破|红线)[^，,。；;、\n]{0,14}?(?<![\d.])(\d+(?:\.\d{1,3})?)\s*元/)
+    ?? redline.match(/(?:跌破|失守|破位|止损|股价低于|收盘价低于|红线|下破)(?:价|位)?[为在至：:\s]*([\d]+(?:\.\d{1,3})?)(?=$|[，,。；;、\n）)]|\s*(?:即|则|附近|以下|一线))/)
   if (!m) return null
   const parsed = Number(m[1])
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null

@@ -142,7 +142,7 @@ defineExpose({ refresh: () => load(true) })
 
 const shown = computed(() =>
   rows.value
-    .filter((r) => (only.value === 'all' ? true : only.value === 'holding' ? r.holding : !r.holding))
+    .filter((r) => (only.value === 'all' ? true : only.value === 'holding' ? r.holding : watch.value.includes(r.symbol)))
     .slice(0, 20),
 )
 const today = formatDate(new Date())
@@ -184,7 +184,11 @@ function handleOpenF10(symbol: string) {
       <span>情报接口返回异常，未能核验持仓与关注消息。</span>
       <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
     </div>
-    <p v-else-if="!rows.length" class="nd-blank">已核验：持仓和关注池里的票最近没有新情报（或尚未添加持仓与关注）。</p>
+    <p v-else-if="!shown.length" class="nd-blank" role="status">
+      <template v-if="only === 'holding'">{{ account.positions.length ? '当前持仓暂无新情报。' : '当前没有持仓。' }}</template>
+      <template v-else-if="only === 'watch'">{{ watch.length ? '当前关注列表暂无新情报。' : '当前没有关注标的。' }}</template>
+      <template v-else>持仓和关注列表暂无新情报。</template>
+    </p>
     <table v-else class="nd-tbl">
       <thead>
         <tr>

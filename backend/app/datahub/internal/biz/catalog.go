@@ -125,10 +125,10 @@ var sourceBook = []sourceBookRow{
 	},
 	{
 		Name:     SourceSina,
-		Domains:  []string{DomainSnapshot},
+		Domains:  []string{DomainSnapshot, DomainSecurity, DomainDailyBar, DomainMinuteBar},
 		FeeTier:  FeeFree,
 		Official: false, Requires: RequiresNone, Via: ViaGoDirect,
-		Notes:    "快照备用源（§1.2）",
+		Notes:    "快照、当日名录、停复牌与收盘日线、分钟交叉核验（§1.2）",
 		RiskNote: "必须带 Referer，高频 403（§2.1）",
 	},
 	{

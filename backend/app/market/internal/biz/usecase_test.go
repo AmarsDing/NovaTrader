@@ -301,9 +301,9 @@ func (f *fakeRepo) ListLhbSeatProfiles(_ context.Context, tag string, limit int)
 }
 
 type fakeSnaps struct {
-	snaps       []market.Snapshot
-	allCalls    int
-	getOneCalls int
+	snaps        []market.Snapshot
+	allCalls     int
+	getOneCalls  int
 	getManyCalls int
 }
 
@@ -353,6 +353,38 @@ func (p *fakePub) Publish(_ context.Context, subject string, payload any) error 
 }
 
 // 一只股票从开盘到封板、到收盘定稿，验证落库和事件的完整链路。
+func TestRefreshReportsImpossibleMinute(t *testing.T) {
+	day := time.Date(2026, 9, 15, 0, 0, 0, 0, tradecal.Shanghai())
+	const sym = "920055.BJ"
+	repo := &fakeRepo{stocks: []market.StockInfo{{Symbol: sym, Name: "测试"}}}
+	snaps := &fakeSnaps{}
+	pub := &fakePub{subs: map[string]int{}, last: map[string]any{}}
+	uc := NewUsecase(repo, snaps, pub, NewConfig(nil), log.DefaultLogger)
+	ctx := context.Background()
+	if err := uc.Warmup(ctx, day.Add(8*time.Hour+40*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s := market.Snapshot{Symbol: sym, Time: day.Add(14*time.Hour + 58*time.Minute + 59*time.Second),
+		Source: "tencent", Open: 24.88, High: 24.88, Low: 24.07, Last: 24.27, Volume: 190500, Amount: 4665355}
+	refresh := func(now time.Time) {
+		s.AsOf = s.Time
+		snaps.snaps = []market.Snapshot{s}
+		if err := uc.Refresh(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh(s.Time)
+	s.Time = s.Time.Add(time.Minute)
+	refresh(s.Time)
+	s.Time = s.Time.Add(time.Second)
+	s.Source, s.Volume, s.Amount, s.Last = "sina", 190649, 4667804.75, 24.5
+	refresh(s.Time.Add(time.Minute))
+	if len(repo.minute) != 0 || len(repo.issues) != 1 || repo.issues[0].Check != "minute_turnover" ||
+		repo.issues[0].Symbol != sym || repo.issues[0].Detail["volume"] != int64(149) {
+		t.Fatalf("异常分钟进入持久化或未上报 %+v %+v", repo.minute, repo.issues)
+	}
+}
+
 func TestUsecaseDayLifecycle(t *testing.T) {
 	sh := tradecal.Shanghai()
 	day := time.Date(2026, 9, 15, 0, 0, 0, 0, sh)
@@ -381,13 +413,15 @@ func TestUsecaseDayLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var vol int64
+	var turnover float64
 	tick := func(hh, mm, ss int, last float64, sealed bool) {
 		t.Helper()
 		ts := day.Add(time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute + time.Duration(ss)*time.Second)
 		vol += 10000
+		turnover += 10000 * last
 		s := market.Snapshot{
 			Symbol: sym, Time: ts, AsOf: ts, PreClose: 10, Open: 10.2, High: last, Low: 10.1, Last: last,
-			Volume: vol, Amount: float64(vol) * last, Bid: [][2]float64{{last - 0.01, 100}},
+			Volume: vol, Amount: turnover, Bid: [][2]float64{{last - 0.01, 100}},
 		}
 		if sealed {
 			s.Bid = [][2]float64{{last, 5e5}}
@@ -512,11 +546,11 @@ func TestRefreshRecordsLiveMicroSnapshotsAndAuctionPersistsMicroFactors(t *testi
 
 	// 1. 09:15-09:25 期间只调用 Refresh（绝不提前轮询 CallAuctionBoard）
 	feed := []struct {
-		ts    time.Time
-		px    float64
-		vol   int64
-		bidV  float64
-		askV  float64
+		ts   time.Time
+		px   float64
+		vol  int64
+		bidV float64
+		askV float64
 	}{
 		{at(9, 18, 0), 10.9, 0, 2_000_000, 100_000},
 		{at(9, 20, 5), 10.2, 0, 200_000, 100_000},

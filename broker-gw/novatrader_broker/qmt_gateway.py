@@ -521,6 +521,7 @@ class XtQuantBackend:
             "symbol": str(getattr(o, "stock_code", "") or ""),
             "side": self._side_from_code(getattr(o, "order_type", None)),
             "price": float(getattr(o, "price", 0.0) or 0.0),
+            "price_type": self._reported_price_type(getattr(o, "price_type", None)),
             "volume": int(getattr(o, "order_volume", 0) or 0),
             "state": state,
             "broker_ack": state not in {"PENDING", "REJECTED", "UNKNOWN"},
@@ -546,6 +547,16 @@ class XtQuantBackend:
             "amount": amt,
             "traded_time": float(getattr(t, "traded_time", 0) or 0),
         }
+
+    def _reported_price_type(self, value) -> str:
+        if value is None:
+            return ""
+        for key, name in (("FIX_PRICE", "limit"), ("MARKET_PEER_PRICE_FIRST", "opponent"),
+                          ("MARKET_SH_CONVERT_5_CANCEL", "best5_cancel"),
+                          ("MARKET_SZ_CONVERT_5_CANCEL", "best5_cancel"), ("LATEST_PRICE", "market")):
+            if getattr(self._xtconstant, key, None) == value:
+                return name
+        return ""
 
     def _price_type_code(self, pt: str, sym: str) -> int:
         c = self._xtconstant

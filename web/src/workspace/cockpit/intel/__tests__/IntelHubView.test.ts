@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
   hotWords: vi.fn(),
   timeline: vi.fn(),
   getBars: vi.fn(),
+  getWatchlist: vi.fn(),
 }))
 
 vi.mock('@/api/causal', () => ({
@@ -70,6 +71,7 @@ vi.mock('@/api/intel', () => ({
   SOURCE_TIER_LABEL: { A: '法定披露', B: '媒体研报', C: '快讯社交' },
 }))
 vi.mock('@/api/market', () => ({
+  getWatchlist: m.getWatchlist,
   getBars: m.getBars,
   getRegRisk: m.getRegRisk,
   getSeatStats: m.getSeatStats,
@@ -79,6 +81,8 @@ vi.mock('@/stores/auth', () => ({
 }))
 
 import IntelHubView from '../../IntelHubView.vue'
+import { useSymbolStore } from '@/stores/symbol'
+import NtSelect from '@/ui/NtSelect.vue'
 import { useAiRequestStore } from '@/stores/ai-request'
 import { resetReachabilityState } from '@/utils/offline-guard'
 
@@ -547,6 +551,69 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     m.seedCausalGraph.mockResolvedValue({ nodesUpserted: 18, edgesUpserted: 24 })
   })
 
+  it('追踪先校验代码，同一交易日的每条情报均有独立标签，降级与空态按接口来源显示', async () => {
+    m.getBars.mockResolvedValue(Array.from({ length: 40 }, (_, i) => ({
+      time: new Date(Date.UTC(2026, 11, i - 10)).toISOString(), close: 100 + i,
+    })))
+    m.timeline.mockResolvedValue({ sentiment: null, items: Array.from({ length: 8 }, (_, i) => ({
+      id: String(i), time: `2026-12-${i < 6 ? 28 : 29}T0${i}:00:00Z`, title: `消息${i}`, kind: 'news',
+    })) })
+    m.getWatchlist.mockResolvedValue([{ symbols: ['600519.SH'] }])
+    m.getBriefing.mockResolvedValue({
+      degraded: true, reason: '模型不可用：llm: unavailable: tier "large" not configured', risks: [' '],
+      news: [], evidence: [], positions: [], watchlist: [],
+    })
+    m.getSeatStats.mockResolvedValue({ found: false, rows: [], tradeDate: '2026-12-29', asOf: '' })
+    m.hotWords.mockResolvedValue([])
+    const w = mount(IntelHubView, { attachTo: document.body, global: { stubs: {
+      IntelLimitThemes: true, SymbolName: true, teleport: true, NtCausalGraph: true, NtCarBoxplot: true,
+    } } })
+    await flushPromises()
+    await w.get('.seat-name-btn').trigger('click')
+    expect(w.get('.seat-detail').text()).toContain('机构专用')
+    await w.get('.nt-modal [aria-label="关闭"]').trigger('click')
+    const input = w.get('.hub-code-form input')
+    const submit = () => w.get('.hub-code-form').trigger('submit')
+    const originalCode = useSymbolStore().code
+    await input.setValue('abc')
+    await submit()
+    expect(input.attributes('aria-invalid')).toBe('true')
+    expect(m.getBars).not.toHaveBeenCalled()
+    expect(useSymbolStore().code).toBe(originalCode)
+    await input.setValue('000001')
+    await submit()
+    await flushPromises()
+    expect(m.getBars).toHaveBeenCalledTimes(1)
+    expect(useSymbolStore().code).toBe('000001.SZ')
+    const labels = w.findAll('.anchor__pill')
+    expect(labels).toHaveLength(8)
+    const xs = labels.map(el => Number(el.attributes('x')))
+    for (const [i, label] of labels.entries()) {
+      if (i) expect(xs[i] - xs[i - 1]).toBeGreaterThan(32)
+      await label.trigger('click')
+      expect(w.get('.anchor-card__title').text()).toBe(`消息${i}`)
+    }
+    expect(w.findAll('.anchor__dot')).toHaveLength(2)
+    expect(w.get('.brief__reason').text()).toContain('尚未配置')
+    expect(w.find('[aria-label="风险提示"]').exists()).toBe(false)
+    expect(w.get('[aria-label="席位追踪"]').text()).toContain('暂无席位统计快照')
+    const mine = w.get('[aria-label="和我有关"]')
+    await mine.findAll('button').find(b => b.text() === '持仓')!.trigger('click')
+    expect(mine.text()).toContain('当前没有持仓')
+    const calendar = w.get('[aria-label="事件日历"]')
+    await calendar.findAll('button').find(b => b.text().includes('登记'))!.trigger('click')
+    await flushPromises()
+    const add = w.get('.nt-modal__foot .nt-btn--primary')
+    await add.trigger('click')
+    await flushPromises()
+    expect(w.get('.cal-modal-form [role="alert"]').text()).toContain('事件说明')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('事件说明')
+    await w.get('input[aria-label="事件日期"]').setValue('2026-02-30')
+    await add.trigger('click')
+    expect(w.get('.cal-modal-form [role="alert"]').text()).toContain('有效日期')
+    w.unmount()
+  })
+
   it('渲染三栏 Bento（叙事雷达+政策Diff / 因果图谱+龙虎榜四维席位 / CAR+持仓冲击），含后验概率条与陷阱预警', async () => {
     const w = mount(IntelHubView, {
       global: {
@@ -802,6 +869,20 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     await flushPromises()
     expect(document.body.textContent || w.text()).toContain('量化主导陷阱')
     expect(document.body.textContent || w.text()).toContain('拉萨天团预警')
+  })
+
+  it('没有持仓时也按叙事关联的字符串画像号读取详情，不使用线程号或不安全的数字', async () => {
+    m.getHoldingShock.mockResolvedValueOnce({ items: [] })
+    m.listNarratives.mockResolvedValueOnce({ total: 2, narratives: [
+      { id: 11, title: '利率', threadKey: 'macro-rate-cut', profileId: '901', clusterId: '501' },
+      { id: 18, title: '测试', threadKey: 'test', profileId: '99999999999999999', clusterId: '700' },
+    ] })
+    const w = mount(IntelHubView, { global: { stubs: { NtCausalGraph: true, NtCarBoxplot: true, NtIntelPriceTrack: true, IntelSeats: true } } })
+    await flushPromises()
+    expect(m.getEventImpact).toHaveBeenCalledWith(901, expect.objectContaining({ idType: 'profile' }))
+    expect(m.getEventImpact).toHaveBeenCalledWith(700, expect.objectContaining({ idType: 'cluster' }))
+    expect(m.getEventImpact.mock.calls.map(([id]) => id)).not.toContain(18)
+    w.unmount()
   })
 
   it('接口首条为低新颖度折叠叙事时，仍自动选中 I(t) 最高的主栏叙事作为初始焦点', async () => {
@@ -1271,6 +1352,57 @@ describe('IntelHubView 3-Zone 因果叙事与龙虎榜席位生态终端', () =>
     await drillBtn!.trigger('click')
     expect(w.emitted('inspect-symbol')?.[0]).toEqual(['600519.SH'])
     expect(w.emitted('navigate')?.[0]).toEqual(['command'])
+  })
+
+  it('PIT 重新查询雷达和图谱，拒绝未来创建或更新的版本，实时回切不再携带截止时间', async () => {
+    const w = mount(IntelHubView, { global: { stubs: {
+      NtCausalGraph: true, NtCarBoxplot: true, NtIntelPriceTrack: true,
+      IntelMine: true, IntelLimitThemes: true, IntelCalendar: true, IntelSeats: true, NtSelect: true,
+    } } })
+    await flushPromises()
+    const pit = w.getComponent(NtSelect)
+    const past = '2000-01-01T00:00:00Z'
+    const future = '2100-01-01T00:00:00Z'
+    m.listNarratives.mockResolvedValueOnce({ narratives: [
+      { id: 30, threadKey: 'visible', title: '截止可见', createdAt: past, updatedAt: past },
+      { id: 31, threadKey: 'new', title: '未来新增', createdAt: future, updatedAt: future },
+      { id: 32, threadKey: 'changed', title: '未来改写', createdAt: past, updatedAt: future },
+    ] })
+    pit.vm.$emit('update:modelValue', '30')
+    await flushPromises()
+    const asOf = m.listNarratives.mock.lastCall?.[0].asOf
+    expect(Date.parse(asOf)).toBeLessThan(Date.now())
+    expect(m.queryCausalGraph.mock.lastCall?.[0].asOf).toBe(asOf)
+    expect(m.getHoldingShock.mock.lastCall?.[0].asOf).toBe(asOf)
+    expect(w.findAll('.ncard')).toHaveLength(1)
+    expect(w.get('.ncard').text()).toContain('截止可见')
+    pit.vm.$emit('update:modelValue', '')
+    await flushPromises()
+    expect(m.listNarratives.mock.lastCall?.[0].asOf).toBeUndefined()
+    expect(w.get('.radar').text()).toContain('央行超预期下调')
+    w.unmount()
+  })
+
+  it('根节点 404 清除旧图，阶段筛选改选可见焦点，无匹配时清除焦点', async () => {
+    const w = mount(IntelHubView, { global: { stubs: {
+      NtCausalGraph: true, NtCarBoxplot: true, NtIntelPriceTrack: true,
+      IntelMine: true, IntelLimitThemes: true, IntelCalendar: true, IntelSeats: true,
+    } } })
+    await flushPromises()
+    expect(w.find('nt-causal-graph-stub').exists()).toBe(true)
+    m.queryCausalGraph.mockRejectedValueOnce(Object.assign(new Error('节点无效'), { status: 404 }))
+    await w.get('.ncard.is-selected').trigger('click')
+    await flushPromises()
+    expect(w.find('nt-causal-graph-stub').exists()).toBe(false)
+    expect(w.get('.bento-slot--graph').text()).toContain('暂无有效传导节点')
+    await w.findAll('.radar__stage-pill').find((b) => b.text() === '萌芽')!.trigger('click')
+    await flushPromises()
+    expect(w.get('.graph-focus-strip').text()).toContain('尚未生成画像的萌芽叙事')
+    await w.findAll('.radar__filter-pill')[1]!.trigger('click')
+    await flushPromises()
+    expect(w.find('.graph-focus-strip').exists()).toBe(false)
+    expect(w.find('nt-causal-graph-stub').exists()).toBe(false)
+    w.unmount()
   })
 
   it('空因果图谱展示「初始化种子图谱」CTA，点击调用 seedCausalGraph 并重新拉取图谱', async () => {

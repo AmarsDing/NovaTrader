@@ -625,7 +625,34 @@ describe('AiCopilotDrawer 真 SSE、控制栏、自愈与辩论集成', () => {
     expect(w.text()).toContain('3.2s')
   })
 
-  it('支持暂停、停止（Abort 秒停释放算力）以及未完成(N)检查点一键续跑', async () => {
+  it('档位键盘循环，满长正文不伪挂上下文，本地停止后忽略迟到事件', async () => {
+    let ctrl!: ControlledHandle
+    sseMocks.streamBrainAnalyze.mockImplementation((_body: unknown, opts: SseRequestOptions) => {
+      ctrl = makeControlledStream(opts)
+      return ctrl.handle
+    })
+    const w = mountDrawer({ open: true }, document.body)
+    await flushPromises()
+    const modes = w.findAll('.mode-pill')
+    await modes[0]!.trigger('keydown', { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(modes[2]!.element)
+    await modes[2]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(modes[0]!.attributes('aria-checked')).toBe('true')
+    await w.get('.ctx-chip').trigger('click')
+    expect(w.get('.rune-counter').text()).toBe('0/500')
+    await w.get('.ask-input').setValue('测'.repeat(500))
+    expect(w.get('.context-count').text()).toContain('0/1')
+    await w.findAll('button').find(b => b.text() === '深研')!.trigger('click')
+    await w.get('button[aria-label="停止"]').trigger('click')
+    ctrl.options.onFailed?.({ event: 'failed', id: '1', threadId: 'late', status: 'failed', error: '过期错误', raw: {} })
+    await flushPromises()
+    expect(w.get('.status-note').text()).toContain('服务端状态未知')
+    expect(w.text()).not.toContain('释放算力')
+    expect(w.text()).not.toContain('过期错误')
+    expect(sseMocks.abortBrainCheckpoint).not.toHaveBeenCalled()
+  })
+
+  it('支持暂停、停止以及未完成(N)检查点一键续跑', async () => {
     let runCtrl!: ControlledHandle
     sseMocks.streamBrainAnalyze.mockImplementation((_body: unknown, opts: SseRequestOptions) => {
       runCtrl = makeControlledStream(opts, 'thr-live-1')
@@ -661,12 +688,14 @@ describe('AiCopilotDrawer 真 SSE、控制栏、自愈与辩论集成', () => {
     await w.find('button[aria-label="暂停"]').trigger('click')
     expect(sseMocks.pauseBrainCheckpoint).toHaveBeenCalledWith('thr-live-1')
 
+    sseMocks.abortBrainCheckpoint.mockResolvedValueOnce({ ...SAMPLE_CHECKPOINT, threadId: 'thr-live-1', status: 'aborted' })
     await w.find('button[aria-label="停止"]').trigger('click')
     expect(runCtrl.abortSpy).toHaveBeenCalledTimes(1)
     expect(sseMocks.abortBrainCheckpoint).toHaveBeenCalledWith('thr-live-1')
     await flushPromises()
 
     // 任务中止后「继续」按钮必须保持禁用（后端拒绝恢复 aborted 检查点）
+    expect(w.get('.status-note').text()).toContain('服务端已确认研判中止')
     expect(w.find('button[aria-label="继续"]').attributes('disabled')).toBeDefined()
 
     // 从未完成(1)下拉菜单点击续跑 thr-paused-88
@@ -1022,6 +1051,7 @@ describe('AiCopilotDrawer 真 SSE、控制栏、自愈与辩论集成', () => {
   it('已缓存历史会话后后端转离线：CopilotIdleWorkspace 与 CheckpointDropdown 均以「离线缓存」徽标保持口径一致', async () => {
     sseMocks.listBrainCheckpoints
       .mockResolvedValueOnce([SAMPLE_CHECKPOINT])
+      .mockResolvedValueOnce([SAMPLE_CHECKPOINT])
       .mockRejectedValue(new Error('admin :2001 offline'))
 
     const w = mountDrawer({ open: true })
@@ -1040,6 +1070,56 @@ describe('AiCopilotDrawer 真 SSE、控制栏、自愈与辩论集成', () => {
     await w.find('.cp-trigger').trigger('click')
     await flushPromises()
     expect(w.find('.cp-menu__head').text()).toContain('离线缓存')
+  })
+
+  it('最近会话单独查询已完成记录，查看失败只重试读取，且不会启动模型或续跑', async () => {
+    const done = { ...SAMPLE_CHECKPOINT, threadId: 'done-ask', kind: 'ask', status: 'done', missingTasks: [] }
+    sseMocks.listBrainCheckpoints.mockImplementation(async (_limit: number, scope?: string) =>
+      scope === 'recent' ? [done] : [],
+    )
+    sseMocks.getBrainCheckpoint
+      .mockRejectedValueOnce(new Error('读取快照失败'))
+      .mockResolvedValueOnce({
+        ...done,
+        requestMeta: { question: '历史问题' },
+        completedStages: [{ ...SAMPLE_CHECKPOINT.completedStages[0], stage: 'ask', output: { answer: '历史回答' } }],
+      })
+    const w = mountDrawer({ open: true })
+    await flushPromises()
+    expect(sseMocks.listBrainCheckpoints).toHaveBeenCalledWith(30)
+    expect(sseMocks.listBrainCheckpoints).toHaveBeenCalledWith(5, 'recent')
+    expect(w.find('.cp-trigger').text()).toContain('未完成 (0)')
+    expect(w.find('.ws-count').text()).toBe('1')
+    await w.find('.session-act--restore').trigger('click')
+    await flushPromises()
+    expect(w.find('.err-box').text()).toContain('重试查看')
+    expect(w.findAll('.err-box button')).toHaveLength(1)
+    await w.find('.err-box button').trigger('click')
+    await flushPromises()
+    expect(sseMocks.getBrainCheckpoint.mock.calls).toEqual([['done-ask'], ['done-ask']])
+    expect(w.text()).toContain('历史问题')
+    expect(w.text()).toContain('历史回答')
+    expect(w.find('.err-box').exists()).toBe(false)
+    expect(sseMocks.streamBrainAsk).not.toHaveBeenCalled()
+    expect(sseMocks.streamBrainAnalyze).not.toHaveBeenCalled()
+    expect(sseMocks.resumeBrainCheckpoint).not.toHaveBeenCalled()
+  })
+
+  it('历史列表离线不影响未完成查询，反向离线也保留最近会话', async () => {
+    sseMocks.listBrainCheckpoints
+      .mockResolvedValueOnce([SAMPLE_CHECKPOINT])
+      .mockRejectedValueOnce(new Error('history offline'))
+      .mockRejectedValueOnce(new Error('unfinished offline'))
+      .mockResolvedValueOnce([{ ...SAMPLE_CHECKPOINT, status: 'done' }])
+    const w = mountDrawer({ open: true })
+    await flushPromises()
+    expect(w.find('.cp-trigger').text()).toContain('未完成 (1)')
+    await w.find('.session-empty--offline button').trigger('click')
+    await flushPromises()
+    expect(w.find('.session-act--restore').exists()).toBe(true)
+    expect(w.find('.session-empty--offline').exists()).toBe(false)
+    expect(w.findComponent(CheckpointDropdown).props('offline')).toBe(true)
+    expect(w.find('.cp-trigger').text()).toContain('未完成 (1)')
   })
 
   it('Esc 完整回焦契约：子菜单优先消费 Esc，再次按 Esc 关闭抽屉并将焦点还给触发源按钮', async () => {

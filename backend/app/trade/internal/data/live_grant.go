@@ -31,6 +31,11 @@ func (r *Repo) LoadLiveGrant(ctx context.Context) (biz.LiveGrant, bool, error) {
 	if err != nil {
 		return biz.LiveGrant{}, false, err
 	}
+	// 收权已被网关受理但配置清除失败时，禁止进程重启复活旧授权。
+	revoked, err := r.clientFor(ctx).AuditLog.Query().Where(auditlog.ActionEQ(biz.LiveGateAuditRevoke), auditlog.PhaseEQ("attempt"), auditlog.CreatedAtGTE(g.GrantedAt)).Exist(ctx)
+	if err != nil || revoked {
+		return biz.LiveGrant{}, false, err
+	}
 	return g, true, nil
 }
 

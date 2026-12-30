@@ -4428,8 +4428,9 @@ func (x *GetSecurityBasicsReply) GetMaxUpdateTime() string {
 // GetSeatStatsRequest 席位胜率时序。trade_date 默认最近一个已收盘交易日。
 type GetSeatStatsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	TradeDate     string                 `protobuf:"bytes,1,opt,name=trade_date,json=tradeDate,proto3" json:"trade_date,omitempty"` // 2006-01-02，空为今天（未收盘回退上一交易日）
-	Top           int32                  `protobuf:"varint,2,opt,name=top,proto3" json:"top,omitempty"`                             // 席位数上限（按 sample 倒序），默认 50，上限 200
+	TradeDate     string                 `protobuf:"bytes,1,opt,name=trade_date,json=tradeDate,proto3" json:"trade_date,omitempty"`        // 2006-01-02，空为今天（未收盘回退上一交易日）
+	Top           int32                  `protobuf:"varint,2,opt,name=top,proto3" json:"top,omitempty"`                                    // 席位数上限（按 sample 倒序），默认 50，上限 200
+	SplitScopes   bool                   `protobuf:"varint,3,opt,name=split_scopes,json=splitScopes,proto3" json:"split_scopes,omitempty"` // 从上榜原因分别统计单日榜和三日榜，各取 top。默认仍读历史汇总。
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4478,6 +4479,13 @@ func (x *GetSeatStatsRequest) GetTop() int32 {
 	return 0
 }
 
+func (x *GetSeatStatsRequest) GetSplitScopes() bool {
+	if x != nil {
+		return x.SplitScopes
+	}
+	return false
+}
+
 // SeatStatRow 一个席位一个基准日的滚动窗口胜率统计。收益率与胜率均为分数（0.0323 = 3.23%）。
 // 「没取到≠0」：sample/sample_t5 是事实列（上榜次数与 T+5 已发生次数），恒有值；
 // 六收益列只在有效样本（上榜日与 t+N 收盘均存在且为正）非空时返回——
@@ -4496,6 +4504,8 @@ type SeatStatRow struct {
 	AvgRetT5      *float64               `protobuf:"fixed64,10,opt,name=avg_ret_t5,json=avgRetT5,proto3,oneof" json:"avg_ret_t5,omitempty"`   // T+5 平均收益率
 	MedRetT5      *float64               `protobuf:"fixed64,11,opt,name=med_ret_t5,json=medRetT5,proto3,oneof" json:"med_ret_t5,omitempty"`   // T+5 中位数收益率
 	Source        string                 `protobuf:"bytes,12,opt,name=source,proto3" json:"source,omitempty"`
+	Scope         string                 `protobuf:"bytes,13,opt,name=scope,proto3" json:"scope,omitempty"`                                             // 1d、3d，未分榜时为空
+	NetBuyAmount  *float64               `protobuf:"fixed64,14,opt,name=net_buy_amount,json=netBuyAmount,proto3,oneof" json:"net_buy_amount,omitempty"` // 本榜窗口内买入减卖出
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4612,6 +4622,20 @@ func (x *SeatStatRow) GetSource() string {
 		return x.Source
 	}
 	return ""
+}
+
+func (x *SeatStatRow) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *SeatStatRow) GetNetBuyAmount() float64 {
+	if x != nil && x.NetBuyAmount != nil {
+		return *x.NetBuyAmount
+	}
+	return 0
 }
 
 // GetSeatStatsReply found=false 表示该基准日 seat_stats 无行（当日龙虎榜空或任务未跑）。
@@ -6993,11 +7017,12 @@ const file_api_market_v1_market_proto_rawDesc = "" +
 	"\x05codes\x18\x01 \x03(\tR\x05codes\"r\n" +
 	"\x16GetSecurityBasicsReply\x120\n" +
 	"\x04list\x18\x01 \x03(\v2\x1c.api.market.v1.SecurityBasicR\x04list\x12&\n" +
-	"\x0fmax_update_time\x18\x02 \x01(\tR\rmaxUpdateTime\"F\n" +
+	"\x0fmax_update_time\x18\x02 \x01(\tR\rmaxUpdateTime\"i\n" +
 	"\x13GetSeatStatsRequest\x12\x1d\n" +
 	"\n" +
 	"trade_date\x18\x01 \x01(\tR\ttradeDate\x12\x10\n" +
-	"\x03top\x18\x02 \x01(\x05R\x03top\"\xd1\x03\n" +
+	"\x03top\x18\x02 \x01(\x05R\x03top\x12!\n" +
+	"\fsplit_scopes\x18\x03 \x01(\bR\vsplitScopes\"\xa5\x04\n" +
 	"\vSeatStatRow\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\tR\x04seat\x12\x13\n" +
 	"\x05as_of\x18\x02 \x01(\tR\x04asOf\x12\x1a\n" +
@@ -7015,13 +7040,16 @@ const file_api_market_v1_market_proto_rawDesc = "" +
 	" \x01(\x01H\x04R\bavgRetT5\x88\x01\x01\x12!\n" +
 	"\n" +
 	"med_ret_t5\x18\v \x01(\x01H\x05R\bmedRetT5\x88\x01\x01\x12\x16\n" +
-	"\x06source\x18\f \x01(\tR\x06sourceB\x0e\n" +
+	"\x06source\x18\f \x01(\tR\x06source\x12\x14\n" +
+	"\x05scope\x18\r \x01(\tR\x05scope\x12)\n" +
+	"\x0enet_buy_amount\x18\x0e \x01(\x01H\x06R\fnetBuyAmount\x88\x01\x01B\x0e\n" +
 	"\f_win_rate_t1B\r\n" +
 	"\v_avg_ret_t1B\r\n" +
 	"\v_med_ret_t1B\x0e\n" +
 	"\f_win_rate_t5B\r\n" +
 	"\v_avg_ret_t5B\r\n" +
-	"\v_med_ret_t5\"\x8d\x01\n" +
+	"\v_med_ret_t5B\x11\n" +
+	"\x0f_net_buy_amount\"\x8d\x01\n" +
 	"\x11GetSeatStatsReply\x12\x1d\n" +
 	"\n" +
 	"trade_date\x18\x01 \x01(\tR\ttradeDate\x12\x14\n" +

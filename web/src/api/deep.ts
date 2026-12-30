@@ -276,6 +276,7 @@ export interface SectorRolesReport {
 }
 
 export interface SectorRolesQuery {
+  view?: 'screener'
   date?: string
   sector?: string
   top?: number
@@ -502,6 +503,7 @@ export async function fetchSectorRoles(
         date: query.date || undefined,
         sector: query.sector || undefined,
         top: query.top,
+        view: query.view,
         as_of: query.asOf || undefined,
       },
       signal: opts.signal,

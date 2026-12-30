@@ -1,6 +1,6 @@
 /**
  * 未读通知计数：订阅 alert 主题累计未读，StatusBar 角标读它。
- * 面板打开时 markRead 清零；start 幂等，由 StatusBar 首次挂载拉起。
+ * 打开面板后由实际未读行校正角标，只有明确标读才清除未读。
  * P2 告警漏斗落账（方案 §8.6）：feed 给 notify-center 消费、attention 给 PanelTab 角标消费；
  * 只存账不弹窗（弹窗归 utils/notify 漏斗），既有 alert 主题 unread/lastTitle 逻辑不动。
  */

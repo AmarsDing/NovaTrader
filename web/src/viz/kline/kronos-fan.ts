@@ -107,7 +107,7 @@ export function sanitizeFanPoints(points: readonly KronosFanPoint[] | undefined 
 }
 
 /**
- * Parse flat key-value Kronos factor entries (from getFactors(symbol, 'kronos')) into horizon fan points.
+ * Parse flat key-value Kronos factor entries into horizon fan points.
  * Supports multi-step naming (kronos_h1_p10..p90 / h1_p10 / p10_1 / p10_h1 / t1_p10 / step1_p10)
  * as well as single-step flat quantiles (kronos_p10..p90 / p10..p90).
  */
@@ -174,6 +174,24 @@ export function parseKronosFactorPoints(
   }
 
   return sanitizeFanPoints(rawPoints)
+}
+
+export function parseKronosCloseForecast(values: readonly { name: string; value: number | null }[]): KronosForecast | null {
+  // 日终截面也含其他模型的分位和概率，只接受明确标注来源的字段。
+  const entries = values.filter((item) => item.name.startsWith('kronos_') && Number.isFinite(item.value))
+  const kv = new Map(entries.map(({ name, value }) => [name, value]))
+  const prob = kv.get('kronos_up_prob')
+  const upsideProb = prob != null && prob >= 0 && prob <= 1 ? prob : null
+  const volatilityAmp = kv.get('kronos_vol_amp') ?? null
+  const points = parseKronosFactorPoints(entries)
+  if (!points.length && upsideProb == null && volatilityAmp == null) return null
+  const samples = kv.get('kronos_samples')
+  const anchor = kv.get('kronos_anchor_price')
+  return {
+    points, upsideProb, volatilityAmp, model: 'Kronos',
+    samples: samples != null && samples > 0 ? Math.round(samples) : null,
+    anchorPrice: anchor != null && anchor > 0 ? anchor : null,
+  }
 }
 
 /** Build HUD summary strictly respecting "没取到 != 0" (missing metrics stay null). */

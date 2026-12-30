@@ -23,7 +23,13 @@ export function normalizeNotifyDirection(raw: unknown): string | undefined {
 }
 
 export async function listMessages(query: Record<string, unknown> = {}): Promise<NotifyMessage[]> {
-  const data = await request('/api/notify/inbox', { query })
+  const data = await request('/api/notify/inbox', { query }).catch((error: unknown) => {
+    // 旧网关只有原始消息列表。鉴权、权限和网络错误原样向上传递。
+    if (error && typeof error === 'object' && 'status' in error && error.status === 404) {
+      return request('/api/notify/messages', { query })
+    }
+    throw error
+  })
   return asList(data, 'items', 'messages').map((row) => normalizeMessage(row))
 }
 

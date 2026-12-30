@@ -110,6 +110,10 @@ func aShareLimitPct(symbol string) float64 {
 	return 0.10
 }
 
+type latestEquityReader interface {
+	LatestEquity(context.Context, string, time.Time) (*float64, error)
+}
+
 // RunWhatIf 跑一次确定性组合压力沙盘推演，输出逐票冲击、跌停流动性锁死预警与 R17 降仓建议。
 func (uc *Usecase) RunWhatIf(ctx context.Context, req WhatIfRequest) (*WhatIfResult, error) {
 	book := strings.ToLower(strings.TrimSpace(req.Book))
@@ -140,7 +144,11 @@ func (uc *Usecase) RunWhatIf(ctx context.Context, req WhatIfRequest) (*WhatIfRes
 
 	baseEquity := req.TotalEquity
 	if baseEquity == nil && uc.repo != nil {
-		if eq, err := uc.repo.Equity(ctx, book, time.Time{}, uc.now()); err == nil && len(eq) > 0 {
+		if latest, ok := uc.repo.(latestEquityReader); ok {
+			if value, err := latest.LatestEquity(ctx, book, uc.now()); err == nil {
+				baseEquity = value
+			}
+		} else if eq, err := uc.repo.Equity(ctx, book, time.Time{}, uc.now()); err == nil && len(eq) > 0 {
 			v := eq[len(eq)-1].Equity
 			baseEquity = &v
 		}

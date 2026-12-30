@@ -9,7 +9,6 @@ import (
 	"server/app/trade/internal/biz"
 	"server/pkg/events"
 	"server/pkg/market"
-	"server/pkg/tradecal"
 
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/nats-io/nats.go"
@@ -26,10 +25,12 @@ func TestRuntimeMinuteBarUsesKnownLimitsForSealedMarkets(t *testing.T) {
 		t.Run(side, func(t *testing.T) {
 			ctx := context.Background()
 			mem := biz.NewMemStore()
-			if err := mem.Commit(ctx, biz.Batch{Cash: &biz.Cash{Book: biz.BookPaper, Cash: 1000000, DayStartDate: time.Now().In(tradecal.Shanghai()).Format("2006-01-02"), DayStartEquity: 1000000}, Positions: []biz.Position{{Book: biz.BookPaper, Symbol: "000001.SZ", Quantity: 100, Available: 100, AvgCost: 10, LastPrice: 10}}}); err != nil {
+			if err := mem.Commit(ctx, biz.Batch{Cash: &biz.Cash{Book: biz.BookPaper, Cash: 1000000, DayStartDate: "2026-12-24", DayStartEquity: 1000000}, Positions: []biz.Position{{Book: biz.BookPaper, Symbol: "000001.SZ", Quantity: 100, Available: 100, AvgCost: 10, LastPrice: 10}}}); err != nil {
 				t.Fatal(err)
 			}
 			e := biz.NewEngine(mem, allowCheck{}, biz.Settings{}, log.DefaultLogger)
+			mocked := time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC)
+			e.SetClock(func() time.Time { return mocked })
 			price := 11.
 			if side == "sell" {
 				price = 9
@@ -37,7 +38,7 @@ func TestRuntimeMinuteBarUsesKnownLimitsForSealedMarkets(t *testing.T) {
 			if _, err := e.Place(ctx, biz.PlaceRequest{ClientOrderID: side, Account: "SIM", Symbol: "000001.SZ", Side: side, Price: price, Volume: 100}); err != nil {
 				t.Fatal(err)
 			}
-			barTime := time.Now().UTC().Truncate(time.Minute).Add(2 * time.Minute)
+			barTime := mocked.Add(2 * time.Minute)
 			up, down := 11., 9.
 			bar := market.Bar{Symbol: "000001.SZ", Time: barTime, Open: price, High: price, Low: price, Close: price, Volume: 100000, LimitKnown: true, LimitUp: &up, LimitDown: &down}
 			env, err := events.New("market", events.SubjectMarketBar, "", map[string]any{"bars": []market.Bar{bar}})
@@ -77,11 +78,13 @@ func TestMinuteBarEnvelopeReachesSimulation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := biz.NewMemStore()
 			e := biz.NewEngine(store, allowCheck{}, biz.Settings{}, log.DefaultLogger)
+			mocked := time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC)
+			e.SetClock(func() time.Time { return mocked })
 			// 默认模拟撮合在开盘价上加一跳滑点，限价必须覆盖 10.01。
 			if _, err := e.Place(context.Background(), biz.PlaceRequest{ClientOrderID: "test", Account: "SIM", Symbol: "000001.SZ", Side: "buy", Price: 10.05, Volume: 100}); err != nil {
 				t.Fatal(err)
 			}
-			barTime := time.Now().UTC().Truncate(time.Minute).Add(2 * time.Minute)
+			barTime := mocked.Add(2 * time.Minute)
 			up, down := 11., 9.
 			payload := map[string]any{"bars": []market.Bar{{Symbol: "000001.SZ", Time: barTime, Open: 10, High: 10, Low: 10, Close: 10, Volume: 100000, LimitKnown: !tt.missingLimits, LimitUp: &up, LimitDown: &down}}}
 			body, err := json.Marshal(payload)

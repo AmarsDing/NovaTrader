@@ -297,6 +297,10 @@ func (e *engine) hashMeta() {
 		sd := e.data[s]
 		fmt.Fprintf(e.data0, "|%s|%d|%d", s, unixOrZero(sd.listDate), unixOrZero(sd.delist))
 		for _, n := range sd.names {
+			if n.Observed {
+				e.warnOnce("部分名称取自当时已采集的证券名录，按最近可见快照判断 ST。首次观测前与两次采集之间的更名可能缺失")
+				fmt.Fprint(e.data0, "|observed")
+			}
 			fmt.Fprintf(e.data0, "|%s|%d|%d", n.Name, unixOrZero(n.Start), unixOrZero(n.End))
 		}
 	}

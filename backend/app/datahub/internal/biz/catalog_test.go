@@ -235,8 +235,8 @@ func TestBuildCatalogReflectionAndMerging(t *testing.T) {
 		t.Fatalf("default_chain 漂移：%v", daily.DefaultChain)
 	}
 	// daily_bar 候选 = 链序优先（tushare/tdx_file），其余按表序：
-	// tdx_local → tdx_tcp → eastmoney → tdx_http_archive → baostock（均 declared）。
-	want := []string{SourceTushare, SourceTdxFile, SourceTdxLocal, SourceTdxTCP, SourceEastmoney, SourceTdxArchive, SourceBaostock}
+	// tdx_local → tdx_tcp → eastmoney → sina → tdx_http_archive → baostock（均 declared）。
+	want := []string{SourceTushare, SourceTdxFile, SourceTdxLocal, SourceTdxTCP, SourceEastmoney, SourceSina, SourceTdxArchive, SourceBaostock}
 	if len(daily.Candidates) != len(want) {
 		t.Fatalf("candidates 数 %d ≠ %d：%v", len(daily.Candidates), len(want), daily.Candidates)
 	}

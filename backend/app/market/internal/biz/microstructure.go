@@ -764,6 +764,15 @@ type SectorRolesReport struct {
 
 // SectorRoles 对指定板块（或当日热度前 top 个板块）执行四角色分类，并计算空间龙向板块成员的 Transfer Entropy 传染度。
 func (u *Usecase) SectorRoles(ctx context.Context, day time.Time, sectorCode string, top int, now time.Time) (*SectorRolesReport, error) {
+	return u.sectorRoles(ctx, day, sectorCode, top, now, true)
+}
+
+// ScreenerRoles 选股仅用截面角色、分数和风险提示，不需要逐分钟的传递熵与重复分组。
+func (u *Usecase) ScreenerRoles(ctx context.Context, day time.Time, sectorCode string, top int, now time.Time) (*SectorRolesReport, error) {
+	return u.sectorRoles(ctx, day, sectorCode, top, now, false)
+}
+
+func (u *Usecase) sectorRoles(ctx context.Context, day time.Time, sectorCode string, top int, now time.Time, includeEntropy bool) (*SectorRolesReport, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -896,7 +905,10 @@ func (u *Usecase) SectorRoles(ctx context.Context, day time.Time, sectorCode str
 	}
 
 	// 5. 按频率分别加载带时间戳的对数收益序列（绝不在同一板块内混用 1m 与 1d）
-	ret1m, ret1d := u.loadMemberTimedReturnSeries(ctx, allSyms, day)
+	var ret1m, ret1d map[string][]market.TimedReturn
+	if includeEntropy {
+		ret1m, ret1d = u.loadMemberTimedReturnSeries(ctx, allSyms, day)
+	}
 
 	// 6. 逐板块执行四角色分类与 Transfer Entropy 领滞传染评分（同板块统一频率 + 精确时间戳内连接）
 	sectors := make([]market.SectorRoleClassification, 0, len(targetCodes))
@@ -987,6 +999,16 @@ func (u *Usecase) SectorRoles(ctx context.Context, day time.Time, sectorCode str
 		}
 		// 先识别本板块 SpaceLeader，再基于「SpaceLeader 是否与至少 1 只同板块成员共享 >=12 个 1m 时间戳」
 		// 统一为全板块选定单一频率（1m 或 1d），杜绝跨频混算与龙头缺频。
+		name := names[code]
+		if name == "" {
+			name = u.SectorName(code)
+		}
+		if !includeEntropy {
+			section := market.ClassifySectorRoles(code, name, inputs)
+			section.Followers, section.SpaceLeaders, section.CapacityCores, section.TurnoverLeaders = nil, nil, nil, nil
+			sectors = append(sectors, section)
+			continue
+		}
 		preview := market.ClassifySectorRoles(code, "", inputs)
 		use1m := leaderCanUse1m(preview.SpaceLeaderSymbol, inputs, ret1m)
 		for idx := range inputs {
@@ -995,10 +1017,6 @@ func (u *Usecase) SectorRoles(ctx context.Context, day time.Time, sectorCode str
 			} else {
 				inputs[idx].TimedReturns = ret1d[inputs[idx].Symbol]
 			}
-		}
-		name := names[code]
-		if name == "" {
-			name = u.SectorName(code)
 		}
 		sectors = append(sectors, market.ClassifySectorRoles(code, name, inputs))
 	}

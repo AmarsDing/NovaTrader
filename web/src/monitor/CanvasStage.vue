@@ -19,6 +19,7 @@ import {
   hash01,
   hitNode,
   hitEdge,
+  overviewBounds,
   readStageTheme,
   reCurve,
   releaseCanvas,
@@ -441,7 +442,7 @@ watch(
 )
 
 function fitView() {
-  view = fitTransform(layout.bounds, cssW, cssH)
+  view = fitTransform(overviewBounds(layout), cssW, cssH)
   renderLoop.invalidate()
 }
 

@@ -34,6 +34,7 @@ const props = defineProps<{
   manualSide: 'buy' | 'sell'
   manualQuote: QuoteView | null
   manualQuoteBusy: boolean
+  lookupError?: string
   activeOrders: Order[]
   riskGates: RiskGateLamp[]
   nowTick: number
@@ -369,7 +370,8 @@ defineExpose({ prefill, triggerManualTrial })
       <header class="cabin-head">
         <div class="cabin-head__left">
           <div class="cabin-title-row">
-            <SymbolName :code="manualSymbol" mode="inline" />
+            <SymbolName v-if="manualSymbol" :code="manualSymbol" mode="inline" />
+            <span v-else>{{ manualQuoteBusy ? '查询中' : '待选证券' }}</span>
             <span class="side-pill" :class="manualSide === 'buy' ? 'up' : 'down'">
               快查 · {{ sideLabel(manualSide) }}
             </span>
@@ -382,10 +384,12 @@ defineExpose({ prefill, triggerManualTrial })
               :value="manualCodeInput"
               type="text"
               class="quick-lookup__in mono"
+              aria-label="证券代码"
+              :aria-invalid="Boolean(lookupError)"
               placeholder="输入代码如 600519"
               @input="emit('update:manualCodeInput', ($event.target as HTMLInputElement).value)"
             />
-            <NtButton size="sm" :loading="manualQuoteBusy" @click="emit('lookup')">查行情</NtButton>
+            <NtButton type="submit" size="sm" :loading="manualQuoteBusy">查行情</NtButton>
           </form>
         </div>
 
@@ -402,6 +406,7 @@ defineExpose({ prefill, triggerManualTrial })
         </div>
       </header>
 
+      <div v-if="lookupError" class="lookup-error" role="alert">{{ lookupError }}</div>
       <div v-if="matchedQuote" class="quote-mini mono">
         <span>涨停 <em class="up">{{ matchedQuote.limitUp > 0 ? price(matchedQuote.limitUp, manualSymbol) : '—' }}</em></span>
         <span>跌停 <em class="down">{{ matchedQuote.limitDown > 0 ? price(matchedQuote.limitDown, manualSymbol) : '—' }}</em></span>
@@ -429,7 +434,7 @@ defineExpose({ prefill, triggerManualTrial })
           </button>
         </div>
         <div class="quick-links">
-          <button type="button" class="nd-link" @click="emit('open-panel', 'market', { symbol: activeSymbol })">K线</button>
+          <button type="button" class="nd-link" :disabled="!activeSymbol" @click="emit('open-panel', 'market', { symbol: activeSymbol })">K线</button>
           <button type="button" class="nd-link nd-link--ai" @click="emit('open-ai')">✦智脑</button>
         </div>
       </div>
@@ -469,6 +474,7 @@ defineExpose({ prefill, triggerManualTrial })
         :symbol="activeSymbol"
         :side="activeSide"
         :external-quote="mergedTicketQuote"
+        :external-block="!activeSymbol ? (lookupError || '请先查询证券行情') : ''"
         :signal-stop="selected?.stop ?? null"
         :signal-position-pct="selected?.risk.requestedPct ?? null"
         :signal-context="signalContext"
@@ -492,6 +498,11 @@ defineExpose({ prefill, triggerManualTrial })
 
 .cabin-shell.is-live {
   border-top-color: var(--nt-danger);
+}
+
+.lookup-error {
+  color: var(--nt-danger);
+  font-size: var(--nt-fs-caption);
 }
 
 .cabin-shell.is-sim {

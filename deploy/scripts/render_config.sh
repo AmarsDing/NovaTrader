@@ -33,11 +33,14 @@ CFG="$OUT/config.yaml"
 # 历史坑（2026-11-03 44 实录）：原实现用 `(?m)^\s*key:` 形态正则，
 # 在部分 config.yaml 内容下触发指数级回溯，python3 卡死 >3min，部署卡在渲染步；
 # 改成线性扫描后同文件 <10ms，且语义等价（首个命中、保留行尾注释、未命中保持原样）。
-python3 - <<'PY' "$CFG" "${NTMCP_ENABLED:-false}"
+python3 - <<'PY' "$CFG" "${NTMCP_ENABLED:-false}" "${NT_TDX_TCP_ENABLED:-false}"
 import sys
 
 path = sys.argv[1]
 ntmcp_enabled = sys.argv[2].strip().lower()
+tdx_tcp_enabled = sys.argv[3].strip().lower()
+if tdx_tcp_enabled not in {"true", "false"}:
+    raise SystemExit("[render] NT_TDX_TCP_ENABLED 仅允许 true 或 false")
 
 with open(path, encoding="utf-8") as f:
     lines = f.readlines()
@@ -77,7 +80,7 @@ for keys, value in (
     (["admin", "websocket", "addr"], "0.0.0.0:2003"),
     (["tdx_local", "enabled"], "false"),
     (["tdx_file", "enabled"], "false"),
-    (["tdx_tcp", "enabled"], "false"),
+    (["tdx_tcp", "enabled"], tdx_tcp_enabled),
     (["akshare", "enabled"], "true"),
     (["baostock", "enabled"], "true"),
     (["akshare", "timeout"], "180s"),
@@ -97,6 +100,7 @@ with open(path, "w", encoding="utf-8", newline="\n") as f:
 
 print("[render] patched", path)
 print("[render] ntmcp.enabled =", ntmcp_enabled)
+print("[render] tdx_tcp.enabled =", tdx_tcp_enabled)
 if missing:
     print("[render] 未命中键（保持原样）:", ", ".join(missing))
 PY
@@ -120,7 +124,7 @@ sed -i \
   -e 's|^  url: nats://127.0.0.1:4222|  url: nats://nats:4222|' \
   "$CFG"
 
-# pyworker：容器服务名；Linux 无通达信 → 关闭 tdx_*；打开 baostock
+# pyworker：容器服务名；关闭依赖 Windows 的本地源，网络源只在显式选择时启动
 sed -i \
   -e 's|url: http://127.0.0.1:18080|url: http://pyworker:18080|g' \
   "$CFG"

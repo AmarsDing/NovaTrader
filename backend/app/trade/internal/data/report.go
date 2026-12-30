@@ -71,3 +71,15 @@ func (r *Repo) RecordDisposition(ctx context.Context, d biz.Disposition) (bool, 
 		Save(ctx)
 	return err == nil, err
 }
+
+func (r *Repo) LookupFillExec(ctx context.Context, book, clientOrderID, execID string) (biz.Fill, bool, error) {
+	row, err := r.clientFor(ctx).TradeFill.Query().Where(tradefill.BookEQ(book), tradefill.ClientOrderIDEQ(clientOrderID),
+		tradefill.ExecIDIn(fillExecKey(clientOrderID, execID), execID)).Only(ctx)
+	if ent.IsNotFound(err) {
+		return biz.Fill{}, false, nil
+	}
+	if err != nil {
+		return biz.Fill{}, false, err
+	}
+	return fillFrom(row), true, nil
+}

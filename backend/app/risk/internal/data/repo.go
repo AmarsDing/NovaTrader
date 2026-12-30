@@ -399,7 +399,7 @@ func (r *Repo) RefData(ctx context.Context, day time.Time) (map[string]biz.RefIn
 	}
 	out := make(map[string]biz.RefInfo, len(rows))
 	for _, row := range rows {
-		info := biz.RefInfo{ST: row.StFlag, Suspended: row.SuspendFlag}
+		info := biz.RefInfo{ST: row.StFlag, Suspended: row.SuspendFlag, StatusAsOf: row.UpdateTime}
 		if row.ListDate != nil {
 			info.ListDate = *row.ListDate
 		}

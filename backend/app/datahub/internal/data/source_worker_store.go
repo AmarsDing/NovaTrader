@@ -118,7 +118,7 @@ func (r *Repo) upsertSupplementBars(ctx context.Context, bars []biz.Bar, source 
 			for _, b := range part {
 				bulk = append(bulk, tx.MarketData.Create().SetSymbol(b.Symbol).SetBarTime(b.Time).SetFreq(b.Freq).SetOpen(b.Open).SetHigh(b.High).SetLow(b.Low).SetClose(b.Close).SetVolume(b.Volume).SetAmount(b.Amount).SetNillablePreClose(b.PreClose).SetSource(source))
 			}
-			return tx.MarketData.CreateBulk(bulk...).OnConflict(entsql.ConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq), entsql.UpdateWhere(entsql.EQ(marketdata.FieldSource, source))).Update(func(u *ent.MarketDataUpsert) {
+			return tx.MarketData.CreateBulk(bulk...).OnConflict(entsql.ConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq), entsql.UpdateWhere(entsql.ExprP("market_data.source = excluded.source"))).Update(func(u *ent.MarketDataUpsert) {
 				u.UpdateOpen()
 				u.UpdateHigh()
 				u.UpdateLow()
@@ -160,7 +160,7 @@ func (r *Repo) upsertSupplementMacro(ctx context.Context, items []biz.MacroPoint
 			if len(bulk) == 0 {
 				return nil
 			}
-			return tx.MacroSeries.CreateBulk(bulk...).OnConflict(entsql.ConflictColumns(macroseries.FieldCode, macroseries.FieldObsDate), entsql.UpdateWhere(entsql.EQ(macroseries.FieldSource, source))).Update(func(u *ent.MacroSeriesUpsert) { u.UpdateName(); u.UpdateValue(); u.UpdateUnit(); u.UpdateAsOf() }).Exec(ctx)
+			return tx.MacroSeries.CreateBulk(bulk...).OnConflict(entsql.ConflictColumns(macroseries.FieldCode, macroseries.FieldObsDate), entsql.UpdateWhere(entsql.ExprP("macro_series.source = excluded.source"))).Update(func(u *ent.MacroSeriesUpsert) { u.UpdateName(); u.UpdateValue(); u.UpdateUnit(); u.UpdateAsOf() }).Exec(ctx)
 		})
 	})
 }

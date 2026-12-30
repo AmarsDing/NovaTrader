@@ -6,18 +6,18 @@ import (
 	"time"
 
 	"server/app/backtest/internal/biz"
-	"server/ent/shadowsignal"
 )
 
 // 旧口径已完成的行会被重新打开一次；写回新口径后不再出现，ret_t1 可以被清空。
 func TestPostgresLegacyShadowReopensOnce(t *testing.T) {
 	client, ctx := datasetClient(t), context.Background()
-	client.ShadowSignal.Delete().Where(shadowsignal.DecisionID(987001)).ExecX(ctx)
-	row := client.ShadowSignal.Create().SetDecisionID(987001).SetSymbol("600001.SH").SetDecidedAt(time.Now()).SetRetT1(0.1).SetRetT5(0.2).SetStatus("done").SaveX(ctx)
+	decision := client.AgentDecision.Create().SetSymbol("600001.SH").SetModel("integration").SaveX(ctx)
+	t.Cleanup(func() { client.AgentDecision.DeleteOne(decision).Exec(ctx) })
+	row := client.ShadowSignal.Create().SetDecisionID(decision.ID).SetModel(decision.Model).SetSymbol(decision.Symbol).SetDecidedAt(time.Now()).SetRetT1(0.1).SetRetT5(0.2).SetStatus("done").SaveX(ctx)
 	t.Cleanup(func() { client.ShadowSignal.DeleteOne(row).Exec(ctx) })
 	r := NewRepo(client)
 	find := func() *biz.Shadow {
-		rows, err := r.OpenShadows(ctx)
+		rows, err := r.OpenShadowPage(ctx, row.ID-1, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -32,6 +32,15 @@ func TestPostgresLegacyShadowReopensOnce(t *testing.T) {
 	if s == nil {
 		t.Fatal("旧口径行没有重算")
 	}
+	client.AgentDecision.UpdateOne(decision).SetAiDegraded(true).ExecX(ctx)
+	if find() != nil {
+		t.Fatal("降级决策仍进入重算")
+	}
+	client.AgentDecision.UpdateOne(decision).SetAiDegraded(false).SetModel("different").ExecX(ctx)
+	if find() != nil {
+		t.Fatal("串错模型的影子进入重算")
+	}
+	client.AgentDecision.UpdateOne(decision).SetModel(decision.Model).ExecX(ctx)
 	s.RetT1, s.RetBasis = nil, biz.ShadowRetBasis
 	if err := r.UpdateShadow(ctx, *s); err != nil {
 		t.Fatal(err)

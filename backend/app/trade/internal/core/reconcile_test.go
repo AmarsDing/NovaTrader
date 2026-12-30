@@ -49,6 +49,16 @@ func newStubQMTClient(t *testing.T, snap qmt.AccountSnapshot) *qmt.Client {
 					Connected: true, TerminalReady: true,
 				})
 			case "/v1/qmt/snapshot":
+				snap.ObservedAt = float64(time.Now().Unix())
+				if snap.Trades == nil {
+					snap.Trades = []qmt.TradeReceipt{}
+				}
+				if snap.Orders == nil {
+					snap.Orders = []qmt.OrderReceipt{}
+				}
+				if snap.Positions == nil {
+					snap.Positions = []brokerif.Position{}
+				}
 				return mk(snap)
 			default:
 				return mk(map[string]any{})
@@ -186,7 +196,9 @@ func newStubQMTClientWithEvents(t *testing.T, snapFn func() qmt.AccountSnapshot,
 			case "/v1/qmt/health":
 				return mk(qmt.Health{Protocol: qmt.Protocol, Mode: "LIVE", AccountID: "QMT01", Connected: true, TerminalReady: true, CanOpenLive: true})
 			case "/v1/qmt/snapshot":
-				return mk(snapFn())
+				s := snapFn()
+				s.ObservedAt = float64(time.Now().Unix())
+				return mk(s)
 			case "/v1/events/poll":
 				return mk(evFn())
 			default:
@@ -247,6 +259,7 @@ func TestQMTReportIngestionCreditsFillAdvancesChaseAndGatesStartupReconcile(t *t
 	}
 
 	cli := newStubQMTClientWithEvents(t, func() qmt.AccountSnapshot { return snap }, func() qmt.EventPollResult { return evs })
+	e.AttachLiveBroker(biz.NewQMTLiveBroker(cli))
 	qtr := brokerif.NewTracker(time.Now())
 	if err := qtr.Transition(brokerif.Connected, time.Now()); err != nil {
 		t.Fatal(err)
@@ -310,7 +323,7 @@ func TestProbeLiveStaysClosedWhenStartupReconcileFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Broker reports 500 CNY cash mismatch -> startup reconcile fails!
-	badSnap := qmt.AccountSnapshot{AccountID: "QMT01", Available: 99_500, Balance: 99_500}
+	badSnap := qmt.AccountSnapshot{Positions: []brokerif.Position{}, Orders: []qmt.OrderReceipt{}, Trades: []qmt.TradeReceipt{}, AccountID: "QMT01", Available: 99_500, Balance: 99_500}
 	cli := newStubQMTClientWithEvents(t, func() qmt.AccountSnapshot { return badSnap }, func() qmt.EventPollResult { return qmt.EventPollResult{} })
 	qtr := brokerif.NewTracker(time.Now())
 	lc := &LiveChannel{QMTClient: cli, QMTTracker: qtr}

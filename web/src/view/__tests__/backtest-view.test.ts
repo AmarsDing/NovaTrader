@@ -120,6 +120,18 @@ describe('六步骨架（步骤序固定）', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    [-4.4089202572845325, '-4.41'],
+    [0, '0.00'],
+    [null, '—'],
+  ] as const)('结论卡夏普 %s 与对比表统一显示为 %s', async (sharpe, expected) => {
+    api.getReport.mockResolvedValue({ ...report, metrics: { ...report.metrics, sharpe } })
+    const wrapper = await openReport()
+    const card = wrapper.findAll('[data-step="conclusion"] .nt-stat').find((el) => el.get('.nt-stat__k').text() === '夏普')
+    expect(card?.get('.nt-stat__v').text()).toBe(expected)
+    wrapper.unmount()
+  })
+
   it('假设固定 8 格：声明填两格、六槽灰显「未声明」；原始参数 mono 原文展开', async () => {
     const wrapper = await openReport()
     const cells = wrapper.findAll('[data-step="assumptions"] [data-slot]')
@@ -204,7 +216,12 @@ describe('Wave 2 · Monte Carlo、Walk-Forward 创建、运行对比与出场分
     const submitBtn = wrapper.findAll('form button').find((b) => b.text().includes('建立 WF 任务'))!
     await submitBtn.trigger('click')
     await flushPromises()
-    expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'walkforward' }))
+    expect(api.createTask).toHaveBeenCalledWith({
+      kind: 'walkforward',
+      name: 'WF breakout_ref 2026-01-01',
+      config: { strategy: 'breakout_ref', freq: '1d', start: '2026-01-01', end: '2026-06-01' },
+      search: { method: 'random', train_days: 120, test_days: 40, purge_days: 3, embargo_days: 2 },
+    })
 
     // 勾选 2 组任务打开对比抽屉
     const pickBtns = wrapper.findAll('table button').filter((b) => b.text() === '选')
@@ -216,6 +233,52 @@ describe('Wave 2 · Monte Carlo、Walk-Forward 创建、运行对比与出场分
     await flushPromises()
     expect(wrapper.find('[data-testid="bt-compare-drawer"]').text()).toContain('回归 A')
     expect(wrapper.find('[data-testid="bt-compare-drawer"]').text()).toContain('回归 B')
+    wrapper.unmount()
+  })
+
+  it('单次不携带搜索设置，切回 WF 后按 search 提交短窗并保留 0 天禁入', async () => {
+    const wrapper = mount(BacktestView, mountOptions)
+    await flushPromises()
+    const choose = (name: string) => wrapper.findAll('.bt-kind-bar button').find((b) => b.text().includes(name))!.trigger('click')
+    await choose('滚动前推')
+    await wrapper.get('input[placeholder="breakout_ref"]').setValue('breakout_ref')
+    const dates = wrapper.findAll('input[placeholder="YYYY-MM-DD"]')
+    await dates[0].setValue('2026-12-16')
+    await dates[1].setValue('2026-12-28')
+    const numbers = wrapper.findAll('form input[type="number"]')
+    for (const [i, value] of ['1000000', '4', '2', '1', '0'].entries()) await numbers[i].setValue(value)
+    const config = { strategy: 'breakout_ref', freq: '1d', start: '2026-12-16', end: '2026-12-28', initial_cash: 1000000 }
+    await choose('单次回测')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.createTask).toHaveBeenCalledWith({ kind: 'single', name: 'breakout_ref 2026-12-16', config })
+    await choose('滚动前推')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.createTask).toHaveBeenLastCalledWith({
+      kind: 'walkforward', name: 'WF breakout_ref 2026-12-16', config,
+      search: { method: 'random', train_days: 4, test_days: 2, purge_days: 1, embargo_days: 0 },
+    })
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['120', '0', '训练窗和测试窗'],
+    ['40', '1.5', '训练窗和测试窗'],
+    ['3', '-1', '隔离和禁入'],
+    ['2', '', '隔离和禁入'],
+  ])('WF 天数无效时不创建任务（默认 %s，输入 %s）', async (placeholder, value, message) => {
+    const wrapper = mount(BacktestView, mountOptions)
+    await flushPromises()
+    await wrapper.findAll('.bt-kind-bar button').find((b) => b.text().includes('滚动前推'))!.trigger('click')
+    await wrapper.get('input[placeholder="breakout_ref"]').setValue('breakout_ref')
+    const dates = wrapper.findAll('input[placeholder="YYYY-MM-DD"]')
+    await dates[0].setValue('2026-12-16')
+    await dates[1].setValue('2026-12-28')
+    await wrapper.get(`input[placeholder="${placeholder}"]`).setValue(value)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('[role="alert"]').text()).toContain(message)
+    expect(api.createTask).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

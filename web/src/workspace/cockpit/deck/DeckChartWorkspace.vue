@@ -41,6 +41,7 @@ import SymbolName from '@/display/SymbolName.vue'
 import { useTradeStore } from '@/stores/trade'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
+import { highVpin, vpinLabel, vpinPercentile } from '@/workspace/cockpit/deck/vpin'
 import NtHint from '@/ui/NtHint.vue'
 import {
   apiFreqOf,
@@ -55,7 +56,7 @@ import { serverNow } from '@/utils/server-clock'
 import { inSession, shanghaiParts } from '@/utils/time'
 import type { DeskTicket } from '@/view/decision-desk'
 import type { SignalDraftContext } from '@/view/trade-draft'
-import { parseKronosFactorPoints } from '@/viz/kline/kronos-fan'
+import { parseKronosCloseForecast } from '@/viz/kline/kronos-fan'
 import { DEFAULT_PLOT_CONFIG, type PlotConfig } from '@/viz/kline/plot-config'
 import NtKline, {
   type AdjustPriceLinePayload,
@@ -502,11 +503,11 @@ const microPill = computed<{ tone: 'danger' | 'warn' | 'ok' | 'neutral'; text: s
     }
   }
   const ofi = ms.ofiWobi.available && ms.ofiWobi.ofi != null ? ms.ofiWobi.ofi.toFixed(2) : '—'
-  const vpinP = ms.vpin.available && ms.vpin.percentileRank != null ? `P${Math.round(ms.vpin.percentileRank * 100)}` : '—'
-  const highVpin = ms.vpin.available && ms.vpin.percentileRank != null && ms.vpin.percentileRank >= 0.9
+  const rank = vpinPercentile(ms)
+  const vpinP = vpinLabel(rank)
   const negOfi = ms.ofiWobi.available && ms.ofiWobi.ofi != null && ms.ofiWobi.ofi < 0
   return {
-    tone: highVpin ? 'warn' : negOfi ? 'warn' : 'ok',
+    tone: highVpin(rank) || negOfi ? 'warn' : 'ok',
     text: `OFI ${ofi} · VPIN ${vpinP}`,
     title: ms.degraded
       ? `降级微结构近似（${ms.degradeReasons.join('；') || '无 L2 五档'}）`
@@ -548,7 +549,7 @@ const divergenceBands = computed<DivergenceBand[]>(() => {
   const ms = props.microstructure
   const lastBar = bars.value[bars.value.length - 1]
   if (!ms || !ms.found || !lastBar) return []
-  const isVpinHigh = ms.vpin.available && ms.vpin.percentileRank != null && ms.vpin.percentileRank >= 0.9
+  const isVpinHigh = highVpin(vpinPercentile(ms))
   const isOfiNeg = ms.ofiWobi.available && ms.ofiWobi.ofi != null && ms.ofiWobi.ofi < 0
   if (!ms.fakeBreakout.detected && !isVpinHigh) return []
   const reason: DivergenceBand['reason'] =
@@ -565,19 +566,21 @@ const divergenceBands = computed<DivergenceBand[]>(() => {
       toTime: lastBar.time,
       reason,
       tone: ms.fakeBreakout.detected ? 'danger' : 'warn',
-      label: ms.fakeBreakout.detected ? '假突破背离' : 'VPIN>90%',
+      label: ms.fakeBreakout.detected ? '假突破背离' : 'VPIN≥P90',
     },
   ]
 })
 
+const kronosState = ref('暂缺')
+let kronosSeq = 0
 const kronosPillLabel = computed<string>(() => {
   if (!kronosEnabled.value) return 'Kronos 概率锥'
   const kf = kronosForecast.value
-  if (!kf) return 'Kronos —'
+  if (!kf) return 'Kronos — ' + kronosState.value
   if (kf.upsideProb != null && Number.isFinite(kf.upsideProb)) {
     return `Kronos ${(kf.upsideProb * 100).toFixed(0)}%`
   }
-  return 'Kronos 概率锥'
+  return kf.points.length ? 'Kronos 概率锥' : 'Kronos 无分位'
 })
 
 /* ── WS market 实时增量推送解析 -> BarAggregator -> NtKline.updateLast() ─── */
@@ -668,38 +671,14 @@ async function loadKronos(code: string, signal: AbortSignal) {
     kronosForecast.value = null
     return
   }
-  const res = await withOfflineSettlement(() => getFactors(code, 'kronos'), { timeoutMs: 2500, signal })
-  if (disposed || code !== props.symbol.trim()) return
-  if (!res.ok) {
-    kronosForecast.value = null
-    return
-  }
-  const first = res.data.find((r) => r.symbol.toUpperCase() === code.toUpperCase()) ?? res.data[0]
-  if (!first || !first.values.length) {
-    kronosForecast.value = null
-    return
-  }
-  const kv: Record<string, number | null> = {}
-  for (const item of first.values) kv[item.name] = item.value
-  const upsideProb = kv.kronos_up_prob ?? kv.upside_prob ?? null
-  const volatilityAmp = kv.kronos_vol_amp ?? kv.volatility_amp ?? null
-  const points = parseKronosFactorPoints(first.values)
-  const rawSamples = kv.kronos_samples ?? kv.samples
-  const samples = rawSamples != null && Number.isFinite(rawSamples) && rawSamples > 0 ? Math.round(rawSamples) : 30
-  const rawAnchor = kv.kronos_anchor_price ?? kv.anchor_price ?? null
-  const anchorPrice = rawAnchor != null && Number.isFinite(rawAnchor) && rawAnchor > 0 ? rawAnchor : null
-  if (!points.length && upsideProb == null && volatilityAmp == null) {
-    kronosForecast.value = null
-    return
-  }
-  kronosForecast.value = {
-    points,
-    upsideProb,
-    volatilityAmp,
-    samples,
-    model: 'Kronos',
-    anchorPrice,
-  }
+  const current = ++kronosSeq
+  kronosState.value = '读取中'
+  // 行情接口只接受标准截面，概率锥只能来自明确标为 Kronos 的预测字段。
+  const res = await withOfflineSettlement((sig) => getFactors(code, 'close', { signal: sig }), { timeoutMs: 2500, signal })
+  if (disposed || signal.aborted || current !== kronosSeq || !kronosEnabled.value || code !== props.symbol.trim()) return
+  const first = res.ok ? res.data.find((r) => r.symbol.toUpperCase() === code.toUpperCase()) : null
+  kronosState.value = !res.ok ? '读取失败' : first?.stale ? '已过期' : '暂无预测'
+  kronosForecast.value = first && !first.stale ? parseKronosCloseForecast(first.values) : null
 }
 
 async function loadChipDistribution(code: string) {
@@ -817,6 +796,8 @@ function toggleChipOverlay() {
   if (showChipOverlay.value && props.symbol.trim() && !isChartOffline.value) {
     void loadChipDistribution(props.symbol.trim())
   } else if (!showChipOverlay.value) {
+    chipController?.abort()
+    chipLoading.value = false
     chipDist.value = null
   }
 }
@@ -837,16 +818,20 @@ function onDocKeydown(ev: KeyboardEvent) {
 
 watch(
   () => [props.symbol, chartFreq.value] as const,
-  ([sym]) => {
+  () => {
+    kronosForecast.value = null
+    chipController?.abort()
+    chipLoading.value = false
+    chipDist.value = null
+    bars.value = []
+    indicators.value = []
+    vwap.value = []
     liveTickPrice.value = null
     dragNotice.value = null
     lastWsTickAt = 0
     aggregator = createBarAggregator(chartFreq.value)
     bindMarketSubscription()
     void loadChart(false)
-    if (showChipOverlay.value && sym.trim()) {
-      void loadChipDistribution(sym.trim())
-    }
   },
   { immediate: true },
 )
@@ -905,7 +890,7 @@ onBeforeUnmount(() => {
           <span v-else class="chart-ws__empty-sym">—</span>
         </div>
 
-        <div class="chart-ws__price mono">
+        <div class="chart-ws__price mono" title="报价涨幅相对行情昨收，日K涨幅相对上一根日线收盘价">
           <strong :class="livePct != null ? pnlClass(livePct) : ''">
             {{ livePrice != null ? price(livePrice, symbol) : '—' }}
           </strong>
@@ -995,7 +980,7 @@ onBeforeUnmount(() => {
         :class="{ 'is-active': kronosEnabled && Boolean(kronosForecast), 'is-muted': kronosEnabled && !kronosForecast }"
         :aria-pressed="kronosEnabled"
         data-testid="kronos-toggle-btn"
-        :title="kronosForecast ? '切换 Kronos 蒙特卡洛 P10–P90 概率扇形锥叠加' : '当前标的暂无 Kronos 概率预测（未取到不填 0）'"
+        :title="kronosForecast?.points.length ? '切换 Kronos P10–P90 概率锥' : '行情接口不支持独立 Kronos 查询。日终因子未返回可用预测分位，无法绘制概率锥。'"
         @click="toggleKronos"
       >
         <span aria-hidden="true">✦</span>
@@ -1087,6 +1072,7 @@ onBeforeUnmount(() => {
         :symbol="symbol"
         :pre-close="chartPreClose"
         :chip-bands="chartChipBands"
+        :volume-profile-enabled="showChipOverlay && (!chipLoading || !!chartChipBands)"
         :watermark="symbol"
         :interactive-lines="interactivePriceLines"
         :cost="costLine"
@@ -1105,6 +1091,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .chart-ws {
+  container-type: inline-size;
   min-height: 0;
   height: 100%;
   background: var(--nt-bg-1);
@@ -1156,6 +1143,12 @@ onBeforeUnmount(() => {
   flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@container (max-width: 600px) {
+  .chart-ws__sym :deep(.sn__code) { display: none; }
+  .chart-ws__head .chart-ws__pct { display: none; }
+  .chart-ws__head .freq-btn { padding-inline: 4px; }
 }
 
 .chart-ws__empty-sym {

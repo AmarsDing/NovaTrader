@@ -35,7 +35,7 @@ func (m *matchLedgerFailure) WithLedger(context.Context, string, func(context.Co
 func TestActualMinuteConsumerSeparatesRejectedSkippedCompletedAndFailed(t *testing.T) {
 	before := tradeObserved(t, "minute_bar")
 	noticeBefore := tradeObserved(t, "minute_notice")
-	barTime := time.Now().UTC().Truncate(time.Minute)
+	barTime := time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC)
 	up, down := 11., 9.
 	bar := market.Bar{Symbol: "600519.SH", Time: barTime, Open: 10, High: 10, Low: 10, Close: 10, Volume: 1000, LimitKnown: true, LimitUp: &up, LimitDown: &down}
 	deliver := func(r *Runner, b market.Bar) {

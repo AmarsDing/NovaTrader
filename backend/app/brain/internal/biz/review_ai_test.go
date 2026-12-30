@@ -51,11 +51,11 @@ type savedEvent struct {
 	Day, Kind, Title, Body string
 }
 
-func (r *fakeReviews) PoolOn(context.Context, time.Time) ([]PoolRow, error)     { return r.pool, nil }
+func (r *fakeReviews) PoolOn(context.Context, time.Time) ([]PoolRow, error) { return r.pool, nil }
 func (r *fakeReviews) BarOn(_ context.Context, _ []string, _ time.Time) (map[string]TierBar, error) {
 	return r.bars, nil
 }
-func (r *fakeReviews) UpsertFrozen(_ context.Context, f *Frozen) error    { r.frozen = f; return nil }
+func (r *fakeReviews) UpsertFrozen(_ context.Context, f *Frozen) error { r.frozen = f; return nil }
 func (r *fakeReviews) FrozenOn(_ context.Context, day time.Time) (*Frozen, error) {
 	if r.frozenByDay != nil {
 		return r.frozenByDay[day.Format("2006-01-02")], nil
@@ -139,7 +139,7 @@ func (r *fakeReviews) HoldingDecreaseRecent(context.Context, time.Time, time.Tim
 	return r.decNews, nil
 }
 
-func pi(v int) *int        { return &v }
+func pi(v int) *int         { return &v }
 func pf(v float64) *float64 { return &v }
 
 func reviewFrozenFixture() *Frozen {
@@ -253,6 +253,9 @@ func TestGenerateAIReviewHappy(t *testing.T) {
 	s, ok := rv.saved["2026-10-16|ai"]
 	if !ok {
 		t.Fatalf("未落 daily_reviews(ai)：%v", rv.saved)
+	}
+	if s.stats["quality"] != "complete" {
+		t.Fatalf("quality=%v", s.stats["quality"])
 	}
 	if !strings.Contains(s.content, "情绪偏暖") {
 		t.Fatalf("summary = %q", s.content)

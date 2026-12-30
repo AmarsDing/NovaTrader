@@ -21,8 +21,17 @@ const admission = useAdmissionStore()
 const report = computed(() => admission.report)
 const liveEnabled = computed(() => admission.liveEnabled)
 const brokerConnected = computed(() => admission.brokerConnected)
-const error = computed(() => admission.error)
+const error = computed(() => admission.uncertain ? '授权结果待核对，请重新核验' : admission.error)
 const busy = computed(() => admission.busy)
+const sample = computed(() => {
+  const latest = report.value?.latest_observation
+  return latest && typeof latest.observed_at === 'string' && Number.isFinite(Date.parse(latest.observed_at)) ? latest : null
+})
+const coverage = computed(() => {
+  const s = sample.value
+  if (!s?.universe_known || !s.universe || s.fresh == null) return '样本范围未核实'
+  return (100 * s.fresh / s.universe).toFixed(1) + '%'
+})
 let disposed = false
 
 function refreshNow(): void {
@@ -85,12 +94,13 @@ const grantItems = computed<PreflightItem[]>(() => {
     label: '文件单通道',
     state: brokerConnected.value ? 'ok' : 'warn',
     blocking: false,
-    why: brokerConnected.value ? undefined : '通道离线时新实盘委托 fail-closed；不在线也可先授权',
+    why: brokerConnected.value ? undefined : '通道未核平时不能发出新委托。可单独申请授权',
   })
   return items
 })
 
 const grantBlockText = computed(() => {
+  if (admission.uncertain) return '结果待核对，请先刷新授权状态'
   if (auth.isViewer()) return '当前是查看角色，不能改实盘授权'
   if (!auth.operatorName) return '操作人身份缺失，不能留痕授权'
   const g = blockingGaps(grantItems.value)
@@ -99,17 +109,18 @@ const grantBlockText = computed(() => {
 })
 
 async function submitGrant(revokeMode: boolean) {
-  if (auth.isViewer() || !auth.operatorName) return
+  if (granting.value || admission.uncertain || auth.isViewer() || !auth.operatorName) return
   granting.value = true
   grantError.value = ''
   try {
     const env = revokeMode ? await revokeLive(auth.operatorName) : await grantLive(auth.operatorName)
-    if (!disposed) {
-      admission.applyEnvelope(env)
-      grantOpen.value = false
-    }
+    admission.applyEnvelope(env)
+    if (!disposed) grantOpen.value = false
   } catch (e) {
-    grantError.value = messageOf(e)
+    grantError.value = '结果待核对，正在重新读取授权状态'
+    const known = await admission.recheckMutation()
+    if (known && admission.liveEnabled === !revokeMode) grantOpen.value = false
+    grantError.value = known ? messageOf(e) : '结果待核对，请刷新授权状态后再操作'
   } finally {
     granting.value = false
   }
@@ -184,6 +195,11 @@ onBeforeUnmount(() => {
         <p class="note">
           截至 {{ clock(report.evaluated_at) }} · 最近已闭市交易日 {{ report.latest_closed_trading_day }}。
         </p>
+        <p v-if="sample" class="note">
+          最近采样 {{ sample.observed_at.slice(0, 10) }} {{ clock(sample.observed_at) }}
+          · 行情覆盖 {{ coverage }} · 未决意图 {{ sample.unresolved_intents ?? '未知' }}
+          · 风控 {{ sample.risk_mode || '未知' }} · 急停{{ sample.kill_active == null ? '待核对' : sample.kill_active ? '已触发' : '未触发' }}
+        </p>
       </template>
 
       <!-- 响应式 20 日准入进度格（未核验时保持中性填充） -->
@@ -229,7 +245,9 @@ onBeforeUnmount(() => {
         <p class="authority" :class="{ 'is-live': liveEnabled }">
           {{
             liveEnabled
-              ? '实盘执行权限：已开（经实盘授权审计开关）。收回后新实盘委托即刻 fail-closed。'
+              ? brokerConnected
+                ? '实盘授权已开，柜台已核平。新委托仍需通过风控与运行证据检查。'
+                : '实盘授权已开。柜台离线或尚未核平，当前禁止新委托。'
               : `实盘执行权限：未开放。运行天数达标后，仍需完成 ${report.other_required_evidence.join('、')}。`
           }}
         </p>
@@ -248,6 +266,7 @@ onBeforeUnmount(() => {
         <NtPreflightChecklist :items="grantItems" title="实盘授权前置检查" @navigate="onGuide" />
       </template>
       <NtErrorGuide :error="grantError" />
+      <NtButton v-if="admission.uncertain" size="sm" :loading="busy" @click="refreshNow">刷新授权状态</NtButton>
       <template #footer>
         <NtButton variant="quiet" size="sm" @click="grantOpen = false">先不处理</NtButton>
         <NtButton
@@ -322,6 +341,11 @@ small {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.admit__dots :deep(.nt-tip) {
+  display: flex;
+  width: 100%;
 }
 
 .admit__dot {

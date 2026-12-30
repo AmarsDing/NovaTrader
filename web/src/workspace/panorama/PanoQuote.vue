@@ -169,6 +169,7 @@ function v(n: number | null | undefined): number | null {
     <section class="pano-sec">
       <h3 class="pano-sec__t">
         报价
+        <NtHint text="报价涨跌额和涨幅使用行情昨收。日K使用上一根日线收盘价，两者可能不同。" />
         <span v-if="q?.asOf" class="pano-meta pano-mono">{{ q.source === '1d' ? `最近日线 ${formatDate(q.asOf)}` : `快照 ${clock(q.asOf)}` }}</span>
       </h3>
       <p v-if="quoteState === 'loading'" class="pano-muted">读取中</p>
@@ -188,7 +189,7 @@ function v(n: number | null | undefined): number | null {
           <div><dt>换手</dt><dd>{{ v(q.turnoverRate) != null ? `${q.turnoverRate.toFixed(2)}%` : '—' }}</dd></div>
           <div><dt>量比</dt><dd>{{ q.volumeRatio != null ? q.volumeRatio.toFixed(2) : '—' }}</dd></div>
           <div><dt>振幅</dt><dd>{{ hasValidPrevClose && v(q.amplitude) != null ? `${q.amplitude.toFixed(2)}%` : '—' }}</dd></div>
-          <div>
+          <div class="pano-range">
             <dt>涨停 / 跌停</dt>
             <dd>
               {{
@@ -200,7 +201,7 @@ function v(n: number | null | undefined): number | null {
               }}
             </dd>
           </div>
-          <div><dt>52 周高 / 低</dt><dd>{{ price(q.high52w, code) }} / {{ price(q.low52w, code) }}</dd></div>
+          <div class="pano-range"><dt>52 周高 / 低</dt><dd>{{ price(q.high52w, code) }} / {{ price(q.low52w, code) }}</dd></div>
         </dl>
       </template>
     </section>
@@ -280,6 +281,9 @@ function v(n: number | null | undefined): number | null {
 </template>
 
 <style scoped>
+.pano-kv > .pano-range { grid-column: span 2; }
+.pano-kv > div { flex-wrap: wrap; }
+
 .px {
   display: flex;
   align-items: baseline;

@@ -111,24 +111,21 @@ func (uc *Usecase) arenaPaperDays() int {
 }
 
 // resolveStrategyPaperEquity 按策略名隔离获取模拟盘净值曲线与信号明细：
-//  1) 若 repo 实现 StrategyScopedRepo，直接按 (strategy, "paper") 读取独立曲线；
-//  2) 若 repo 实现 ArenaRepo，优先由该策略自身已实现 PnlPct 信号合成独立曲线；
-//     若该策略确有活跃信号但尚未结出 PnlPct，则仅对该活跃策略回退至全局 paperEq；
-//     零信号策略绝不借用其他策略的全局 paper 净值；
-//  3) 极简旧 mock（未实现上述两接口）仅在存在成功回测时回退。
+// 无独立证据时留空，整本账户的净值不能用于单一策略观察。
 func (uc *Usecase) resolveStrategyPaperEquity(
 	ctx context.Context,
 	strategy string,
 	limit int,
-	globalPaperEq []backtest.EquityPoint,
-	hasBacktest bool,
+
 ) ([]backtest.EquityPoint, []ArenaSignalRecord, error) {
 	var sigs []ArenaSignalRecord
 	arenaRepo, hasArena := uc.repo.(ArenaRepo)
 	if hasArena {
-		if s, serr := arenaRepo.StrategySignals(ctx, strategy, limit); serr == nil {
-			sigs = s
+		s, err := arenaRepo.StrategySignals(ctx, strategy, 200)
+		if err != nil {
+			return nil, nil, err
 		}
+		sigs = s
 	}
 	if scopedRepo, ok := uc.repo.(StrategyScopedRepo); ok {
 		eq, err := scopedRepo.StrategyEquity(ctx, strategy, "paper", time.Time{}, uc.now())
@@ -141,15 +138,28 @@ func (uc *Usecase) resolveStrategyPaperEquity(
 		if sigEq := buildStrategySignalEquity(sigs); len(sigEq) > 0 {
 			return sigEq, sigs, nil
 		}
-		if len(sigs) > 0 {
-			return globalPaperEq, sigs, nil
-		}
 		return nil, sigs, nil
 	}
-	if hasBacktest {
-		return globalPaperEq, nil, nil
-	}
 	return nil, nil, nil
+}
+
+// 榜单和钻取使用同一受限影子窗口。展示名经过空白归一化，不能直接按数据库原值等值查询。
+func (uc *Usecase) arenaModelGroups(ctx context.Context, only string) (map[string][]Shadow, error) {
+	shadows, err := uc.repo.Shadows(ctx, ShadowFilter{})
+	if err != nil {
+		return nil, err
+	}
+	byModel := make(map[string][]Shadow)
+	for _, sh := range shadows {
+		name := strings.TrimSpace(sh.Model)
+		if name == "" {
+			name = "unknown_model"
+		}
+		if only == "" || name == only {
+			byModel[name] = append(byModel[name], sh)
+		}
+	}
+	return byModel, nil
 }
 
 // ArenaLeaderboard 汇总多策略（回测 + 按策略隔离的模拟盘准入进度）与多 AI 模型（影子单实绩）的统一赛马榜。
@@ -177,13 +187,11 @@ func (uc *Usecase) ArenaLeaderboard(ctx context.Context, kindFilter string) (*Ar
 			if err != nil {
 				return nil, err
 			}
-			stratEq, sigs, err := uc.resolveStrategyPaperEquity(ctx, spec.Name, 200, globalPaperEq, single != nil && single.Summary != nil)
+			stratEq, sigs, err := uc.resolveStrategyPaperEquity(ctx, spec.Name, 200)
 			if err != nil {
 				return nil, err
 			}
-			if len(stratEq) > paperDays {
-				paperDays = len(stratEq)
-			}
+
 			entry := ArenaEntry{
 				ID:           "strategy:" + spec.Name,
 				Kind:         "strategy",
@@ -221,17 +229,9 @@ func (uc *Usecase) ArenaLeaderboard(ctx context.Context, kindFilter string) (*Ar
 
 	// 2. AI 模型维度条目（按 shadow_signal 分组统计 T+1 / T+5 实绩 + 20 日 SIM 观察进度）
 	if kindFilter == "" || kindFilter == "model" {
-		shadows, err := uc.repo.Shadows(ctx, ShadowFilter{})
+		byModel, err := uc.arenaModelGroups(ctx, "")
 		if err != nil {
 			return nil, err
-		}
-		byModel := map[string][]Shadow{}
-		for _, sh := range shadows {
-			name := strings.TrimSpace(sh.Model)
-			if name == "" {
-				name = "unknown_model"
-			}
-			byModel[name] = append(byModel[name], sh)
 		}
 		modelNames := make([]string, 0, len(byModel))
 		for m := range byModel {
@@ -284,15 +284,11 @@ func (uc *Usecase) ArenaEntryDetail(ctx context.Context, entryID string, limit i
 		if err != nil {
 			return nil, err
 		}
-		globalPaperEq, err := uc.repo.Equity(ctx, "paper", time.Time{}, uc.now())
-		if err != nil {
-			return nil, err
-		}
 		single, err := uc.repo.LatestSucceeded(ctx, name, KindSingle)
 		if err != nil {
 			return nil, err
 		}
-		paperEq, sigs, err := uc.resolveStrategyPaperEquity(ctx, name, limit, globalPaperEq, single != nil && single.Summary != nil)
+		paperEq, sigs, err := uc.resolveStrategyPaperEquity(ctx, name, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -376,10 +372,11 @@ func (uc *Usecase) ArenaEntryDetail(ctx context.Context, entryID string, limit i
 		}, nil
 
 	case "model":
-		rows, err := uc.repo.Shadows(ctx, ShadowFilter{Model: name})
+		byModel, err := uc.arenaModelGroups(ctx, name)
 		if err != nil {
 			return nil, err
 		}
+		rows := byModel[name]
 		if len(rows) == 0 {
 			return nil, fmt.Errorf("%w: model %q has no shadow records", ErrNotFound, name)
 		}
@@ -426,8 +423,11 @@ func (uc *Usecase) buildSimProgress(completedDays, reqDays int, paperDD float64,
 	if single == nil || single.Summary == nil {
 		blockers = append(blockers, "缺少成功的基准回测报告")
 	}
+	if completedDays == 0 {
+		blockers = append(blockers, "缺少策略独立净值或已结算收益")
+	}
 	if completedDays < reqDays {
-		blockers = append(blockers, fmt.Sprintf("模拟盘进度 %d/%d 交易日", completedDays, reqDays))
+		blockers = append(blockers, fmt.Sprintf("独立观察进度 %d/%d 交易日", completedDays, reqDays))
 	}
 	if completedDays > 0 && paperDD > uc.cfg.PaperMaxDrawdown {
 		blockers = append(blockers, fmt.Sprintf("模拟盘回撤 %.1f%% 超过 %.0f%% 闸门", paperDD*100, uc.cfg.PaperMaxDrawdown*100))

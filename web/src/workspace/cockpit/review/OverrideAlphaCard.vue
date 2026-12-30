@@ -35,6 +35,7 @@ const emit = defineEmits<{
 }>()
 
 const targetType = ref<'' | 'signal' | 'event' | 'knob'>('')
+const reportLimit = 50
 const loading = ref(false)
 const offline = ref(false)
 const offlineReason = ref('')
@@ -113,7 +114,7 @@ const logColumns: NtTableColumn<OverrideRow>[] = [
 ]
 
 const logRows = computed<OverrideRow[]>(() =>
-  (report.value?.entries ?? []).slice(0, 20).map((e, idx) => ({
+  (report.value?.entries ?? []).map((e, idx) => ({
     ...e,
     _rowKey: `${e.id ?? idx}-${e.targetId}`,
   })),
@@ -129,7 +130,7 @@ async function load(force = false) {
   loading.value = true
   error.value = ''
   const settled = await withOfflineSettlement(
-    () => getOverrideAlpha({ targetType: targetType.value || undefined, limit: 50 }),
+    () => getOverrideAlpha({ targetType: targetType.value || undefined, limit: reportLimit }),
     { timeoutMs: 1200, fastFailIfOffline: !force },
   )
   if (disposed || seq !== loadSeq) return
@@ -189,7 +190,7 @@ onBeforeUnmount(() => {
         <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'event'" @click="targetType = 'event'">事件</button>
         <button type="button" class="nd-seg__btn" :aria-pressed="targetType === 'knob'" @click="targetType = 'knob'">旋钮</button>
       </div>
-      <span class="oa__scope-meta mono">{{ props.book }} · {{ props.windowDays }}D</span>
+      <span class="oa__scope-meta mono">全账本 · 最近 {{ reportLimit }} 条</span>
     </div>
 
     <InterventionLedger :book="props.book" />

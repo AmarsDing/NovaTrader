@@ -250,7 +250,7 @@ var dsCapability = map[string][]string{
 	"akshare":          {"limit_pool", "macro", "minute_bar", "overseas"},
 	"tushare":          {"adj_factor", "daily_bar", "daily_basic", "finance", "hsgt_top10", "lhb", "margin", "margin_mkt", "money_flow", "security"},
 	"eastmoney":        {"announcement", "block_trade", "daily_bar", "daily_basic", "finance", "flash", "guba", "hot_rank", "hsgt_top10", "lhb", "limit_pool", "margin", "money_flow", "news", "report", "sector", "sector_quote", "security", "snapshot", "unlock"},
-	"sina":             {"snapshot"},
+	"sina":             {"snapshot", "security", "daily_bar", "minute_bar"},
 	"tencent":          {"snapshot"},
 	"cninfo":           {"announcement", "flash", "guba", "news", "report"},
 	"tavily":           {"announcement", "flash", "guba", "news", "report"},

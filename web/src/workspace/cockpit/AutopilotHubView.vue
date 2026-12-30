@@ -52,6 +52,7 @@ import NtModal from '@/ui/NtModal.vue'
 import NtTooltip from '@/ui/NtTooltip.vue'
 import { planStatusEntry } from '@/ui/status-map'
 import { useToast } from '@/ui/useToast'
+import { formatDateTime } from '@/utils/time'
 import { openDeeplink } from '@/utils/deeplink'
 import { canCancelOrder, clock, messageOf, missLabel, orderStatusLabel, price, ratioPct, sideLabel } from '@/utils/format'
 import {
@@ -194,6 +195,11 @@ let planAuthFetchSeq = 0
 
 /* ── 标的黑名单维护（复用既有 /api/strategy/blacklist） ─────────────────── */
 const blSymbol = ref('')
+const blSymbolError = computed(() =>
+  blSymbol.value.trim() && !/^\d{6}\.(SH|SZ|BJ)$/i.test(blSymbol.value.trim())
+    ? '请输入六位代码和市场后缀，如 600519.SH、000001.SZ 或 920001.BJ'
+    : '',
+)
 const blReason = ref('')
 const blBusy = ref(false)
 const managedBlacklist = ref<string[]>([])
@@ -328,13 +334,18 @@ const tailRisk = computed(() => {
 
 const maxGroupCount = computed(() => Math.max(1, ...missedGroups.value.map((g) => g.count)))
 
-const activePlanCount = computed(() => plans.value.filter((p) => p.state !== 'revoked').length)
+const activePlans = computed(() => plans.value.filter((p) => ['armed', 'active', 'authorized'].includes(p.state)))
+const activePlanCount = computed(() => activePlans.value.length)
 const revokedPlanCount = computed(() => plans.value.filter((p) => p.state === 'revoked').length)
 const filteredPlans = computed(() => {
-  if (planFilter.value === 'active') return plans.value.filter((p) => p.state !== 'revoked')
+  if (planFilter.value === 'active') return activePlans.value
   if (planFilter.value === 'revoked') return plans.value.filter((p) => p.state === 'revoked')
   return plans.value
 })
+function historicalReason(reason: string) {
+  return reason?.replace(/当前模式/g, '当时模式') || '—'
+}
+
 const visibleOrders = computed(() => (showAllOrders.value ? orders.value : orders.value.slice(0, 10)))
 
 /* ── 中文词表映射（彻底清除原始英文枚举） ───────────────────────────────── */
@@ -755,7 +766,7 @@ async function decideTicket(ticket: HitlTicket, action: HitlDecisionAction) {
 /* ── 黑名单快速管理（仅复用既有 /api/strategy/blacklist） ────────────────── */
 async function submitBlacklistAdd() {
   const sym = blSymbol.value.trim().toUpperCase()
-  if (!sym || !canManageOwner.value || blBusy.value) return
+  if (!sym || blSymbolError.value || !canManageOwner.value || blBusy.value) return
   blBusy.value = true
   try {
     const res = await withOfflineSettlement(
@@ -1057,7 +1068,7 @@ onBeforeUnmount(() => {
           <header class="nt-card-head">
             <div class="nt-card-head__left">
               <h2 class="nt-card-head__title">条件单</h2>
-              <NtHint text="由规则生成的条件单，每张绑定快照版本与失效条件；授权严格走 W3c 前置检查（Fail-Closed）与属主（Owner）权限校验，触发后经 R01–R19 风控链提交。" />
+              <NtHint text="由规则生成的条件单，每张绑定快照版本与失效条件；授权前核验系统就绪状态与属主权限，触发后经 R01–R19 风控链提交。" />
               <NtBadge v-if="isOffline" tone="warn">离线</NtBadge>
             </div>
             <div class="nt-card-head__actions">
@@ -1096,7 +1107,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <span class="nt-tabular t3 ap-subbar__meta">
-              {{ canManageOwner ? '属主可授权（W3c 前置）' : '只读（需属主权限）' }}
+              {{ canManageOwner ? '属主授权前须核验' : '只读（需属主权限）' }}
             </span>
           </div>
 
@@ -1181,8 +1192,10 @@ onBeforeUnmount(() => {
               </table>
             </div>
             <p v-else-if="listErrors.plans" class="card-blank" role="alert">条件单没读到：{{ listErrors.plans }}</p>
-            <p v-else class="card-blank">
-              {{ plans.length ? '当前筛选状态下无条件单。' : '没有活跃条件单。在「作战中枢」选中信号后点「转 L2」创建。' }}
+            <p v-else class="card-blank" role="status">
+              <template v-if="planFilter === 'revoked'">暂无已撤权的条件单。</template>
+              <template v-else-if="planFilter === 'active'">暂无待触发的条件单。</template>
+              <template v-else>暂无条件单。在「作战中枢」选中信号后点「转 L2」创建。</template>
             </p>
           </div>
         </section>
@@ -1254,7 +1267,10 @@ onBeforeUnmount(() => {
                       <td class="r nt-tabular">{{ price(o.price) }}</td>
                       <td class="r nt-tabular">{{ o.volume ?? '—' }} / {{ o.filled ?? '—' }}</td>
                       <td><span class="nd-state">{{ orderStatusLabel(o.status) }}</span></td>
-                      <td class="reason" :title="o.reason || ''">{{ o.reason || '—' }}</td>
+                      <td class="reason" :title="historicalReason(o.reason)">
+                        <div class="nt-tabular">{{ formatDateTime(o.createdAt) || '委托时间未返回' }}</div>
+                        {{ historicalReason(o.reason) }}
+                      </td>
                       <td class="r">
                         <NtButton
                           v-if="!auth.isViewer() && canCancelOrder(o.status)"
@@ -1299,7 +1315,7 @@ onBeforeUnmount(() => {
                       <td class="nt-tabular">{{ it.client_order_id.slice(0, 18) }}</td>
                       <td class="nt-tabular">{{ it.plan_id || '手动单' }}</td>
                       <td><span class="nd-state">{{ intentStateLabel(it.state) }}</span></td>
-                      <td class="reason" :title="it.reason || ''">{{ it.reason || '—' }}</td>
+                      <td class="reason" :title="historicalReason(it.reason)">{{ historicalReason(it.reason) }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1338,9 +1354,16 @@ onBeforeUnmount(() => {
             </div>
 
             <form v-if="canManageOwner && !isOffline" class="ap-bl__form" @submit.prevent="submitBlacklistAdd">
-              <NtInput v-model="blSymbol" placeholder="标的代码如 600519.SH" mono aria-label="黑名单代码" />
+              <NtInput
+                v-model="blSymbol"
+                placeholder="标的代码如 600519.SH"
+                mono
+                aria-label="黑名单代码"
+                :invalid="!!blSymbolError"
+                :hint="blSymbolError"
+              />
               <NtInput v-model="blReason" placeholder="禁买原因（可选）" aria-label="禁买原因" />
-              <NtButton type="submit" size="sm" :loading="blBusy" :disabled="!blSymbol.trim()">加黑名单</NtButton>
+              <NtButton type="submit" size="sm" :loading="blBusy" :disabled="!blSymbol.trim() || !!blSymbolError">加黑名单</NtButton>
             </form>
 
             <div v-if="managedBlacklist.length" class="ap-bl__managed">
@@ -1372,10 +1395,6 @@ onBeforeUnmount(() => {
           :compact-offline="true"
           @loaded="onMatrixLoaded"
         />
-      </div>
-
-      <div class="ap-col">
-        <StrategyLifecycleCard ref="lifecycleRef" :compact-offline="true" />
 
         <section class="nt-terminal-card" aria-label="漏选归因">
           <header class="nt-card-head">
@@ -1425,6 +1444,9 @@ onBeforeUnmount(() => {
             <p v-else class="card-blank">当前无漏选归因记录。</p>
           </div>
         </section>
+      </div>
+      <div class="ap-col">
+        <StrategyLifecycleCard ref="lifecycleRef" :compact-offline="true" />
       </div>
     </div>
 
@@ -2187,7 +2209,7 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
   gap: var(--nt-sp-2);
-  align-items: center;
+  align-items: start;
 }
 
 .miss {

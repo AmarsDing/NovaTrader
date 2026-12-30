@@ -547,24 +547,36 @@ async function create() {
     end: form.value.end,
   }
   if (form.value.cash) config.initial_cash = Number(form.value.cash)
-  if (form.value.kind === 'walkforward') {
-    const trainDays = Number(form.value.trainDays)
-    const testDays = Number(form.value.testDays)
-    const purgeDays = Number(form.value.purgeDays)
-    const embargoDays = Number(form.value.embargoDays)
-    if (Number.isFinite(trainDays) && trainDays > 0) config.train_days = trainDays
-    if (Number.isFinite(testDays) && testDays > 0) config.test_days = testDays
-    if (Number.isFinite(purgeDays) && purgeDays >= 0) config.purge_days = purgeDays
-    if (Number.isFinite(embargoDays) && embargoDays >= 0) config.embargo_days = embargoDays
+  const walkForward = form.value.kind === 'walkforward'
+  let search
+  if (walkForward) {
+    const { trainDays, testDays, purgeDays, embargoDays } = form.value
+    if (![trainDays, testDays].every((v) => Number.isSafeInteger(Number(v)) && Number(v) > 0)) {
+      error.value = '训练窗和测试窗天数须为正整数'
+      return
+    }
+    if (![purgeDays, embargoDays].every((v) => v.trim() && Number.isSafeInteger(Number(v)) && Number(v) >= 0)) {
+      error.value = '隔离和禁入天数须为非负整数'
+      return
+    }
+    // 窗口属于 SearchConfig。内置策略的全量网格超过服务端上限，按引擎种子抽样。
+    search = {
+      method: 'random',
+      train_days: Number(trainDays),
+      test_days: Number(testDays),
+      purge_days: Number(purgeDays),
+      embargo_days: Number(embargoDays),
+    }
   }
   try {
     await createTask({
       kind: form.value.kind,
-      name: form.value.name || `${form.value.kind === 'walkforward' ? 'WF ' : ''}${form.value.strategy} ${form.value.start}`,
+      name: form.value.name || `${walkForward ? 'WF ' : ''}${form.value.strategy} ${form.value.start}`,
       config,
+      ...(search && { search }),
     })
     if (disposed) return
-    hint.value = form.value.kind === 'walkforward' ? 'Walk-Forward 滚动前推任务已提交' : '任务已提交'
+    hint.value = walkForward ? 'Walk-Forward 滚动前推任务已提交' : '任务已提交'
     await load()
   } catch (err) {
     if (!disposed) error.value = messageOf(err)
@@ -738,7 +750,7 @@ onBeforeUnmount(() => {
             :value="report.metrics.profitFactor != null ? report.metrics.profitFactor.toFixed(2) : '—'"
             sub="总盈利 / 总亏损"
           />
-          <NtStatCard label="夏普" :value="report.metrics.sharpe != null ? String(report.metrics.sharpe) : '—'" sub="按区间成交与净值" />
+          <NtStatCard label="夏普" :value="report.metrics.sharpe?.toFixed(2) ?? '—'" sub="按区间成交与净值" />
           <NtStatCard label="回合" :value="report.metrics.rounds != null ? String(report.metrics.rounds) : '—'" :sub="sampleText" />
         </div>
         <NtMissing v-else label="报告未返回" />

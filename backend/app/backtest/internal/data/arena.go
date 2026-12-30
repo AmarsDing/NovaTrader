@@ -11,39 +11,39 @@ import (
 	"server/ent/tradesignal"
 )
 
-// StrategySignals 按策略倒序查近期交易信号，并关联最新匹配的 agent_decisions.id 供二级钻取点击溯源。
+// StrategySignals 按策略倒序查近期交易信号，并仅关联同一追踪编号及证券唯一匹配的 agent_decisions.id 供二级钻取点击溯源。
 func (r *Repo) StrategySignals(ctx context.Context, strategy string, limit int) ([]biz.ArenaSignalRecord, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	rows, err := r.client.TradeSignal.Query().
-		Where(tradesignal.StrategyEQ(strategy)).
+		Where(tradesignal.StrategyEQ(strategy), tradesignal.BookEQ("paper")).
 		Order(ent.Desc(tradesignal.FieldSignalTime), ent.Desc(tradesignal.FieldID)).
 		Limit(limit).
 		All(ctx)
 	if err != nil {
 		return nil, err
 	}
-	syms := make([]string, 0, len(rows))
-	seen := map[string]bool{}
-	for _, row := range rows {
-		if !seen[row.StockCode] {
-			seen[row.StockCode] = true
-			syms = append(syms, row.StockCode)
+	type key struct{ trace, symbol string }
+	traces := make([]string, 0, len(rows))
+	for _, s := range rows {
+		if s.TraceID != "" {
+			traces = append(traces, s.TraceID)
 		}
 	}
-	decisionBySym := map[string]int{}
-	if len(syms) > 0 {
-		if decs, derr := r.client.AgentDecision.Query().
-			Where(agentdecision.SymbolIn(syms...)).
-			Order(ent.Desc(agentdecision.FieldID)).
-			Limit(limit * 3).
-			All(ctx); derr == nil {
-			for _, d := range decs {
-				if _, exists := decisionBySym[d.Symbol]; !exists {
-					decisionBySym[d.Symbol] = d.ID
-				}
+	matches := map[key]int{}
+	if len(traces) > 0 {
+		ds, err := r.client.AgentDecision.Query().Where(agentdecision.TraceIDIn(traces...), agentdecision.Discarded(false)).Select(agentdecision.FieldID, agentdecision.FieldSymbol, agentdecision.FieldTraceID).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range ds {
+			k := key{d.TraceID, d.Symbol}
+			if _, seen := matches[k]; seen {
+				matches[k] = 0
+				continue
 			}
+			matches[k] = d.ID
 		}
 	}
 	out := make([]biz.ArenaSignalRecord, 0, len(rows))
@@ -51,7 +51,7 @@ func (r *Repo) StrategySignals(ctx context.Context, strategy string, limit int) 
 		score := row.ConfidenceScore
 		entry := row.EntryPrice
 		var did *int
-		if id, ok := decisionBySym[row.StockCode]; ok {
+		if id := matches[key{row.TraceID, row.StockCode}]; id > 0 {
 			v := id
 			did = &v
 		}

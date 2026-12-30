@@ -141,3 +141,7 @@ func (c *Collector) GetBackfill(ctx context.Context, id int) (BackfillJob, error
 func (c *Collector) RecoverBackfills(ctx context.Context) ([]BackfillJob, error) {
 	return c.repo.PendingBackfills(ctx)
 }
+
+func (c *Collector) RecentBackfills(ctx context.Context, limit int) ([]BackfillJob, error) {
+	return c.repo.RecentBackfills(ctx, limit)
+}

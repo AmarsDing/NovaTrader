@@ -31,6 +31,7 @@ import type { Fill, Order } from '@/api/trade'
 import SymbolName from '@/display/SymbolName.vue'
 import NtBadge, { type BadgeTone } from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
+import { highVpin, vpinLabel, vpinPercentile } from '@/workspace/cockpit/deck/vpin'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import { useToast } from '@/ui/useToast'
@@ -111,6 +112,7 @@ const emit = defineEmits<{
 const toast = useToast()
 const ledgerSub = ref<'positions' | 'orders' | 'fills' | 'algos'>('positions')
 
+const vpinRank = computed(() => vpinPercentile(props.microstructure))
 const holdingSymbols = computed(() => props.holdingRows.map((h) => h.symbol))
 
 /** 严格按 activeBook 过滤委托，杜绝 SIM/LIVE 跨账本混算。 */
@@ -958,11 +960,11 @@ onBeforeUnmount(() => {
             <strong class="co-card__v" :class="accountVerified ? pnlClass(realized) : ''" data-testid="closeout-pnl">
               {{ accountVerified ? signed(realized) : '—' }}
             </strong>
-            <span class="co-card__s" data-testid="closeout-fees-t0">
-              浮动 {{ accountVerified ? signed(unrealized) : '—' }}
-              · 费用 {{ closeout.verified && closeout.fees != null ? amount(closeout.fees) : '—' }}
-              · T+0 {{ closeout.verified && closeout.t0Trips != null ? `${closeout.t0Trips}回` : '—' }}
-              · T+1冻 {{ closeout.verified ? `${closeout.t1FrozenShares}股` : '—' }}
+            <span class="co-card__s co-card__fees" data-testid="closeout-fees-t0">
+              <span>浮动 {{ accountVerified ? signed(unrealized) : '—' }}</span>
+              <span>费用 {{ closeout.verified && closeout.fees != null ? amount(closeout.fees) : '—' }}</span>
+              <span>T+0 {{ closeout.verified && closeout.t0Trips != null ? `${closeout.t0Trips}回` : '—' }}</span>
+              <span>T+1冻 {{ closeout.verified ? `${closeout.t1FrozenShares}股` : '—' }}</span>
             </span>
           </div>
         </div>
@@ -1036,9 +1038,9 @@ onBeforeUnmount(() => {
               <span class="ms-cell__k">VPIN 毒性分位</span>
               <strong
                 class="ms-cell__v"
-                :class="(microstructure?.vpin.percentileRank ?? 0) >= 0.9 ? 'is-danger' : ''"
+                :class="highVpin(vpinRank) ? 'is-danger' : ''"
               >
-                {{ microstructure?.found && microstructure.vpin.available ? fmtProb(microstructure.vpin.percentileRank) : '—' }}
+                {{ vpinLabel(vpinRank) }}
               </strong>
               <span class="ms-cell__s">
                 撤成比 {{ microstructure?.found && microstructure.fakeBreakout.cancelToTradeRatio != null ? fmtNum(microstructure.fakeBreakout.cancelToTradeRatio, 2) : '—' }}
@@ -1492,6 +1494,16 @@ onBeforeUnmount(() => {
   color: var(--nt-text-3);
 }
 
+.co-card__fees {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nt-sp-1) var(--nt-sp-3);
+}
+
+.co-card__fees > span {
+  white-space: nowrap;
+}
+
 /* ── Tab 3: 异动变点 & 计划对账 ── */
 .plan-scroll {
   display: flex;
@@ -1566,7 +1578,7 @@ onBeforeUnmount(() => {
 
 .plan-split {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   gap: 8px;
 }
 
@@ -1579,6 +1591,15 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+.plan-box :deep(.plan__head) {
+  flex-wrap: wrap;
+}
+
+.plan-box :deep(.plan__t),
+.plan-box :deep(.plan__head .nd-mono) {
+  white-space: nowrap;
 }
 
 .plan-box__head {

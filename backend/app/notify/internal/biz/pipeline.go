@@ -22,6 +22,7 @@ type Pipeline struct {
 	now       func() time.Time
 	session   func(time.Time) (tradecal.Session, error)
 	sleep     func(time.Duration)
+	flushMu   sync.Mutex
 	mu        sync.Mutex
 	today     tierDay // 当天已推条数与同因状态，见 tiering.go
 }
@@ -128,8 +129,9 @@ func (p *Pipeline) handle(ctx context.Context, msg Message) error {
 
 // Flush 在放行时段把压住的通知发出去。同一 dedup_key 只发最新的一条。
 func (p *Pipeline) Flush(ctx context.Context) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	// 扫描历史积压及外部补投不能占用新告警的实时处理锁。
+	p.flushMu.Lock()
+	defer p.flushMu.Unlock()
 	if derr := p.digest(ctx, p.now()); derr != nil {
 		return derr
 	}

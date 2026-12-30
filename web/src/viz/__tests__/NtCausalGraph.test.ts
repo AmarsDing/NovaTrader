@@ -295,6 +295,26 @@ describe('NtCausalGraph 1–3 跳因果传导图谱', () => {
     expect(menuText).not.toContain('w=0.50')
   })
 
+  it('密集图限行且关闭边标签，选择末端路径后立即入图并保留全部边', async () => {
+    const destinations = Array.from({ length: 120 }, (_, i) => ({
+      ...NODES[1]!, id: 100 + i, nodeKey: 'sector:' + i, name: '板块' + i,
+    }))
+    const edges = destinations.map((node, i) => ({
+      ...EDGES[0]!, id: 300 + i, dstKey: node.nodeKey, dstNodeId: node.id,
+    }))
+    const w = mount(NtCausalGraph, { props: { nodes: [NODES[0]!, ...destinations], edges, readonly: true } })
+    wrappers.push(w)
+    const plot = () => (mockChart.setOption.mock.lastCall?.[0] as {
+      series: { data: { id: string }[]; links: { label: { show: boolean } }[] }[]
+    }).series[0]!
+    expect(plot().data.length).toBeLessThanOrEqual(9)
+    expect(plot().links.every((link) => !link.label.show)).toBe(true)
+    expect(w.findAll('select option')).toHaveLength(121)
+    await w.get('select').setValue('419')
+    expect(plot().data.some((item) => item.id === 'sector:119')).toBe(true)
+    expect(w.find('.graph-inspector__actions').exists()).toBe(false)
+  })
+
   it('readonly 模式禁止右键边修改操作，自适应纵间距防止 >6 节点重叠，支持 height=100% 并派发 select-path', async () => {
     const denseNodes: CausalNode[] = [
       NODES[0]!,

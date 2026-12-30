@@ -275,6 +275,7 @@ const statusBadge = computed<{ label: string; tone: BadgeTone }>(() => {
 
 const etfModeLabel = computed(() => {
   const mode = (etf.value?.result?.mode || matrix.value?.etfRotationMode || '').toLowerCase()
+  if (mode === 'awaiting_market_data' || etf.value?.dataStatus === 'awaiting_market_data') return '待行情同步'
   if (!mode) return '—'
   if (etf.value?.result?.defenseMode || mode.includes('defen')) return '国债/黄金防御'
   if (mode.includes('offen') || mode.includes('momentum') || mode.includes('trend')) return '动量风险平价'
@@ -534,7 +535,7 @@ defineExpose({ load })
     <div class="pm__body">
       <div v-if="status === 'offline' && compactOffline" class="pm__offline-inline" role="status" aria-live="polite">
         <span class="t2">四层资金矩阵与 ETF / T+0 实时状态未连接（均按 — 处理）</span>
-        <span class="nt-tabular t3">有效上限 — · 现金 — · T+0 — · 逆回购 —</span>
+        <span class="nt-tabular t3">有效上限 — · 预留比例 — · T+0 — · 逆回购 —</span>
       </div>
 
       <div v-else-if="status === 'offline'" class="nt-offline-state" role="status" aria-live="polite">
@@ -557,7 +558,7 @@ defineExpose({ load })
             <strong class="pm__v nt-tabular">{{ pctOrDash(matrix?.budget.effectiveRiskCap, 0) }}</strong>
           </div>
           <div class="pm__kpi">
-            <span class="pm__k">总权益 / 现金</span>
+            <span class="pm__k">总权益 / 预留比例</span>
             <strong class="pm__v nt-tabular">
               {{ compactAmount(matrix?.budget.totalEquity) }}
               <small class="t3">{{ pctOrDash(matrix?.budget.cashReserveWeight, 0) }}</small>

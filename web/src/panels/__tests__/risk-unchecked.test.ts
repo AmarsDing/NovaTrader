@@ -7,6 +7,7 @@ vi.mock('@/api/http', async (orig) => ({ ...(await orig<object>()), request: htt
 
 import { checkOrder, getRiskLimits } from '@/api/risk'
 import RiskChain from '@/panels/risk/risk-chain.panel.vue'
+import { stagePanelParams } from '@/workspace/panel-bus'
 
 const results = [
   { rule: 'R02', name: '行情新鲜', pass: true, note: '' },
@@ -20,9 +21,65 @@ const items = [
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  http.request.mockReset()
   http.request.mockImplementation(async (url: string) =>
     url.includes('/check') ? { approved: true, results } : url.includes('limits') ? { items } : {},
   )
+})
+
+async function mountPreview() {
+  stagePanelParams('risk-chain', { book: 'SIM', symbol: '600519.SH', side: 'BUY', price: 1532.68, qty: 100 })
+  const w = mount(RiskChain, { attachTo: document.body, props: { params: {} } as never })
+  await flushPromises()
+  expect(http.request.mock.calls.some(([, opts]) => opts?.method === 'POST')).toBe(false)
+  return w
+}
+
+it('预填后仅在点击预检时调用干跑接口，显示拦截规则、原因和缺数据项', async () => {
+  const w = await mountPreview()
+  http.request.mockResolvedValueOnce({
+    approved: false,
+    block_rule: 'R04',
+    reason: '超出价格笼子',
+    results: [...results.slice(0, 2), { rule: 'R04', pass: false, note: '价格超限' }],
+  })
+  await w.get('.form button.nt-btn').trigger('click')
+  await flushPromises()
+  expect(http.request.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toEqual([
+    ['/api/risk/preview', { method: 'POST', json: expect.objectContaining({
+      account_type: 'SIM', symbol: '600519.SH', side: 'buy', price: 1532.68, volume: 100, source: 'manual',
+    }) }],
+  ])
+  expect(w.text()).toContain('预检拦截')
+  expect(w.text()).toContain('拦截 R04')
+  expect(w.text()).toContain('超出价格笼子')
+  expect(w.text()).toContain('1/3 通过')
+  expect(w.text()).toContain('1 条缺数据未核对')
+  expect(w.get('.chain__step.blocked').text()).toContain('R04')
+  w.unmount()
+})
+
+it('修改数量后清空先前的试算结果，忽略旧参数的迟到回执', async () => {
+  const w = await mountPreview()
+  const qty = w.get('input[placeholder="数量"]')
+  const submit = w.get('.form button.nt-btn')
+  await qty.setValue('300')
+  http.request.mockResolvedValueOnce({ approved: true, adjusted: true, volume: 200, results })
+  await submit.trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('预检通过')
+  expect(w.text()).toContain('缩量至 200 股')
+  await qty.setValue('400')
+  expect(w.text()).not.toContain('预检通过')
+  let resolve!: (value: unknown) => void
+  http.request.mockReturnValueOnce(new Promise((done) => { resolve = done }))
+  await submit.trigger('click')
+  await qty.setValue('500')
+  resolve({ approved: true, results })
+  await flushPromises()
+  expect(w.text()).not.toContain('预检通过')
+  expect(http.request.mock.calls.some(([url]) => url === '/api/risk/check')).toBe(false)
+  w.unmount()
 })
 
 it('放行但缺数据的规则标成未核对，核对过的仍是通过', async () => {

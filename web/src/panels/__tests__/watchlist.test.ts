@@ -51,6 +51,34 @@ beforeEach(() => {
   mock.listSignals.mockResolvedValue([{ id: 's1', symbol: '600519.SH' }])
 })
 
+describe('watchlist 租约名单', () => {
+  it('隐藏本机和其他来源的标识，保留名单区分、数量、倒计时及本机续期', async () => {
+    const expiresAt = new Date(Date.now() + 300_000).toISOString()
+    const leases = [
+      { owner: 'trade.sample-worker', symbols: ['000001.SZ', '000002.SZ'], expiresAt },
+      { owner: 'tester', symbols: [QUOTE.symbol], expiresAt },
+      { owner: 'sample-device-3', symbols: ['000003.SZ'], expiresAt },
+    ]
+    mock.getWatchlist.mockResolvedValue(leases)
+    mock.setWatchlist.mockResolvedValue(expiresAt)
+    mock.getQuote.mockResolvedValue({ ...QUOTE })
+    const panel = mount(WatchlistPanel)
+    try {
+      await flushPromises()
+      for (const { owner } of leases) expect(panel.html()).not.toContain(owner)
+      expect(panel.findAll('.lease__owner').map((item) => item.text())).toEqual([
+        '其他名单 1', '本机名单', '其他名单 2',
+      ])
+      expect(panel.get('.lease__count').text()).toBe('2 只')
+      expect(panel.findAll('.lease__remain')).toHaveLength(3)
+      expect(panel.get('textarea').element.value).toBe(QUOTE.symbol)
+      expect(mock.setWatchlist).toHaveBeenCalledExactlyOnceWith('tester', [QUOTE.symbol])
+    } finally {
+      panel.unmount()
+    }
+  })
+})
+
 describe('watchlist 命中表（W1/FE-P1）', () => {
   it('振幅/换手/涨·跌停 三列渲染 Quote 真值；量比占位列已撤（留 BE-04）', async () => {
     mock.getQuote.mockResolvedValue({ ...QUOTE })

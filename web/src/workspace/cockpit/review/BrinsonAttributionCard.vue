@@ -175,11 +175,12 @@ const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.
             </span>
             <span v-else class="wf-row__missing-slot">
               <span class="wf-row__missing-tag">{{ offline ? '离线待同步' : step.note }}</span>
+              <NtHint v-if="!offline && step.note" :text="step.note" />
             </span>
 
             <span class="wf-row__val mono" :class="pnlClass(step.value)">
               <template v-if="step.value != null">{{ signedPct(step.value, 2) }}</template>
-              <NtMissing v-else label="—" :reason="offline ? '离线待同步' : step.note" />
+              <NtMissing v-else label="—" />
             </span>
           </li>
         </ul>
@@ -246,7 +247,7 @@ const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.
           </table>
         </div>
         <div v-else class="br__empty-row">
-          <NtMissing label="—" :reason="offline ? '离线待同步' : activeBrinson.missingReason" />
+          <NtMissing label="—" />
           <span class="t3">{{ offline ? '后端离线，恢复连接后按交易日志板块自动归因' : activeBrinson.missingReason }}</span>
         </div>
       </div>
@@ -290,6 +291,7 @@ const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.
 
 .br__body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 12px;
 }
@@ -327,11 +329,18 @@ const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.
 }
 
 .br__v {
+  min-width: 0;
   font-size: var(--nt-fs-title);
   font-weight: 600;
   line-height: 22px;
   color: var(--nt-text-1);
   white-space: nowrap;
+}
+
+.br__v :deep(.nt-missing-inline) {
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 
 .br__kpi--focal .br__v {
@@ -372,6 +381,7 @@ const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.
 
 .wf-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   margin: 0;
   padding: 0;
@@ -469,6 +479,7 @@ const headlineActive = computed(() => activeBrinson.value.activeReturn ?? props.
 
 .wf-row__missing-slot {
   display: flex;
+  gap: 4px;
   align-items: center;
   justify-content: center;
   min-width: 0;

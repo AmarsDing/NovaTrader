@@ -21,6 +21,7 @@ import SymbolName from '@/display/SymbolName.vue'
 import NtKline, { type KlineLevel, type KlineMarker } from '@/viz/NtKline.vue'
 import { PALETTE } from '@/theme/tokens'
 import { withOfflineSettlement } from '@/utils/offline-guard'
+import { apiFreqOf, resampleBars } from '@/utils/bar-resample'
 import { amount, clock, pnlClass, price, ratioPct, signed } from '@/utils/format'
 import { formatDate } from '@/utils/time'
 import {
@@ -166,47 +167,50 @@ function show(rows: Bar[]) {
 
 async function syncBars() {
   const sym = currentSymbol.value
+  const period = freq.value
+  const w = win.value
+  const key = `${sym}|${period}|${w?.start}|${w?.end}`
+  if (inflightKey === key) return
+  const seq = ++loadSeq
+  inflightKey = ''
   if (!sym) {
     bars.value = []
     state.value = 'empty'
     return
   }
-  const w = win.value
   if (!w) {
     bars.value = []
     state.value = 'badtime'
     return
   }
-  const cacheKey = `${sym}|${freq.value}`
+  const cacheKey = `${sym}|${period}`
   const hit = cache.get(cacheKey)
   if (hit && hit.start <= w.start && hit.end >= w.end) {
     show(hit.rows)
     return
   }
-  const key = `${sym}|${freq.value}|${w.start}|${w.end}`
-  if (inflightKey === key) return
   inflightKey = key
-  const seq = ++loadSeq
   bars.value = []
   errorText.value = ''
   state.value = 'loading'
   try {
-    const limit = freq.value === '1m' ? 480 : freq.value === '5m' ? 360 : 400
+    const limit = period === '1d' ? 400 : isTripMode.value ? 10000 : period === '5m' ? 960 : 480
     const settled = await withOfflineSettlement(
-      (signal) => getBars(sym, freq.value, { start: w.start, end: w.end, limit }, { signal }),
-      { timeoutMs: 2500 },
+      (signal) => getBars(sym, apiFreqOf(period), { start: w.start, end: w.end, limit }, { signal }),
+      { fastFailIfOffline: false },
     )
     if (disposed || seq !== loadSeq) return
     if (settled.ok) {
-      cache.set(cacheKey, { start: w.start, end: w.end, rows: settled.data })
-      show(settled.data)
+      const rows = resampleBars(settled.data, period).bars
+      if (rows.length) cache.set(cacheKey, { start: w.start, end: w.end, rows })
+      show(rows)
     } else {
       bars.value = []
       state.value = 'missing'
-      errorText.value = settled.offline ? '后端离线或行情服务未连接' : settled.reason
+      errorText.value = settled.reason
     }
   } finally {
-    if (inflightKey === key) inflightKey = ''
+    if (seq === loadSeq) inflightKey = ''
   }
 }
 
@@ -352,7 +356,10 @@ defineExpose({ step, freq })
           height="360px"
         />
         <NtEmpty v-else-if="state === 'badtime'" state="missing" title="成交时间不可解析" hint="该笔成交的时间字段无法解析，无法定位 K 线窗口还原现场" />
-        <NtEmpty v-else-if="state === 'missing'" state="missing" title="行情未返回" :hint="errorText || 'K 线读口未返回，无法还原交易现场'" />
+        <div v-else-if="state === 'missing'" role="alert">
+          <NtEmpty state="missing" title="行情查询失败" :hint="errorText" />
+          <NtButton size="sm" variant="quiet" @click="syncBars">重试行情</NtButton>
+        </div>
         <NtEmpty v-else-if="state === 'empty'" state="empty" title="窗口内无 K 线" :hint="`该交易日前后没有 ${freq} 周期数据，可切换 1d / 5m / 1m 周期查看`" />
         <NtEmpty v-else state="loading" :title="`正在读取 ${freq} K 线…`" />
       </div>

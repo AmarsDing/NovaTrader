@@ -238,12 +238,12 @@ func (u *Usecase) ImpactChain(ctx context.Context, ref EventRef, asOf time.Time)
 	if err != nil {
 		return nil, err
 	}
-	if asOf.IsZero() {
-		asOf = u.Now()
-	}
 	prof, err := u.GetEventImpactRef(ctx, ref, asOf)
 	if err != nil {
 		return nil, err
+	}
+	if asOf.IsZero() {
+		asOf = u.Now()
 	}
 	out := &ImpactChain{ProfileID: prof.ID, Title: prof.Title, At: prof.CreatedAt, Assessment: prof.Impact, Stocks: []SectorStock{}, Sectors: []ChainSector{}}
 	held := map[string]string{}

@@ -16,27 +16,27 @@ import (
 )
 
 type fakeRepo struct {
-	mu           sync.Mutex
-	params       map[string]string
-	kill         risk.KillState
-	mode         risk.Mode
-	haveMode     bool
-	failKill     bool
-	alerts       []string
-	day          DayState
-	kills        []risk.KillState
-	modes        []risk.Mode
-	breakers     []string
-	snapshots    []accountstate.Snapshot
-	accountErr   error
-	blacklist    map[string]bool
-	blacklistErr error
-	trend        *RejectTrend
-	trendErr     error
-	trendFrom    time.Time
-	trendTo      time.Time
-	records      *RejectRecords
-	recordsErr   error
+	mu            sync.Mutex
+	params        map[string]string
+	kill          risk.KillState
+	mode          risk.Mode
+	haveMode      bool
+	failKill      bool
+	alerts        []string
+	day           DayState
+	kills         []risk.KillState
+	modes         []risk.Mode
+	breakers      []string
+	snapshots     []accountstate.Snapshot
+	accountErr    error
+	blacklist     map[string]bool
+	blacklistErr  error
+	trend         *RejectTrend
+	trendErr      error
+	trendFrom     time.Time
+	trendTo       time.Time
+	records       *RejectRecords
+	recordsErr    error
 	recordsFilter RejectRecordFilter
 	protections   []string
 	history       map[string]HoldingHistory
@@ -390,6 +390,7 @@ func TestMarketDownTriggersKill(t *testing.T) {
 
 func TestMarketHeartbeatKeepsAlive(t *testing.T) {
 	r := newRig(t, nil)
+	r.e.ref["000001.SZ"] = RefInfo{Suspended: true, StatusAsOf: r.clock}
 	ctx := context.Background()
 	r.account(1_000_000, 500_000, risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10})
 	r.e.OnSnapshot(ctx, SnapshotMetaPayload{})
@@ -776,5 +777,29 @@ func TestEngineHighsWatermarkClearedOnCloseAndKeptOverNight(t *testing.T) {
 	r.e.rollDay(r.clock)
 	if r.e.highs["LIVE|000001.SZ"].price != 12.00 {
 		t.Fatalf("held position watermark must survive the night, got %+v", r.e.highs)
+	}
+}
+
+func TestHeartbeatCannotMaskHeldQuoteLoss(t *testing.T) {
+	for _, prior := range []bool{true, false} {
+		r := newRig(t, nil)
+		ctx := context.Background()
+		r.account(1000000, 500000, risk.Holding{Symbol: "000001.SZ", Quantity: 1000, Available: 1000, AvgCost: 10})
+		if prior {
+			r.e.ref["000001.SZ"] = RefInfo{Suspended: true, StatusAsOf: r.clock.AddDate(0, 0, -1)}
+		}
+		r.e.OnSnapshot(ctx, SnapshotMetaPayload{Count: 5000, AsOf: r.clock.Add(time.Hour)})
+		if r.e.State().LastQuoteAt.After(r.clock) {
+			t.Fatal("future heartbeat accepted")
+		}
+		r.e.Tick(ctx)
+		for i := 0; i < 4; i++ {
+			r.clock = r.clock.Add(10 * time.Second)
+			r.e.OnSnapshot(ctx, SnapshotMetaPayload{AsOf: r.clock, Count: 5000})
+			r.e.Tick(ctx)
+		}
+		if !r.e.State().Kill.Active || len(r.repo.kills) != 1 {
+			t.Fatal("stale holding masked by market")
+		}
 	}
 }

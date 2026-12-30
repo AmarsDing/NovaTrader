@@ -3,7 +3,7 @@
  * 顺序约定：先创建并激活 Pinia，再 hydrate 会话——store 门面在激活前不可调用。
  */
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp } from 'vue'
+import { createApp, watch } from 'vue'
 import App from './App.vue'
 import { router } from './router'
 import { setUnauthorizedHandler } from '@/api/http'
@@ -21,7 +21,7 @@ import { useSymbolStore } from '@/stores/symbol'
 import { registerShellBridge } from '@/ui/shell-bridge'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { refreshProduct } from '@/utils/product'
-import { startServerClock } from '@/utils/server-clock'
+import { startServerClock, stopServerClock } from '@/utils/server-clock'
 import { primeQuietFromServer } from '@/utils/alert-quiet-server'
 
 import './style/global.css'
@@ -104,13 +104,14 @@ setUnauthorizedHandler(() => {
 
 async function bootstrap() {
   await auth.hydrate()
-  // 先定能力位再挂界面，避免公开模式下受限入口闪现。最多等 2 秒，读不到按现状继续。
-  await refreshProduct()
-  // P2-10：先挂钟再挂 UI——倒计时/时段显示首帧即可吃到校准源的降级态（未成功前=本地钟）。
-  startServerClock()
-  // 汇聚与静默服务端首次同步（M12 §8.3 存储级后端化）：尽力而为不拦挂载，
-  // 失败仅丢配置漫游（toast 决策仍以本机即时态为准）。
-  void primeQuietFromServer()
+  const hasRemoteSession = () => Boolean(auth.token && !auth.token.startsWith('local-'))
+  // 未登录和本地预览不请求需鉴权的时钟、配置及能力接口。
+  if (hasRemoteSession()) await refreshProduct()
+  watch(hasRemoteSession, (connected) => {
+    if (!connected) return stopServerClock()
+    startServerClock()
+    void primeQuietFromServer()
+  }, { immediate: true })
   app.mount('#app')
 }
 

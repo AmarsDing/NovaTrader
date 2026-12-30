@@ -19,6 +19,7 @@ networks:
     name: teamwork
 
 x-common-env: &common-env
+  NT_TDX_TCP_URL: ${NT_TDX_TCP_URL:-http://pyworker:18080}
   TZ: Asia/Shanghai
   # 三个容器共用同一个服务间令牌；内部端口对容器网络开放，缺了它各服务会拒绝启动。
   NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
@@ -142,7 +143,7 @@ services:
       PYWORKER_LISTEN: "0.0.0.0:18080"
       # 监听容器网络，没有令牌会拒绝启动；与后端同一个值
       NT_INTERNAL_TOKEN: ${NT_INTERNAL_TOKEN:?NT_INTERNAL_TOKEN must be set (openssl rand -hex 32)}
-      PYWORKER_ROLES: ${PYWORKER_ROLES:-akshare,baostock}
+      PYWORKER_ROLES: ${PYWORKER_ROLES:-akshare,baostock,tcp}
     logging: *common-logging
 
   web:

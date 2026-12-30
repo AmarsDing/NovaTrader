@@ -64,6 +64,14 @@ const form = reactive({
 })
 const jobs = ref<BackfillJob[]>([])
 const jobsLoaded = ref(false)
+const historyError = ref('')
+let historyVersion = 0
+const checkedDates = ref(false)
+const dateError = computed(() =>
+  checkedDates.value && (!form.start || !form.end || form.start > form.end)
+    ? '开始日期必须早于或等于结束日期'
+    : '',
+)
 const gaps = ref<KlineGapsSummary | null>(null)
 const gapsLoaded = ref(false)
 const busy = ref(false)
@@ -99,23 +107,16 @@ function upsertJob(job: BackfillJob) {
   saveSessionJobIds(next)
 }
 
-function stopPoll(id: string) {
-  const existing = timers.get(id)
-  if (existing) {
-    clearTimeout(existing)
-    timers.delete(id)
-  }
-  pollFailures.delete(id)
-}
-
 function poll(id: string) {
-  stopPoll(id)
+  const previous = timers.get(id)
+  if (previous) clearTimeout(previous)
   const t = setTimeout(async () => {
     timers.delete(id)
     const res = await withOfflineSettlement(() => getBackfill(id), {
       timeoutMs: 3000,
       signal: unmountCtrl.signal,
     })
+    if (unmountCtrl.signal.aborted) return
     if (res.ok) {
       pollFailures.delete(id)
       const prev = jobs.value.find((x) => x.id === id)
@@ -151,6 +152,7 @@ async function listBackfillsApi(limit = 10): Promise<BackfillJob[]> {
 }
 
 async function loadBackfills(force = false) {
+  const version = ++historyVersion
   hydrating.value = true
   const opts = {
     timeoutMs: 3200,
@@ -158,10 +160,11 @@ async function loadBackfills(force = false) {
     signal: unmountCtrl.signal,
   }
   const res = await withOfflineSettlement(() => listBackfillsApi(10), opts)
-  hydrating.value = false
-  if (unmountCtrl.signal.aborted) return
+  if (unmountCtrl.signal.aborted || version !== historyVersion) return
 
   if (res.ok) {
+    hydrating.value = false
+    historyError.value = ''
     jobs.value = res.data.slice(0, 10)
     jobsLoaded.value = true
     saveSessionJobIds(jobs.value)
@@ -171,34 +174,32 @@ async function loadBackfills(force = false) {
     return
   }
 
+  jobsLoaded.value = false
+  historyError.value = `最近 10 条回补任务没取到（${res.reason}），请刷新重试。`
   // 若旧网关尚未开放 /api/datahub/backfills (404/405/501)，退化为按本会话已记录的任务 ID 逐个水合
-  const isUnimplemented =
-    !res.offline && res.error instanceof ApiError && (res.error.status === 404 || res.error.status === 405 || res.error.status === 501)
-  if (isUnimplemented) {
+  const status = res.error instanceof ApiError ? res.error.status : null
+  if (!res.offline && (status === 404 || status === 405 || status === 501)) {
+    historyError.value = `最近 10 条回补历史不可用（HTTP ${status}），仅能查询本会话记录。`
     const cachedIds = readSessionJobIds()
     if (cachedIds.length) {
       const results = await Promise.all(
         cachedIds.map((id) => withOfflineSettlement(() => getBackfill(id), opts)),
       )
-      if (unmountCtrl.signal.aborted) return
+      if (unmountCtrl.signal.aborted || version !== historyVersion) return
       const hydrated: BackfillJob[] = []
       for (const r of results) {
         if (r.ok) hydrated.push(r.data)
       }
-      if (hydrated.length) {
-        jobs.value = hydrated
-        for (const j of hydrated) {
-          if (j.id && (j.status === 'pending' || j.status === 'running')) poll(j.id)
-        }
+      jobs.value = hydrated
+      if (hydrated.length < cachedIds.length) {
+        historyError.value += `本会话另有 ${cachedIds.length - hydrated.length} 条未能读取。`
+      }
+      for (const j of hydrated) {
+        if (j.id && (j.status === 'pending' || j.status === 'running')) poll(j.id)
       }
     }
-    jobsLoaded.value = true
-    return
   }
-
-  if (res.offline) {
-    jobsLoaded.value = false
-  }
+  hydrating.value = false
 }
 
 async function loadGaps(force = false) {
@@ -223,10 +224,8 @@ async function reload(force = false) {
 
 async function submit() {
   err.value = ''
-  if (!form.start || !form.end || form.start > form.end) {
-    err.value = '开始日期必须早于或等于结束日期'
-    return
-  }
+  checkedDates.value = true
+  if (dateError.value || busy.value || submitDisabledReason.value) return
   busy.value = true
   try {
     const symbols = form.symbols
@@ -253,8 +252,9 @@ async function submit() {
       return
     }
     const job = res.data
+    ++historyVersion
+    hydrating.value = false
     upsertJob(job)
-    jobsLoaded.value = true
     if (job.id && (job.status === 'pending' || job.status === 'running')) {
       poll(job.id)
     } else if (job.status === 'success') {
@@ -332,7 +332,7 @@ function domainLabel(v: string): string {
       </div>
       <div class="nt-card-head__actions">
         <span class="nt-card-head__meta">
-          {{ jobsLoaded ? `${jobs.length} 任务` : '— 任务' }}
+          {{ jobsLoaded ? `${jobs.length} 任务` : jobs.length ? `已知 ${jobs.length} 任务` : '— 任务' }}
         </span>
         <NtButton v-if="!hubOffline" size="sm" variant="quiet" :loading="hydrating" @click="reload(true)">刷新</NtButton>
       </div>
@@ -409,7 +409,8 @@ function domainLabel(v: string): string {
         </div>
       </form>
 
-      <p v-if="err" class="bf-err" role="alert">{{ err }}</p>
+      <p v-if="dateError || err" class="bf-err" role="alert">{{ dateError || err }}</p>
+      <p v-if="historyError && !effectiveOffline" class="bf-err" role="alert">{{ historyError }}</p>
 
       <div v-if="jobs.length" class="bf-table-wrap">
         <table class="nd-tbl bf-tbl">
@@ -461,7 +462,7 @@ function domainLabel(v: string): string {
         </table>
       </div>
 
-      <div v-else class="bf-placeholder" :class="{ 'is-offline': effectiveOffline }" role="status">
+      <div v-else-if="!historyError || effectiveOffline" class="bf-placeholder" :class="{ 'is-offline': effectiveOffline }" role="status">
         <span class="bf-placeholder__dot" aria-hidden="true" />
         <template v-if="effectiveOffline">
           <span class="nd-mono">—</span>
@@ -487,6 +488,7 @@ function domainLabel(v: string): string {
 .bf-body {
   padding: 10px 12px 12px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -536,13 +538,25 @@ function domainLabel(v: string): string {
 
 .bf-form {
   display: grid;
-  grid-template-columns: minmax(112px, 1fr) minmax(128px, 1fr) minmax(128px, 1fr) minmax(140px, 1.3fr) auto;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(132px, 1.25fr)) minmax(0, 1.1fr) max-content;
   align-items: end;
   gap: 8px;
   width: 100%;
 }
 
-@container pipe-bf (max-width: 580px) {
+@container pipe-bf (max-width: 620px) {
+  .bf-form {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .bf-field:last-of-type {
+    grid-column: span 2;
+  }
+  .bf-submit {
+    justify-content: flex-end;
+  }
+}
+
+@container pipe-bf (max-width: 460px) {
   .bf-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

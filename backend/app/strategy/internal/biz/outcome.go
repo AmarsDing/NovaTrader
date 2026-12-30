@@ -4,22 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"server/pkg/tradecal"
 	"time"
 )
-
-// outcomeWindow 之前的候选不再回填。T+5 之后最多再等几天补数。
-const outcomeWindow = 30 * 24 * time.Hour
 
 // FillOutcomes 回填候选的 T+1/T+3/T+5 收益（入选和漏选都算）。收益 = 第 N 个交易日收盘 / ref_price − 1。
 // 收盘价还没出来的那一档留空，下次再填。
 func (uc *Usecase) FillOutcomes(ctx context.Context, now time.Time) (int, error) {
+	return uc.fillFrom(ctx, now, uc.market.DailyCloses)
+}
+
+// FillFromHistory 只使用已落库且已复核的收盘数据，不启动扫描、策略或信号投递。
+func FillFromHistory(ctx context.Context, now time.Time, candidates CandidateRepo, read func(context.Context, string, time.Time, time.Time) (map[string]float64, error)) (int, error) {
+	uc := &Usecase{cal: tradecal.Default, candidates: candidates}
+	return uc.fillFrom(ctx, now, read)
+}
+func (uc *Usecase) fillFrom(ctx context.Context, now time.Time, read func(context.Context, string, time.Time, time.Time) (map[string]float64, error)) (int, error) {
 	today := tradeDay(now)
-	list, err := uc.candidates.PendingOutcomes(ctx, today.Add(-outcomeWindow), today)
+	list, err := uc.candidates.PendingOutcomes(ctx, time.Time{}, today)
 	if err != nil {
 		return 0, err
 	}
 	filled := 0
 	var failed error
+	// 候选按股票和交易日起点缓存，复权基准不可跨日混用。
+	type query struct {
+		symbol string
+		from   time.Time
+	}
+	cache := map[query]map[string]float64{}
 	for _, c := range list {
 		if c.RefPrice <= 0 {
 			continue
@@ -28,7 +41,14 @@ func (uc *Usecase) FillOutcomes(ctx context.Context, now time.Time) (int, error)
 		if err != nil {
 			return filled, err
 		}
-		closes, err := uc.market.DailyCloses(ctx, c.Symbol, days[0], days[4])
+		k := query{c.Symbol, days[0]}
+		closes, ok := cache[k]
+		if !ok {
+			closes, err = read(ctx, c.Symbol, days[0], days[4])
+			if err == nil {
+				cache[k] = closes
+			}
+		}
 		if err != nil {
 			// 单只取数失败不能挡住后面的候选，否则一只坏票让整批后验永远回填不了。
 			failed = errors.Join(failed, fmt.Errorf("strategy: closes %s: %w", c.Symbol, err))

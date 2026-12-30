@@ -271,7 +271,7 @@ type Repo interface {
 	MaxShadowDecision(ctx context.Context) (int, error)
 	NewDecisions(ctx context.Context, afterID, limit int) ([]Shadow, error)
 	InsertShadows(ctx context.Context, rows []Shadow) error
-	OpenShadows(ctx context.Context) ([]Shadow, error)
+	OpenShadowPage(ctx context.Context, afterID, limit int) ([]Shadow, error)
 	UpdateShadow(ctx context.Context, s Shadow) error
 	Shadows(ctx context.Context, f ShadowFilter) ([]Shadow, error)
 	DayBars(ctx context.Context, symbol string, from, to time.Time) ([]backtest.DayBar, error)

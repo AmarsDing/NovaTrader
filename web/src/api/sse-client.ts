@@ -804,6 +804,7 @@ export function openSseStream(path: string, options: SseRequestOptions = {}): Ss
 
   async function consumeOnce(targetPath: string, method: 'POST' | 'GET', body: unknown) {
     const token = getToken()
+    if (token.startsWith('local-')) throw new ApiError('本地预览无法启动在线研判。', 403)
     const headers = new Headers({
       Accept: 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -1028,8 +1029,8 @@ export function retryBrainMissingStream(
   })
 }
 
-export async function listBrainCheckpoints(limit = 50): Promise<RunCheckpoint[]> {
-  const data = await request('/api/brain/checkpoints', { query: { limit } })
+export async function listBrainCheckpoints(limit = 50, scope?: 'recent'): Promise<RunCheckpoint[]> {
+  const data = await request('/api/brain/checkpoints', { query: { limit, scope } })
   return asList<RawRecord>(data, 'items').map(normalizeRunCheckpoint)
 }
 

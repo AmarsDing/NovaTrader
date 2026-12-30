@@ -186,6 +186,34 @@ afterEach(() => {
 })
 
 describe('CommandDeckView prefill & recovery regressions', () => {
+  it('快查先核对代码与行情，未找到时不联动主图或预填', async () => {
+    wrapper = mount(CommandDeckView, {
+      global: { stubs: {
+        DeckExecutionDock: ExecDockStub, DeckChartWorkspace: ChartWsStub, DeckOpsDrawer: OpsDrawerStub,
+        DeckTelemetryStrip: TelemetryStub, DeckScannerColumn: ScannerStub, DeckEvidenceDock: true,
+      } },
+    })
+    await flushPromises()
+    const dock = wrapper.findComponent(ExecDockStub)
+    const lookup = async (code: string) => {
+      dock.vm.$emit('update:manualCodeInput', code)
+      dock.vm.$emit('lookup')
+      await flushPromises()
+    }
+    mocks.getQuote.mockClear()
+    mocks.prefillSpy.mockClear()
+    await lookup('ABC')
+    await lookup('999999')
+    expect(mocks.getQuote).not.toHaveBeenCalled()
+    mocks.getQuote.mockResolvedValueOnce({ ...makeQuote('600000.SH', 0), found: false })
+    await lookup('600000')
+    expect(wrapper.get('.scanner-stub').attributes('data-sym')).toBe('')
+    expect(mocks.prefillSpy).not.toHaveBeenCalled()
+    await lookup('000001')
+    expect(wrapper.get('.scanner-stub').attributes('data-sym')).toBe('000001.SZ')
+    expect(mocks.prefillSpy).toHaveBeenCalledWith(expect.objectContaining({ symbol: '000001.SZ', volume: 100 }))
+  })
+
   it('preserves explicit sell volume on emergency 30s prefill-sell even after async getQuote resolves', async () => {
     let resolveDelayedQuote!: (q: QuoteView) => void
     const delayedQuote = new Promise<QuoteView>((resolve) => {

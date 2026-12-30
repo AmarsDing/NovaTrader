@@ -108,8 +108,8 @@ const intelColumns: NtTableColumn<IntelTableRow>[] = [
   { key: 'tier', title: '信源', width: '88px', sortable: true },
   { key: 'title', title: '情报标题', hideable: false },
   { key: 'kind', title: '类别', width: '80px', sortable: true },
-  { key: 'importance', title: '重要度', align: 'right', width: '68px', mono: true, sortable: true },
-  { key: 'sentiment', title: '情感', align: 'right', width: '72px', mono: true, sortable: true },
+  { key: 'importance', title: '重要度', align: 'right', width: '80px', mono: true, sortable: true },
+  { key: 'sentiment', title: '情感', align: 'right', width: '92px', mono: true, sortable: true },
 ]
 
 const sectorColumns: NtTableColumn<SectorRow>[] = [
@@ -701,7 +701,7 @@ onBeforeUnmount(() => {
 
 .iv-split {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
+  grid-template-columns: minmax(0, 2.3fr) minmax(300px, 1fr);
   gap: 12px;
   align-items: start;
 }
@@ -724,6 +724,12 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.iv-stream-panel :deep(.nt-table table) {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 664px;
 }
 
 .iv-panel-head {
@@ -767,6 +773,7 @@ onBeforeUnmount(() => {
 
 .iv-title-cell {
   display: inline-flex;
+  width: 100%;
   align-items: center;
   gap: 8px;
   max-width: 100%;
@@ -787,6 +794,9 @@ onBeforeUnmount(() => {
 }
 
 .iv-src {
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
   white-space: nowrap;

@@ -145,6 +145,7 @@ type CheckpointRepo interface {
 	Upsert(ctx context.Context, cp *RunCheckpoint) error
 	Get(ctx context.Context, threadID string) (*RunCheckpoint, error)
 	ListUnfinished(ctx context.Context, limit int) ([]*RunCheckpoint, error)
+	ListRecent(ctx context.Context, limit int) ([]*RunCheckpoint, error)
 	UpdateStatus(ctx context.Context, threadID, status string) error
 }
 
@@ -215,6 +216,14 @@ func (m *MemCheckpointRepo) Get(_ context.Context, threadID string) (*RunCheckpo
 }
 
 func (m *MemCheckpointRepo) ListUnfinished(_ context.Context, limit int) ([]*RunCheckpoint, error) {
+	return m.list(limit, false)
+}
+
+func (m *MemCheckpointRepo) ListRecent(_ context.Context, limit int) ([]*RunCheckpoint, error) {
+	return m.list(limit, true)
+}
+
+func (m *MemCheckpointRepo) list(limit int, includeDone bool) ([]*RunCheckpoint, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -222,11 +231,16 @@ func (m *MemCheckpointRepo) ListUnfinished(_ context.Context, limit int) ([]*Run
 	defer m.mu.RUnlock()
 	var out []*RunCheckpoint
 	for _, r := range m.rows {
-		if r.Status == StatusRunning || r.Status == StatusPaused {
+		if r.Status == StatusRunning || r.Status == StatusPaused || (includeDone && r.Status == StatusDone) {
 			out = append(out, cloneCheckpoint(r))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].ThreadID < out[j].ThreadID
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
 	if len(out) > limit {
 		out = out[:limit]
 	}
@@ -327,6 +341,28 @@ func (uc *Usecase) ListCheckpoints(ctx context.Context, limit int) ([]*RunCheckp
 	return uc.checkpoints.ListUnfinished(ctx, limit)
 }
 
+// ListRecentCheckpoints 返回最近五条活跃或已完成的会话。历史问答和分析正文仅在按 ID 查看时加载。
+func (uc *Usecase) ListRecentCheckpoints(ctx context.Context, limit int) ([]*RunCheckpoint, error) {
+	if limit <= 0 || limit > 5 {
+		limit = 5
+	}
+	items, err := uc.checkpoints.ListRecent(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	for _, cp := range items {
+		cp.RequestMeta = nil
+		cp.ValidatorChecks = nil
+		for i := range cp.CompletedStages {
+			cp.CompletedStages[i].Output = nil
+		}
+		if cp.Status == StatusDone {
+			cp.MissingTasks = nil
+		}
+	}
+	return items, nil
+}
+
 // GetCheckpoint 查询单个 thread_id 的检查点详情。
 func (uc *Usecase) GetCheckpoint(ctx context.Context, threadID string) (*RunCheckpoint, error) {
 	threadID = strings.TrimSpace(threadID)
@@ -394,12 +430,12 @@ type RetryMissingInput struct {
 
 // RetryMissingResult 返回单点补数结果与重算后的最新产物。
 type RetryMissingResult struct {
-	ThreadID       string            `json:"thread_id"`
-	Retried        int               `json:"retried"`
-	Recovered      int               `json:"recovered"`
-	StillMissing   []MissingTask     `json:"still_missing"`
-	Checkpoint     *RunCheckpoint    `json:"checkpoint"`
-	StreamOutcome  *StreamRunOutcome `json:"outcome,omitempty"`
+	ThreadID      string            `json:"thread_id"`
+	Retried       int               `json:"retried"`
+	Recovered     int               `json:"recovered"`
+	StillMissing  []MissingTask     `json:"still_missing"`
+	Checkpoint    *RunCheckpoint    `json:"checkpoint"`
+	StreamOutcome *StreamRunOutcome `json:"outcome,omitempty"`
 }
 
 // ResumeCheckpoint 从已保存的断点恢复执行剩余阶段，可选将事件推送到 emit 回调（供 SSE 或同步 JSON 复用）。

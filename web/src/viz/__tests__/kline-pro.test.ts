@@ -6,6 +6,7 @@ import {
   createKronosFanPrimitive,
   formatKronosHud,
   kronosPriceBounds,
+  parseKronosCloseForecast,
   parseKronosFactorPoints,
   sanitizeFanPoints,
 } from '../kline/kronos-fan'
@@ -43,7 +44,7 @@ const mocks = vi.hoisted(() => {
   const volume = makeSeries()
   const lineSeriesList: ReturnType<typeof makeSeries>[] = []
   const priceScales: Record<string, { applyOptions: ReturnType<typeof vi.fn> }> = {}
-  const custom = makeSeries()
+  const custom = { ...makeSeries(), setSeriesOrder: vi.fn() }
   const markers = { setMarkers: vi.fn() }
   const watermark = { applyOptions: vi.fn() }
   const fitContent = vi.fn()
@@ -277,6 +278,11 @@ describe('Kronos 概率扇形锥 primitive 与数据纪律', () => {
 })
 
 describe('事件旗标、BOCPD 变点竖线与 OFI/VPIN 背离带', () => {
+  it('日终截面忽略其他模型的概率和分位，零概率保留', () => {
+    expect(parseKronosCloseForecast([{ name: 'upside_prob', value: 0.4 }])).toBeNull()
+    expect(parseKronosCloseForecast([{ name: 'kronos_up_prob', value: 0 }])).toMatchObject({ upsideProb: 0, points: [] })
+  })
+
   it('buildEventSeriesMarkers / resolveChangePoints / resolveDivergenceBands 正确映射语义色与坐标', () => {
     const palette = {
       bg0: '#111',
@@ -311,6 +317,13 @@ describe('事件旗标、BOCPD 变点竖线与 OFI/VPIN 背离带', () => {
     expect(marks[0]).toMatchObject({ color: '#5cc3ff', position: 'belowBar', shape: 'arrowUp' })
     expect(marks[0].text).toContain('政·')
     expect(marks[1]).toMatchObject({ color: '#bc9dfb', text: '叙·算力叙事扩散' })
+    const grouped = buildEventSeriesMarkers([
+      { time: '2026-10-02', title: '公告' },
+      { time: '2026-10-02', title: '风险', kind: 'risk' },
+      { time: '2026-10-05', title: '范围外' },
+    ], '1d', palette, buildTimeToLogicalMap(['2026-10-02']))
+    expect(grouped).toHaveLength(1)
+    expect(grouped[0]).toMatchObject({ text: '警×2', color: palette.danger })
 
     const timeMap = buildTimeToLogicalMap(['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04'])
     const cps = resolveChangePoints([{ time: '2026-10-03', probability: 0.86 }], '1d', timeMap)
@@ -537,6 +550,35 @@ describe('NtKline Pro 端到端集成行为', () => {
     fire('pointerup', 40, 115)
     await nextTick()
     expect(wrapper.emitted('adjust-price-line')).toHaveLength(1)
+  })
+
+  it('趋势线首点后或水平线落点前右击仅取消，不写图形或弹出价格菜单', async () => {
+    const wrapper = mount(NtKline, { props: { bars: makeBars(10) } })
+    wrappers.push(wrapper)
+    const zone = wrapper.get('.nt-kline')
+    for (const label of ['趋势线', '水平线']) {
+      const tool = wrapper.get(`button[aria-label="${label}"]`)
+      await tool.trigger('click')
+      if (label === '趋势线') await zone.trigger('pointerdown', { button: 0, clientX: 20, clientY: 80 })
+      await zone.trigger('pointerdown', { button: 2, clientX: 40, clientY: 60 })
+      await zone.trigger('contextmenu', { button: 2, clientX: 40, clientY: 60 })
+      expect(tool.attributes('aria-pressed')).toBe('false')
+      expect(wrapper.emitted('update:drawings')).toBeUndefined()
+      expect(document.querySelector('[role="menu"]')).toBeNull()
+    }
+  })
+
+  it('因子与预测未返回时显示缺失状态，允许关闭等待', async () => {
+    const wrapper = mount(NtKline, { props: { bars: makeBars(10), kronosEnabled: false } })
+    wrappers.push(wrapper)
+    for (const label of ['OFI', 'VPIN', 'Kronos']) {
+      const btn = wrapper.findAll('.nt-kline-pill').find((b) => b.text() === label)!
+      await btn.trigger('click')
+      if (label === 'Kronos') await wrapper.setProps({ kronosEnabled: true })
+      expect(btn.text()).toContain(label === 'Kronos' ? '暂无预测' : '暂无数据')
+      await btn.trigger('click')
+      expect(btn.attributes('aria-pressed')).toBe('false')
+    }
   })
 
   it('画线工具可落点水平线/趋势线并发出 update:drawings，支持一键清空', async () => {
@@ -837,6 +879,18 @@ describe('NtKline Pro 端到端集成行为', () => {
     handler({ time: undefined, seriesData: new Map() })
     await nextTick()
     expect(ohlcHud().text()).toContain('2026-10-22')
+  })
+
+  it('同日连续涨跌停只标注起点，开板后再封重新标注', async () => {
+    const bars = [11, 11, 11, 10.8, 11, 9, 9].map((close, i) => ({
+      time: `2026-10-20 09:${30 + i}`,
+      open: close, high: close, low: close, close, volume: 500,
+    }))
+    const wrapper = mount(NtKline, { props: { bars, symbol: '600519.SH', freq: '1m', preClose: 10 } })
+    wrappers.push(wrapper)
+    await nextTick()
+    const marks = mocks.markers.setMarkers.mock.lastCall?.[0] as { text?: string }[]
+    expect(marks.map((mark) => mark.text)).toEqual(['涨停', '涨停', '跌停'])
   })
 
   it('分时模式绘制 preClose 0% 虚线基准，并将 priceLines/Kronos/overlays/drawings 保留在 tsLine 上；日内 preClose 区分涨停/跌停/炸板', async () => {

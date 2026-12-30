@@ -70,6 +70,38 @@ function dispatchEsc(): KeyboardEvent {
   return ev
 }
 
+it('专家布局改名、删除和导入即时更新反馈，菜单仍可重置默认布局', async () => {
+  const wb = makeMockWorkbench()
+  registerWorkbench(wb)
+  const wrapper = mount(CommandBar, {
+    props: { workspaceMode: 'dock' },
+    global: { stubs: { KillSwitchBar: true, NovaStatusPulse: true } },
+  })
+  wrappers.push(wrapper)
+  await wrapper.get('.preset-wrap button').trigger('click')
+  await wrapper.get('.preset-menu__save input').setValue('测试桌')
+  await wrapper.get('.preset-menu__savebtn').trigger('click')
+  expect(wrapper.get('.preset-menu__hint').text()).toBe('已保存「测试桌」')
+  await wrapper.get('[aria-label="重命名"]').trigger('click')
+  const rename = wrapper.get('.preset-menu__row input')
+  await rename.setValue('改名桌')
+  await rename.trigger('keydown.enter')
+  expect(wrapper.get('.preset-menu__hint').text()).toBe('已改名为「改名桌」')
+  await wrapper.get('[aria-label="删除预设"]').trigger('click')
+  expect(wrapper.get('.preset-menu__hint').text()).toBe('已删除「改名桌」')
+  const upload = wrapper.get('input[type="file"]')
+  const file = { text: vi.fn().mockResolvedValueOnce('{"改名桌":{}}').mockResolvedValueOnce('{') }
+  Object.defineProperty(upload.element, 'files', { value: [file] })
+  await upload.trigger('change')
+  await flushPromises()
+  expect(wrapper.get('.preset-menu__hint').text()).toBe('已导入 1 个模板')
+  await upload.trigger('change')
+  await flushPromises()
+  expect(wrapper.get('.preset-menu__hint').text()).toBe('导入失败')
+  await wrapper.get('.preset-menu__foot button').trigger('click')
+  expect(wb.resetToDefault).toHaveBeenCalledOnce()
+})
+
 it('账户读取失败不显示旧权益/盈亏，待执行信号未同步不显示假零', async () => {
   const account = useAccountStore()
   account.equity = 100000

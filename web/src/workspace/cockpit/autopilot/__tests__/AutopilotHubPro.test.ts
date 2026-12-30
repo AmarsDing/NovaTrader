@@ -855,6 +855,51 @@ describe('V2-3D AutopilotHub Pro', () => {
     expect(offWrapper.text()).toContain('离线')
   })
 
+  it('counts and filters full lifecycle enums across both views without changing the API values', async () => {
+    const seed = await mocks.fetchStrategyLifecycle()
+    const strategies = Array.from({ length: 6 }, (_, i) => {
+      const stage = i < 4 ? 'S0_Incubate' : 'S2_ShadowArchive'
+      return { ...seed.strategies[0], strategy: 'strategy' + i, currentStage: stage, nextStage: stage }
+    })
+    mocks.fetchStrategyLifecycle.mockResolvedValue({ ...seed, strategies })
+    const wrapper = mount(StrategyLifecycleCard)
+    await flushPromises()
+    const nodes = wrapper.findAll('.lc__node')
+    expect(nodes.map((n) => n.get('.lc__count').text())).toEqual(['4', '0', '2', '0', '0', '0', '0'])
+    expect(wrapper.text()).not.toContain('_Incubate')
+    expect(wrapper.text()).not.toContain('_ShadowArchive')
+    await nodes[0]!.trigger('click')
+    expect(wrapper.findAll('.lc__row')).toHaveLength(4)
+    await nodes[2]!.trigger('click')
+    expect(wrapper.findAll('.lc__row')).toHaveLength(2)
+    await wrapper.findAll('[role="tab"]').find((b) => b.text().includes('并行对比表'))!.trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+    await nodes[2]!.trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(6)
+    wrapper.unmount()
+  })
+
+  it('uses the selected status in empty plans and exit rules, and dates historical order reasons', async () => {
+    mocks.listOrders.mockResolvedValue([{ id: 'h1', symbol: '600519.SH', side: 'buy', status: 'rejected',
+      reason: '当前模式 L0 不允许下单', createdAt: '2026-12-25T10:12:13+08:00' }])
+    const wrapper = mount(AutopilotHubView)
+    await flushPromises()
+    await wrapper.findAll('.ap-tabs [role="tab"]').find((b) => b.text().includes('条件单与退出'))!.trigger('click')
+    await flushPromises()
+    const plans = wrapper.get('section[aria-label="条件单"]')
+    for (const label of ['已撤权', '待触发']) {
+      await plans.findAll('[role="tab"]').find((b) => b.text().includes(label))!.trigger('click')
+      expect(plans.get('.card-blank').text()).toContain(label)
+    }
+    for (const label of ['生效', '已触发', '已撤销']) {
+      await wrapper.get('[aria-label="卖出条件状态过滤"]').findAll('button').find((b) => b.text().includes(label))!.trigger('click')
+      expect(wrapper.get('.exit-card__blank').text()).toContain(label)
+    }
+    expect(wrapper.get('.reason').text()).toContain('当时模式 L0')
+    expect(wrapper.get('.reason').text()).toContain('2026-12-25 10:12:13')
+    wrapper.unmount()
+  })
+
   it('StrategyLifecycleCard displays S0->S6 pipeline, filters by stage, and expands gate details', async () => {
     const wrapper = mount(StrategyLifecycleCard)
     await flushPromises()
@@ -911,6 +956,19 @@ describe('V2-3D AutopilotHub Pro', () => {
     const catalogTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('R01–R19'))
     await catalogTab!.trigger('click')
     expect(wrapper.findAll('.cat-row').length).toBe(19)
+    await wrapper.findAll('.cat-row')[13]!.trigger('click')
+    expect(wrapper.get('.rc-drawer').text()).toContain('规则说明（参考）')
+    expect(wrapper.get('.rc-drawer').text()).toContain('账户限额')
+    await wrapper.get('.rc-drawer').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.rc-drawer').exists()).toBe(false)
+    const onConfig = vi.fn()
+    window.addEventListener('nt:open-config', onConfig, { once: true })
+    const links = wrapper.findAll('.nt-card-head__actions .nd-link')
+    await links[0]!.trigger('click')
+    expect(onConfig.mock.calls[0]?.[0].detail.category).toBe('risk')
+    await links[1]!.trigger('click')
+    expect(wrapper.emitted('open-panel')).toEqual([['risk-report']])
+    wrapper.unmount()
   })
 
   it('AutoExitRules immediately settles offline without hanging on loading or showing 0', async () => {
@@ -1434,6 +1492,12 @@ describe('V2-3D AutopilotHub Pro', () => {
 
     // 4. Blacklist add/remove uses real /api/strategy/blacklist
     const blInput = wrapper.find('section[aria-label="标的黑名单与禁买遥测"] input')
+    await blInput.setValue('ABC')
+    expect(blInput.attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('.ap-bl__form [role="alert"]').text()).toContain('六位代码')
+    expect(wrapper.get('.ap-bl__form button').attributes('disabled')).toBeDefined()
+    await wrapper.get('.ap-bl__form').trigger('submit')
+    expect(mocks.addBlacklist).not.toHaveBeenCalled()
     await blInput.setValue('600519.SH')
     await wrapper.find('section[aria-label="标的黑名单与禁买遥测"] form').trigger('submit')
     await flushPromises()
@@ -1606,7 +1670,38 @@ describe('V2-3D AutopilotHub Pro', () => {
     await flushPromises()
     expect(wrapper.emitted('simulate-preview')).toBeTruthy()
     expect(document.body.textContent ?? '').toContain('影子模拟 · 不下单')
+    expect(wrapper.text()).toContain('总权益 / 预留比例')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.textContent ?? '').not.toContain('影子模拟 · 不下单')
     wrapper.unmount()
+  })
+
+  it('改句、翻译失败及无效 JSON 均禁止试扫，手改后须明确采用', async () => {
+    const w = mount(RuleScreen)
+    await w.findAll('.rs__preset')[1]!.trigger('click')
+    const json = w.get<HTMLTextAreaElement>('.rs__code').element.value
+    const scan = () => w.findAll('.rs__acts button').find(b => b.text() === '试扫')!
+    await w.get('.rs__input').setValue('不匹配测试')
+    expect(scan().attributes('disabled')).toBeDefined()
+    await w.get('.rs__ask').trigger('submit')
+    await w.get('.rs__full input').setValue(true)
+    expect(w.get<HTMLTextAreaElement>('.rs__code').element.value).toBe('')
+    for (const bad of ['{bad', '{}', JSON.stringify({ ...JSON.parse(json), filter: { op: 'and', args: [null] } })]) {
+      await w.get('.rs__code').setValue(bad)
+      expect(scan().attributes('disabled')).toBeDefined()
+      await scan().trigger('click')
+    }
+    expect(mocks.tryRule).not.toHaveBeenCalled()
+    await w.get('.rs__code').setValue(json)
+    expect(scan().attributes('disabled')).toBeDefined()
+    await w.get('.rs__acts button').trigger('click')
+    await scan().trigger('click')
+    await flushPromises()
+    expect(mocks.tryRule).toHaveBeenCalledWith(json, [], true)
+    await w.get('.rs__full input').setValue(false)
+    expect(w.find('.rs__result').exists()).toBe(false)
+    w.unmount()
   })
 
   it('Wave 2 Track D: RuleScreen translates locally without ad-hoc decision anchor and unifies onto .nt-terminal-card', async () => {

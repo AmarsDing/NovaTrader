@@ -50,6 +50,13 @@ func (f *fakeFileBroker) cancelCount() int {
 	return len(f.cancels)
 }
 
+func verifyTestChannel(t *testing.T, e *Engine) {
+	t.Helper()
+	e.liveStartupReconciled = true
+	e.liveProofChannel = e.LiveChannelName()
+	e.liveLastReconciledAt = e.clock()
+}
+
 // newLiveEngine 是出口链测试夹具：双闸开 + 合成运行证据 + LIVE 资金基线。
 func newLiveEngine(t *testing.T, broker *fakeFileBroker, base time.Time) (*Engine, *MemStore) {
 	t.Helper()
@@ -60,6 +67,7 @@ func newLiveEngine(t *testing.T, broker *fakeFileBroker, base time.Time) (*Engin
 	e.now = func() time.Time { return base }
 	if broker != nil {
 		e.AttachFileBroker(broker)
+		verifyTestChannel(t, e)
 	}
 	day := base.In(tradecal.Shanghai()).Format("2006-01-02")
 	if err := mem.Commit(context.Background(), Batch{Cash: &Cash{Book: BookLive, Cash: 1_000_000, DayStartDate: day, DayStartEquity: 1_000_000}}); err != nil {
@@ -424,6 +432,7 @@ func TestQMTLiveBrokerAndFallbackChannel(t *testing.T) {
 		PrimaryReady: func() bool { return qmtReady },
 	})
 
+	verifyTestChannel(t, e)
 	// QMT 主通道就绪 → order.Channel 应为 "qmt"
 	o1 := placeLiveManual(t, e, "qmt-ord-1", "600519.SH", 10.05, 100)
 	if o1.Channel != ChannelQMT {
@@ -436,7 +445,7 @@ func TestQMTLiveBrokerAndFallbackChannel(t *testing.T) {
 		t.Fatalf("expected QMT submit=1 emfile=0, got qmt=%d em=%d", qmtMock.submits, emMock.submitCount())
 	}
 
-	// QMT 主通道掉线 → 新单自动降级至 emfile 备通道，但原 QMT 单撤单必须严格锚定 QMT 并 fail-closed，绝不发往 emfile！
+	// QMT 主通道掉线 → 新单不得沿用原通道证明，但原 QMT 单撤单必须严格锚定 QMT 并 fail-closed，绝不发往 emfile！
 	qmtReady = false
 	if _, err := e.Cancel(context.Background(), "qmt-ord-1"); err != nil {
 		t.Fatal(err)
@@ -448,15 +457,9 @@ func TestQMTLiveBrokerAndFallbackChannel(t *testing.T) {
 		t.Fatalf("down QMT primary must fail-closed without calling dead channel, got qmt cancels=%d", qmtMock.cancels)
 	}
 
-	o2 := placeLiveManual(t, e, "em-ord-2", "600519.SH", 10.05, 100)
-	if o2.Channel != ChannelEMFile {
-		t.Fatalf("fallback channel want %q, got %q", ChannelEMFile, o2.Channel)
-	}
-	if _, err := e.Confirm(context.Background(), "em-ord-2"); err != nil {
-		t.Fatal(err)
-	}
-	if emMock.submitCount() != 1 {
-		t.Fatalf("expected emfile fallback submit=1, got %d", emMock.submitCount())
+	o2, err := e.Place(context.Background(), PlaceRequest{ClientOrderID: "em-ord-2", Account: "LIVE", Symbol: "600519.SH", Side: "buy", Price: 10.05, Volume: 100, Source: "manual", Operator: "ada"})
+	if err != nil || o2.Status != StatusRejected || emMock.submitCount() != 0 {
+		t.Fatalf("unverified fallback accepted order: %+v err=%v", o2, err)
 	}
 }
 

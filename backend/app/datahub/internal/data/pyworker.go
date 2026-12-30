@@ -200,7 +200,8 @@ func (s *TdxLocal) Securities(ctx context.Context) ([]biz.Security, error) {
 
 func (p pyworker) securities(ctx context.Context, path string) ([]biz.Security, error) {
 	var out struct {
-		Items []struct {
+		Skipped []string `json:"skipped_markets"`
+		Items   []struct {
 			dataset.Availability
 			Symbol string `json:"symbol"`
 			Name   string `json:"name"`
@@ -210,6 +211,9 @@ func (p pyworker) securities(ctx context.Context, path string) ([]biz.Security, 
 	}
 	if err := p.call(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
+	}
+	if len(out.Skipped) > 0 {
+		return nil, biz.Unavailable(p.name, "证券字典缺失市场 %v", out.Skipped)
 	}
 	items := make([]biz.Security, 0, len(out.Items))
 	for _, x := range out.Items {

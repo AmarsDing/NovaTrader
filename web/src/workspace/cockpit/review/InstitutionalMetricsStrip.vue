@@ -131,7 +131,7 @@ const hasDistMeta = computed(() => {
           </header>
           <div class="bento-card__val mono">
             <template v-if="item.value !== null">{{ formatMetricValue(item) }}</template>
-            <NtMissing v-else label="—" :reason="offline ? '离线待同步' : item.missingReason" />
+            <NtMissing v-else label="—" :reason="offline ? '' : item.missingReason" />
           </div>
         </article>
       </div>

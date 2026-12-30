@@ -610,7 +610,7 @@ const brokerLine = computed(() => {
         </ul>
         <p v-else class="nt-term__empty">{{ input.tasks?.ok ? '没有回测任务' : '任务未返回' }}</p>
         <div v-if="admission?.ok" class="nt-term__meter">
-          <span>模拟准入</span>
+          <span title="回测侧累计的模拟交易日。连续合格天数及放行条件请看自动交易的准入页。">回测累计</span>
           <div class="nt-meter"><i :style="{ width: `${admitPct ?? 0}%` }"></i></div>
           <b>{{ admission.ready ? '已通过' : `${intText(admission.tradingDays)}/${intText(admission.requiredDays)} 日` }}</b>
         </div>

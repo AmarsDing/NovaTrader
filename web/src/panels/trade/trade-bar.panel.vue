@@ -1042,9 +1042,16 @@ onBeforeUnmount(() => {
   }
 }
 
-@container (max-width: 520px) {
+@container (max-width: 680px) {
   .readout {
     display: none;
+  }
+}
+
+@container (max-width: 540px) {
+  .bar__left :deep(.nt-tabs__item) {
+    padding-inline: var(--nt-sp-1);
+    font-size: var(--nt-fs-caption);
   }
 }
 </style>

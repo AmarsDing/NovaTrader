@@ -3,7 +3,7 @@
  * Live Arena 多策略 / 多模型实时赛马榜（W4-E）：
  * - 顶栏：策略/模型切换 + 刷新 + NtHint 口径收口（单行 38px）；
  * - 上区：多曲线 ECharts Mark-to-Market 净值赛跑图（useChartPalette 令牌，零裸色）；
- * - 中区：可排序 NtTable 赛马榜（总收益% / 最大回撤% / 夏普 / 胜率 / 20日 SIM 准入进度条 / 最新决策）；
+ * - 中区：可排序 NtTable 赛马榜（总收益% / 最大回撤% / 夏普 / 胜率 / 独立观察进度条 / 最新决策）；
  * - 两级点击钻取：
  *   Level 1：点击任意赛马行 → 展开准入核查项 + 窗口后验 + 持仓/成交/信号决策明细；
  *   Level 2：点击任意 decision_id → 弹出 DecisionSnapshotModal 查历史 AI 研判快照。
@@ -83,7 +83,7 @@ const columns: NtTableColumn<ArenaRow>[] = [
   { key: 'maxDrawdown', title: '最大回撤%', align: 'right', sortable: true },
   { key: 'sharpe', title: '夏普', align: 'right', sortable: true },
   { key: 'winRate', title: '胜率', align: 'right', sortable: true },
-  { key: 'simPct', title: '20日 SIM 准入进度', width: '188px', sortable: true },
+  { key: 'simPct', title: '独立观察进度', width: '188px', sortable: true },
   { key: 'latestDecisionId', title: 'AI 快照', width: '92px' },
 ]
 
@@ -102,7 +102,7 @@ const drillColumns: NtTableColumn<DrillRow>[] = [
 ]
 
 const rows = computed<ArenaRow[]>(() =>
-  (board.value?.entries ?? []).map((e) => ({
+  (board.value?.entries ?? []).filter((e) => !kind.value || e.kind === kind.value).map((e) => ({
     ...e,
     simPct: e.simAdmission.progressPct,
   })),
@@ -116,7 +116,7 @@ const drillRows = computed<DrillRow[]>(() =>
 )
 
 const chartOption = computed<EChartsCoreOption | null>(() => {
-  const entries = (board.value?.entries ?? []).slice(0, 6)
+  const entries = rows.value.slice(0, 6)
   const validSeries: Array<{ name: string; kind: string; pts: Map<string, number> }> = []
   const dateSet = new Set<string>()
 
@@ -132,7 +132,8 @@ const chartOption = computed<EChartsCoreOption | null>(() => {
       map.set(pt.date, Number(val.toFixed(2)))
     }
     if (map.size > 0) {
-      validSeries.push({ name: e.title || e.name, kind: e.kind, pts: map })
+      const source = e.kind === 'model' ? '影子信号' : '模拟盘'
+      validSeries.push({ name: `${source} · ${e.title || e.name}`, kind: e.kind, pts: map })
     }
   }
 
@@ -249,7 +250,7 @@ async function loadBoard(force = false) {
   loading.value = true
   error.value = ''
   const settled = await withOfflineSettlement(() => getArenaLeaderboard(kind.value), {
-    timeoutMs: 1200,
+    timeoutMs: 8000,
     fastFailIfOffline: !force,
   })
   if (seq !== boardSeq) return
@@ -345,7 +346,12 @@ function openLatestDecision(entry: ArenaEntry) {
 }
 
 watch([kind, () => props.book, () => props.windowDays], () => {
-  void loadBoard()
+  detailSeq += 1
+  selectedId.value = ''
+  detail.value = null
+  detailLoading.value = false
+  detailError.value = ''
+  void loadBoard(true)
 })
 
 onMounted(() => {
@@ -365,7 +371,7 @@ onBeforeUnmount(() => {
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">Live Arena 赛马榜</h2>
         <NtHint
-          text="多策略与多 AI 模型按实时 Mark-to-Market 净值同场赛跑（对齐前 6 条净值曲线）。点击榜单行可展开 1 级钻取，点击 decision_id 可 2 级钻取历史 AI 决策快照。"
+          text="观察天数按策略独立净值或已结算信号统计。收益、回撤、夏普与胜率来自最近的单策略回测。模型只统计有可成交收益的非降级影子信号，默认取最新五万条。实盘资格请查看交易准入。"
         />
         <NtBadge v-if="offline" tone="warn">离线待同步</NtBadge>
         <NtBadge v-else-if="board?.paperDays != null" tone="neutral">
@@ -383,7 +389,11 @@ onBeforeUnmount(() => {
         <button type="button" class="nd-seg__btn" :aria-pressed="kind === 'strategy'" @click="kind = 'strategy'">策略</button>
         <button type="button" class="nd-seg__btn" :aria-pressed="kind === 'model'" @click="kind = 'model'">AI 模型</button>
       </div>
-      <span class="arena__scope-meta mono">{{ props.book }} · {{ props.windowDays }}D</span>
+      <span class="arena__scope-meta">
+        <span v-if="kind !== 'model'">策略独立曲线</span>
+        <span v-if="kind !== 'model'">策略指标 · 回测</span>
+        <span v-if="kind !== 'strategy'">模型曲线与指标 · 影子信号</span>
+      </span>
     </div>
 
     <div class="arena__body">
@@ -482,7 +492,7 @@ onBeforeUnmount(() => {
             <h3 class="drill__title">
               钻取明细 · {{ detail?.entry.title || selectedId }}
             </h3>
-            <NtBadge v-if="detail?.entry.simAdmission.ready" tone="success" dot>已达 20 日准入</NtBadge>
+            <NtBadge v-if="detail?.entry.simAdmission.ready" tone="success" dot>观察天数已达标</NtBadge>
             <NtBadge v-else-if="detail?.entry.simAdmission.stage" tone="warn">{{ detail.entry.simAdmission.stage }}</NtBadge>
           </div>
           <span v-if="detailLoading" class="drill__hint">加载明细中…</span>
@@ -592,8 +602,10 @@ onBeforeUnmount(() => {
 }
 
 .arena__scope-meta {
+  display: flex;
+  gap: 12px;
   font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
+  color: var(--nt-text-2);
 }
 
 .arena__body {

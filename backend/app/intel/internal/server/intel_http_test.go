@@ -416,6 +416,19 @@ func TestIntelUpgradeHTTPEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &narResp); err != nil || narResp.Total == 0 {
 		t.Fatalf("expected >=1 narrative thread, got %+v err=%v", narResp, err)
 	}
+	// 同一份数据回看至创建日前，列表和总数须同时排除未来记录。
+	// 测试仓库不经过数据库默认时间戳，显式模拟入库时刻。
+	for _, thread := range st.threads {
+		thread.CreatedAt, thread.UpdatedAt = now, now
+	}
+	rec = doReq(http.MethodGet, "/api/intel/narratives?as_of=2026-11-24T10:00:00Z", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &narResp); err != nil || rec.Code != http.StatusOK || narResp.Total != 0 || len(narResp.Narratives) != 0 {
+		t.Fatalf("PIT status=%d threads=%d total=%d err=%v", rec.Code, len(narResp.Narratives), narResp.Total, err)
+	}
+	rec = doReq(http.MethodGet, "/api/intel/narratives?as_of=2026-12-24T10:00:00Z", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &narResp); err != nil || rec.Code != http.StatusOK || narResp.Total == 0 || narResp.Total != len(narResp.Narratives) {
+		t.Fatalf("PIT boundary status=%d threads=%d total=%d err=%v", rec.Code, len(narResp.Narratives), narResp.Total, err)
+	}
 
 	// 6. POST /api/intel/policy-diff & GET /api/intel/policy-diff
 	rec = doReq(http.MethodPost, "/api/intel/policy-diff", map[string]any{

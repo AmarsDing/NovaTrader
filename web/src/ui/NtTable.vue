@@ -487,18 +487,20 @@ const containerHeight = computed(() => {
   return props.height || DEFAULT_VIRTUAL_HEIGHT
 })
 
-const { window: win, onScroll, remeasure, scrollToIndex: virtualScrollToIndex } = useVirtualRows({
+const { window: win, onScroll, scrollToIndex: virtualScrollToIndex } = useVirtualRows({
   enabled: virtualOn,
   total: totalRows,
   rowHeight: effRowHeight,
   viewportRef: tableRef,
+  onViewportResize: measureRow,
 })
 
 function measureRow() {
-  const tr = tableRef.value?.querySelector('tbody tr:not(.nt-table__spacer)')
+  // 空态和骨架行远高于数据行，不能参与虚拟窗口的行高测量。
+  if (!virtualOn.value || props.rowHeight) return
+  const tr = tableRef.value?.querySelector('tbody tr[data-row-index]')
   const h = tr?.getBoundingClientRect().height ?? 0
-  if (h > 0) measuredRowH.value = Math.round(h)
-  remeasure()
+  if (h > 0) measuredRowH.value = h
 }
 
 let densityObserver: MutationObserver | null = null
@@ -533,11 +535,12 @@ watch(
   },
 )
 
-watch(totalRows, (n, prev) => {
-  if (virtualOn.value && measuredRowH.value === 0 && prev === 0 && n > 0) {
-    void nextTick(measureRow)
-  }
-})
+watch(
+  () => !props.loading && totalRows.value > 0,
+  (ready) => {
+    if (ready && virtualOn.value) void nextTick(measureRow)
+  },
+)
 
 const visibleRows = computed<T[]>(() => {
   if (!virtualOn.value) return sortedRows.value
@@ -1043,6 +1046,7 @@ defineExpose({
 
 .nt-table--virtual {
   display: block;
+  overflow-anchor: none;
 }
 
 .nt-table__col-btn {

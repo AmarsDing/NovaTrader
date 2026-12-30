@@ -6,7 +6,7 @@
  * - 接入 withOfflineSettlement() + AbortSignal 透传，离线 <1s 收敛；
  * - 所有 <SymbolName> 均传 :clickable="false" 避免双触发或 Dock 模式弹出。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CALENDAR_KIND_LABEL, createCalendar, deleteCalendar, listCalendar, type CalendarEvent } from '@/api/intel'
 import SymbolName from '@/display/SymbolName.vue'
 import NtBadge from '@/ui/NtBadge.vue'
@@ -41,6 +41,10 @@ const date = ref('')
 const code = ref('')
 const kind = ref('unlock')
 const title = ref('')
+const invalidField = ref<'date' | 'title' | 'code' | ''>('')
+const dateInput = ref<InstanceType<typeof NtInput>>()
+const codeInput = ref<InstanceType<typeof NtInput>>()
+const titleInput = ref<InstanceType<typeof NtInput>>()
 const kindOptions: SelectOption[] = Object.entries(CALENDAR_KIND_LABEL).map(([value, label]) => ({ value, label }))
 
 let loadSeq = 0
@@ -91,24 +95,36 @@ async function load(force = false): Promise<void> {
 }
 
 function openAddModal() {
+  invalidField.value = ''
   if (!date.value) date.value = today.value
   addOpen.value = true
 }
 
 async function add(): Promise<void> {
   if (busy.value || auth.isViewer()) return
-  const d = date.value.trim() || today.value
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
-    toast.warn('日期要写成 2026-12-15 这样')
+  const d = date.value.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || formatDate(d) !== d) {
+    invalidField.value = 'date'
+    await nextTick()
+    dateInput.value?.$el.querySelector('input')?.focus()
+    return
+  }
+  const sym = normalizeCode(code.value)
+  if (sym && !/^\d{6}\.(SH|SZ|BJ)$/.test(sym)) {
+    invalidField.value = 'code'
+    await nextTick()
+    codeInput.value?.$el.querySelector('input')?.focus()
     return
   }
   if (!title.value.trim()) {
-    toast.warn('写一句事件说明')
+    invalidField.value = 'title'
+    await nextTick()
+    titleInput.value?.$el.querySelector('input')?.focus()
     return
   }
+  invalidField.value = ''
   busy.value = true
   try {
-    const sym = code.value.trim() ? normalizeCode(code.value.trim()) : ''
     const e = await createCalendar({ date: d, symbol: sym, kind: kind.value, title: title.value.trim(), operator: auth.operatorName })
     title.value = ''
     code.value = ''
@@ -203,22 +219,22 @@ defineExpose({ refresh: () => load(true) })
 
     <NtModal v-model:open="addOpen" title="登记事件日历" width="460px">
       <div class="cal-modal-form">
-        <label class="cal-field">
-          <span>事件日期</span>
-          <NtInput v-model="date" mono :placeholder="today" aria-label="事件日期" />
-        </label>
-        <label class="cal-field">
-          <span>证券代码（留空表示全市场）</span>
-          <NtInput v-model="code" mono placeholder="例如 600519.SH" aria-label="证券代码，可留空" />
-        </label>
+        <NtInput
+ref="dateInput" v-model="date" label="事件日期" mono :placeholder="today" aria-label="事件日期"
+          :invalid="invalidField === 'date'" :hint="invalidField === 'date' ? '请输入有效日期，例如 2026-12-15' : ''"
+          @update:model-value="invalidField = ''" />
+        <NtInput
+ref="codeInput" v-model="code" label="证券代码" mono placeholder="留空表示全市场" aria-label="证券代码，可留空"
+          :invalid="invalidField === 'code'" :hint="invalidField === 'code' ? '请输入证券代码，例如 600519.SH' : ''"
+          @update:model-value="invalidField = ''" />
         <label class="cal-field">
           <span>事件类型</span>
           <NtSelect v-model="kind" :options="kindOptions" aria-label="事件类型" />
         </label>
-        <label class="cal-field">
-          <span>事件说明</span>
-          <NtInput v-model="title" placeholder="例如 限售股解禁 / 业绩预告披露" aria-label="事件说明" @keydown.enter.prevent="add" />
-        </label>
+        <NtInput
+ref="titleInput" v-model="title" label="事件说明" placeholder="例如 限售股解禁 / 业绩预告披露" aria-label="事件说明"
+          :invalid="invalidField === 'title'" :hint="invalidField === 'title' ? '写一句事件说明' : ''"
+          @update:model-value="invalidField = ''" @keydown.enter.prevent="add" />
       </div>
       <template #footer>
         <NtButton variant="quiet" @click="addOpen = false">取消</NtButton>

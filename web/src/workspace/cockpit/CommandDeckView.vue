@@ -52,12 +52,13 @@ import { clock, messageOf, num } from '@/utils/format'
 import { useBackendReachability, withOfflineSettlement } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
-import { formatDate, inSession, shanghaiParts } from '@/utils/time'
+import { formatDate, shanghaiParts } from '@/utils/time'
 import {
   buildGaps,
   buildMissed,
   buildTickets,
   countBlockedSources,
+  matchesRadarFilter,
   resolveAutoSession,
   type DeskGap,
   type DeskTicket,
@@ -214,6 +215,7 @@ function clearExplicit() {
 }
 const manualQuote = ref<QuoteView | null>(null)
 const manualQuoteBusy = ref(false)
+const lookupError = ref('')
 const cancelBusyId = ref('')
 const planBusy = ref(false)
 
@@ -233,19 +235,11 @@ const allTickets = computed<DeskTicket[]>(() => {
   return [...built.pending, ...built.executed]
 })
 
-function passFilter(t: DeskTicket): boolean {
-  const score = t.degraded ? (t.ruleScore ?? 0) : (t.score ?? 0)
-  if (radarFilter.value === 'gold') return score >= 80 && !t.degraded && t.objections.length === 0
-  if (radarFilter.value === 'buy') return t.side === 'buy'
-  if (radarFilter.value === 'warn') return t.objections.length > 0 || t.degraded || t.votes.some((v) => v.against)
-  return true
-}
-
 const pendingTickets = computed(() => allTickets.value.filter((t) => t.lane === 'pending'))
 const executedTickets = computed(() => allTickets.value.filter((t) => t.lane === 'executed'))
 const missed = computed<MissTicket[]>(() => buildMissed(candidates.value))
 const tabTickets = computed(() =>
-  (deckTab.value === 'executed' ? executedTickets.value : pendingTickets.value).filter(passFilter),
+  (deckTab.value === 'executed' ? executedTickets.value : pendingTickets.value).filter((t) => matchesRadarFilter(t, radarFilter.value)),
 )
 
 const closeoutSignalCounts = computed(() => {
@@ -307,9 +301,30 @@ function recordLiveQuote(symbol: string, last: number | null, pctChg?: number | 
   }
 }
 
+function editLookup(value: string) {
+  manualCodeInput.value = value
+  lookupError.value = ''
+  if (normalizeCode(value) === manualSymbol.value && manualSymbol.value) return
+  // 编辑期间撤销旧草稿与未完成请求，待快查确认后再向图表、订阅和全局选股广播。
+  ++manualQuoteSeq
+  ++microSeq
+  manualQuoteBusy.value = false
+  manualMode.value = true
+  manualSymbol.value = ''
+  manualQuote.value = null
+  microstructure.value = null
+  ticketFillFor = ''
+  clearExplicit()
+}
+
 async function loadQuoteFor(rawCode?: string, enterManual = true, broadcast = true, fillTicket = true) {
-  const code = normalizeCode(rawCode ?? manualCodeInput.value) || manualCodeInput.value.trim()
-  if (!code) return
+  const code = normalizeCode(rawCode ?? manualCodeInput.value)
+  const lookup = rawCode === undefined
+  if (!/^\d{6}\.(SH|SZ|BJ)$/.test(code)) {
+    if (lookup) lookupError.value = '请输入有效的六位证券代码，如 600519 或 000001.SZ'
+    return
+  }
+  lookupError.value = ''
   if (fillTicket) ticketFillFor = code.toUpperCase()
   if (enterManual) {
     manualMode.value = true
@@ -322,14 +337,23 @@ async function loadQuoteFor(rawCode?: string, enterManual = true, broadcast = tr
   }
   const seq = ++manualQuoteSeq
   manualCodeInput.value = code
-  manualSymbol.value = code
-  if (broadcast && symbolStore.code !== code) {
+  if (!lookup) manualSymbol.value = code
+  if (!lookup && broadcast && symbolStore.code !== code) {
     symbolStore.setSymbol(code, COMMAND_DECK_PANEL_ID, undefined, false)
   }
   manualQuoteBusy.value = true
   const res = await withOfflineSettlement(() => getQuote(code), { timeoutMs: 3000 })
   if (disposed || seq !== manualQuoteSeq) return
   manualQuoteBusy.value = false
+  if (lookup) {
+    if (!res.ok || !res.data.found || res.data.symbol.toUpperCase() !== code) {
+      editLookup('')
+      manualCodeInput.value = code
+      lookupError.value = res.ok ? `未查到 ${code} 的行情，请核对代码` : '行情查询失败，请重试'
+      return
+    }
+    manualSymbol.value = code
+  }
   if (res.ok) {
     manualQuote.value = res.data
     if (res.data.found && res.data.last > 0) {
@@ -470,7 +494,9 @@ watch(
     }
     // 旧标的的盘口微结构不能挂在新标的名下等回包。
     microstructure.value = null
-    void loadQuoteFor(sym, false, false)
+    if (!manualQuote.value?.found || manualQuote.value.symbol.toUpperCase() !== sym) {
+      void loadQuoteFor(sym, false, false)
+    }
     void loadMicrostructureFor(sym, false)
   },
   { immediate: true },
@@ -704,7 +730,7 @@ const gapWarnings = computed(() => gaps.value.filter((g) => g.level !== 'block')
 const verdict = computed(() =>
   gapBlockers.value.length > 0
     ? { tone: 'block' as const, label: `阻断 ${gapBlockers.value.length}` }
-    : { tone: 'ok' as const, label: inSession(nowTick.value) ? '可以交易' : '非交易时段' },
+    : { tone: 'ok' as const, label: !lastLoadedAt.value ? '待核验' : gapWarnings.value.length ? '有提醒' : '未见阻断' },
 )
 
 const MODE_TEXT: Record<string, string> = { L0: '只观察', L1: '人工确认', L2: '条件巡航', L3: '自动实盘' }
@@ -882,7 +908,10 @@ const riskGates = computed<RiskGateLamp[]>(() => {
           ? 'ok'
           : 'warn'
         : 'unknown'
-  const singleDetail = !t ? '选择标的查看单股仓位上限' : t.risk.note || '以风控两段试算实检为准'
+  const cap = maxSinglePct.value
+  const singleDetail = !activeSymbol.value
+    ? '选择标的查看单股仓位上限'
+    : `${activeSymbol.value} · ${cap == null ? '单股上限未读取' : `单股上限 ${Number((cap * 100).toFixed(2))}%`} · ${t?.risk.note || '以风控试算为准'}`
 
   const maxBuys = Number(buyLimit.value)
   const buysOk =
@@ -1487,18 +1516,19 @@ onBeforeUnmount(() => {
             :manual-side="manualSide"
             :manual-quote="manualQuote"
             :manual-quote-busy="manualQuoteBusy"
+            :lookup-error="lookupError"
             :active-orders="trade.orders"
             :risk-gates="riskGates"
             :now-tick="nowTick"
             :plan-busy="planBusy"
-            @update:manual-code-input="(v) => (manualCodeInput = v)"
+            @update:manual-code-input="editLookup"
             @update:manual-side="(s) => (manualSide = s)"
             @lookup="loadQuoteFor(undefined, true)"
             @cancel-order="cancelOneOrder"
             @open-panel="(p, params) => emit('open-panel', p, params)"
             @open-ai="emit('open-ai')"
             @plan-request="sendToAutopilot"
-            @quote-loaded="(q) => { if (q) manualQuote = q }"
+            @quote-loaded="(q) => { if (q?.symbol.toUpperCase() === activeSymbol) manualQuote = q }"
           />
 
           <DeckEvidenceDock

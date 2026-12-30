@@ -137,7 +137,7 @@ datahub:
   snapshot:
     interval: 3s
     stale_after: 10s
-    timeout: 3s
+    timeout: 5s  # 全市场限速分批，最后 1.5 秒仅重试超时批次
   sources:
     tushare:
       enabled: true
@@ -221,21 +221,21 @@ datahub:
   domains:
     security:
       enabled: true
-      sources: [tushare, tdx_tcp, eastmoney]
+      sources: [tushare, sina, eastmoney, tdx_tcp]
     daily_bar:
       enabled: true
-      sources: [tushare, tdx_file, eastmoney, baostock]
+      sources: [tushare, tdx_file, sina, eastmoney, baostock]
     adj_factor:
       enabled: true
       sources: [tushare, tdx_tcp]
     minute_bar:
       enabled: true
-      sources: [tdx_file, tdx_tcp, akshare]
+      sources: [tdx_file, sina, tdx_tcp, akshare]
     snapshot:
       enabled: true
-      # tdx_local 死源已移出链首（避免每拍先失败再降级）
-      # 东财放最后：全市场 55 页按 qps 2 要 28 秒，赶不上 3 秒一轮，排在前面只会每轮白等并增加封禁风险
-      sources: [tdx_tcp, sina, tencent, eastmoney]
+      # 串行选源，优先使用实测能在 5 秒内返回完整市场的接口。
+      # 保留通达信和东财作为后备，断连或慢分页不占用首轮预算。
+      sources: [sina, tencent, tdx_tcp, eastmoney]
     limit_pool:
       enabled: true
       sources: [eastmoney, akshare]

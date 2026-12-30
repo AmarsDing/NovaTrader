@@ -12,6 +12,7 @@ import { fetchMicrostructure, type SymbolMicrostructureReport } from '@/api/deep
 import { getChipDistribution, getFactors, type ChipDistribution, type FactorPoint } from '@/api/market'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtButton from '@/ui/NtButton.vue'
+import { highVpin, vpinLabel, vpinPercentile } from '@/workspace/cockpit/deck/vpin'
 import NtHint from '@/ui/NtHint.vue'
 import NtMissing from '@/ui/NtMissing.vue'
 import { getShellBridge } from '@/ui/shell-bridge'
@@ -77,10 +78,9 @@ watch(
   { immediate: true },
 )
 
+const capitalRow = computed(() => capitalFactors.value.find((r) => sameSymbol(r.symbol, props.code)))
 const capMap = computed<Record<string, number | null>>(() => {
-  const row =
-    capitalFactors.value.find((r) => sameSymbol(r.symbol, props.code)) ??
-    capitalFactors.value[0]
+  const row = capitalRow.value
   if (!row) return {}
   const out: Record<string, number | null> = {}
   for (const item of row.values) out[item.name.toLowerCase()] = item.value
@@ -108,7 +108,7 @@ const marginBalance = computed(() => capVal('margin_balance'))
 
 const ofiVal = computed(() => (micro.value?.found && micro.value.ofiWobi.available ? micro.value.ofiWobi.ofi : null))
 const wobiVal = computed(() => (micro.value?.found && micro.value.ofiWobi.available ? micro.value.ofiWobi.wobi : null))
-const vpinRank = computed(() => (micro.value?.found && micro.value.vpin.available ? micro.value.vpin.percentileRank : null))
+const vpinRank = computed(() => vpinPercentile(micro.value))
 const vpinRaw = computed(() => (micro.value?.found && micro.value.vpin.available ? micro.value.vpin.vpin : null))
 const vpinSeries = computed(() => (micro.value?.found ? micro.value.vpin.series : []))
 const bocpdProb = computed(() => (micro.value?.found && micro.value.bocpd.available ? micro.value.bocpd.changePointProb : null))
@@ -177,7 +177,10 @@ const profitTone = computed(() => {
       <h3 class="pano-sec__t">
         主力资金与龙虎榜
         <NtHint text="来自个股资金因子截面（主力净流入、5日累计、龙虎榜机构/量化/北向席位净额）；缺失项严格显「—」。" />
-        <span class="pano-meta">capital 因子</span>
+        <span class="pano-meta" role="status">
+          {{ capitalState === 'error' ? '资金因子读取失败' : capitalState === 'loading' ? '读取中' :
+            capitalRow?.stale ? '资金截面已过期' : !Object.keys(capMap).length ? '未返回该标的资金因子' : '— 表示截面未返回该项' }}
+        </span>
       </h3>
       <p v-if="capitalState === 'loading'" class="pano-empty-inset">资金截面读取中…</p>
       <template v-else>
@@ -262,9 +265,9 @@ const profitTone = computed(() => {
             <span
               v-if="vpinRank !== null"
               class="pano-kpi__val"
-              :class="vpinRank >= 0.9 ? 'danger' : vpinRank >= 0.75 ? 'warn' : ''"
+              :class="highVpin(vpinRank) ? 'danger' : vpinRank >= 75 ? 'warn' : ''"
             >
-              P{{ Math.round(vpinRank * 100) }}
+              {{ vpinLabel(vpinRank) }}
             </span>
             <NtMissing v-else label="—" />
             <span v-if="vpinRaw !== null" class="pano-kpi__sub pano-mono">原值 {{ vpinRaw.toFixed(3) }}</span>
@@ -376,8 +379,8 @@ const profitTone = computed(() => {
           <div><dt>平均成本</dt><dd>{{ price(chip.avgCost, code) }}</dd></div>
           <div><dt>现价</dt><dd>{{ price(chip.price, code) }}</dd></div>
           <div><dt>筹码峰</dt><dd>{{ price(chip.peakPrice, code) }}</dd></div>
-          <div><dt>90% 成本区</dt><dd>{{ price(chip.cost90Lo, code) }} – {{ price(chip.cost90Hi, code) }}</dd></div>
-          <div><dt>70% 成本区</dt><dd>{{ price(chip.cost70Lo, code) }} – {{ price(chip.cost70Hi, code) }}</dd></div>
+          <div class="pano-range"><dt>90% 成本区</dt><dd>{{ price(chip.cost90Lo, code) }} – {{ price(chip.cost90Hi, code) }}</dd></div>
+          <div class="pano-range"><dt>70% 成本区</dt><dd>{{ price(chip.cost70Lo, code) }} – {{ price(chip.cost70Hi, code) }}</dd></div>
           <div><dt>90% 集中度</dt><dd>{{ ratioPct(chip.concentration90, 1) }}</dd></div>
           <div><dt>统计天数</dt><dd>{{ chip.daysUsed }} 日</dd></div>
         </dl>
@@ -418,6 +421,10 @@ const profitTone = computed(() => {
 </template>
 
 <style scoped>
+.pano-kv > .pano-range { grid-column: span 2; }
+.pano-kv > div { flex-wrap: wrap; }
+.pano-kv.micro-kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
 .up {
   color: var(--nt-up);
 }

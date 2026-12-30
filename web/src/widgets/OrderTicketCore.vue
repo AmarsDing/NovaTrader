@@ -321,7 +321,7 @@ const form = reactive({
   symbol: props.symbol || (props.followSymbolStore ? symbolStore.code : ''),
   side: props.side as 'buy' | 'sell',
   price: '',
-  volume: props.mode === 'dock' ? String(minBuyLot(props.symbol || '600519.SH')) : '',
+  volume: props.mode === 'dock' && SYMBOL_RE.test(props.symbol) ? String(minBuyLot(props.symbol)) : '',
 })
 
 const localSignalCtx = ref<SignalDraftContext | null>(props.signalContext ?? null)
@@ -341,9 +341,9 @@ watch(
 watch(
   () => props.symbol,
   (next) => {
-    if (!next) return
+    if (!next && props.mode !== 'dock') return
     const norm = normalizeCode(next) || next.trim().toUpperCase()
-    if (norm && norm !== form.symbol) {
+    if (norm !== form.symbol) {
       lastSyncedCode = norm
       formEditedSinceSymbol = false
       form.symbol = norm
@@ -367,11 +367,6 @@ watch(
   },
 )
 
-/** 六位证券代码；没输全返回空串。 */
-function fullCodeOf(raw: string): string {
-  return /^\d{6}/.exec(raw.trim())?.[0] ?? ''
-}
-
 /**
  * 换标的即作废旧价与旧量：10 元的旧价留在 1800 元的新票上，热键一按就是一张废单。
  * flush 必须是 sync：prefill 先写代码、同一拍再写新价，若推迟到下一拍会把新价清掉。
@@ -379,10 +374,11 @@ function fullCodeOf(raw: string): string {
 watch(
   () => form.symbol,
   (next, prev) => {
-    const prevCode = fullCodeOf(prev ?? '')
-    if (!prevCode || prevCode === fullCodeOf(next)) return
+    if (normalizeCode(prev) === normalizeCode(next)) return
     form.price = ''
-    form.volume = props.mode === 'dock' ? String(minBuyLot(next || '600519.SH')) : ''
+    form.volume = props.mode === 'dock' && SYMBOL_RE.test(next) ? String(minBuyLot(next)) : ''
+    riskForm.stop = ''
+    touched.value = false
   },
   { flush: 'sync' },
 )
@@ -434,6 +430,7 @@ const internalQuote = ref<QuoteView | null>(null)
 let quoteSeq = 0
 
 async function refreshLiveQuote(sym: string) {
+  const seq = ++quoteSeq
   if (props.externalQuote && props.externalQuote.symbol.toUpperCase() === sym.trim().toUpperCase()) {
     internalQuote.value = props.externalQuote
     return
@@ -443,11 +440,10 @@ async function refreshLiveQuote(sym: string) {
     internalQuote.value = null
     return
   }
-  const seq = ++quoteSeq
   try {
     const q = await getQuote(s)
     if (disposed || seq !== quoteSeq) return
-    internalQuote.value = q?.found ? q : null
+    internalQuote.value = q?.found && q.symbol.toUpperCase() === s ? q : null
     emit('quote-loaded', internalQuote.value)
   } catch {
     if (!disposed && seq === quoteSeq) internalQuote.value = null
@@ -639,6 +635,13 @@ const volumeOk = computed(
 )
 const volumePlaceholder = computed(() => volumeHint(form.symbol, form.side))
 const formOk = computed(() => symbolOk.value && priceOk.value && volumeOk.value)
+const fieldError = computed(() => {
+  if (!symbolOk.value) return '请先填写有效证券代码'
+  if (!priceOk.value) return '委托价格必须大于 0'
+  if (exceedsMaxVolume.value) return `单笔申报数量超板块上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股`
+  if (!volumeOk.value) return `委托数量须为正整数，${volumePlaceholder.value}`
+  return ''
+})
 /** 价格须落在最小变动价位上（股票 0.01，ETF / 可转债 0.001），否则交易所直接废单。 */
 const tickViolation = computed(() => {
   if (!symbolOk.value || !priceOk.value) return ''
@@ -730,6 +733,13 @@ const commissionFriction = computed(() => minCommissionFriction(estimate.value ?
 const buyable = computed<number | null>(() => {
   if (!priceOk.value || effCash.value == null) return null
   return calcFeeBufferedMaxBuyShares(effCash.value, priceNum.value, form.symbol)
+})
+
+const availableShares = computed(() => {
+  if (!symbolOk.value) return null
+  if (form.side === 'buy') return buyable.value
+  if (!effPositionsOk.value) return null
+  return positionOf.value ? positionOf.value.available : 0
 })
 
 /** T+1 持仓四分账：总持 / 可卖 / 今冻 / 在途卖冻（严守没取到 ≠ 0）。 */
@@ -1114,7 +1124,7 @@ async function runDryPreview(seq: number, manualTrigger = false) {
         const emsText = algoPlan.value ? ` · ${algoPlan.value.algo} 共 ${algoPlan.value.sliceCount ?? algoPlan.value.slices.length} 片` : ''
         submitHint.value = `试算通过：${form.symbol.trim().toUpperCase()} ${sideLabel(form.side)} ${effVol} 股 @ ${formatTickPrice(priceNum.value)}${adjText}${emsText}，已解锁确认下单。`
         submitError.value = ''
-      } else {
+      } else if (props.mode !== 'dock') {
         submitError.value = `风控拒绝${result.blockRule ? `（${result.blockRule}）` : ''}：${result.reason || '未通过试算（Fail-Closed）'}`
       }
     }
@@ -1135,13 +1145,12 @@ async function runDryPreview(seq: number, manualTrigger = false) {
 }
 
 async function triggerManualTrial() {
+  if (auth.isViewer() || props.externalBlock || previewing.value || submitting.value) return
   touched.value = true
   submitError.value = ''
   submitHint.value = ''
   if (!formOk.value) {
-    submitError.value = exceedsMaxVolume.value
-      ? `委托数量超过板块单笔上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股。`
-      : `请先填写合法代码、正限价与有效股数（${volumePlaceholder.value}）后再试算。`
+    submitError.value = fieldError.value
     return
   }
   if (emsSliceError.value) {
@@ -1162,12 +1171,23 @@ watch(
     algoMode.value,
     algoDurationMin.value,
     algoSliceIntervalSec.value,
+    algoUrgency.value,
+    algoMaxReprices.value,
+    algoRepriceIntervalSec.value,
+    algoAggressionTicks.value,
     algoParticipationCap.value,
     algoDisplayQty.value,
     algoSweepPriceType.value,
     activeBook.value,
   ] as const,
   () => {
+    // 即使停在无效值或需手动试算，旧请求也不得回写或解锁新委托。
+    const seq = ++previewSeq
+    previewing.value = false
+    if (!uncertainDraft.value && !submitting.value) {
+      submitError.value = ''
+      submitHint.value = ''
+    }
     preview.value = null
     algoPlan.value = null
     algoPlanError.value = ''
@@ -1177,8 +1197,7 @@ watch(
     if (previewTimer) clearTimeout(previewTimer)
     previewTimer = undefined
     // dock 模式坚持显式两步按钮试算；compact/full 保持停笔 250ms 自动干跑试算
-    if (props.mode === 'dock' || !formOk.value || Boolean(emsSliceError.value)) return
-    const seq = ++previewSeq
+    if (props.mode === 'dock' || auth.isViewer() || !formOk.value || Boolean(emsSliceError.value)) return
     previewTimer = setTimeout(() => {
       previewTimer = undefined
       if (disposed) return
@@ -1186,10 +1205,22 @@ watch(
       void runDryPreview(seq, false)
     }, 250)
   },
+  { flush: 'sync' },
 )
 
 const previewBlocked = computed(() => (preview.value && !preview.value.approved ? preview.value : null))
-const previewFailedHits = computed(() => (preview.value?.hits ?? []).filter((h) => !h.pass))
+const previewFailedHits = computed(() => (preview.value?.hits ?? []).filter((hit) => {
+  if (hit.pass) return false
+  const blocked = previewBlocked.value
+  return props.mode !== 'dock' || !blocked || hit.code !== blocked.blockRule ||
+    Boolean(hit.detail && !blocked.reason.includes(hit.detail))
+}))
+const dockRejection = computed(() => {
+  const blocked = previewBlocked.value
+  if (!blocked) return ''
+  if (blocked.blockRule === 'R03' && blocked.reason.includes('CLOSED')) return 'R03 · 当前休市，不接受委托'
+  return `${blocked.blockRule || '风控拦截'} · ${blocked.reason || '未通过试算，请核对委托'}`
+})
 /** 放行但缺数据没核对的规则：不拦单，但要让人知道哪几条其实没查。 */
 const previewUnchecked = computed(() => (preview.value?.hits ?? []).filter((h) => h.unchecked))
 
@@ -1257,8 +1288,7 @@ const submitBlock = computed(() => {
   if (uncertainDraft.value) return '上一笔委托结果待核对，暂不重复提交'
   if (signalBlock.value) return signalBlock.value
   if (signalOrderBlock.value) return signalOrderBlock.value
-  if (exceedsMaxVolume.value) return `单笔申报数量超板块上限 ${maxSingleVol.value.toLocaleString('zh-CN')} 股`
-  if (!formOk.value) return `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
+  if (!formOk.value) return fieldError.value
   if (tickViolation.value) return tickViolation.value
   if (limitBandViolation.value) return `${limitBandViolation.value.message}，请先点击「贴限价」调整`
   if (cageViolation.value?.outOfCageAction === 'REJECTED') return `${cageViolation.value.reason}，请点击「贴笼价」`
@@ -1326,7 +1356,7 @@ async function submitOrder() {
     return
   }
   if (!formOk.value) {
-    submitError.value = `请填写 600519.SH 形态代码、正限价，数量需满足${volumePlaceholder.value}`
+    submitError.value = fieldError.value
     return
   }
   if (tickViolation.value) {
@@ -1922,6 +1952,7 @@ defineExpose({
 
 <template>
   <div ref="rootEl" class="otc" :class="[`otc--${mode}`, activeBook === 'LIVE' ? 'is-live' : 'is-sim']">
+    <div v-if="auth.isViewer()" role="status"><NtBadge tone="warn">观察账号，仅查看</NtBadge></div>
     <!-- 合并单行：报单类型 + Wave 2A 5-Algo EMS 选择器 + compact 内联买一/卖一微行情 -->
     <div class="otc__type-row">
       <div class="otc__type-seg" role="radiogroup" aria-label="报单类型">
@@ -2162,6 +2193,7 @@ defineExpose({
             class="otc__num-in mono"
             :placeholder="formatTickPrice(0)"
             aria-label="委托价格"
+            :aria-invalid="touched && !priceOk"
             @keydown="onPriceKeydown"
           />
           <span class="otc__steppers" aria-hidden="true">
@@ -2198,6 +2230,7 @@ defineExpose({
             class="otc__num-in mono"
             :placeholder="String(minBuyLot(form.symbol || '600519.SH'))"
             aria-label="委托数量"
+            :aria-invalid="touched && !volumeOk"
           />
         </span>
       </div>
@@ -2385,7 +2418,7 @@ defineExpose({
           block
           class="otc__btn-trial"
           :loading="previewing"
-          :disabled="previewing || auth.isViewer()"
+          :disabled="previewing || submitting || auth.isViewer() || Boolean(externalBlock)"
           @click="triggerManualTrial"
         >
           ① 风控试算
@@ -2430,7 +2463,7 @@ defineExpose({
     <!-- 资金与持仓参考行 + ¥5 最低佣金摩擦提示 -->
     <div v-if="mode === 'dock'" class="otc__bp-strip mono" aria-label="购买力速览">
       <span>可用 <strong>{{ effCash != null ? compactAmount(effCash) : '—' }}</strong></span>
-      <span>可买 <strong>{{ buyable != null ? `${buyable}股` : '—' }}</strong></span>
+      <span>{{ form.side === 'sell' ? '可卖' : '可买' }} <strong>{{ availableShares != null ? `${availableShares}股` : '—' }}</strong></span>
       <span>预估 <strong>{{ estimate != null ? compactAmount(estimate) : '—' }}</strong></span>
       <span
         v-if="commissionFriction.hitsMinFloor"
@@ -2444,7 +2477,7 @@ defineExpose({
     <div v-else-if="mode === 'full'" class="otc__quote-line mono">
       <span>可用 <strong>{{ amount(effCash) }}</strong></span>
       <span>预估 <strong>{{ estimate == null ? '—' : amount(estimate) }}</strong></span>
-      <span>可买 <strong>{{ buyable == null ? '—' : `${buyable} 股` }}</strong></span>
+      <span>{{ form.side === 'sell' ? '可卖' : '可买' }} <strong>{{ availableShares == null ? '—' : `${availableShares} 股` }}</strong></span>
       <span
         v-if="commissionFriction.hitsMinFloor"
         class="otc__friction-pill"
@@ -2502,14 +2535,14 @@ defineExpose({
             {{
               preview.approved
                 ? `试算放行${preview.adjusted && preview.volume != null ? `（缩量至 ${preview.volume} 股）` : ''}`
-                : `试算拦截${preview.blockRule ? ` ${preview.blockRule}` : ''}`
+                : `试算拦截${mode !== 'dock' && preview.blockRule ? ` ${preview.blockRule}` : ''}`
             }}
           </span>
           <span>金额 {{ amount(preview.amount) }}</span>
           <span>费用 {{ amount(preview.fee) }}</span>
           <span :class="pnlClass(preview.cashDelta)">现金 {{ amount(preview.cashDelta) }}</span>
         </div>
-        <p v-if="!preview.approved && preview.reason" class="otc__preview-reason">{{ preview.reason }}</p>
+        <p v-if="mode !== 'dock' && !preview.approved && preview.reason" class="otc__preview-reason">{{ preview.reason }}</p>
         <p v-if="previewFailedHits.length" class="otc__preview-fails">
           未过规则：
           <span v-for="hit in previewFailedHits" :key="hit.code" class="otc__fail-item">
@@ -2528,7 +2561,10 @@ defineExpose({
       <NtButton size="sm" :loading="submitting" @click="reconcileSubmission">核对原委托结果</NtButton>
     </div>
 
-    <NtErrorGuide v-if="submitError" :error="submitError" />
+    <p v-if="mode === 'dock' && previewBlocked" class="otc__dock-result" role="alert">
+      {{ dockRejection }}
+    </p>
+    <NtErrorGuide v-else-if="submitError" :error="submitError" />
     <p v-else-if="submitHint" class="otc__hint" role="status">{{ submitHint }}</p>
     <p v-else-if="submitBlock && touched" class="otc__hint otc__hint--warn" role="alert">{{ submitBlock }}</p>
   </div>
@@ -3368,7 +3404,8 @@ defineExpose({
 }
 
 .otc__rs-f input {
-  width: 50px;
+  width: 8ch;
+  appearance: textfield;
   height: 20px;
   padding: 0 4px;
   border: 1px solid var(--nt-border-1);
@@ -3377,6 +3414,14 @@ defineExpose({
   color: var(--nt-text-1);
   font-size: var(--nt-fs-micro);
   outline: none;
+}
+
+.otc__rs-f:nth-child(2) input {
+  width: calc(9ch + 12px);
+}
+
+.otc__rs-f input::-webkit-inner-spin-button {
+  appearance: none;
 }
 
 .otc__risk-size .otc__qbtn {
@@ -3434,12 +3479,24 @@ defineExpose({
   padding: 5px 8px;
 }
 
+.otc__dock-result {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  padding: 4px 8px;
+  background: var(--nt-bg-1);
+  color: var(--nt-danger);
+  font-size: var(--nt-fs-caption);
+  overflow-wrap: anywhere;
+}
+
 /* ── 资金参考、购买力速览、信号条、试算反馈 ──────────────────────────────── */
 .otc__bp-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   padding: 2px 8px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-0);
@@ -3448,12 +3505,6 @@ defineExpose({
   line-height: 16px;
   color: var(--nt-text-3);
   white-space: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.otc__bp-strip::-webkit-scrollbar {
-  display: none;
 }
 
 .otc__bp-strip strong {

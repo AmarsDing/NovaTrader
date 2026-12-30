@@ -7,12 +7,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as httpApi from '@/api/http'
 import {
-  checkOrder,
   getRejectRecords,
   getRejectTrend,
   getRiskLimits,
+  previewOrder,
   RISK_RULE_CATALOG,
   RULE_UNCHECKED,
+  type PreviewReply,
   type RejectRecordItem,
   type RejectTrend,
   type RiskLimitItem,
@@ -62,14 +63,13 @@ const checking = ref(false)
 const loadingMeta = ref(false)
 const error = ref('')
 const offlineReason = ref('')
-const result = ref<{
-  pass: boolean
-  rule: string
-  detail: string
-  hits: RuleHit[]
-  traceId: string
-  at: string
-} | null>(null)
+const result = ref<(PreviewReply & { at: string }) | null>(null)
+let formRevision = 0
+watch([book, symbol, side, price, qty], () => {
+  formRevision++
+  result.value = null
+  error.value = ''
+})
 
 const userEditedSymbol = ref(false)
 let disposed = false
@@ -128,12 +128,15 @@ const buyLimit = computed(() => {
 const canCheck = computed(() => /^\d{6}\.(SZ|SH|BJ)$/i.test(symbol.value.trim()) && Number(price.value) > 0 && Number(qty.value) >= 100)
 
 async function runCheck() {
-  if (!canCheck.value) return
+  if (!canCheck.value || checking.value) return
+  const revision = formRevision
   checking.value = true
+  result.value = null
   error.value = ''
+  // 正式 check 会写入审计，放行后还会预留额度。此处只允许干跑试算。
   const res = await safeSettle(
     () =>
-      checkOrder({
+      previewOrder({
         client_order_id: `preview-${Date.now()}`,
         account_type: book.value,
         symbol: symbol.value.trim().toUpperCase(),
@@ -146,7 +149,7 @@ async function runCheck() {
     true,
   )
   checking.value = false
-  if (disposed) return
+  if (disposed || revision !== formRevision) return
   if (res.ok) {
     result.value = { ...res.data, at: new Date().toISOString() }
     offlineReason.value = ''
@@ -403,17 +406,18 @@ onBeforeUnmount(() => {
         <div class="rc-head__left">
           <h2 class="nt-panel__title">R01–R19 规则链</h2>
           <template v-if="result">
-            <NtBadge :tone="result.pass ? statusOf('risk.precheck.pass').tone : statusOf('risk.precheck.blocked').tone">
-              {{ result.pass ? statusOf('risk.precheck.pass').text : statusOf('risk.precheck.blocked').text }}
+            <NtBadge :tone="result.approved ? statusOf('risk.precheck.pass').tone : statusOf('risk.precheck.blocked').tone">
+              {{ result.approved ? statusOf('risk.precheck.pass').text : statusOf('risk.precheck.blocked').text }}
             </NtBadge>
             <span class="meta">
               {{ passedCount }}/{{ hits.length }} 通过<template v-if="uncheckedCount"> · {{ uncheckedCount }} 条缺数据未核对</template> · {{ clock(result.at) || '时点未返回' }}
-              <template v-if="result.rule"> · 拦截 {{ result.rule }}</template>
+              <template v-if="result.blockRule"> · 拦截 {{ result.blockRule }}</template>
+              <template v-if="result.adjusted && result.volume != null"> · 缩量至 {{ result.volume }} 股</template>
             </span>
           </template>
         </div>
       </div>
-      <p v-if="result?.detail" class="detail">{{ result.detail }}</p>
+      <p v-if="result?.reason" class="detail">{{ result.reason }}</p>
       <ol class="chain">
         <li
           v-for="row in chainRows"

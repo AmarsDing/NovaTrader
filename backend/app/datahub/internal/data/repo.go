@@ -148,8 +148,11 @@ func (r *Repo) UpsertSecurities(ctx context.Context, items []biz.Security, sourc
 					u.UpdateStockName()
 					u.UpdateMarket()
 					u.UpdateStFlag()
-					u.UpdateSuspendFlag()
-					u.UpdateUpdateTime()
+					// 证券枚举不提供盘中停牌标志，不允许用缺省 false 覆写，也不能刷新准入时间。
+					if source != biz.SourceTdxTCP && source != biz.SourceTdxLocal {
+						u.UpdateSuspendFlag()
+						u.UpdateUpdateTime()
+					}
 				}).Exec(ctx)
 		})
 		if err != nil {
@@ -267,6 +270,9 @@ func (r *Repo) UpsertBars(ctx context.Context, bars []biz.Bar, source string, rd
 			if err := captureDataset(ctx, tx, "bar", key, source, b.Time, b.Availability, dataset.Bar{Symbol: b.Symbol, Time: b.Time, Freq: b.Freq, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, PreClose: b.PreClose, Volume: b.Volume, Amount: b.Amount}); err != nil {
 				return 0, err
 			}
+		}
+		if source == biz.SourceSina && len(bars) > 0 && bars[0].Freq == "1m" {
+			return writeReconciledMinutes(ctx, tx, bars)
 		}
 		// 前收只在源头给出时覆盖（通达信文件没有前收），所以分两批写；不再逐行补一次 UPDATE。
 		var withPre, withoutPre []biz.Bar
@@ -968,7 +974,7 @@ func (r *Repo) ListIssues(ctx context.Context, d *time.Time, domain string, limi
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	q := r.client.DataQualityIssue.Query()
+	q := r.client.DataQualityIssue.Query().Where(dataqualityissue.SeverityNEQ("resolved"))
 	if d != nil {
 		q = q.Where(dataqualityissue.TradeDateEQ(day(*d)))
 	}
@@ -1125,6 +1131,21 @@ func toJob(x *ent.BackfillJob) biz.BackfillJob {
 	return biz.BackfillJob{ID: x.ID, Domain: x.Domain, Symbols: x.Symbols, Start: day(x.StartDate), End: day(x.EndDate),
 		Source: x.Source, Status: x.Status, Total: x.Total, Done: x.Done, Rows: x.Rows, Error: x.Error,
 		RequestedBy: x.RequestedBy, CreatedAt: x.CreatedAt, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt}
+}
+
+// RecentBackfills 按创建时间倒序，批量入库时间相同时按 ID 稳定排序。
+func (r *Repo) RecentBackfills(ctx context.Context, limit int) ([]biz.BackfillJob, error) {
+	rows, err := r.client.BackfillJob.Query().
+		Order(backfilljob.ByCreatedAt(entsql.OrderDesc()), backfilljob.ByID(entsql.OrderDesc())).
+		Limit(limit).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]biz.BackfillJob, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toJob(row))
+	}
+	return out, nil
 }
 
 // ListBackfills 按域/状态/创建时间下界查补办任务（D10 sunk 确认；含终态）。

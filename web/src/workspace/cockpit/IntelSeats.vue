@@ -17,6 +17,7 @@ import NtSegmented, { type SegmentOption } from '@/ui/NtSegmented.vue'
 import { compactAmount, pnlClass } from '@/utils/format'
 import { withOfflineSettlement, type SettlementStatus } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
+import { formatDateTime } from '@/utils/time'
 import {
   adaptSeatStatsToUnified,
   evaluateSeatSynergy,
@@ -50,7 +51,7 @@ const emit = defineEmits<{
   (e: 'select-seat', seat: UnifiedLhbSeatRow): void
 }>()
 
-const SETTLE_TIMEOUT_MS = 900
+const SETTLE_TIMEOUT_MS = 6500
 const data = ref<SeatStatsReply | null>(null)
 const status = ref<SettlementStatus>('loading')
 const offlineReason = ref('')
@@ -68,7 +69,7 @@ async function load(force = false): Promise<void> {
   status.value = 'loading'
   offlineReason.value = ''
 
-  const res = await withOfflineSettlement((signal) => getSeatStats('', 30, { signal }), {
+  const res = await withOfflineSettlement((signal) => getSeatStats('', 30, { signal }, true), {
     timeoutMs: SETTLE_TIMEOUT_MS,
     fastFailIfOffline: !force,
     signal: ctrl.signal,
@@ -113,8 +114,8 @@ const dateStamp = computed(() => formatLhbDateStamp(data.value?.tradeDate, props
   <section class="nd-sec" aria-label="席位追踪">
     <header class="nd-sec__head nt-card-head">
       <h2 class="nd-sec__title">席位追踪</h2>
-      <NtHint text="龙虎榜活跃席位近 60 个交易日 T+1 与 T+5 胜率、平均溢价及四维席位标签。盘中强制标示「T-1 龙虎榜」，严格区分 1 日榜与 3 日榜口径。样本少于 30 次只作参考。" />
-      <NtBadge :tone="dateStamp.isTMinusOne ? 'warn' : 'neutral'" class="nd-mono" :title="dateStamp.tooltip">
+      <NtHint :text="`按上榜原因区分单日和连续三日榜。各榜按近 60 个交易日上榜次数取前 12 席，净买额按同一窗口累计。因果台统计累计画像。查询时间 ${formatDateTime(data?.asOf) || '—'}。`" />
+      <NtBadge v-if="data?.found && scopedRows.length" :tone="dateStamp.isTMinusOne ? 'warn' : 'neutral'" class="nd-mono" :title="dateStamp.tooltip">
         {{ dateStamp.text }}
       </NtBadge>
       <div class="nd-sec__meta">
@@ -136,11 +137,11 @@ const dateStamp = computed(() => formatLhbDateStamp(data.value?.tradeDate, props
       <span>席位统计没有返回。</span>
       <NtButton size="sm" variant="quiet" @click="load(true)">重试</NtButton>
     </div>
-    <p v-else-if="scope === '3d' && !scopedRows.length" class="nd-blank">
-      当前 3 日龙虎榜口径暂无统计数据（与 1 日榜严格隔离）。
+    <p v-else-if="scope === '3d' && !scopedRows.length" class="nd-blank" role="status">
+      交易日快照未提供独立的 3 日榜统计。
     </p>
-    <p v-else-if="!data?.found || !scopedRows.length" class="nd-blank">
-      这个交易日没有席位统计（龙虎榜为空或任务还没跑）。
+    <p v-else-if="!data?.found || !scopedRows.length" class="nd-blank" role="status">
+      <span class="nd-mono">{{ data?.tradeDate || '—' }}</span> 暂无席位统计快照。因果台展示累计画像，不能据此判断当日是否有席位上榜。
     </p>
     <table v-else class="nd-tbl">
       <thead>

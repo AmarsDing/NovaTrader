@@ -91,6 +91,7 @@ func (s *qmtReconcileSource) FetchThreeWay(ctx context.Context) (biz.ThreeWayRec
 			Side:         o.Side,
 			State:        o.State,
 			Price:        o.Price,
+			PriceType:    o.PriceType,
 			Volume:       o.Volume,
 			Filled:       o.FilledVolume,
 			RejectDetail: o.Reason,
@@ -139,9 +140,9 @@ func (s *emFileReconcileSource) FetchThreeWay(ctx context.Context) (biz.ThreeWay
 		Account:        "LIVE",
 		Channel:        biz.ChannelEMFile,
 		AsOf:           rep.AsOf,
-		PositionsReady: rep.Positions.Ready,
+		PositionsReady: rep.SnapshotReady && rep.Positions.Ready,
 		Positions:      rep.Positions.Records,
-		CashReady:      rep.Cash.Ready && len(rep.Cash.Records) > 0,
+		CashReady:      rep.Cash.Ready && len(rep.Cash.Records) == 1,
 		OrdersReady:    rep.Orders.Ready,
 		Orders:         rep.Orders.Records,
 		TradesReady:    rep.Executions.Ready,
@@ -157,6 +158,7 @@ func (s *emFileReconcileSource) FetchThreeWay(ctx context.Context) (biz.ThreeWay
 // 可配置 PreIngest 钩子，在每次三方比对前先将 MiniQMT/柜台的合法回报归并进账本，
 // 避免正常成交触发假阳性告警，同时确保幽灵单、资金差 > 0.01 元与持仓/终态分歧必被阻断。
 type ReconcileDaemon struct {
+	runMu           sync.Mutex
 	engine          *biz.Engine
 	source          ReconcileSource
 	preIngest       func(context.Context) error
@@ -256,21 +258,31 @@ func (d *ReconcileDaemon) ReconcileOnce(ctx context.Context) (biz.ThreeWayReconc
 	if d == nil || d.engine == nil || d.source == nil {
 		return biz.ThreeWayReconcileResult{}, fmt.Errorf("%w: reconcile daemon not configured", biz.ErrInvalid)
 	}
+	d.runMu.Lock()
+	defer d.runMu.Unlock()
+	defer func() {
+		if ctx.Err() != nil {
+			d.engine.SetBrokerConnected(false)
+		}
+	}()
 	done := observe.ForService("trade").Op("broker_report").Begin()
 	if d.preIngest != nil {
 		if err := d.preIngest(ctx); err != nil {
+			d.engine.SetBrokerConnected(false)
 			observe.FinishError(done, err)
 			return biz.ThreeWayReconcileResult{}, err
 		}
 	}
 	in, err := d.source.FetchThreeWay(ctx)
 	if err != nil {
+		d.engine.SetBrokerConnected(false)
 		observe.FinishError(done, err)
 		return biz.ThreeWayReconcileResult{}, err
 	}
 	ctx = events.OpenTrace(ctx)
 	res, err := d.engine.ReconcileThreeWay(ctx, in)
 	if err != nil {
+		d.engine.SetBrokerConnected(false)
 		observe.FinishError(done, err)
 		return biz.ThreeWayReconcileResult{}, err
 	}

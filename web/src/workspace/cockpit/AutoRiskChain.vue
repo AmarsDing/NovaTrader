@@ -9,7 +9,7 @@
  * - 任何限额行、R01–R19 规则卡或拦截记录均可点击在卡片内抽屉下钻明细（零 Dock 弹出）；
  * - 遵循 90-8-2 静默至越界原则（健康态中性静默，仅警戒与越界点亮）及双层 34px 标题 + 28px 副栏。
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import type { PlaybookPosture } from '@/api/deep'
 import {
   getRiskRuleMeta,
@@ -438,10 +438,28 @@ const catalogRows = computed(() =>
 )
 
 /* ── 内联规则 / 拒单下钻抽屉（零 Dock 弹出） ─────────────────────────────── */
-function openRuleDrill(code: string) {
+const drillDrawer = ref<HTMLElement | null>(null)
+let drillTrigger: HTMLElement | null = null
+
+function openRiskSettings() {
+  window.dispatchEvent(new CustomEvent('nt:open-config', { detail: { category: 'risk' } }))
+}
+
+function closeRuleDrill() {
+  drillRuleCode.value = ''
+  drillTrigger?.focus()
+  drillTrigger = null
+}
+
+async function openRuleDrill(code: string, event: Event) {
   const norm = code.trim().toUpperCase()
   if (!norm) return
-  drillRuleCode.value = drillRuleCode.value === norm ? '' : norm
+  if (drillRuleCode.value === norm) return closeRuleDrill()
+  drillTrigger = event.currentTarget as HTMLElement
+  drillRuleCode.value = norm
+  await nextTick()
+  drillDrawer.value?.focus({ preventScroll: true })
+  drillDrawer.value?.scrollIntoView?.({ block: 'nearest' })
 }
 
 const drillMeta = computed(() => (drillRuleCode.value ? getRiskRuleMeta(drillRuleCode.value) ?? null : null))
@@ -470,7 +488,7 @@ const drillRejects = computed(() =>
         </NtBadge>
       </div>
       <div class="nt-card-head__actions">
-        <button type="button" class="nd-link" @click="emit('open-panel', 'risk-chain')">参数</button>
+        <button type="button" class="nd-link" @click="openRiskSettings">参数</button>
         <button type="button" class="nd-link" @click="emit('open-panel', 'risk-report')">日报</button>
       </div>
     </header>
@@ -520,7 +538,7 @@ const drillRejects = computed(() =>
       <template v-else>
         <!-- 机构级五大硬护栏矩阵（90-8-2 静默至越界） -->
         <div class="guards" aria-label="R14自设保守线、R17危机降仓、公司行动避雷、R18/R19集中度与尾部预算、PB3停牌空间">
-          <article class="guard" :class="{ 'is-alert': r14Metrics.alerted }" tabindex="0" @keydown.enter.self="openRuleDrill('R14')" @click="openRuleDrill('R14')">
+          <article class="guard" :class="{ 'is-alert': r14Metrics.alerted }" tabindex="0" @keydown.enter.self="openRuleDrill('R14', $event)" @click="openRuleDrill('R14', $event)">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R14</span>
               <strong class="guard__title">程序化保守线（自设）</strong>
@@ -552,7 +570,7 @@ const drillRejects = computed(() =>
             </div>
           </article>
 
-          <article class="guard" :class="{ 'is-alert': (r17Meta.tier ?? 0) >= 1 }" tabindex="0" @keydown.enter.self="openRuleDrill('R17')" @click="openRuleDrill('R17')">
+          <article class="guard" :class="{ 'is-alert': (r17Meta.tier ?? 0) >= 1 }" tabindex="0" @keydown.enter.self="openRuleDrill('R17', $event)" @click="openRuleDrill('R17', $event)">
             <div class="guard__head">
               <span class="guard__code nt-tabular">R17</span>
               <strong class="guard__title">四级危机降仓</strong>
@@ -581,7 +599,9 @@ const drillRejects = computed(() =>
           <article
             class="guard"
             :class="{ 'is-alert': corpActionMeta.tone === 'warn' || corpActionMeta.tone === 'danger' }"
-            @click="openRuleDrill('R03')"
+            tabindex="0"
+            @keydown.enter.self="openRuleDrill('R03', $event)"
+            @click="openRuleDrill('R03', $event)"
           >
             <div class="guard__head">
               <span class="guard__code nt-tabular">R03</span>
@@ -611,7 +631,7 @@ const drillRejects = computed(() =>
                 type="button"
                 class="hhi-meter"
                 :class="`is-${m.tone}`"
-                @click="openRuleDrill(m.rule)"
+                @click="openRuleDrill(m.rule, $event)"
               >
                 <span class="hhi-meter__top nt-tabular">
                   <span class="t3">{{ m.label }}</span>
@@ -692,8 +712,8 @@ const drillRejects = computed(() =>
                   :key="r.key"
                   :class="[`is-${r.tone}`, { 'is-selected-row': drillRuleCode && r.rule === drillRuleCode }]"
                   tabindex="0"
-                  @click="r.rule && openRuleDrill(r.rule)"
-                  @keydown.enter.prevent="r.rule && openRuleDrill(r.rule)"
+                  @click="r.rule && openRuleDrill(r.rule, $event)"
+                  @keydown.enter.prevent="r.rule && openRuleDrill(r.rule, $event)"
                 >
                   <td :title="r.note">{{ r.name }} <span v-if="r.rule" class="t3 nd-mono">{{ r.rule }}</span></td>
                   <td class="r nd-mono">{{ r.used }}<span class="t3"> / {{ r.limit }}</span></td>
@@ -748,8 +768,8 @@ const drillRejects = computed(() =>
                 :key="g.rule"
                 class="rules__item"
                 tabindex="0"
-                @click="openRuleDrill(g.rule)"
-                @keydown.enter.prevent="openRuleDrill(g.rule)"
+                @click="openRuleDrill(g.rule, $event)"
+                @keydown.enter.prevent="openRuleDrill(g.rule, $event)"
               >
                 <span class="nd-mono t3">{{ g.rule }}</span>
                 <span>{{ g.name }}</span>
@@ -766,8 +786,8 @@ const drillRejects = computed(() =>
                 :key="`${r.clientOrderId}-${i}`"
                 class="recent__item"
                 tabindex="0"
-                @click="openRuleDrill(r.rule)"
-                @keydown.enter.prevent="openRuleDrill(r.rule)"
+                @click="openRuleDrill(r.rule, $event)"
+                @keydown.enter.prevent="openRuleDrill(r.rule, $event)"
               >
                 <span class="nd-mono t3">{{ clock(r.createdAt) }}</span>
                 <SymbolName :code="r.symbol" mode="inline" :clickable="false" />
@@ -791,7 +811,7 @@ const drillRejects = computed(() =>
             }"
             :aria-pressed="drillRuleCode === item.code"
             :title="item.summary"
-            @click="openRuleDrill(item.code)"
+            @click="openRuleDrill(item.code, $event)"
           >
             <span class="cat-row__code nt-tabular">{{ item.code }}</span>
             <span class="cat-row__name">{{ item.name }}</span>
@@ -826,7 +846,7 @@ const drillRejects = computed(() =>
               </div>
             </div>
             <div class="rc-panel__foot">
-              <button type="button" class="nd-link" @click="openRuleDrill('R04')">查看 R04 拦截明细</button>
+              <button type="button" class="nd-link" @click="openRuleDrill('R04', $event)">查看 R04 拦截明细</button>
             </div>
           </section>
 
@@ -866,7 +886,7 @@ const drillRejects = computed(() =>
         </div>
 
         <!-- 内联规则 / 拒单下钻抽屉（零 Dock 弹出） -->
-        <aside v-if="drillRuleCode" class="rc-drawer" aria-label="规则与拒单下钻抽屉">
+        <aside v-if="drillRuleCode" ref="drillDrawer" tabindex="-1" class="rc-drawer" aria-label="规则与拒单下钻抽屉" @keydown.esc.stop.prevent="closeRuleDrill">
           <div class="rc-drawer__head">
             <div class="rc-drawer__title">
               <span class="guard__code nt-tabular">{{ drillRuleCode }}</span>
@@ -876,10 +896,11 @@ const drillRejects = computed(() =>
                 命中 {{ rejectsReady ? drillRejects.length : '—' }}
               </NtBadge>
             </div>
-            <NtButton size="sm" variant="quiet" @click="drillRuleCode = ''">收起</NtButton>
+            <NtButton size="sm" variant="quiet" @click="closeRuleDrill">收起</NtButton>
           </div>
-          <p v-if="drillMeta?.summary" class="rc-drawer__sum">{{ drillMeta.summary }}</p>
+          <p v-if="drillMeta?.summary" class="rc-drawer__sum">规则说明（参考） · {{ drillMeta.summary }}</p>
           <div v-if="drillLimits.length" class="rc-drawer__lims nt-tabular">
+            <strong>账户限额（已用 / 上限）</strong>
             <span v-for="lim in drillLimits" :key="lim.key" class="rc-drawer__lim">
               {{ lim.name }}：{{ lim.used }} / {{ lim.limit }}
             </span>
@@ -904,7 +925,7 @@ const drillRejects = computed(() =>
               </tbody>
             </table>
           </div>
-          <p v-else class="rc__empty-mini">今日 {{ drillRuleCode }} 暂无拒单记录。</p>
+          <p v-else class="rc__empty-mini">今日 {{ drillRuleCode }} {{ rejectsReady ? '暂无拒单记录。' : '拒单记录未返回。' }}</p>
         </aside>
       </template>
     </div>
@@ -1126,6 +1147,7 @@ const drillRejects = computed(() =>
 }
 
 .hhi-meter {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1145,8 +1167,9 @@ const drillRejects = computed(() =>
 
 .hhi-meter__top {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
   gap: 4px;
   font-size: var(--nt-fs-micro);
 }
@@ -1251,6 +1274,10 @@ const drillRejects = computed(() =>
   border: 1px solid var(--nt-border-0);
   border-radius: var(--nt-radius-m);
   background: var(--nt-data-bg);
+}
+
+.rc__limits {
+  overflow-x: auto;
 }
 
 .rc__rejects {
@@ -1598,12 +1625,18 @@ const drillRejects = computed(() =>
   color: var(--nt-danger);
 }
 
-@container nd-pane (max-width: 560px) {
+@container nd-pane (max-width: 920px) {
   .rc,
   .rc-split {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .guard--wide {
+    grid-column: span 6;
+  }
+}
+
+@container nd-pane (max-width: 560px) {
   .catalog-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1616,7 +1649,9 @@ const drillRejects = computed(() =>
   .guard--wide {
     grid-column: span 1;
   }
+}
 
+@container nd-pane (max-width: 440px) {
   .hhi-meters {
     grid-template-columns: minmax(0, 1fr);
   }

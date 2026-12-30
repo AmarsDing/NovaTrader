@@ -37,6 +37,7 @@ import {
   evaluateSubplotLast,
   normalizePlotConfig,
   seriesPointsToMap,
+  tradingDayKey,
   type FactorSeriesPoint,
   type MainPlotKind,
   type MainPlotSpec,
@@ -164,6 +165,7 @@ const props = defineProps({
   kronos: { type: Object as PropType<KronosForecast | null>, default: null },
   /** Kronos 概率扇形锥初始开关状态（仅在提供 kronos 数据时默认开启）。 */
   kronosEnabled: { type: Boolean, default: true },
+  kronosState: { type: String, default: '' },
   /** 同色联动组十字线时间戳（来自外部同组 K 线）。 */
   crosshairTime: { type: [Number, String] as PropType<number | string | null>, default: null },
   /** 是否显示 32px 紧凑指标与画线工具栏。 */
@@ -231,9 +233,10 @@ const toolbarMainSpecs = computed(() => normalizedConfig.value.mainPlot.filter((
 const toolbarSubSpecs = computed(() => normalizedConfig.value.subplots.filter((s) => s.inToolbar !== false))
 
 /* ---------- Kronos & Overlay 开关状态 ---------- */
-const kronosVisible = ref<boolean>(props.kronos != null && props.kronosEnabled)
+const kronosVisible = ref<boolean>(Boolean(props.kronos || props.kronosState) && props.kronosEnabled)
 let userToggledKronos = false
 let kronosRightOffsetApplied = false
+let labelOffset = 0
 const showEvents = ref<boolean>(true)
 const showChangePoints = ref<boolean>(true)
 const showDivergence = ref<boolean>(true)
@@ -246,7 +249,8 @@ const SCALE_MODE_LABEL: Record<KlineScaleMode, string> = { normal: '常规', log
 const scaleMode = ref<KlineScaleMode>('normal')
 const magnetEnabled = ref<boolean>(true)
 const subLegendCollapsed = ref<boolean>(false)
-const showVolumeProfile = ref<boolean>(false)
+// 作战页隐藏图表工具栏，由外层按钮控制。独立 K 线未绑定时保留本地开关。
+const showVolumeProfile = defineModel<boolean>('volumeProfileEnabled', { default: false })
 
 const ctxMenuOpen = ref<boolean>(false)
 const ctxMenuX = ref<number>(0)
@@ -555,7 +559,7 @@ const contextMenuItems = computed<NtContextMenuItem[]>(() => {
     { id: 'div-view', divider: true },
     {
       id: 'toggle-magnet',
-      label: '磁吸 OHLC',
+      label: '磁吸 OHLC 与指标线',
       checked: magnetEnabled.value,
       action: () => toggleMagnet(),
     },
@@ -589,11 +593,6 @@ function bandColors() {
 
 function isDailyLikeFreq(freq: string): boolean {
   return freq === '1d' || freq === '1w'
-}
-
-function tradingDayKey(time: string | number): string | number {
-  if (typeof time === 'string') return time.slice(0, 10)
-  return Math.floor(time / 86400)
 }
 
 /** 计算每根 K 线的昨收基准：日/周线取前一根收盘；分钟/分时优先用今日 preClose，跨日旧段取前一日末根收盘。 */
@@ -1018,6 +1017,8 @@ function buildDragPreviewContext(line: InteractivePriceLine, nextPrice: number):
 /* ---------- 指针事件路由（测量 > 价格线拖拽 > 画线工具） ---------- */
 function onPointerDown(event: PointerEvent) {
   ctxMenuOpen.value = false
+  // contextmenu 在 pointerdown 之后到达，次键不能先提交画线。
+  if (event.button !== 0 || event.isPrimary === false) return
   // 1. 框选测量模式优先
   if (props.measure) {
     const point = pointerToChartPoint(event)
@@ -1216,6 +1217,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  if (event.button !== 0 || event.isPrimary === false) return
   releaseActiveCapture()
   if (measureAnchor) {
     event.stopPropagation()
@@ -1288,6 +1290,8 @@ function onContextMenu(event: MouseEvent) {
   // 遵循全局禁原生右键红线：画线/拖拽态下右键优雅取消；常规态弹出按价位锚定的 NtContextMenu。
   event.preventDefault()
   if (draggingLine || draftTrendAnchor || activeTool.value !== 'none' || selectedDrawingId.value != null) {
+    event.stopPropagation()
+    releaseActiveCapture()
     draggingLine = null
     dragPreview = null
     draftTrendAnchor = null
@@ -1680,7 +1684,7 @@ function applyLevels() {
         lineWidth: 1,
         lineStyle: LINE_STYLE_MAP[level.lineStyle ?? 'dashed'],
         axisLabelVisible: true,
-        title: level.title ?? '',
+        title: level.title?.replace(/^缺口 \d{4}-(\d{2})-(\d{2})$/, '缺口$1/$2') ?? '',
       }),
     )
   })
@@ -1699,8 +1703,10 @@ function syncKronosFan() {
       kronosPrim = null
       kronosHost = null
     }
-    if (kronosRightOffsetApplied) {
-      ts.applyOptions?.({ rightOffset: 0 })
+    const gutter = props.levels.length ? 76 : 0
+    if (kronosRightOffsetApplied || labelOffset !== gutter) {
+      ts.applyOptions?.(gutter || labelOffset ? { rightOffsetPixels: gutter } : { rightOffset: 0 })
+      labelOffset = gutter
       kronosRightOffsetApplied = false
     }
     return
@@ -1731,6 +1737,10 @@ function syncKronosFan() {
     points: pts,
   })
   // 留出右侧预测锥显示空间（兼容 mock 中无 applyOptions 的精简 timeScale）
+  if (labelOffset) {
+    ts.applyOptions?.({ rightOffsetPixels: 0 })
+    labelOffset = 0
+  }
   ts.applyOptions?.({ rightOffset: Math.max(12, pts.length + 4) })
   kronosRightOffsetApplied = true
 }
@@ -1856,7 +1866,7 @@ function apply(fitViewport = true) {
     }
     // 后端未独立返回分时 VWAP 时，基于真实分时成交量/成交额客户端回补计算（严守「没取到 ≠ 0」：零量返回 null 跳过）
     if (!uniqueVwap.length && data.length) {
-      const computedVwap = computeVWAP(data)
+      const computedVwap = computeVWAP(data, 'ts')
       for (let i = 0; i < data.length; i += 1) {
         const val = computedVwap[i]
         if (val != null && Number.isFinite(val)) {
@@ -1883,7 +1893,7 @@ function apply(fitViewport = true) {
   )
 
   // 分钟图与分时图铺集合竞价色带；切回日/周线立即清空，不残留。
-  bandSeries?.setData(props.freq === '1m' || props.mode === 'timeshare' ? sessionBandData(data.map((row) => row.time)) : [])
+  bandSeries?.setData(props.freq.endsWith('m') || props.mode === 'timeshare' ? sessionBandData(data.map((row) => row.time)) : [])
 
   volume.setData(
     data.map((row) => ({
@@ -1920,7 +1930,7 @@ function apply(fitViewport = true) {
     const group = ensureMainPlotSeries(spec)
     if (!group) continue
     const allowClientFallback = Boolean(spec.compute)
-    const evaluated = evaluateMainPlot(spec, data, indicatorByTime, factorByTime, allowClientFallback)
+    const evaluated = evaluateMainPlot(spec, data, indicatorByTime, factorByTime, allowClientFallback, props.freq)
     const cacheRecord: Record<string, Map<string | number, number>> = {}
     for (const [key, series] of Object.entries(group)) {
       series.applyOptions({
@@ -1963,11 +1973,19 @@ function apply(fitViewport = true) {
 
   const limitMarks: SeriesMarker<Time>[] = []
   if (!isTs && props.symbol.trim()) {
+    // 同日连续封板只在起点标注，逐根边框和十字线读数仍保留，开板后再封重新标注。
+    let lastLimit: 'up' | 'down' | 'broken' | null = null
+    let lastDay: string | number | null = null
     for (let i = 0; i < data.length; i += 1) {
       const row = data[i]
       const prev = prevCloses[i]
       if (prev == null) continue
+      const day = tradingDayKey(row.time)
       const st = limitState(row.close, row.high, row.low, prev, props.symbol)
+        ?? (isBrokenLimitUp(row.close, row.high, prev, props.symbol) ? 'broken' : null)
+      if (day === lastDay && st === lastLimit) continue
+      lastDay = day
+      lastLimit = st
       if (st === 'up') {
         limitMarks.push({
           time: row.time as Time,
@@ -1984,7 +2002,7 @@ function apply(fitViewport = true) {
           shape: 'circle',
           text: '跌停',
         })
-      } else if (isBrokenLimitUp(row.close, row.high, prev, props.symbol)) {
+      } else if (st === 'broken') {
         limitMarks.push({
           time: row.time as Time,
           position: 'aboveBar',
@@ -1996,7 +2014,7 @@ function apply(fitViewport = true) {
     }
   }
 
-  const eventMarks = showEvents.value ? buildEventSeriesMarkers(props.eventMarkers, props.freq, palette.value) : []
+  const eventMarks = showEvents.value ? buildEventSeriesMarkers(props.eventMarkers, props.freq, palette.value, barIndexByTime) : []
   const mergedMarks = [...baseMarks, ...limitMarks, ...eventMarks].sort((a, b) => (a.time > b.time ? 1 : a.time < b.time ? -1 : 0))
   const primaryHost = activePrimarySeries()
   if (primaryHost && markersHost !== primaryHost) {
@@ -2080,7 +2098,7 @@ function updateLast(bar: Bar, factorPatch?: Record<string, number | null | undef
     tsLine?.update({ time: time as Time, value: bar.close })
     let vwapVal = factorPatch?.vwap
     if (vwapVal == null || !Number.isFinite(vwapVal)) {
-      const computedArr = computeVWAP(lastRows)
+      const computedArr = computeVWAP(lastRows, 'ts')
       vwapVal = computedArr[computedArr.length - 1]
     }
     if (vwapVal != null && Number.isFinite(vwapVal)) {
@@ -2101,7 +2119,7 @@ function updateLast(bar: Bar, factorPatch?: Record<string, number | null | undef
     if (mainVisibility[spec.id] === false) continue
     const managed = mainSeriesMap.get(spec.id)
     if (!managed) continue
-    const latest = evaluateMainPlotLast(spec, lastRows, factorPatch)
+    const latest = evaluateMainPlotLast(spec, lastRows, factorPatch, props.freq)
     let cache = mainEvalCache.get(spec.id)
     if (!cache) {
       cache = {}
@@ -2174,7 +2192,7 @@ function toggleMainSpec(id: string) {
 }
 
 function toggleSubSpec(id: string) {
-  const isActive = Boolean(activeSubPanes[id])
+  const isActive = Boolean(activeSubPanes[id] || (subVisibility[id] && userActivatedSub[id]))
   subVisibility[id] = !isActive
   userActivatedSub[id] = !isActive
   apply(false)
@@ -2204,7 +2222,6 @@ function toggleDivergence() {
 
 function toggleVolumeProfile() {
   showVolumeProfile.value = !showVolumeProfile.value
-  applyLevels()
 }
 
 defineExpose({ updateLast, refit, clearDrawings, deleteSelectedDrawing, setDrawingTool, setScaleMode, toggleMagnet })
@@ -2258,7 +2275,7 @@ onMounted(() => {
       vertLines: { color: gridColor },
       horzLines: { color: gridColor },
     },
-    // 磁吸 OHLC：十字线贴到最近 K 线的开高低收，信号标注精确对价。
+    // 图表库会同时比较当根开高低收与可见指标线。
     crosshair: {
       mode: magnetEnabled.value ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
       vertLine: { color: palette.value.accent2, labelBackgroundColor: palette.value.bg3 },
@@ -2268,8 +2285,8 @@ onMounted(() => {
     timeScale: { borderColor: palette.value.border1 },
   })
   watermarkApi = createTextWatermark(chart.panes()[0], watermarkOptions(props.bars.length ? props.watermark : ''))
-  // 色带必须第一个建：v5 序列按创建顺序分层（无 zIndex），先建者渲染在最底层。
-  bandSeries = chart.addCustomSeries(createSessionBandPaneView(bandColors))
+  // v5 用价格轴首个序列的末价作为标签避让中心。无价格的竞价色带会让中心变成 NaN，
+  // 切回日线时仍会沿用，故先注册蜡烛，再单独调整色带的绘制层级。
   candle = chart.addSeries(CandlestickSeries, {
     upColor: palette.value.up,
     downColor: palette.value.down,
@@ -2279,6 +2296,8 @@ onMounted(() => {
     wickDownColor: palette.value.down,
     priceFormat: fmt,
   })
+  bandSeries = chart.addCustomSeries(createSessionBandPaneView(bandColors))
+  bandSeries.setSeriesOrder(0)
   markersApi = createSeriesMarkers(candle, [])
   markersHost = candle
   volume = chart.addSeries(HistogramSeries, {
@@ -2353,13 +2372,15 @@ watch(
       props.preClose,
       props.limitUp,
       props.limitDown,
-      props.chipBands,
       props.freq,
       props.mode,
       props.vwap,
     ] as const,
   () => apply(),
 )
+
+// 只刷新参考线，切换筹码时不重置视口或覆盖推送更新的末根 K 线。
+watch([showVolumeProfile, () => props.chipBands], applyLevels)
 
 watch(
   () => props.plotConfig,
@@ -2396,7 +2417,7 @@ watch(
   () => props.kronosEnabled,
   (enabled) => {
     userToggledKronos = false
-    kronosVisible.value = Boolean(enabled && props.kronos != null)
+    kronosVisible.value = enabled
     syncKronosFan()
   },
 )
@@ -2495,10 +2516,11 @@ onBeforeUnmount(() => {
           type="button"
           class="nt-kline-pill"
           :class="{ 'is-active': Boolean(activeSubPanes[spec.id]) }"
-          :aria-pressed="Boolean(activeSubPanes[spec.id])"
+          :aria-pressed="Boolean(activeSubPanes[spec.id] || (subVisibility[spec.id] && userActivatedSub[spec.id]))"
           @click="toggleSubSpec(spec.id)"
         >
           <span>{{ spec.label }}</span>
+          <span v-if="subVisibility[spec.id] && userActivatedSub[spec.id] && !activeSubPanes[spec.id]" role="status">暂无数据</span>
         </button>
       </div>
 
@@ -2515,6 +2537,7 @@ onBeforeUnmount(() => {
         >
           <span class="nt-kline-pill__dot is-token-ai" aria-hidden="true" />
           <span>Kronos</span>
+          <span v-if="kronosVisible && !kronosHud?.horizonSteps" role="status">{{ kronos ? '缺少分位' : kronosState || '暂无预测' }}</span>
         </button>
         <button
           v-if="eventMarkers.length"
@@ -2577,7 +2600,7 @@ onBeforeUnmount(() => {
           class="nt-kline-pill"
           :class="{ 'is-active': magnetEnabled }"
           :aria-pressed="magnetEnabled"
-          title="切换十字线磁吸 OHLC"
+          title="十字线吸附最近的开高低收（OHLC）或可见指标线，含均线"
           data-testid="kline-magnet-btn"
           @click="toggleMagnet"
         >
@@ -2730,7 +2753,7 @@ onBeforeUnmount(() => {
                 <em>价</em><strong :class="hudBar.toneClass">{{ hudBar.closeText }}</strong>
               </span>
               <span class="nt-kline__hud-kv">
-                <em>涨跌</em>
+                <em>较昨收</em>
                 <strong :class="hudBar.toneClass">
                   {{ hudBar.chgText != null && hudBar.chgPctText != null ? `${hudBar.chgText} (${hudBar.chgPctText})` : '—' }}
                 </strong>
@@ -2745,7 +2768,7 @@ onBeforeUnmount(() => {
               <span class="nt-kline__hud-kv"><em>低</em><strong :class="hudBar.toneClass">{{ hudBar.lowText }}</strong></span>
               <span class="nt-kline__hud-kv"><em>收</em><strong :class="hudBar.toneClass">{{ hudBar.closeText }}</strong></span>
               <span class="nt-kline__hud-kv">
-                <em>涨跌</em>
+                <em>{{ isDailyLikeFreq(freq) ? '较上根收盘' : '较昨收' }}</em>
                 <strong :class="hudBar.toneClass">
                   {{ hudBar.chgText != null && hudBar.chgPctText != null ? `${hudBar.chgText} (${hudBar.chgPctText})` : '—' }}
                 </strong>
@@ -2844,7 +2867,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <div v-if="kronosVisible" class="nt-kline__kronos-hud" role="status" aria-live="polite">
+          <div v-if="kronosVisible && kronos" class="nt-kline__kronos-hud" role="status" aria-live="polite">
             <span class="nt-kline__kronos-tag">{{ kronosHud?.model || 'Kronos' }}</span>
             <span class="nt-kline__kronos-metric">
               上涨概率
@@ -3219,6 +3242,11 @@ onBeforeUnmount(() => {
   font-size: var(--nt-fs-micro);
   line-height: 1.35;
   color: var(--nt-text-2);
+}
+
+.nt-kline__ohlc-hud,
+.nt-kline__chip-summary {
+  flex-wrap: wrap;
 }
 
 .nt-kline__sub-hud {

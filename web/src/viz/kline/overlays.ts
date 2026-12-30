@@ -87,11 +87,28 @@ export function buildEventSeriesMarkers(
   events: readonly EventMarker[],
   freq: string,
   palette: Palette,
+  barIndex?: ReadonlyMap<string | number, number>,
 ): SeriesMarker<Time>[] {
   const out: SeriesMarker<Time>[] = []
+  const groups = new Map<string | number, EventMarker[]>()
+  const times = barIndex && events.length ? [...barIndex.keys()].reverse() : []
   for (const ev of events) {
-    const time = chartTime(ev.time, freq)
+    let time = chartTime(ev.time, freq)
     if (time == null) continue
+    if (barIndex && !barIndex.has(time)) {
+      // 分钟事件对齐本日最近一根已开盘的 K 线。避免把停牌日、范围外消息堆在首尾。
+      if (typeof time !== 'number') continue
+      const at = time
+      const bar = times.find((t) => typeof t === 'number' && t <= at)
+      if (typeof bar !== 'number' || Math.floor(bar / 86400) !== Math.floor(at / 86400)) continue
+      time = bar
+    }
+    const group = groups.get(time) ?? []
+    group.push(ev)
+    groups.set(time, group)
+  }
+  for (const [time, group] of groups) {
+    const ev = group.find((e) => e.kind === 'risk') ?? group.find((e) => e.sentiment === 'negative') ?? group[0]
     const kind: EventFlagKind = ev.kind ?? 'news'
     const color =
       kind === 'risk' || ev.sentiment === 'negative'
@@ -118,7 +135,8 @@ export function buildEventSeriesMarkers(
       position,
       color,
       shape,
-      text: `${EVENT_PREFIX[kind]}·${shortTitle}`,
+      size: 0.5,
+      text: group.length > 1 ? `${EVENT_PREFIX[kind]}×${group.length}` : barIndex ? EVENT_PREFIX[kind] : `${EVENT_PREFIX[kind]}·${shortTitle}`,
     })
   }
   return out

@@ -71,6 +71,37 @@ export function setWsPort(value: unknown): number {
   return port
 }
 
+export class EndpointError extends Error {
+  constructor(public field: 'host' | 'httpPort' | 'wsPort', message: string) {
+    super(message)
+  }
+}
+
+/** 先校验整组，再写入兼容旧版的三个键。存储异常时恢复已写的键。 */
+export function setEndpoint(host: unknown, httpPort: unknown, wsPort: unknown) {
+  const name = sanitizeHost(host)
+  if (!name) throw new EndpointError('host', '请填写有效的 admin 主机名或 IP')
+  const http = parsePort(httpPort)
+  if (!http) throw new EndpointError('httpPort', '请填写有效的 HTTP 端口（1–65535）')
+  const ws = parsePort(wsPort)
+  if (!ws) throw new EndpointError('wsPort', '请填写有效的 WebSocket 端口（1–65535）')
+  const keys = [HOST_KEY, HTTP_PORT_KEY, WS_PORT_KEY]
+  const values = [name, String(http), String(ws)]
+  const previous = keys.map(key => localStorage.getItem(key))
+  let i = 0
+  try {
+    for (; i < keys.length; i++) localStorage.setItem(keys[i], values[i])
+  } catch (err) {
+    while (--i >= 0) {
+      const old = previous[i]
+      if (old === null) localStorage.removeItem(keys[i])
+      else localStorage.setItem(keys[i], old)
+    }
+    throw err
+  }
+  return { host: name, httpPort: String(http), wsPort: String(ws) }
+}
+
 export function httpBase(): string {
   return `http://${getHost()}:${getHttpPort()}`
 }
@@ -83,12 +114,13 @@ export function wsUrl(): string {
 }
 
 export function sanitizeHost(value: unknown): string {
-  return String(value || '')
-    .trim()
-    .replace(/^https?:\/\//, '')
-    .replace(/^wss?:\/\//, '')
-    .split('/')[0]
-    .split(':')[0]
+  const raw = String(value ?? '').trim().replace(/^(?:https?|wss?):\/\//i, '')
+  if (!raw || /[\s@\\]/.test(raw) || /^[/?#]/.test(raw) || raw.includes('://')) return ''
+  try {
+    return new URL(`http://${raw}`).hostname
+  } catch {
+    return ''
+  }
 }
 
 function readPort(raw: string | null, fallback: number): number {
@@ -99,7 +131,9 @@ function readPort(raw: string | null, fallback: number): number {
 }
 
 function parsePort(value: unknown): number | null {
-  const n = typeof value === 'number' ? value : Number(String(value ?? '').trim())
+  const raw = String(value ?? '').trim()
+  if (!/^\d+$/.test(raw)) return null
+  const n = Number(raw)
   if (!Number.isInteger(n) || n < 1 || n > 65535) return null
   return n
 }

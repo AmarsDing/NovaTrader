@@ -34,6 +34,12 @@ service Datahub {
       get: "/v1/datahub/backfill/{id}"
     };
   }
+  // 最近创建的回补任务，包括进行中和已完成的任务。
+  rpc ListBackfills(ListBackfillsRequest) returns (ListBackfillsReply) {
+    option (google.api.http) = {
+      get: "/v1/datahub/backfills"
+    };
+  }
   // 立即采集一次某个数据域，结果同定时任务。
   rpc Collect(CollectRequest) returns (CollectReply) {
     option (google.api.http) = {
@@ -122,6 +128,15 @@ message BackfillRequest {
 
 message GetBackfillRequest {
   int64 id = 1;
+}
+
+message ListBackfillsRequest {
+  // 0 使用默认值 10，最多 100。
+  int32 limit = 1;
+}
+
+message ListBackfillsReply {
+  repeated BackfillJob items = 1;
 }
 
 message BackfillJob {

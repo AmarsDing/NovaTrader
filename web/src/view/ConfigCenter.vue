@@ -18,7 +18,7 @@ window.addEventListener('nt:open-config', (event) => {
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   changeConfigPassword,
   getConfigSchema,
@@ -38,30 +38,33 @@ import {
 } from '@/api/config'
 import NtSchemaForm, { type SchemaFormRow } from '@/display/NtSchemaForm.vue'
 import NtSourceTable from '@/display/NtSourceTable.vue'
-import { toOpsSourceRow } from '@/display/source-rows'
+import { toHealthRow } from '@/display/source-rows'
 import NotifyTierPrefs from '@/panels/notify/NotifyTierPrefs.vue'
 import ConfigRevisionPanel from './ConfigRevisionPanel.vue'
-import { opsStatus, type OpsNode } from '@/api/ops'
+import { listSources, type DataSource } from '@/api/datahub'
+import { passwordError, validateDraft } from './config-validation'
 import { useAuthStore } from '@/stores/auth'
 import { useRiskStore } from '@/stores/risk'
 import { useLayoutStore, type ViewLevel } from '@/stores/layout'
 import { useSettingsStore, type ColorVisionName, type DensityName, type ThemeName } from '@/stores/settings'
 import type { VisualQuality } from '@/theme/visual-quality'
 import NtButton from '@/ui/NtButton.vue'
+import NtConfirm from '@/ui/NtConfirm.vue'
+import NtSelect from '@/ui/NtSelect.vue'
 import NtBadge from '@/ui/NtBadge.vue'
 import NtErrorGuide from '@/ui/NtErrorGuide.vue'
 import NtHint from '@/ui/NtHint.vue'
 import NtInput from '@/ui/NtInput.vue'
 import NtSegmented from '@/ui/NtSegmented.vue'
 import NtSwitch from '@/ui/NtSwitch.vue'
-import { getHost, getHttpPort, getWsPort, setHost, setHttpPort, setWsPort } from '@/utils/endpoint'
+import { EndpointError, getHost, getHttpPort, getWsPort, setEndpoint } from '@/utils/endpoint'
 import { messageOf } from '@/utils/format'
 import { inTauri } from '@/utils/tauri'
 import { restartLink } from '@/ws/hub'
 import { coerceField, fieldId, fileItems, mergeBlob, readBlobField, type ConfigCategory, type ConfigField } from './config-catalog'
 import { effectiveScopeOf } from './config-field-meta'
 
-const props = defineProps<{ overlay?: boolean }>()
+const props = defineProps<{ overlay?: boolean; initialCategory?: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const auth = useAuthStore()
@@ -166,6 +169,7 @@ const nav = computed(() => [
 ])
 
 const GROUP_MAP: Record<string, string> = {
+  agents: '数据与大模型', access: '外观与运维',
   datasource: '数据与大模型', models: '数据与大模型', intel: '数据与大模型', kb: '数据与大模型',
   risk: '交易与风控', mode: '交易与风控', trade: '交易与风控', execution: '交易与风控', broker: '交易与风控',
   select: '选股与情绪', score: '选股与情绪', strategy: '选股与情绪', sentiment: '选股与情绪', sector: '选股与情绪', emotion: '选股与情绪',
@@ -208,9 +212,21 @@ const baseline = ref<Record<string, string>>({})
 const host = ref(getHost())
 const httpPort = ref(String(getHttpPort()))
 const wsPort = ref(String(getWsPort()))
-const sources = ref<OpsNode[]>([])
-/** W0-3b/FE-D1：链路段数据源清单归一行（状态点/状态词在 NtSourceTable 收口），本页只喂 opsStatus 数据。 */
-const opsRows = computed(() => sources.value.map(toOpsSourceRow))
+const endpointBase = ref([host.value, httpPort.value, wsPort.value])
+const endpointDirty = computed(() => [host.value, httpPort.value, wsPort.value].some((v, i) => v !== endpointBase.value[i]))
+const endpointError = ref<EndpointError>()
+const sources = ref<DataSource[]>([])
+const sourceError = ref('')
+const sourceLoading = ref(false)
+const sourceRows = computed(() => sources.value.map(toHealthRow))
+async function loadSources() {
+  if (sourceLoading.value) return
+  sourceLoading.value = true
+  sourceError.value = ''
+  try { sources.value = await listSources() }
+  catch (err) { sources.value = []; sourceError.value = messageOf(err) }
+  finally { sourceLoading.value = false }
+}
 /** 当前登录账号在运维区里的口令来源/默认标记（与后端 security.users 同源）。 */
 const currentUser = computed(() => {
   // 登录接口把 display_name 映射进了 auth.user.name（= 管理员），账号名要优先用 id 匹配。
@@ -242,11 +258,78 @@ const pwdBusy = ref(false)
 let configGeneration = 0
 
 const current = computed(() => configCategories.value.find((item) => item.id === currentId.value))
-const dirty = computed(() => {
-  const category = current.value
-  if (!category) return false
-  return category.fields.some((field) => clearSecrets.value.includes(field.key) || draft.value[fieldId(category.blobKey, field)] !== baseline.value[fieldId(category.blobKey, field)])
+const changedGroups = computed(() => configCategories.value.filter(category =>
+  category.fields.some(field => clearSecrets.value.includes(field.key) || draft.value[fieldId(category.blobKey, field)] !== baseline.value[fieldId(category.blobKey, field)]),
+))
+const dirty = computed(() => changedGroups.value.some(cat => cat.id === currentId.value))
+const fieldErrors = computed(() => current.value ? validateDraft(current.value, draft.value, baseline.value) : {})
+const passwordDirty = computed(() => !!(pwdCurrent.value || pwdNew.value || pwdConfirm.value))
+const pwdError = computed(() => passwordError(pwdNew.value))
+const mismatch = computed(() => pwdNew.value !== pwdConfirm.value ? '两次输入的新口令不一致' : '')
+const passwordReady = computed(() => pwdCurrent.value && pwdNew.value && !pwdError.value && !mismatch.value)
+const hasDraft = computed(() => changedGroups.value.length > 0 || endpointDirty.value || passwordDirty.value)
+const main = ref<HTMLElement>()
+const confirmAction = ref<'close' | 'reload' | 'switch' | null>(null)
+let nextCategory = ''
+function clearPassword() {
+  pwdCurrent.value = pwdNew.value = pwdConfirm.value = ''
+}
+function requestClose() {
+  if (confirmAction.value) return
+  if (hasDraft.value) confirmAction.value = 'close'
+  else emit('close')
+}
+defineExpose({ requestClose })
+function reload() {
+  if (changedGroups.value.length) confirmAction.value = 'reload'
+  else void load()
+}
+function confirmDiscard() {
+  const action = confirmAction.value
+  confirmAction.value = null
+  if (action === 'close') emit('close')
+  if (action === 'reload') void load()
+  if (action === 'switch') {
+    clearPassword()
+    select(nextCategory)
+  }
+}
+function onBeforeUnload(event: BeforeUnloadEvent) {
+  if (!hasDraft.value) return
+  event.preventDefault()
+  event.returnValue = true
+}
+function focusError() {
+  void nextTick(() => {
+    const el = main.value?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    el?.focus({ preventScroll: true })
+    el?.scrollIntoView?.({ block: 'center' })
+  })
+}
+const sections = computed(() => [...new Set(current.value?.fields.map(f => f.section).filter((s): s is string => !!s))]
+  .map((label, index) => ({ label, value: index })))
+const section = ref<number | string>('')
+function goToSection(index: number | string) {
+  section.value = index
+  const heading = main.value?.querySelectorAll<HTMLElement>('.nt-schema-form h3')[Number(index)]
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView?.({ block: 'start' })
+}
+const weightNotice = computed(() => {
+  const keys = ['m06.rule_weight', 'm06.ai_weight']
+  if (currentId.value !== 'score' || keys.some(k => fieldErrors.value[k]) || keys.every(k => draft.value[k] === baseline.value[k])) return null
+  // fuseWeights 仅在缺一项时补足，双项均已配置时直接相乘相加。
+  const weights = keys.map(k => draft.value[k] !== baseline.value[k] ? draft.value[k] : stored.value[k])
+  if (!weights.every(Boolean)) {
+    const configured = weights.find(Boolean)
+    if (!configured || !Number.isFinite(Number(configured))) return null
+    const complement = Math.max(0, 1 - Number(configured))
+    return `${weights[0] ? '模型' : '规则'}权重未配置，按 ${Number(complement.toFixed(8))} 补足`
+  }
+  const sum = Number(weights[0]) + Number(weights[1])
+  return Math.abs(sum - 1) > 1e-9 ? `权重合计 ${Number(sum.toFixed(8))}，按原值计算` : null
 })
+watch([host, httpPort, wsPort], () => { endpointError.value = undefined; hint.value = ''; error.value = '' }, { flush: 'sync' })
 
 /** 密文三态（§9.1 章口径）：清除待保存=clearing；否则按服务端 secretSet。 */
 function secretStateOf(field: ConfigField): 'unset' | 'set' | 'clearing' {
@@ -280,6 +363,8 @@ const schemaRows = computed<SchemaFormRow[]>(() => {
         clearable: field.clearable,
       },
       value: draft.value[id] ?? '',
+      error: fieldErrors.value[id],
+      baseline: baseline.value[id],
       secretState: field.kind === 'secret' ? secretStateOf(field) : undefined,
       secretTail: configSnapshot.value?.secretTail?.[field.key] || undefined,
       secretSource: configSnapshot.value?.secretSource?.[field.key] || undefined,
@@ -345,29 +430,41 @@ async function load() {
     rollbackTarget.value = null
     clearSecrets.value = []
     configLoaded.value = true
+    testResults.value = {}
+    prepared.value = {}
+    fill()
   } catch (err) {
     if (generation !== configGeneration) return
-    stored.value = {}
-    configLoaded.value = false
     error.value = messageOf(err)
   }
-  fill()
   ready.value = true
 }
 
 function select(id: string) {
+  if (confirmAction.value) return
+  if (currentId.value === 'access' && id !== currentId.value && passwordDirty.value) {
+    nextCategory = id
+    confirmAction.value = 'switch'
+    return
+  }
   configGeneration++
   impact.value = null
   rollbackTarget.value = null
   currentId.value = id
+  prepared.value = {}
+  section.value = ''
+  if (main.value) main.value.scrollTop = 0
+  if (id === 'link') void loadSources()
   if (id === 'security') void loadSecurity()
-  if (!configLoaded.value && !ready.value) void load()
+  if (schemaReady.value && !configLoaded.value && !ready.value) void load()
   error.value = ''
   hint.value = ''
 }
 
 function setDraft(id: string, value: string) {
   configGeneration++
+  error.value = hint.value = ''
+  prepared.value = {}
   impact.value = null
   rollbackTarget.value = null
   clearSecrets.value = clearSecrets.value.filter(key => key !== id)
@@ -383,20 +480,31 @@ function jumpToCategory(id: unknown) {
 /** 存活期直达：实例已挂载时（SettingsView 面板）消费事件并清模块暂存，防下次挂载误跳。 */
 function onConfigJump(event: Event) {
   const category = captureConfigCategory(event)
-  pendingConfigCategory = null
-  if (category) jumpToCategory(category)
+  pendingConfigCategory = category
+  if (category && nav.value.some((item) => item.id === category)) {
+    pendingConfigCategory = null
+    jumpToCategory(category)
+  }
 }
 
 async function saveHost() {
   error.value = ''
   hint.value = ''
+  endpointError.value = undefined
   try {
-    host.value = setHost(host.value)
-    httpPort.value = String(setHttpPort(httpPort.value))
-    wsPort.value = String(setWsPort(wsPort.value))
+    const next = setEndpoint(host.value, httpPort.value, wsPort.value)
+    host.value = next.host
+    httpPort.value = next.httpPort
+    wsPort.value = next.wsPort
+    endpointBase.value = [next.host, next.httpPort, next.wsPort]
     restartLink()
-    hint.value = `已改为 admin ${host.value} 的 ${httpPort.value} / ${wsPort.value}`
+    hint.value = `已保存 admin ${host.value} · HTTP ${httpPort.value} / WS ${wsPort.value}`
   } catch (err) {
+    if (err instanceof EndpointError) {
+      endpointError.value = err
+      focusError()
+      return
+    }
     error.value = messageOf(err)
   }
 }
@@ -457,13 +565,16 @@ function clearSecret(key: string) { configGeneration++; impact.value = null; rol
 /** 测试连接（P3）：只验当前输入或已存值，结果不写库。 */
 async function runTest(key: string, value: string) {
   if (auth.isViewer()) return
+  if (fieldErrors.value[key]) { focusError(); return }
+  const generation = configGeneration
   error.value = ''
   try {
     const credential = key.endsWith('.url') ? String(draft.value[key.replace(/\.url$/, '.key')] ?? '').trim() : ''
     const result = await testConfigValue(key, value.trim() || undefined, credential || undefined)
+    if (generation !== configGeneration) return
     testResults.value = { ...testResults.value, [key]: result }
   } catch (err) {
-    error.value = messageOf(err)
+    if (generation === configGeneration) error.value = messageOf(err)
   }
 }
 
@@ -487,7 +598,7 @@ async function submitPassword() {
   if (auth.isViewer() || pwdBusy.value) return
   error.value = ''
   hint.value = ''
-  if (pwdNew.value !== pwdConfirm.value) { error.value = '两次输入的新口令不一致'; return }
+  if (!passwordReady.value) { focusError(); return }
   if (!configSnapshot.value) { error.value = '还没读到版本化配置，无法改口令'; return }
   pwdBusy.value = true
   try {
@@ -499,9 +610,7 @@ async function submitPassword() {
     configSnapshot.value = snapshot
     stored.value = snapshot.values
     if (token) await auth.replaceToken(token)
-    pwdCurrent.value = ''
-    pwdNew.value = ''
-    pwdConfirm.value = ''
+    clearPassword()
     hint.value = '口令已更新；该账号在其它设备上的登录已失效'
     void loadSecurity()
   } catch (err) {
@@ -544,7 +653,7 @@ function discardDraft() {
   impact.value = null
   rollbackTarget.value = null
   prepared.value = {}
-  clearSecrets.value = []
+  clearSecrets.value = clearSecrets.value.filter(key => !current.value?.fields.some(f => f.key === key))
   testResults.value = {}
   error.value = ''
   if (current.value) fill(current.value)
@@ -554,13 +663,20 @@ async function saveCurrent() {
   if (!current.value || saving.value || auth.isViewer()) return
   if (schemaError.value) { error.value = '配置项目录没取到，这次不能保存。请检查后台连接后重试'; return }
   if (!configLoaded.value || !configSnapshot.value) { error.value = '还没读到版本化配置，无法保存'; return }
-  error.value = ''; hint.value = ''; saving.value = true
+  error.value = ''; hint.value = ''
+  if (rollbackTarget.value == null && Object.keys(fieldErrors.value).length) {
+    error.value = Object.values(fieldErrors.value)[0]
+    focusError()
+    return
+  }
+  saving.value = true
   const generation = configGeneration
   try {
     if (!impact.value) {
       prepared.value = currentValues()
       if (!Object.keys(prepared.value).length) { hint.value = '这一类没有改动'; return }
       const next = await previewConfig(prepared.value, configSnapshot.value.revision)
+      if (generation !== configGeneration) return
       // FE-N5：会使在途计划失效的改动统一拦下（对齐 datasource-center 既有做法）
       if (next.invalidatesPlans) { error.value = '该改动会使在途计划失效，已拦下（先处理计划再改）'; return }
       if (generation === configGeneration) impact.value = next
@@ -568,24 +684,36 @@ async function saveCurrent() {
     }
     const saved = rollbackTarget.value == null ? await saveConfig(prepared.value, impact.value.baseRevision) : await rollbackConfig(impact.value.baseRevision, rollbackTarget.value)
     if (generation !== configGeneration) { hint.value = `版本 #${saved.revision} 已保存，当前新草稿已保留，请重新读取核对`; return }
-    configSnapshot.value = saved; stored.value = saved.values; impact.value = null; rollbackTarget.value = null; clearSecrets.value = []
+    const rolledBack = rollbackTarget.value !== null
+    const unsaved = rolledBack ? Object.entries(draft.value).filter(([key, value]) => value !== baseline.value[key]) : []
+    configSnapshot.value = saved; stored.value = saved.values; impact.value = null; rollbackTarget.value = null
+    prepared.value = {}
     testResults.value = {}
-    fill()
+    if (rolledBack) {
+      fill()
+      Object.assign(draft.value, Object.fromEntries(unsaved))
+    } else {
+      clearSecrets.value = clearSecrets.value.filter(key => !current.value?.fields.some(f => f.key === key))
+      fill(current.value)
+    }
     hint.value = saved.sourceReload?.message || `已保存版本 #${saved.revision}，请查看目标服务加载回执`
     window.dispatchEvent(new CustomEvent('nt:config-saved', { detail: instanceId }))
     void risk.refresh()
     void loadSecurity()
-  } catch (err) { error.value = err instanceof SyntaxError ? 'JSON 格式不对' : messageOf(err) }
+  } catch (err) {
+    if (generation === configGeneration) error.value = err instanceof SyntaxError ? 'JSON 格式不对' : messageOf(err)
+  }
   finally { saving.value = false }
 }
 
 function onSaved(event: Event) {
   if ((event as CustomEvent<string>).detail === instanceId) return
-  if (dirty.value) { hint.value = '另一窗口修改了配置；草稿已保留，保存时会校验版本'; return }
+  if (changedGroups.value.length) { hint.value = '另一窗口修改了配置；草稿已保留，保存时会校验版本'; return }
   void load()
 }
 
 onMounted(async () => {
+  window.addEventListener('beforeunload', onBeforeUnload)
   window.addEventListener('nt:config-saved', onSaved)
   window.addEventListener('nt:open-config', onConfigJump)
   desktop.value = inTauri()
@@ -600,19 +728,14 @@ onMounted(async () => {
     schemaCategories.value = []
     schemaError.value = messageOf(err) || '配置 schema 不可达'
   }
-  if (pendingConfigCategory) {
-    const category = pendingConfigCategory
+  const generation = configGeneration
+  if (pendingConfigCategory || props.initialCategory) {
+    const category = pendingConfigCategory ?? props.initialCategory
     pendingConfigCategory = null
     jumpToCategory(category)
   }
-  void load()
+  if (generation === configGeneration) void load()
   void loadSecurity()
-  try {
-    const data = await opsStatus()
-    sources.value = data.sources
-  } catch {
-    sources.value = []
-  }
   if (!desktop.value) return
   try {
     const { isEnabled } = await import('@tauri-apps/plugin-autostart')
@@ -623,6 +746,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  configGeneration++
+  window.removeEventListener('beforeunload', onBeforeUnload)
   window.removeEventListener('nt:config-saved', onSaved)
   window.removeEventListener('nt:open-config', onConfigJump)
 })
@@ -635,8 +760,19 @@ onBeforeUnmount(() => {
         <h1 class="nt-title">配置</h1>
         <NtHint text="按分类修改运行参数。保存成功表示配置已存储，各服务是否加载仍需核验。外观和连接保存在这台电脑。" />
       </div>
-      <NtButton v-if="props.overlay" size="sm" @click="emit('close')">关闭</NtButton>
+      <NtBadge v-if="hasDraft" tone="warn" role="status">有未保存的修改</NtBadge>
+      <NtButton v-if="props.overlay" size="sm" @click="requestClose">关闭</NtButton>
     </header>
+    <NtConfirm
+      :open="!!confirmAction"
+      :title="confirmAction === 'switch' ? '清空口令并切换分类？' : confirmAction === 'reload' ? '放弃草稿并重新读取？' : '放弃修改并关闭配置？'"
+      :body="confirmAction === 'switch' ? '离开访问与安全会清空未提交的口令。其他分类的草稿会保留。' : confirmAction === 'reload' ? '重新读取将覆盖所有分类的配置草稿。' : '关闭后，所有分类中尚未保存的修改都将丢失。'"
+      cancel-label="继续编辑"
+      :confirm-label="confirmAction === 'switch' ? '清空并切换' : confirmAction === 'reload' ? '放弃并重读' : '放弃并关闭'"
+      tone="danger"
+      @update:open="confirmAction = null"
+      @confirm="confirmDiscard"
+    />
 
     <div class="cfg__body">
       <nav class="cfg__nav" aria-label="配置分类">
@@ -647,6 +783,7 @@ onBeforeUnmount(() => {
             :key="item.id"
             type="button"
             :class="{ on: currentId === item.id }"
+            :aria-current="currentId === item.id ? 'page' : undefined"
             @click="select(item.id)"
           >
             {{ item.title }}
@@ -654,7 +791,7 @@ onBeforeUnmount(() => {
         </div>
       </nav>
 
-      <div class="cfg__main">
+      <div ref="main" class="cfg__main">
         <p v-if="schemaError" class="cfg-schema-error" role="alert" data-testid="schema-error">
           配置项目录没取到，为避免存错，暂时不能保存。{{ schemaError }}
         </p>
@@ -669,6 +806,7 @@ onBeforeUnmount(() => {
             <div class="pref-card">
               <div class="pref-card__head"><span>主题</span></div>
               <NtSegmented
+                aria-label="主题"
                 :model-value="settings.theme"
                 :options="themeOptions"
                 @update:model-value="settings.setTheme($event as ThemeName)"
@@ -677,6 +815,7 @@ onBeforeUnmount(() => {
             <div class="pref-card">
               <div class="pref-card__head"><span>密度</span></div>
               <NtSegmented
+                aria-label="密度"
                 :model-value="settings.density"
                 :options="densityOptions"
                 @update:model-value="settings.setDensity($event as DensityName)"
@@ -688,6 +827,7 @@ onBeforeUnmount(() => {
                 <NtHint :text="colorVisionHint" />
               </div>
               <NtSegmented
+                aria-label="色觉"
                 :model-value="settings.colorVision"
                 :options="colorVisionOptions"
                 @update:model-value="settings.setColorVision($event as ColorVisionName)"
@@ -699,6 +839,7 @@ onBeforeUnmount(() => {
                 <NtHint :text="visualQualityHint" />
               </div>
               <NtSegmented
+                aria-label="显示质量"
                 :model-value="settings.visualQuality"
                 :options="qualityOptions"
                 @update:model-value="settings.setVisualQuality($event as VisualQuality)"
@@ -718,6 +859,7 @@ onBeforeUnmount(() => {
                 <NtHint text="简洁视图只放今天该看什么、持仓、信号与理由、风险；专业视图是完整的五航道与 27 面板。随时可换，不影响交易与风控。" />
               </div>
               <NtSegmented
+                aria-label="视图"
                 :model-value="layoutStore.viewLevel"
                 :options="viewLevelOptions"
                 @update:model-value="setViewLevel($event as ViewLevel)"
@@ -744,19 +886,24 @@ onBeforeUnmount(() => {
         <section v-else-if="currentId === 'link'" class="block">
           <div class="sec-head">
             <h2 class="sec-head__title">连接与桌面</h2>
-            <NtHint text="填 admin 主机与端口。默认 HTTP 2001、WebSocket 2003；共享机部署可改。关闭窗口会缩进托盘。" />
+            <NtHint text="连接地址保存在本机。校验通过后同时更新 HTTP 与 WebSocket 并重新连接。" />
           </div>
           <form class="nt-form link-form" @submit.prevent="saveHost">
-            <label class="grow"><span>admin 主机</span><NtInput v-model="host" mono /></label>
-            <label><span>HTTP</span><NtInput v-model="httpPort" mono /></label>
-            <label><span>WS</span><NtInput v-model="wsPort" mono /></label>
-            <NtButton variant="primary" @click="saveHost">保存</NtButton>
+            <NtInput v-model="host" label="admin 主机" mono :invalid="endpointError?.field === 'host'" :hint="endpointError?.field === 'host' ? endpointError.message : ''" />
+            <NtInput v-model="httpPort" label="HTTP" mono :invalid="endpointError?.field === 'httpPort'" :hint="endpointError?.field === 'httpPort' ? endpointError.message : ''" />
+            <NtInput v-model="wsPort" label="WS" mono :invalid="endpointError?.field === 'wsPort'" :hint="endpointError?.field === 'wsPort' ? endpointError.message : ''" />
+            <NtButton variant="primary" type="submit">保存</NtButton>
           </form>
+          <NtErrorGuide :error="error" />
+          <p v-if="hint" class="cfg-feedback" role="status">{{ hint }}</p>
           <div class="link-desktop">
             <NtButton v-if="desktop" size="sm" variant="ghost" @click="toggleAuto">开机自启：{{ auto ? '已开' : '已关' }}</NtButton>
             <NtBadge v-else tone="neutral">浏览器模式（桌面自启与系统凭据仅桌面壳可用）</NtBadge>
           </div>
-          <NtSourceTable variant="ops" :ops="opsRows" empty="数据源清单未返回。健康状态在数据源面板。" />
+          <NtErrorGuide v-if="sourceError" :error="sourceError" retry="重试" @retry="loadSources" />
+          <NtSourceTable v-else variant="health" :health="sourceRows" :empty="sourceLoading ? '正在读取数据源' : '数据源清单未返回。'">
+            <template #enabled="{ row }">{{ row.enabled ? '已启用' : '已停用' }}</template>
+          </NtSourceTable>
         </section>
 
         <section v-else-if="currentId === 'mode'" class="block">
@@ -775,7 +922,7 @@ onBeforeUnmount(() => {
             >
               {{ mode }} {{ modeHint[mode] }}
             </NtButton>
-            <NtButton :disabled="saving" @click="load">重新读取配置</NtButton>
+            <NtButton :disabled="saving" @click="reload">重新读取配置</NtButton>
           </div>
         </section>
 
@@ -812,7 +959,7 @@ onBeforeUnmount(() => {
               <ul class="ops-list">
                 <li v-for="u in security.users" :key="u.name">
                   <span>{{ u.name }}（{{ u.role }}）</span>
-                  <span>口令来源：{{ sourceLabel(u.passwordSource) }} · 版本 {{ u.pwdEpoch }}<template v-if="u.passwordDefault"> · <b>仍为默认</b></template></span>
+                  <span>口令来源：{{ sourceLabel(u.passwordSource) }} · 版本 {{ u.pwdEpoch }} <NtBadge v-if="u.passwordDefault" tone="warn" dot>仍为默认口令</NtBadge></span>
                 </li>
               </ul>
             </article>
@@ -848,16 +995,17 @@ onBeforeUnmount(() => {
           <p v-else-if="!securityError" class="nt-empty">正在读取运维状态。</p>
         </section>
 
-        <section v-else-if="current" class="block">
-          <div class="sec-head">
+        <section v-else-if="current" class="block cfg-editor">
+          <div class="sec-head cfg-editor__head">
             <h2 class="sec-head__title">{{ current.title }}</h2>
             <NtHint v-if="current.note" :text="current.note" />
+            <NtSelect v-if="sections.length > 1" :model-value="section" :options="sections" placeholder="跳转到分组" label="定位" @update:model-value="goToSection" />
           </div>
           <NtSchemaForm
             v-if="ready"
             :rows="schemaRows"
             :layout="current.id === 'datasource' ? 'cards' : 'grid'"
-            :disabled="auth.isViewer() || !!schemaError"
+            :disabled="auth.isViewer() || !!schemaError || !configLoaded"
             :schema-error="schemaError"
             @update:value="onSchemaValue"
             @clear="clearSecret"
@@ -881,12 +1029,12 @@ onBeforeUnmount(() => {
             </header>
             <p v-if="currentUser?.passwordDefault" class="access-card__warn">当前仍在用内置默认口令，建议立即修改。</p>
             <div class="access-card__grid">
-              <label><span>当前口令</span><NtInput v-model="pwdCurrent" type="password" autocomplete="current-password" /></label>
-              <label><span>新口令（至少 8 位）</span><NtInput v-model="pwdNew" type="password" autocomplete="new-password" /></label>
-              <label><span>确认新口令</span><NtInput v-model="pwdConfirm" type="password" autocomplete="new-password" /></label>
+              <NtInput v-model="pwdCurrent" label="当前口令" type="password" autocomplete="current-password" :disabled="auth.isViewer() || pwdBusy" />
+              <NtInput v-model="pwdNew" label="新口令（至少 8 位）" type="password" autocomplete="new-password" :disabled="auth.isViewer() || pwdBusy" :invalid="!!pwdError" :hint="pwdError" />
+              <NtInput v-model="pwdConfirm" label="确认新口令" type="password" autocomplete="new-password" :disabled="auth.isViewer() || pwdBusy" :invalid="!!mismatch" :hint="mismatch" />
             </div>
             <div class="access-card__actions">
-              <NtButton variant="primary" :disabled="auth.isViewer() || pwdBusy || !pwdCurrent || !pwdNew" @click="submitPassword">修改口令</NtButton>
+              <NtButton variant="primary" :loading="pwdBusy" :disabled="auth.isViewer() || !passwordReady" @click="submitPassword">修改口令</NtButton>
             </div>
           </article>
           <template v-if="!schemaError">
@@ -900,10 +1048,15 @@ onBeforeUnmount(() => {
               @discard-draft="discardDraft"
             />
             <div class="savebar">
-              <NtButton variant="primary" :disabled="auth.isViewer() || saving || (!dirty && !impact)" @click="saveCurrent">
+              <div class="savebar__feedback" aria-live="polite">
+                <NtBadge v-if="weightNotice" tone="warn">{{ weightNotice }}</NtBadge>
+                <NtErrorGuide :error="error" />
+                <p v-if="hint" class="cfg-feedback" role="status">{{ hint }}</p>
+              </div>
+              <NtButton variant="primary" :loading="saving" :disabled="auth.isViewer() || !configLoaded || (!dirty && !impact)" @click="saveCurrent">
                 {{ impact ? (rollbackTarget == null ? '确认保存新版本' : '确认回滚为新版本') : '预览本类变更' }}
               </NtButton>
-              <NtButton :disabled="saving" @click="load">重新读取配置</NtButton>
+              <NtButton :disabled="saving" @click="reload">重新读取配置</NtButton>
             </div>
           </template>
         </section>
@@ -925,8 +1078,10 @@ onBeforeUnmount(() => {
           </ul>
         </section>
 
-        <NtErrorGuide :error="error" />
-        <p v-if="hint" class="cfg-feedback" role="status">{{ hint }}</p>
+        <template v-if="!current && currentId !== 'link'">
+          <NtErrorGuide :error="error" />
+          <p v-if="hint" class="cfg-feedback" role="status">{{ hint }}</p>
+        </template>
       </div>
     </div>
   </div>
@@ -934,6 +1089,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cfg {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -961,12 +1117,14 @@ onBeforeUnmount(() => {
 }
 
 .cfg__head-left {
+  margin-right: auto;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
 .sec-head {
+  min-height: 32px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -981,8 +1139,8 @@ onBeforeUnmount(() => {
 }
 
 .cfg-feedback {
-  margin: 8px 0 0;
-  padding: 6px 10px;
+  margin: 0;
+  padding: 8px 12px;
   border: 1px solid var(--nt-border-1);
   border-left: 2px solid var(--nt-accent);
   border-radius: var(--nt-radius-s);
@@ -1012,29 +1170,30 @@ onBeforeUnmount(() => {
 .cfg__nav {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   align-self: start;
   position: sticky;
   top: 0;
   max-height: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .cfg__group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  flex-shrink: 0;
 }
 
 .cfg__group-title {
   padding: 4px 12px;
   font-size: var(--nt-fs-micro);
   font-weight: 600;
-  color: var(--nt-text-3);
+  color: var(--nt-text-2);
 }
 
 .cfg__nav button {
-  height: 32px;
+  height: 30px;
   padding: 0 12px;
   text-align: left;
   color: var(--nt-text-2);
@@ -1057,6 +1216,8 @@ onBeforeUnmount(() => {
 .cfg__main {
   min-width: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 48px 88px;
   padding-right: 4px;
 }
 
@@ -1087,10 +1248,26 @@ onBeforeUnmount(() => {
 .pref-card__head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--nt-text-2);
   font-size: var(--nt-fs-caption);
   font-weight: 500;
+}
+
+.pref-card :deep(.nt-seg__item) {
+  flex: 1;
+  min-height: 28px;
+}
+
+.pref-card :deep(.nt-seg__item.on) {
+  font-weight: 600;
+  background: var(--nt-accent-soft);
+  box-shadow: inset 0 -2px var(--nt-accent);
+}
+
+.pref-card :deep(.nt-seg__item:focus-visible) {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 4px;
 }
 
 .material-preview {
@@ -1128,16 +1305,80 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+.link-form {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  gap: 12px;
+}
+
+.link-form :deep(.nt-btn) {
+  margin-top: 20px;
+}
+
+.link-form + .cfg-feedback {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .modes {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
+.cfg-editor {
+  min-height: 100%;
+}
+
+.cfg-editor__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: 40px;
+  background: var(--nt-bg-1);
+  padding-inline: 12px;
+  border-radius: var(--nt-radius-m);
+}
+
+.cfg-editor__head :deep(.nt-select) {
+  flex-direction: row;
+  align-items: center;
+  margin-left: auto;
+  gap: 8px;
+}
+
+.cfg-editor__head :deep(.nt-select__label) {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cfg-editor__head :deep(.nt-select select) {
+  width: auto;
+}
+
 .savebar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-top: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--nt-border-1);
+  background: var(--nt-bg-1);
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.savebar__feedback {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  flex: 1;
+  min-width: 0;
+  max-height: 96px;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .files {
@@ -1157,6 +1398,10 @@ onBeforeUnmount(() => {
   border: 1px solid var(--nt-border-1);
   border-radius: var(--nt-radius-m);
   background: var(--nt-bg-1);
+}
+
+.files li:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .files strong {
@@ -1258,15 +1503,24 @@ onBeforeUnmount(() => {
   color: var(--nt-text-2);
 }
 
-@media (max-width: 720px) {
+@container (max-width: 719px) {
   .cfg__body {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .cfg__nav {
     flex-direction: row;
-    flex-wrap: wrap;
+    overflow-x: auto;
     position: static;
+  }
+
+  .cfg__group {
+    flex-direction: row;
+  }
+
+  .cfg__group-title {
+    display: none;
   }
 
   .look-grid,

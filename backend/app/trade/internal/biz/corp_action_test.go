@@ -156,7 +156,7 @@ func TestLiveLedgerOnlyExplainsCorpAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.actions = []CorpAction{{Symbol: "600519.SH", ExDate: "2026-10-15", Cash: 0.5, Bonus: 1, PrevClose: 10}}
-	res, err := e.ReconcileThreeWay(ctx, ThreeWayReconcileInput{Account: "LIVE", AsOf: ledgerAt(15, 9, 0), PositionsReady: true, CashReady: true, OrdersReady: true, TradesReady: true,
+	res, err := e.ReconcileThreeWay(ctx, ThreeWayReconcileInput{Account: "LIVE", Channel: ChannelEMFile, AsOf: ledgerAt(15, 9, 0), PositionsReady: true, CashReady: true, OrdersReady: true, TradesReady: true,
 		Positions: []RemotePosition{{Symbol: "600519.SH", Quantity: 2000, Available: 2000}}, Cash: BrokerCash{Available: 10_500}})
 	if err != nil {
 		t.Fatal(err)

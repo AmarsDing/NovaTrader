@@ -52,7 +52,7 @@ func newMockQMTTransport(account string) http.RoundTripper {
 				list = append(list, o)
 			}
 			return reply(AccountSnapshot{
-				AccountID: account, Balance: 500000, Available: 300000, Frozen: 0,
+				AccountID: account, ObservedAt: float64(time.Now().Unix()), Balance: 500000, Available: 300000, Frozen: 0,
 				Positions: []brokerif.Position{{Symbol: "830799.BJ", Quantity: 305, Available: 305, AvgCost: 12.5}},
 				Orders:    list,
 				Trades:    []TradeReceipt{{ExecID: "ex-1", ClientID: "ord-bj-1", BrokerOrder: "qmt-ord-bj-1", Symbol: "830799.BJ", Side: "buy", Volume: 105, Price: 12.8, Amount: 1344}},

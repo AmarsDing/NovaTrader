@@ -108,7 +108,7 @@ describe('涨停梯队读取真实性', () => {
     await flushPromises()
     expect(stat(wrapper, '涨停').props('value')).toBe('0')
     expect(stat(wrapper, '连板高度').props('value')).toBe('0 板')
-    expect(stat(wrapper, '炸板率').props('sub')).toBe('0 只炸板')
+    expect(stat(wrapper, '炸板率 · 涨停名单').props('sub')).toContain('炸 0 / 触板 0')
     expect(wrapper.text()).toContain('今日无涨停梯队')
     expect(wrapper.text()).toContain('今日没有炸板')
   })

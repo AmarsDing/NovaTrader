@@ -280,6 +280,7 @@ describe('V2-3C · TcaCalibratorCard 4 维 IS 拆分、ExitEff 诊断与离线�
     expect(w.text()).toContain('双边税费')
     expect(w.text()).toContain('24.4 bps')
     expect(w.text()).toContain('34.0%')
+    expect(w.get('.tca__head [role="status"]').text()).toBe('已校准')
     expect(w.find('[data-testid="live-tca-strip"]').text()).toContain('10/12单')
     expect(w.find('[data-testid="tca-diag-badge"]').text()).toContain('退出过早/回吐过重')
     expect(w.text()).toContain('ADV <2亿')
@@ -300,6 +301,64 @@ describe('V2-3C · TcaCalibratorCard 4 维 IS 拆分、ExitEff 诊断与离线�
     expect(mocks.runTcaCalibration).toHaveBeenCalled()
     expect(mocks.computeMetrics28).toHaveBeenCalled()
     expect(w.emitted('metrics28-updated')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('模拟成交有 IS 但没有独立证据时，全部和模拟均不显示已校准', async () => {
+    const report = makeTcaFixture(0.5)
+    report.buckets.forEach((row, index) => {
+      row.fillCount = [7, 1, 0][index]
+      row.recommendation.calibrated = false
+      row.recommendation.confidence = row.fillCount ? 'sim_only_not_evidence' : 'insufficient_samples'
+    })
+    mocks.fetchTcaCalibration.mockImplementation(async ({ source }) => ({ ...report, source }))
+    const w = mount(TcaCalibratorCard)
+    await flushPromises()
+    expect(w.get('.is-box__total-v').text()).toContain('bps')
+    expect(w.get('.tca__head [role="status"]').text()).toBe('待实盘样本')
+    expect(w.find('.tca__head .nt-badge--success').exists()).toBe(false)
+    await w.findAll('.nd-seg__btn').find((b) => b.text() === '模拟')!.trigger('click')
+    await flushPromises()
+    expect(w.get('.tca__head [role="status"]').text()).toBe('仅模拟')
+    expect(w.text()).not.toContain('已校准')
+    w.unmount()
+  })
+
+  it('显式数据源决定实时账本，全部恢复工作区账本，切换时清除上一来源的值', async () => {
+    mocks.fetchTcaCalibration.mockImplementation(async ({ source }) => ({ ...makeTcaFixture(0.5), source }))
+    mocks.fetchLiveTca.mockImplementation(async ({ account }) => ({
+      account, totalOrders: 12, validOrders: 10, totalIsBps: account === 'LIVE' ? 17 : 6,
+    }))
+    const w = mount(TcaCalibratorCard)
+    await flushPromises()
+    const select = async (label: string, book: string, total: string) => {
+      await w.findAll('.nd-seg__btn').find((b) => b.text() === label)!.trigger('click')
+      expect(w.find('[data-testid="live-tca-strip"]').exists()).toBe(false)
+      await flushPromises()
+      expect(mocks.fetchLiveTca).toHaveBeenLastCalledWith({ account: book }, expect.anything())
+      expect(w.get('[data-testid="live-tca-strip"]').text()).toContain(book)
+      expect(w.get('.is-box__total-v').text()).toBe(total)
+    }
+    await select('实盘', 'LIVE', '17.0 bps')
+    await w.get('[data-testid="tca-diff-toggle"]').trigger('click')
+    expect(w.get('.diff-box__pre').text()).toContain('source=live book=LIVE')
+    await w.setProps({ book: 'LIVE' })
+    await flushPromises()
+    await select('模拟', 'SIM', '24.4 bps')
+    await select('全部', 'LIVE', '24.4 bps')
+    w.unmount()
+  })
+
+  it('拒绝错误账本和错误来源回包，不能用 SIM 统计或旧报告填充实盘卡片', async () => {
+    mocks.fetchTcaCalibration.mockResolvedValue(makeTcaFixture(0.5))
+    const w = mount(TcaCalibratorCard)
+    await flushPromises()
+    await w.findAll('.nd-seg__btn').find((b) => b.text() === '实盘')!.trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="live-tca-strip"]').exists()).toBe(false)
+    expect(w.get('.is-box__total-v').text()).not.toContain('bps')
+    expect(w.get('[role="alert"]').text()).toContain('来源不匹配')
+    expect(w.find('[data-testid="tca-diff-toggle"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -346,6 +405,7 @@ describe('V2-3C · TcaCalibratorCard 4 维 IS 拆分、ExitEff 诊断与离线�
 
     const rows = w.findAll('.bucket-tbl tbody tr')
     expect(rows).toHaveLength(4)
+    expect(w.get('.tca__head [role="status"]').text()).toBe('部分校准')
     expect(rows.map((r) => r.find('.bucket-name').text())).toEqual(['ADV < 2亿', '2-10亿', '> 10亿', 'ADV 缺失'])
     expect(rows[0].text()).toContain('36.2 bps')
     expect(rows[2].text()).toContain('13.3 bps')

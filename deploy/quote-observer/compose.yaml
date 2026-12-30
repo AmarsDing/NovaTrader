@@ -1,0 +1,31 @@
+name: ntquotes
+services:
+  observer:
+    image: novatrader-quotes:${BUILD_TAG:?build tag required}
+    container_name: nt-quote-observer
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    pids_limit: 80
+    mem_limit: 384m
+    cpus: "1.5"
+    volumes:
+      - current:/var/lib/quotes
+    healthcheck:
+      test: ["CMD","wget","-q","-T","3","-O","/dev/null","http://127.0.0.1:9447/healthz"]
+      interval: 12s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+volumes:
+  current:
+    name: ntquotes_state
+networks:
+  default:
+    name: ntquotes_observation

@@ -70,8 +70,9 @@ func NewCollector(cfg *conf.Datahub, repo *Repo, snap *SnapshotStore, bus biz.Pu
 		p.SeedHealth(rows, time.Now())
 	}
 	col := biz.NewCollector(p, repo, snap, bus, nil, alert, biz.Options{
-		StaleAfter:      dur(cfg.GetSnapshot().GetStaleAfter(), 10*time.Second),
-		SnapshotTimeout: dur(cfg.GetSnapshot().GetTimeout(), 3*time.Second),
+		StaleAfter:         dur(cfg.GetSnapshot().GetStaleAfter(), 10*time.Second),
+		SnapshotTimeout:    dur(cfg.GetSnapshot().GetTimeout(), 5*time.Second),
+		SnapshotHedgeAfter: 2450 * time.Millisecond, CompletenessFail: .95, MinVenueCoverage: .95,
 	}, logger)
 	return col, nil
 }
@@ -108,6 +109,11 @@ func (o sourceOpts) httpOpt(name string) HTTPOptions {
 }
 
 func (o sourceOpts) url(name string) string {
+	if name == biz.SourceTdxTCP {
+		if addr := strings.TrimSpace(os.Getenv("NT_TDX_TCP_URL")); addr != "" {
+			return addr
+		}
+	}
 	if s := o.src(name); s != nil && s.GetUrl() != "" {
 		return s.GetUrl()
 	}

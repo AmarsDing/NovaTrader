@@ -159,13 +159,16 @@ func TestParseSnapshotRowValidation(t *testing.T) {
 
 func TestSnapshotReportReadiness(t *testing.T) {
 	// 追加流 fresh=null：available 即就绪。
-	appendStream := SnapshotReport[ExecutionRow]{Available: true}
+	if (SnapshotReport[ExecutionRow]{Available: true}).Ready() {
+		t.Fatal("missing records is not an empty set")
+	}
+	appendStream := SnapshotReport[ExecutionRow]{Available: true, Records: []ExecutionRow{}}
 	if !appendStream.Ready() {
 		t.Fatalf("append stream with null fresh must be ready")
 	}
 	// 全量流 fresh=false 不就绪；fresh=true 就绪；available=false 一律不就绪。
 	stale := SnapshotReport[PositionRow]{Available: true, Fresh: boolp(false)}
-	fresh := SnapshotReport[PositionRow]{Available: true, Fresh: boolp(true)}
+	fresh := SnapshotReport[PositionRow]{Available: true, Fresh: boolp(true), Records: []PositionRow{}}
 	missing := SnapshotReport[PositionRow]{Available: false}
 	if stale.Ready() || missing.Ready() || !fresh.Ready() {
 		t.Fatalf("readiness gate wrong")

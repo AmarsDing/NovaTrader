@@ -278,19 +278,22 @@ func (s *StrategyService) ListCandidates(ctx context.Context, req *v1.ListCandid
 	}
 	reply := &v1.ListCandidatesReply{Items: make([]*v1.Candidate, len(list))}
 	for i, c := range list {
-		item := &v1.Candidate{
-			Id: int64(c.ID), TradeDate: fmtDay(c.TradeDate), Strategy: c.Strategy, Symbol: c.Symbol, Name: c.Name,
-			Pool: c.Pool, Stage: c.Stage, MissReason: c.MissReason, RuleScore: c.RuleScore,
-			SignalId: optInt(c.SignalID), RefPrice: c.RefPrice,
-		}
-		item.AiScore, _ = optFloat(c.AIScore)
-		item.FinalScore, _ = optFloat(c.FinalScore)
-		item.RetT1, item.HasT1 = optFloat(c.RetT1)
-		item.RetT3, item.HasT3 = optFloat(c.RetT3)
-		item.RetT5, item.HasT5 = optFloat(c.RetT5)
-		reply.Items[i] = item
+		reply.Items[i] = candidateToPB(c)
 	}
 	return reply, nil
+}
+
+func candidateToPB(c biz.Candidate) *v1.Candidate {
+	item := &v1.Candidate{
+		Id: int64(c.ID), TradeDate: fmtDay(c.TradeDate), Strategy: c.Strategy, Symbol: c.Symbol, Name: c.Name,
+		Pool: c.Pool, Stage: c.Stage, MissReason: c.MissReason, RuleScore: c.RuleScore,
+		FinalScore: c.FinalScore, SignalId: optInt(c.SignalID), RefPrice: c.RefPrice,
+	}
+	item.AiScore, _ = optFloat(c.AIScore)
+	item.RetT1, item.HasT1 = optFloat(c.RetT1)
+	item.RetT3, item.HasT3 = optFloat(c.RetT3)
+	item.RetT5, item.HasT5 = optFloat(c.RetT5)
+	return item
 }
 
 func (s *StrategyService) AddBlacklist(ctx context.Context, req *v1.AddBlacklistRequest) (*v1.BlacklistReply, error) {

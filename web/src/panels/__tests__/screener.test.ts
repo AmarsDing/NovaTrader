@@ -10,6 +10,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ScreenerPanel from '../market/screener.panel.vue'
 import { resetReachabilityState } from '@/utils/offline-guard'
+import { useSecurityStore } from '@/stores/security'
 
 const mocks = vi.hoisted(() => ({
   fetchAuctionBoard: vi.fn(),
@@ -123,6 +124,46 @@ afterEach(() => {
 })
 
 describe('量化选股扫描器（screener.panel.vue）', () => {
+  it('跨板块的同一标的只批量写入一次证券名称', async () => {
+    const put = vi.spyOn(useSecurityStore(), 'put')
+    const members = ['600519.SH', '000001.SZ'].map((symbol) => ({
+      symbol, name: '样本' + symbol, role: 'Follower', roleCn: '跟风', warnings: [],
+      score: 76, pctChg: 2.5, amount: 3e8, turnoverRate: 3.2, consecutive: 0,
+    }))
+    mocks.fetchSectorRoles.mockResolvedValue({ sectors: Array.from({ length: 12 }, () => ({ members })) })
+    wrapper = mount(ScreenerPanel)
+    await flushPromises()
+    const writes = put.mock.calls.flatMap(([batch]) => batch.filter((x) => x.name?.startsWith('样本')))
+    expect(writes).toHaveLength(2)
+    put.mockRestore()
+  })
+
+  it('部分来源失败时保留可用结果并标记未加载来源，刷新成功后解除提示', async () => {
+    mocks.fetchSectorRoles.mockRejectedValueOnce(new Error('timeout'))
+    wrapper = mount(ScreenerPanel)
+    await flushPromises()
+    expect(mocks.fetchSectorRoles).toHaveBeenCalledWith({ top: 12, view: 'screener' }, expect.anything())
+    expect(wrapper.get('.source-gap').text()).toContain('板块角色未加载')
+    await wrapper.get('.source-gap button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.source-gap').exists()).toBe(false)
+  })
+
+  it('涨幅与换手率区间倒置就地报错，改回相等即恢复', async () => {
+    wrapper = mount(ScreenerPanel)
+    await flushPromises()
+    for (const field of ['涨幅', '换手率']) {
+      const min = wrapper.get(`[aria-label="最小${field}百分比"]`)
+      const max = wrapper.get(`[aria-label="最大${field}百分比"]`)
+      await min.setValue('10')
+      await max.setValue('5')
+      expect(wrapper.get('.filter-error').text()).toContain(`${field}下限不能高于上限`)
+      expect(min.attributes('aria-invalid')).toBe('true')
+      await max.setValue('10')
+      expect(wrapper.find('.filter-error').exists()).toBe(false)
+    }
+  })
+
   it('批量 fetchSecurityBasics 支持 >24 只且渐进补数覆盖第 25+ 只候选，避免 Veto 饿死', async () => {
     const syms = Array.from({ length: 30 }, (_, i) => `600${String(100 + i).padStart(3, '0')}.SH`)
     mocks.listSignals.mockResolvedValue(

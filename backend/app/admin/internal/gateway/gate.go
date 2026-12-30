@@ -424,7 +424,7 @@ func (g *Gate) backup(w http.ResponseWriter, r *http.Request) {
 	}
 	// 请求 ctx 不直接用：kratos 默认给每个请求 1s 超时（见 server/http.go），
 	// 而 pg_dump 跑几分钟很正常。挂到 ServerContext 上，进程在跑就能跑完，
-	// 客户端断了备份也不作废（AuditStore.Backup 自带 10 分钟上限）。
+	// 客户端断了备份也不作废（AuditStore.Backup 自带 60 分钟上限）。
 	ctx := context.Background()
 	if g.ServerContext != nil {
 		ctx = g.ServerContext()
@@ -469,6 +469,9 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isSSE := isSSEStreamRequest(r)
+	if r.Method == http.MethodPost && (r.URL.Path == "/api/brain/briefing" || r.URL.Path == "/api/brain/review/ai") {
+		item.timeout = sseStreamTimeout
+	}
 	action := auditAction(r.Method, r.URL.Path)
 	auditTarget := r.URL.Path
 	// 审计里的方法固定用客户端的原始方法：下面 HEAD 会被降级成 GET 转发，
@@ -698,6 +701,28 @@ func isSSEStreamRoute(path, accept string) bool {
 		return true
 	}
 	return strings.HasPrefix(path, "/api/brain/") && strings.Contains(strings.ToLower(accept), "text/event-stream")
+}
+
+// RequestDeadline 保留原始客户端的取消链路。SSE 入口和反代使用同一判定。
+func RequestDeadline(normal time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			d := normal
+			if isSSEStreamRequest(r) {
+				d = sseStreamTimeout
+			} else if r.Method == http.MethodPost && r.URL.Path == "/api/config/test" {
+				// 测试连接使用 8 秒 HTTP 客户端，另留时间写入审计。
+				d = 10 * time.Second
+			}
+			if d <= 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), d)
+			defer cancel()
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 // isSSEStreamRequest 完整覆盖 brain 的 SSE 触发口径：

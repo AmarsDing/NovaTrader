@@ -203,7 +203,11 @@ function savePreset() {
   if (!name || !wb) return
   layout.savePreset(name, wb.captureLayout())
   newName.value = ''
-  savedHint.value = `已保存「${name}」。点名称即可切回这个模板。`
+  showPresetHint(`已保存「${name}」`)
+}
+
+function showPresetHint(message: string) {
+  savedHint.value = message
   if (hintTimer) clearTimeout(hintTimer)
   hintTimer = setTimeout(() => {
     savedHint.value = ''
@@ -223,6 +227,7 @@ function applyDesk(id: string) {
 
 function dropPreset(name: string) {
   layout.removePreset(name)
+  showPresetHint(`已删除「${name}」`)
 }
 
 function startRename(name: string) {
@@ -245,6 +250,7 @@ function commitRename(name: string) {
   const value = layout.presets[name]
   layout.removePreset(name)
   layout.savePreset(next, value)
+  showPresetHint(`已改名为「${next}」`)
   cancelRename()
 }
 
@@ -280,8 +286,11 @@ async function onImport(event: Event) {
   try {
     const parsed = JSON.parse(await file.text()) as Record<string, unknown>
     Object.entries(parsed).forEach(([name, value]) => layout.savePreset(name, value))
-    useAlertsStore().pushToast('success', '布局预设已导入', `${Object.keys(parsed).length} 个模板`)
+    const count = `${Object.keys(parsed).length} 个模板`
+    showPresetHint(`已导入 ${count}`)
+    useAlertsStore().pushToast('success', '布局预设已导入', count)
   } catch {
+    showPresetHint('导入失败')
     useAlertsStore().pushToast('error', '导入失败', '文件不是合法的预设 JSON')
   }
 }
@@ -455,7 +464,7 @@ function logout() {
                 />
               </template>
               <template v-else>
-                <button type="button" class="preset-menu__name" @click="applyPreset(name)">
+                <button type="button" class="preset-menu__name" :title="name" @click="applyPreset(name)">
                   <template v-if="layout.hotkeyOfPreset(name) != null">Shift+{{ layout.hotkeyOfPreset(name) }} · </template>{{ name }}
                 </button>
                 <button type="button" class="preset-menu__icon" title="重命名" aria-label="重命名" @click="startRename(name)">
@@ -466,7 +475,7 @@ function logout() {
                 </button>
               </template>
             </div>
-            <p v-if="savedHint" class="preset-menu__hint">{{ savedHint }}</p>
+            <p v-if="savedHint" role="status" class="preset-menu__hint">{{ savedHint }}</p>
             <div class="preset-menu__save">
               <input
                 ref="nameInput"
@@ -890,6 +899,9 @@ button.metric:hover {
 }
 
 .preset-menu {
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   position: absolute;
   right: 0;
   left: auto;
@@ -943,6 +955,7 @@ button.metric:hover {
 }
 
 .preset-menu__hint {
+  overflow-wrap: anywhere;
   color: var(--nt-accent);
 }
 
@@ -959,6 +972,10 @@ button.metric:hover {
 }
 
 .preset-menu button.preset-menu__name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex: 1;
   justify-content: flex-start;
   text-align: left;

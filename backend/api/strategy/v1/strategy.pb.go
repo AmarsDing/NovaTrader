@@ -865,7 +865,7 @@ type Candidate struct {
 	MissReason string                 `protobuf:"bytes,8,opt,name=miss_reason,json=missReason,proto3" json:"miss_reason,omitempty"`
 	RuleScore  float64                `protobuf:"fixed64,9,opt,name=rule_score,json=ruleScore,proto3" json:"rule_score,omitempty"`
 	AiScore    float64                `protobuf:"fixed64,10,opt,name=ai_score,json=aiScore,proto3" json:"ai_score,omitempty"`
-	FinalScore float64                `protobuf:"fixed64,11,opt,name=final_score,json=finalScore,proto3" json:"final_score,omitempty"`
+	FinalScore *float64               `protobuf:"fixed64,11,opt,name=final_score,json=finalScore,proto3,oneof" json:"final_score,omitempty"` // 未评分时省略，已评分的 0 分保留
 	SignalId   int64                  `protobuf:"varint,12,opt,name=signal_id,json=signalId,proto3" json:"signal_id,omitempty"`
 	RefPrice   float64                `protobuf:"fixed64,13,opt,name=ref_price,json=refPrice,proto3" json:"ref_price,omitempty"`
 	// 后验收益，未出时 has_* 为假
@@ -980,8 +980,8 @@ func (x *Candidate) GetAiScore() float64 {
 }
 
 func (x *Candidate) GetFinalScore() float64 {
-	if x != nil {
-		return x.FinalScore
+	if x != nil && x.FinalScore != nil {
+		return *x.FinalScore
 	}
 	return 0
 }
@@ -2422,7 +2422,7 @@ const file_api_strategy_v1_strategy_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a9\n" +
 	"\vMissesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\xec\x03\n" +
+	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\x81\x04\n" +
 	"\tCandidate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1d\n" +
 	"\n" +
@@ -2437,9 +2437,9 @@ const file_api_strategy_v1_strategy_proto_rawDesc = "" +
 	"\n" +
 	"rule_score\x18\t \x01(\x01R\truleScore\x12\x19\n" +
 	"\bai_score\x18\n" +
-	" \x01(\x01R\aaiScore\x12\x1f\n" +
-	"\vfinal_score\x18\v \x01(\x01R\n" +
-	"finalScore\x12\x1b\n" +
+	" \x01(\x01R\aaiScore\x12$\n" +
+	"\vfinal_score\x18\v \x01(\x01H\x00R\n" +
+	"finalScore\x88\x01\x01\x12\x1b\n" +
 	"\tsignal_id\x18\f \x01(\x03R\bsignalId\x12\x1b\n" +
 	"\tref_price\x18\r \x01(\x01R\brefPrice\x12\x15\n" +
 	"\x06ret_t1\x18\x0e \x01(\x01R\x05retT1\x12\x15\n" +
@@ -2447,7 +2447,8 @@ const file_api_strategy_v1_strategy_proto_rawDesc = "" +
 	"\x06ret_t5\x18\x10 \x01(\x01R\x05retT5\x12\x15\n" +
 	"\x06has_t1\x18\x11 \x01(\bR\x05hasT1\x12\x15\n" +
 	"\x06has_t3\x18\x12 \x01(\bR\x05hasT3\x12\x15\n" +
-	"\x06has_t5\x18\x13 \x01(\bR\x05hasT5\"v\n" +
+	"\x06has_t5\x18\x13 \x01(\bR\x05hasT5B\x0e\n" +
+	"\f_final_score\"v\n" +
 	"\x15ListCandidatesRequest\x12\x1d\n" +
 	"\n" +
 	"trade_date\x18\x01 \x01(\tR\ttradeDate\x12\x12\n" +
@@ -2653,6 +2654,7 @@ func file_api_strategy_v1_strategy_proto_init() {
 	}
 	file_api_strategy_v1_strategy_proto_msgTypes[0].OneofWrappers = []any{}
 	file_api_strategy_v1_strategy_proto_msgTypes[4].OneofWrappers = []any{}
+	file_api_strategy_v1_strategy_proto_msgTypes[7].OneofWrappers = []any{}
 	file_api_strategy_v1_strategy_proto_msgTypes[27].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

@@ -165,8 +165,9 @@ func (r *Repo) ListStatus(ctx context.Context, status string) ([]biz.Message, er
 func (r *Repo) ListUndelivered(ctx context.Context, since time.Time, limit int) ([]biz.Message, error) {
 	rows, err := r.db.NotifyMessage.Query().
 		Where(
-			notifymessage.StatusIn(biz.StatusFailed, biz.StatusPartial),
-			notifymessage.CreatedAtGTE(since),
+			notifymessage.Or(
+				notifymessage.And(notifymessage.StatusIn(biz.StatusFailed, biz.StatusPartial), notifymessage.CreatedAtGTE(since)),
+				notifymessage.And(notifymessage.CategoryEQ("digest"), notifymessage.StatusIn(biz.StatusPending, biz.StatusFailed, biz.StatusPartial))),
 		).
 		Order(notifymessage.ByID(entsql.OrderDesc())).
 		Limit(limit).
@@ -250,4 +251,64 @@ func nonZero(t time.Time) time.Time {
 		return time.Now()
 	}
 	return t
+}
+
+func (r *Repo) QueueCount(ctx context.Context) (int, error) {
+	return r.db.NotifyMessage.Query().Where(notifymessage.StatusEQ(biz.StatusQueued)).Count(ctx)
+}
+func (r *Repo) QueueWindow(ctx context.Context) ([]biz.Message, error) {
+	q := r.db.NotifyMessage.Query().Where(notifymessage.StatusEQ(biz.StatusQueued))
+	last, err := q.Clone().Order(ent.Desc(notifymessage.FieldID)).FirstID(ctx)
+	if ent.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rows []biz.Message
+	for cursor := 0; cursor < last; {
+		page, err := q.Clone().Where(notifymessage.IDGT(cursor), notifymessage.IDLTE(last)).Order(notifymessage.ByID()).Limit(500).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		rows = append(rows, toBizList(page)...)
+		cursor = page[len(page)-1].ID
+	}
+	return rows, nil
+}
+
+// 汇总与明细归属同一事务。digested 仅表示已编入该批，送达以汇总行的渠道回执为准。
+func (r *Repo) SealDigest(ctx context.Context, msg biz.Message, ids []int) (biz.Message, bool, error) {
+	tx, err := r.db.Tx(ctx)
+	if err != nil {
+		return biz.Message{}, false, err
+	}
+	defer tx.Rollback()
+	db := tx.Client()
+	err = db.NotifyMessage.Create().SetEventID(msg.EventID).SetTraceID(msg.TraceID).SetSource(msg.Source).SetSubject(msg.Subject).SetCategory(msg.Category).SetPriority(msg.Priority).SetTitle(msg.Title).SetBody(msg.Body).SetFields(msg.Fields).SetDedupKey(msg.DedupKey).SetStatus(biz.StatusPending).SetCreatedAt(nonZero(msg.CreatedAt)).Exec(ctx)
+	if isUnique(err) {
+		return biz.Message{}, true, nil
+	}
+	if err != nil {
+		return biz.Message{}, false, err
+	}
+	row, err := db.NotifyMessage.Query().Where(notifymessage.EventIDEQ(msg.EventID)).Only(ctx)
+	if err != nil {
+		return biz.Message{}, false, err
+	}
+	for len(ids) > 0 {
+		n := min(500, len(ids))
+		changed, err := db.NotifyMessage.Update().Where(notifymessage.IDIn(ids[:n]...), notifymessage.StatusEQ(biz.StatusQueued)).SetStatus(biz.StatusDigested).SetMergedInto(row.ID).Save(ctx)
+		if err != nil {
+			return biz.Message{}, false, err
+		}
+		if changed != n {
+			return biz.Message{}, false, errors.New("汇总队列已变化，请重新读取")
+		}
+		ids = ids[n:]
+	}
+	return toBiz(row), false, tx.Commit()
 }

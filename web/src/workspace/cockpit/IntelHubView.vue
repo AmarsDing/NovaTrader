@@ -70,7 +70,10 @@ import NarrativeRadarPanel from '@/workspace/cockpit/intel/NarrativeRadarPanel.v
 import PolicySemanticDiffCard from '@/workspace/cockpit/intel/PolicySemanticDiffCard.vue'
 import {
   detectEcologyTrapAlerts,
+  formatSeatPremium,
+  formatSeatWinRate,
   mergeLhbSeatsWithStats,
+  seatDimensionOf,
   type UnifiedLhbSeatRow,
 } from '@/workspace/cockpit/intel/lhb-seat-ecology'
 import {
@@ -109,7 +112,7 @@ import { clock, hotWordLabel, intelKindLabel, messageOf } from '@/utils/format'
 import { useBackendReachability, type SettlementStatus } from '@/utils/offline-guard'
 import { serverNow } from '@/utils/server-clock'
 import { normalizeCode } from '@/utils/symbol'
-import { formatDate } from '@/utils/time'
+import { formatDate, formatDateTime } from '@/utils/time'
 import { rangeStart } from '@/view/panorama'
 
 const emit = defineEmits<{
@@ -149,6 +152,18 @@ const unmountCtrl = new AbortController()
 
 const activeMode = ref<'causal' | 'track'>('causal')
 const codeInput = ref(symbolStore.code || '600519.SH')
+const trackedCode = ref('')
+const codeInvalid = ref(false)
+const codeField = ref<InstanceType<typeof NtInput>>()
+watch(codeInput, () => { codeInvalid.value = false }, { flush: 'sync' })
+
+function validateSymbol(raw: string) {
+  const code = normalizeCode(raw)
+  codeInvalid.value = !/^\d{6}\.(SH|SZ|BJ)$/.test(code)
+  if (!codeInvalid.value) return code
+  codeField.value?.$el.querySelector('input')?.focus()
+  return ''
+}
 const error = ref('')
 
 /* ── 因果叙事台 + 四维席位生态状态（接入 offline-guard 瞬时收敛） ────────── */
@@ -173,7 +188,10 @@ const causalGraph = ref<CausalGraphResponse>({
 })
 const graphStatus = ref<SettlementStatus>('idle')
 const graphOfflineReason = ref('')
-const graphMaxHops = ref<CausalHopLimit>(3)
+const graphMaxHops = ref<CausalHopLimit>(1)
+const graphIssue = ref('')
+const graphRoot = ref('')
+const graphOverview = ref(false)
 const graphScopeMode = ref<'focus' | 'all'>('focus')
 const selectedNodeKey = ref('')
 const selectedGraphEdge = ref<CausalEdge | null>(null)
@@ -221,7 +239,15 @@ const seatOfflineReason = ref('')
 const unifiedLhbSeats = computed<UnifiedLhbSeatRow[]>(() =>
   mergeLhbSeatsWithStats(lhbSeats.value, lhbSeatStats.value),
 )
-const lhbTradeDate = computed(() => lhbSeatStats.value?.tradeDate || '')
+const lhbTradeDate = computed(() => lhbSeatStats.value?.found ? lhbSeatStats.value.tradeDate : '')
+const selectedSeat = ref<UnifiedLhbSeatRow | null>(null)
+const seatDetailOpen = ref(false)
+const seatSource = ref('')
+function showSeat(seat: UnifiedLhbSeatRow, source: string) {
+  selectedSeat.value = seat
+  seatSource.value = source
+  seatDetailOpen.value = true
+}
 
 const radarLoading = computed(() => radarStatus.value === 'loading')
 const graphLoading = computed(() => graphStatus.value === 'loading')
@@ -273,6 +299,14 @@ const alertsModalOpen = ref(false)
 /* ── 价格追踪与晨报状态（保留既有能力） ─────────────────────────────────── */
 
 const briefing = ref<Briefing | null>(null)
+const briefingRisks = computed(() => briefing.value?.risks.filter(r => r.trim()) ?? [])
+const briefingReason = computed(() => {
+  const reason = briefing.value?.reason.trim() ?? ''
+  if (!briefing.value?.degraded || !reason) return reason
+  if (/not configured|未配置/i.test(reason)) return '晨报模型尚未配置，暂时无法生成分析。'
+  if (/timeout|timed out|超时/i.test(reason)) return '晨报模型响应超时，请稍后重试。'
+  return /[a-z]{3,}/i.test(reason) ? '晨报模型暂不可用，请稍后重试。' : reason
+})
 const briefingBusy = ref(false)
 const trackBusy = ref(false)
 const trackStatus = ref<SettlementStatus>('idle')
@@ -292,11 +326,7 @@ let trackLoaded = false
 const radarItems = computed<NarrativeRadarItem[]>(() => buildRadarItems(narratives.value, profilesByKey.value))
 
 const selectedRadarItem = computed<NarrativeRadarItem | null>(() => {
-  if (!radarItems.value.length) return null
-  const hit = radarItems.value.find((it) => it.key === selectedRadarKey.value)
-  if (hit) return hit
-  const { primary } = sortAndPartitionRadar(radarItems.value, radarSort.value)
-  return primary[0] ?? radarItems.value[0] ?? null
+  return radarItems.value.find((it) => it.key === selectedRadarKey.value) ?? null
 })
 
 const selectedProfile = computed<EventImpactProfile | null>(() => selectedRadarItem.value?.profile ?? null)
@@ -424,7 +454,7 @@ const effectiveGraph = computed<{
   hasIsolatedSeeds: boolean
 }>(() => {
   const base = causalGraph.value
-  const prof = selectedProfile.value
+  const prof = !graphOverview.value && graphStatus.value === 'ready' && !graphIssue.value ? selectedProfile.value : null
   const nodeMap = new Map<string, CausalNode>()
   for (const n of base.nodes) {
     const k = n.nodeKey || (n.id != null ? String(n.id) : '')
@@ -576,6 +606,12 @@ const effectiveGraph = computed<{
 })
 
 const activeNarrativeTitle = computed(() => selectedRadarItem.value?.title || '')
+
+function visibleAtCutoff(row: { createdAt: string; updatedAt: string }) {
+  if (!activeAsOfIso.value) return true
+  const cutoff = Date.parse(activeAsOfIso.value)
+  return Date.parse(row.createdAt) <= cutoff && Date.parse(row.updatedAt) <= cutoff
+}
 
 /** 显式小数比率转带符号百分数（禁幅度猜测，严格遵守 0.数据纪律.md）。 */
 function formatRatioPctSigned(val: number | null | undefined): string {
@@ -789,6 +825,7 @@ function profileBelongsToItem(profile: EventImpactProfile, item: NarrativeRadarI
 }
 
 function indexProfile(profile: EventImpactProfile, verifiedKey?: string) {
+  if (!visibleAtCutoff(profile) || (profile.narrative && !visibleAtCutoff(profile.narrative))) return
   const next = { ...profilesByKey.value }
   if (verifiedKey) next[verifiedKey] = profile
   if (profile.narrative?.threadKey) next[profile.narrative.threadKey] = profile
@@ -946,10 +983,14 @@ async function loadHoldingMinefields(force = false) {
  * 覆盖不在当前持仓中的头部可见叙事，同时严禁拿 NarrativeThread.id 去查 /events/{id}/impact。
  */
 async function hydrateProfiles(shock: HoldingShockReport | null, graph?: CausalGraphResponse | null) {
+  const seq = radarSeq
   // 画像号和簇号是两个序列，数值会撞，必须带着种类去查。
   const refs = new Map<string, { id: number; idType: EventIdType }>()
-  const add = (id: unknown, idType: EventIdType) => {
-    if (typeof id === 'number' && id > 0) refs.set(`${idType}:${id}`, { id, idType })
+  const add = (raw: unknown, idType: EventIdType) => {
+    const id = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false
+    refs.set(`${idType}:${id}`, { id, idType })
+    return true
   }
   for (const item of shock?.items ?? []) {
     for (const d of item.drivers) add(d.profileId, 'profile')
@@ -962,9 +1003,7 @@ async function hydrateProfiles(shock: HoldingShockReport | null, graph?: CausalG
   for (const hit of graph?.propagations ?? []) add(hit.profileId, 'profile')
   // 头部可见叙事若后端在扩展字段直接携带 profileId/clusterId，一并水合（绝不使用 thread.id）
   for (const t of narratives.value.slice(0, 12)) {
-    const ext = t as unknown as { profileId?: unknown; clusterId?: unknown }
-    if (typeof ext.profileId === 'number' && ext.profileId > 0) add(ext.profileId, 'profile')
-    else add(ext.clusterId, 'cluster')
+    if (!add(t.profileId, 'profile')) add(t.clusterId, 'cluster')
   }
 
   const targets = [...refs.values()].slice(0, 16)
@@ -978,10 +1017,13 @@ async function hydrateProfiles(shock: HoldingShockReport | null, graph?: CausalG
       }),
     ),
   )
+  if (seq !== radarSeq || unmountCtrl.signal.aborted) return
   const next = { ...profilesByKey.value }
   for (const res of results) {
     if (!res.ok) continue
     const prof = res.data
+    if (!visibleAtCutoff(prof) || (prof.narrative && !visibleAtCutoff(prof.narrative))) continue
+    if (activeAsOfIso.value && !narratives.value.some((t) => t.id != null && t.id === prof.threadId)) continue
     if (prof.narrative?.threadKey) next[prof.narrative.threadKey] = prof
     if (prof.threadId != null) next[`thread-${prof.threadId}`] = prof
     if (prof.id != null) next[`profile-${prof.id}`] = prof
@@ -1012,7 +1054,7 @@ async function fetchNarrativesList(seq: number, force = false): Promise<boolean>
   )
   if (seq !== radarSeq) return false
   if (res.ok) {
-    narratives.value = res.data.narratives
+    narratives.value = res.data.narratives.filter(visibleAtCutoff)
     return true
   }
   if (res.offline) {
@@ -1038,7 +1080,30 @@ async function loadNarrativesAndProfiles(force = false) {
   }
 }
 
+function clearGraph() {
+  ++graphSeq
+  clearGraphInspection()
+  graphRoot.value = ''
+  graphIssue.value = ''
+  causalGraph.value = { asOf: '', rootKey: '', nodes: [], edges: [], propagations: [] }
+}
+
+function clearRadarSelection() {
+  selectedRadarKey.value = ''
+  selectedCarHorizon.value = null
+  clearGraph()
+  graphStatus.value = 'ready'
+  graphIssue.value = '当前筛选没有匹配叙事'
+}
+
+function showGraphOverview() {
+  graphOverview.value = true
+  void loadCausalGraph(undefined, true)
+}
+
 async function loadCausalGraph(root?: string, force = false) {
+  clearGraph()
+  graphRoot.value = root || ''
   const seq = ++graphSeq
   graphStatus.value = 'loading'
   graphOfflineReason.value = ''
@@ -1055,12 +1120,9 @@ async function loadCausalGraph(root?: string, force = false) {
   })
   if (seq !== graphSeq) return
   if (res.ok) {
-    // 若指定 root 未命中子图，降级保留全量种子图谱并结合选中事件的 propagations 展示
-    if (root && !res.data.nodes.length && causalGraph.value.nodes.length) {
-      graphStatus.value = 'ready'
-      return
-    }
-    causalGraph.value = res.data
+    if (root && !res.data.nodes.length) graphIssue.value = '该叙事暂无有效传导节点'
+    else if (activeAsOfIso.value && !res.data.nodes.length) graphIssue.value = '该时点暂无可见节点'
+    else causalGraph.value = res.data
     graphStatus.value = 'ready'
     return
   }
@@ -1069,8 +1131,9 @@ async function loadCausalGraph(root?: string, force = false) {
     graphOfflineReason.value = res.reason
     return
   }
-  graphStatus.value = 'error'
-  if (!error.value) error.value = messageOf(res.error)
+  const missing = root && (res.error as { status?: number })?.status === 404
+  graphStatus.value = missing ? 'ready' : 'error'
+  graphIssue.value = missing ? '该叙事暂无有效传导节点' : messageOf(res.error)
 }
 
 async function onSeedCausalGraph() {
@@ -1139,7 +1202,7 @@ async function loadHoldingShock(bookOverride?: string, force = false) {
   if (res.ok) {
     holdingShock.value = res.data
     shockStatus.value = 'ready'
-    void loadHoldingMinefields(force)
+    if (!activeAsOfIso.value) void loadHoldingMinefields(force)
     return
   }
   // 瞬态离线时保留已有缓存数据（避免重连瞬间清空持仓与事件水合）；仅切换账本且失败时清空旧账本缓存
@@ -1180,10 +1243,8 @@ async function loadLhbSeats(force = false) {
       : Promise.resolve({ ok: false as const, status: 'error' as const, data: null, offline: false, timedOut: false, error: null, reason: '' }),
   ])
   if (seq !== seatSeq) return
-  if (statsRes.ok) {
-    lhbSeatStats.value = statsRes.data
-  }
   if (res.ok) {
+    lhbSeatStats.value = statsRes.ok && statsRes.data.found ? statsRes.data : null
     lhbSeats.value = res.data.items
     seatStatus.value = 'ready'
     return
@@ -1274,6 +1335,11 @@ async function refreshCausalWorkbench(force = false) {
 /* ── 因果工作台交互回调 ──────────────────────────────────────────────────── */
 
 async function onSelectRadarItem(item: NarrativeRadarItem) {
+  clearGraph()
+  const seq = graphSeq
+  graphStatus.value = 'loading'
+  graphOverview.value = false
+  graphScopeMode.value = 'focus'
   selectedRadarKey.value = item.key
   selectedNodeKey.value = ''
   selectedGraphEdge.value = null
@@ -1288,7 +1354,7 @@ async function onSelectRadarItem(item: NarrativeRadarItem) {
       signal: unmountCtrl.signal,
     })
     // 防快速切换竞态：若用户已点选其他叙事，忽略过期响应
-    if (selectedRadarKey.value !== item.key) return
+    if (seq !== graphSeq || selectedRadarKey.value !== item.key) return
     if (res.ok && profileBelongsToItem(res.data, item)) {
       indexProfile(res.data, item.key)
     }
@@ -1297,18 +1363,18 @@ async function onSelectRadarItem(item: NarrativeRadarItem) {
   if (selectedProfile.value?.id != null) {
     void loadEventStudyForProfile(selectedProfile.value.id)
   }
-  const rootHint =
-    selectedProfile.value?.propagations[0]?.causalPath[0]?.srcKey ||
-    item.taxonomyCode ||
-    ''
+  const rootHint = selectedProfile.value?.propagations.find((hit) => hit.causalPath[0]?.srcKey)?.causalPath[0]?.srcKey
   if (rootHint) {
-    void loadCausalGraph(rootHint)
+    await loadCausalGraph(rootHint)
+  } else {
+    graphStatus.value = 'ready'
+    graphIssue.value = '该叙事暂无有效传导节点'
   }
 }
 
 /** 按需懒生成 9 维事件画像与因果传导路径（仅由用户显式触发，绝不误用于非法校准）。 */
 async function onGenerateNarrativeProfile(item: NarrativeRadarItem) {
-  if (auth.isViewer() || generatingKey.value) return
+  if (activeAsOfIso.value || auth.isViewer() || generatingKey.value) return
   generatingKey.value = item.key
   try {
     const res = await reachability.settle(
@@ -1331,21 +1397,21 @@ async function onGenerateNarrativeProfile(item: NarrativeRadarItem) {
       toast.error('事件画像生成失败', res.reason)
       return
     }
+    if (activeAsOfIso.value) return
     indexProfile(res.data, item.key)
     selectedRadarKey.value = item.key
     toast.success('事件画像已生成', item.title)
     if (res.data.id != null) {
       void loadEventStudyForProfile(res.data.id, true)
     }
-    const rootHint = res.data.propagations[0]?.causalPath[0]?.srcKey || res.data.taxonomyCode || ''
-    if (rootHint) void loadCausalGraph(rootHint)
+    await onSelectRadarItem({ ...item, profile: res.data })
   } finally {
     generatingKey.value = ''
   }
 }
 
 async function onCalibrateNarrative(payload: { item: NarrativeRadarItem; preset: CalibrationPresetKey }) {
-  if (auth.isViewer()) return
+  if (activeAsOfIso.value || auth.isViewer()) return
   const { item, preset } = payload
   const presetSpec = CALIBRATION_PRESETS[preset]
   let targetId = item.profileId != null && item.profileId > 0 ? item.profileId : null
@@ -1379,10 +1445,11 @@ async function onCalibrateNarrative(payload: { item: NarrativeRadarItem; preset:
 }
 
 async function onOverrideGraphEdge(payload: { edge: CausalEdge; patch: EdgeOverrideRequest }) {
-  if (auth.isViewer()) {
+  if (activeAsOfIso.value || auth.isViewer()) {
     toast.warn('只读权限无法修改因果边')
     return
   }
+  const seq = graphSeq
   const { edge, patch } = payload
   if (edge.id == null) {
     toast.warn('当前传导边缺少持久编号，无法覆写')
@@ -1393,6 +1460,7 @@ async function onOverrideGraphEdge(payload: { edge: CausalEdge; patch: EdgeOverr
       ...patch,
       actor: auth.operatorName || undefined,
     })
+    if (seq !== graphSeq) return
     const exists = causalGraph.value.edges.some((e) => e.id === updated.id)
     const nextEdges = exists
       ? causalGraph.value.edges.map((e) => (e.id === updated.id ? updated : e))
@@ -1447,7 +1515,21 @@ function onSelectCarHorizon(horizon: CarHorizonKey) {
 
 function onPitChange(val: string | number) {
   pitLookbackDays.value = String(val ?? '')
-  void loadCausalGraph(causalGraph.value.rootKey || undefined, true)
+  ++studySeq
+  ++minefieldSeq
+  selectedRadarKey.value = ''
+  selectedCarHorizon.value = null
+  narratives.value = []
+  profilesByKey.value = {}
+  eventStudyByProfileId.value = {}
+  holdingShock.value = null
+  minefieldBySymbol.value = {}
+  minefieldStatus.value = 'idle'
+  impactToday.value = null
+  explainOpen.value = false
+  graphOverview.value = false
+  graphScopeMode.value = 'focus'
+  void refreshCausalWorkbench(true)
 }
 
 async function onSelectShockDriver(driver: HoldingShockDriver) {
@@ -1483,7 +1565,7 @@ async function onSelectShockDriver(driver: HoldingShockDriver) {
 
 function onHopLimitChange(hops: CausalHopLimit) {
   graphMaxHops.value = hops
-  void loadCausalGraph(causalGraph.value.rootKey || undefined)
+  void loadCausalGraph(graphRoot.value || undefined)
 }
 
 async function onRunPolicyDiff(req: PolicyDiffRequest) {
@@ -1511,7 +1593,7 @@ function onSeatTagChange(tag: LhbSeatTag | '') {
 }
 
 function drillToCommand(symbol: string) {
-  const code = normalizeCode(symbol) || symbol
+  const code = validateSymbol(symbol)
   if (!code) return
   codeInput.value = code
   symbolStore.setSymbol(code, 'intel-hub')
@@ -1543,16 +1625,16 @@ function stageToCommand(payload: { symbol: string; side?: 'buy' | 'sell'; price?
 }
 
 function inspectSymbolInTrack(symbol: string) {
-  const code = normalizeCode(symbol) || symbol
+  const code = validateSymbol(symbol)
   if (!code) return
   codeInput.value = code
-  symbolStore.setSymbol(code, 'intel-hub')
   activeMode.value = 'track'
-  void loadTrack(code)
+  if (trackLoaded) void loadTrack(code)
+  else ensureTrackData()
 }
 
 function openF10(symbol: string, tab: 'quote' | 'announce' = 'quote') {
-  const code = normalizeCode(symbol) || symbol
+  const code = validateSymbol(symbol)
   if (!code) return
   f10.openFor(code, tab)
 }
@@ -1728,11 +1810,10 @@ async function generateBriefing() {
 }
 
 async function loadTrack(rawCode?: string, force = false) {
-  const code = normalizeCode(rawCode ?? codeInput.value) || codeInput.value.trim()
+  const code = validateSymbol(rawCode ?? codeInput.value)
   if (!code) return
   const seq = ++trackSeq
   codeInput.value = code
-  symbolStore.setSymbol(code, 'intel-hub')
   trackBusy.value = true
   trackStatus.value = 'loading'
   trackOfflineReason.value = ''
@@ -1750,6 +1831,7 @@ async function loadTrack(rawCode?: string, force = false) {
     }),
   ])
   if (seq !== trackSeq || unmountCtrl.signal.aborted) return
+  trackedCode.value = code
   bars.value = barRes.ok ? barRes.data : []
   intelFailed.value = !tlRes.ok
   if (tlRes.ok) {
@@ -1765,10 +1847,11 @@ async function loadTrack(rawCode?: string, force = false) {
       trackOfflineReason.value = barRes.reason || tlRes.reason
     } else {
       trackStatus.value = 'error'
-      error.value = messageOf(tlRes.error)
+      error.value = '未能读取该证券的行情与情报，请核对代码后重试。'
     }
   } else {
     trackStatus.value = 'ready'
+    if (codeInput.value === code && !codeInvalid.value) symbolStore.setSymbol(code, 'intel-hub')
   }
   trackBusy.value = false
 }
@@ -1884,7 +1967,7 @@ onBeforeUnmount(() => {
         </button>
 
         <form class="hub-code-form" @submit.prevent="inspectSymbolInTrack(codeInput)">
-          <NtInput v-model="codeInput" placeholder="600519.SH" mono aria-label="证券代码" />
+          <NtInput ref="codeField" v-model="codeInput" :invalid="codeInvalid" placeholder="600519.SH" mono aria-label="证券代码" />
           <NtButton size="sm" variant="primary" :loading="trackBusy" @click="inspectSymbolInTrack(codeInput)">
             追踪
           </NtButton>
@@ -1904,7 +1987,8 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div v-if="error" class="hub-error" role="alert">
+    <div v-if="codeInvalid" class="hub-error" role="alert">请输入六位证券代码，例如 600519 或 600519.SH。</div>
+    <div v-else-if="error" class="hub-error" role="alert">
       <NtErrorGuide :error="error" />
     </div>
 
@@ -1941,8 +2025,9 @@ onBeforeUnmount(() => {
             :offline-reason="radarOfflineReason"
             :calibrating-key="calibratingKey"
             :generating-key="generatingKey"
-            :readonly="auth.isViewer()"
+            :readonly="auth.isViewer() || !!activeAsOfIso"
             @select="onSelectRadarItem"
+            @clear-selection="clearRadarSelection"
             @update:sort-mode="radarSort = $event"
             @calibrate="onCalibrateNarrative"
             @generate-profile="onGenerateNarrativeProfile"
@@ -1990,7 +2075,7 @@ onBeforeUnmount(() => {
             </section>
 
             <section
-              v-else-if="graphStatus === 'ready' && !effectiveGraph.nodes.length"
+              v-else-if="graphIssue || (graphStatus === 'ready' && !effectiveGraph.nodes.length)"
               class="offline-panel"
               aria-label="因果传导图谱空态"
             >
@@ -2001,7 +2086,15 @@ onBeforeUnmount(() => {
                 </div>
                 <span class="offline-panel__meta mono">0 节点 · {{ graphMaxHops }}跳</span>
               </header>
-              <div class="bento-offline-slot offline-panel__body" role="status">
+              <div v-if="graphIssue" class="bento-offline-slot offline-panel__body" :role="graphStatus === 'error' ? 'alert' : 'status'">
+                <span class="bento-offline-slot__title">{{ graphIssue }}</span>
+                <span v-if="activeNarrativeTitle && !graphOverview" class="graph-focus-strip" :title="activeNarrativeTitle">
+                  <span class="graph-focus-strip__v">{{ activeNarrativeTitle }}</span>
+                </span>
+                <NtButton v-if="graphStatus === 'error'" size="sm" @click="loadCausalGraph(graphRoot, true)">重试</NtButton>
+                <NtButton v-if="!graphOverview && activeNarrativeTitle" size="sm" @click="showGraphOverview">查看全图</NtButton>
+              </div>
+              <div v-else class="bento-offline-slot offline-panel__body" role="status">
                 <span class="bento-offline-slot__title">因果传导图谱尚未初始化</span>
                 <span class="bento-offline-slot__meta">点击下方按钮写入 A 股宏观/板块/龙头种子因果拓扑，即可展开 1–3 跳传导推演。</span>
                 <NtButton
@@ -2027,7 +2120,7 @@ onBeforeUnmount(() => {
                 :root-key="effectiveGraph.rootKey"
                 :selected-node-key="selectedNodeKey"
                 :max-hops="graphMaxHops"
-                :readonly="auth.isViewer()"
+                :readonly="auth.isViewer() || !!activeAsOfIso"
                 :loading="graphLoading && !effectiveGraph.nodes.length"
                 height="100%"
                 @select-node="onSelectGraphNode"
@@ -2039,10 +2132,10 @@ onBeforeUnmount(() => {
               <div
                 v-if="activeNarrativeTitle || effectiveGraph.hasIsolatedSeeds || graphStatus === 'offline'"
                 class="graph-focus-strip"
-                :title="activeNarrativeTitle"
+                :title="graphOverview ? '全量图谱' : activeNarrativeTitle"
               >
-                <span class="graph-focus-strip__k">当前焦点</span>
-                <span class="graph-focus-strip__v">{{ activeNarrativeTitle || '种子传导图谱' }}</span>
+                <span class="graph-focus-strip__k">{{ graphOverview || (!graphRoot && !selectedProfile?.propagations.length) ? '全量图谱' : '当前焦点' }}</span>
+                <span class="graph-focus-strip__v">{{ graphOverview ? '种子传导图谱' : activeNarrativeTitle || '种子传导图谱' }}</span>
                 <NtBadge v-if="graphStatus === 'offline'" tone="warn" dot>离线缓存</NtBadge>
                 <button
                   v-if="effectiveGraph.hasIsolatedSeeds"
@@ -2099,6 +2192,7 @@ onBeforeUnmount(() => {
             :failed="seatStatus === 'error'"
             :offline-reason="seatOfflineReason"
             @update:active-tag="onSeatTagChange"
+            @select-seat="showSeat($event, '累计席位画像')"
             @inspect-symbol="drillToCommand"
             @refresh="loadLhbSeats(true)"
             @retry="refreshCausalWorkbench(true)"
@@ -2232,7 +2326,7 @@ onBeforeUnmount(() => {
             <NtButton size="sm" variant="quiet" @click="loadTrack(codeInput, true)">重试</NtButton>
           </div>
           <div v-else class="track">
-            <NtIntelPriceTrack :symbol="codeInput" :bars="bars" :intel="intel" :loading="trackBusy" />
+            <NtIntelPriceTrack :symbol="trackedCode" :bars="bars" :intel="intel" :loading="trackBusy" />
           </div>
         </section>
 
@@ -2243,7 +2337,7 @@ onBeforeUnmount(() => {
           <header class="nd-sec__head">
             <h2 class="nd-sec__title">情报聚类</h2>
             <span class="nd-sec__hint">
-              <span class="nd-mono">{{ codeInput }}</span> · 共 <span class="nd-mono">{{ intel.length }}</span> 条
+              <span class="nd-mono">{{ trackedCode || '—' }}</span> · 共 <span class="nd-mono">{{ intel.length }}</span> 条
             </span>
           </header>
           <template v-if="clusters.length">
@@ -2303,16 +2397,16 @@ onBeforeUnmount(() => {
           <div v-if="briefing && (briefing.headline || briefing.marketView || briefing.reason)" class="nd-sec__body brief">
             <p v-if="briefing.headline" class="brief__headline">{{ briefing.headline }}</p>
             <p v-if="briefing.marketView" class="brief__view">{{ briefing.marketView }}</p>
-            <p v-if="briefing.reason" class="brief__reason">{{ briefing.reason }}</p>
+            <p v-if="briefingReason" class="brief__reason">{{ briefingReason }}</p>
           </div>
           <p v-else-if="briefingFailed" class="nd-blank">晨报没取到，不代表今天没有生成；稍后刷新重试。</p>
           <p v-else class="nd-blank">今日暂无晨报（模型未配置，或还没到 08:30 定时生成）。</p>
         </section>
 
-        <section v-if="briefing?.risks.length" class="nd-sec" aria-label="风险提示">
+        <section v-if="briefingRisks.length" class="nd-sec" aria-label="风险提示">
           <header class="nd-sec__head"><h2 class="nd-sec__title">风险提示</h2></header>
           <ol class="numbered">
-            <li v-for="(r, idx) in briefing.risks" :key="idx">
+            <li v-for="(r, idx) in briefingRisks" :key="idx">
               <span class="nd-mono">{{ String(idx + 1).padStart(2, '0') }}</span>
               <span>{{ r }}</span>
             </li>
@@ -2433,7 +2527,7 @@ onBeforeUnmount(() => {
         </section>
 
         <IntelCalendar ref="trackCalRef" @pick="loadTrack" />
-        <IntelSeats ref="trackSeatRef" @inspect-symbol="drillToCommand" />
+        <IntelSeats ref="trackSeatRef" @inspect-symbol="drillToCommand" @select-seat="showSeat($event, '交易日统计快照')" />
       </aside>
     </div>
 
@@ -2446,6 +2540,16 @@ onBeforeUnmount(() => {
     />
 
     <!-- 紧凑预警列表弹框（统一收敛泄密预警、持仓冲击、席位陷阱、监管异动、公告排雷与近30日日历） -->
+    <NtModal v-model:open="seatDetailOpen" title="席位详情" width="480px">
+      <div v-if="selectedSeat" class="seat-detail">
+        <strong>{{ selectedSeat.seatName }}</strong>
+        <span>{{ seatSource }} · {{ seatDimensionOf(selectedSeat.seatTag).label }} · {{ selectedSeat.scope === '3d' ? '3日榜' : '1日榜' }}</span>
+        <span class="mono">更新 {{ formatDateTime(selectedSeat.updatedAt) || '—' }}</span>
+        <span class="mono">T+1 样本 {{ selectedSeat.sampleCnt ?? '—' }} · 胜率 {{ formatSeatWinRate(selectedSeat.winRateT1) ?? '—' }} · 平均溢价 {{ formatSeatPremium(selectedSeat.avgPremiumT1) ?? '—' }}</span>
+        <span class="mono">T+5 样本 {{ selectedSeat.sampleT5 ?? '—' }} · 胜率 {{ formatSeatWinRate(selectedSeat.winRateT5) ?? '—' }} · 平均收益 {{ formatSeatPremium(selectedSeat.avgRetT5) ?? '—' }}</span>
+        <span v-if="selectedSeat.sampleT5 == null">暂无匹配的 T+5 统计。</span>
+      </div>
+    </NtModal>
     <NtModal v-model:open="alertsModalOpen" title="情报与持仓风险预警" width="560px">
       <ul class="diag-list">
         <li v-for="a in diagnosticAlerts" :key="a.id" class="diag-item">
@@ -2564,6 +2668,12 @@ onBeforeUnmount(() => {
 .hub-code-form :deep(.nt-btn) {
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.seat-detail {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
 }
 
 .hub-error {

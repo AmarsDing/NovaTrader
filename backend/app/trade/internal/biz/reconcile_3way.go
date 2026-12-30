@@ -66,6 +66,23 @@ func isLocalActiveOrderState(status string) bool {
 	return status == StatusSubmitted || status == StatusPartial || status == StatusCancelling
 }
 
+// 对账守护盘外最长间隔 30 秒。通道改变、回报过期或时钟回拨均需重新取证。
+const liveProofTTL = 45 * time.Second
+
+func (e *Engine) clearLiveProofLocked() {
+	e.liveStartupReconciled = false
+	e.liveProofChannel = ""
+	e.liveLastReconciledAt = time.Time{}
+}
+func (e *Engine) liveProofLocked() bool {
+	age := e.clock().Sub(e.liveLastReconciledAt)
+	if !e.liveStartupReconciled || e.liveProofChannel == "" || e.liveProofChannel != e.liveChannelNameLocked() || age > liveProofTTL || age < -5*time.Second {
+		e.clearLiveProofLocked()
+		return false
+	}
+	return true
+}
+
 // ReconcileThreeWay 执行启动/盘中三方对账：
 //  1. 本地持仓 vs 柜台持仓（数量与可卖 T+1）；
 //  2. 本地资金 vs 柜台资金（available + frozen，误差 > 0.01 CNY 即阻断开仓）；
@@ -76,11 +93,24 @@ func isLocalActiveOrderState(status string) bool {
 func (e *Engine) ReconcileThreeWay(ctx context.Context, in ThreeWayReconcileInput) (out ThreeWayReconcileResult, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	book, _ := bookOf(in.Account)
+	if book == BookLive {
+		e.clearLiveProofLocked()
+	}
 	err = e.withLedger(ctx, "global", func(c context.Context) error {
 		out, err = e.reconcileThreeWayLocked(c, in)
 		return err
 	})
-	return out, err
+	if err != nil {
+		return ThreeWayReconcileResult{}, err
+	}
+	// 只有最外层账本事务提交后才发布通道证明。
+	if book == BookLive && out.Matched && !out.OpenHalted && in.Channel != "" && in.Channel == e.liveChannelNameLocked() && !in.AsOf.IsZero() {
+		e.liveStartupReconciled = true
+		e.liveProofChannel = in.Channel
+		e.liveLastReconciledAt = in.AsOf
+	}
+	return out, nil
 }
 
 func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconcileInput) (ThreeWayReconcileResult, error) {
@@ -100,12 +130,12 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 
 	// 隔夜先结转：柜台开盘即把昨日买入转为可卖，本地不结转会整仓误报不平。
 	if err := e.prepareDay(ctx, book, false, false); err != nil {
-		e.log.Warnf("day roll before reconcile: %v", err)
+		return ThreeWayReconcileResult{}, fmt.Errorf("day roll before reconcile: %w", err)
 	}
 	if err := e.applyCorpActions(ctx, book); err != nil {
 		return ThreeWayReconcileResult{}, fmt.Errorf("corporate action: %w", err)
 	}
-	cash, _, err := e.store.LoadCash(ctx, book)
+	cash, cashFound, err := e.store.LoadCash(ctx, book)
 	if err != nil {
 		return ThreeWayReconcileResult{}, err
 	}
@@ -130,12 +160,23 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 		}
 	}
 
-	// 0) 严守「没取到 ≠ 0」：四节全部未就绪时绝不可判 Matched=true，必须 fail-closed 阻断。
-	if !in.PositionsReady && !in.CashReady && !in.OrdersReady && !in.TradesReady {
-		res.AllDiffs = append(res.AllDiffs, "reconcile_unverified: 全部柜台快照分节未就绪")
+	// 0) 严守「没取到 ≠ 0」：任一节未就绪时绝不可判 Matched=true，必须 fail-closed 阻断。
+	if !in.PositionsReady || !in.CashReady || !in.OrdersReady || !in.TradesReady {
+		res.AllDiffs = append(res.AllDiffs, fmt.Sprintf("reconcile_unverified: positions=%t cash=%t orders=%t trades=%t", in.PositionsReady, in.CashReady, in.OrdersReady, in.TradesReady))
 		hard = true
 	}
 
+	if book == BookLive {
+		if !cashFound || cash.DayStartDate == "" {
+			hard = true
+			res.AllDiffs = append(res.AllDiffs, "reconcile_unverified: 缺少本地实盘日初账本")
+		}
+		age := e.clock().Sub(asOf)
+		if in.Channel == "" || in.AsOf.IsZero() || age > liveProofTTL || age < -5*time.Second || (e.liveBroker != nil && e.liveChannelNameLocked() != in.Channel) {
+			res.AllDiffs = append(res.AllDiffs, "reconcile_unverified: 通道不匹配或回报时间无效")
+			hard = true
+		}
+	}
 	// 1) 持仓对账
 	if in.PositionsReady {
 		localPos, err := e.store.ListPositions(ctx, book)
@@ -147,6 +188,10 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 			sym := r.Symbol
 			if parsed, perr := symbol.Parse(sym); perr == nil {
 				sym = parsed.Tongdaxin()
+			}
+			if _, dup := want[sym]; dup || r.Available < 0 || r.Quantity < r.Available {
+				res.PositionDiffs = append(res.PositionDiffs, "position_invalid:"+sym)
+				hard = true
 			}
 			r.Symbol = sym
 			want[sym] = r
@@ -181,17 +226,17 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 		if !in.CashReady {
 			return nil
 		}
-		if math.IsNaN(in.Cash.Available) || math.IsInf(in.Cash.Available, 0) ||
+		if in.Cash.Frozen < 0 || math.IsInf(in.Cash.Available+in.Cash.Frozen, 0) || math.IsInf(in.Cash.Balance, 0) || math.IsNaN(in.Cash.Balance) || math.IsNaN(in.Cash.Available) || math.IsInf(in.Cash.Available, 0) ||
 			math.IsNaN(in.Cash.Frozen) || math.IsInf(in.Cash.Frozen, 0) ||
 			math.IsNaN(cash.Cash) || math.IsInf(cash.Cash, 0) {
-			res.AllDiffs = append(res.AllDiffs, "cash_invalid: 柜台或本地资金数值异常(NaN/Inf)")
+			res.AllDiffs = append(res.AllDiffs, "cash_invalid: 柜台或本地资金数值异常")
 			hard = true
 		} else {
 			brokerCashTotal := in.Cash.Available + in.Cash.Frozen
 			delta := math.Abs(cash.Cash - brokerCashTotal)
 			res.CashDelta = &delta
 			if delta > CashDeltaToleranceCNY {
-				clean := in.PositionsReady && in.OrdersReady && in.TradesReady &&
+				clean := !hard && len(res.AllDiffs) == 0 && in.PositionsReady && in.OrdersReady && in.TradesReady &&
 					len(res.PositionDiffs)+len(res.GhostOrders)+len(res.MissingBrokerOrder)+len(res.UnreconciledTrades) == 0
 				if clean {
 					local := cash.Cash
@@ -215,10 +260,8 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 
 	// 3) 活动委托对账（幽灵单 / 终态与活动态分歧 / 本地悬挂孤儿单）
 	if in.OrdersReady {
-		localOrders, err := e.store.ListOrders(ctx, book, -1)
-		if err != nil {
-			return ThreeWayReconcileResult{}, err
-		}
+		// 仅按活动集对账，异常 SID 再精确查询。避免每 7 秒回读账户全部历史及扩展标签。
+		localOrders := activeOrders
 		localByID := make(map[string]Order, len(localOrders))
 		for _, o := range localOrders {
 			localByID[o.ClientOrderID] = o
@@ -226,14 +269,33 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 		brokerByID := make(map[string]BrokerOrderReport, len(in.Orders))
 		for _, bo := range in.Orders {
 			sid := strings.TrimSpace(bo.SID)
-			if sid != "" {
-				brokerByID[sid] = bo
+			bo.State = strings.ToUpper(strings.TrimSpace(bo.State))
+			if !isBrokerActiveOrderState(bo.State) && bo.State != "FILLED" && bo.State != "CANCELLED" && bo.State != "REJECTED" && bo.State != "EXPIRED" {
+				hard = true
+				res.GhostOrders = append(res.GhostOrders, "unrecognized_order_state:"+sid)
+				continue
 			}
+			if previous, ok := brokerByID[sid]; ok && previous == bo {
+				continue
+			}
+			if _, dup := brokerByID[sid]; dup || sid == "" {
+				hard = true
+				res.GhostOrders = append(res.GhostOrders, "invalid_or_duplicate_sid:"+sid)
+				continue
+			}
+			brokerByID[sid] = bo
 			if !isBrokerActiveOrderState(bo.State) {
 				continue
 			}
 			lo, ok := localByID[sid]
 			if !ok {
+				var lookupErr error
+				lo, ok, lookupErr = e.store.LoadOrder(ctx, sid)
+				if lookupErr != nil {
+					return ThreeWayReconcileResult{}, lookupErr
+				}
+			}
+			if !ok || lo.Book != book {
 				hard = true
 				g := fmt.Sprintf("ghost_order: sid=%s symbol=%s side=%s vol=%d state=%s", sid, bo.Symbol, bo.Side, bo.Volume, bo.State)
 				res.GhostOrders = append(res.GhostOrders, g)
@@ -245,10 +307,27 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 				res.GhostOrders = append(res.GhostOrders, g)
 				continue
 			}
-			if bo.Volume > 0 && lo.Volume != bo.Volume {
+			bs, be := symbol.Parse(bo.Symbol)
+			localType := strings.ToLower(lo.PriceType)
+			if localType == "" {
+				localType = "limit"
+			}
+			remoteType := strings.ToLower(bo.PriceType)
+			if remoteType == "" && in.Channel == ChannelEMFile {
+				remoteType = "limit"
+			}
+			ls, le := symbol.Parse(lo.Symbol)
+			// 文件单只支持限价。QMT 回报缺少委托类型不得推定为限价。
+			if be != nil || le != nil || bs.Tongdaxin() != ls.Tongdaxin() || !strings.EqualFold(bo.Side, lo.Side) ||
+				(lo.Channel != "" && lo.Channel != in.Channel) || localType != remoteType ||
+				math.IsNaN(bo.Price) || math.IsInf(bo.Price, 0) || (localType == "limit" && (bo.Price <= 0 || math.Abs(lo.Price-bo.Price) > 0.000001)) ||
+				bo.Volume <= 0 || lo.Volume != bo.Volume || bo.Filled < 0 || bo.Filled > bo.Volume || bo.State == "UNKNOWN" || !isLocalActiveOrderState(lo.Status) {
 				hard = true
-				g := fmt.Sprintf("ghost_order_mismatch: sid=%s local_vol=%d broker_vol=%d", sid, lo.Volume, bo.Volume)
+				g := fmt.Sprintf("ghost_order_mismatch: sid=%s local=%s/%s/%d@%.4f broker=%s/%s/%d@%.4f", sid, lo.Symbol, lo.Side, lo.Volume, lo.Price, bo.Symbol, bo.Side, bo.Volume, bo.Price)
 				res.GhostOrders = append(res.GhostOrders, g)
+			} else if bo.Filled != lo.Filled {
+				res.AllDiffs = append(res.AllDiffs, fmt.Sprintf("filled_mismatch:%s local=%d broker=%d", sid, lo.Filled, bo.Filled))
+				note("filled:"+sid, movingSymbol[lo.Symbol])
 			}
 		}
 		for _, lo := range localOrders {
@@ -275,21 +354,28 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 
 	// 4) 成交对账（发现柜台已有成交但本地未入账）
 	if in.TradesReady {
-		execStore, hasExecStore := e.store.(FillExecStore)
 		for _, tr := range in.Trades {
+			if tr.Kind == "CANCEL_REJECTED" {
+				continue
+			}
 			if tr.Kind != "" && tr.Kind != "FILL" {
+				hard = true
+				res.UnreconciledTrades = append(res.UnreconciledTrades, "未识别的成交回报类型")
 				continue
 			}
-			if tr.ExecID == "" {
+			if strings.TrimSpace(tr.ExecID) == "" || strings.TrimSpace(tr.SID) == "" {
+				hard = true
+				res.UnreconciledTrades = append(res.UnreconciledTrades, "成交缺少委托或成交编号")
 				continue
 			}
-			seen := false
-			if hasExecStore {
-				var err error
-				seen, err = execStore.HasFillExec(ctx, book, tr.SID, tr.ExecID)
-				if err != nil {
-					return ThreeWayReconcileResult{}, err
-				}
+			local, seen, err := e.reconcileFill(ctx, book, tr)
+			if err != nil {
+				return ThreeWayReconcileResult{}, err
+			}
+			if seen && !sameExecution(local, tr) {
+				hard = true
+				res.UnreconciledTrades = append(res.UnreconciledTrades, fmt.Sprintf("execution_mismatch: exec=%s sid=%s", tr.ExecID, tr.SID))
+				continue
 			}
 			if !seen {
 				res.UnreconciledTrades = append(res.UnreconciledTrades,
@@ -352,10 +438,7 @@ func (e *Engine) reconcileThreeWayLocked(ctx context.Context, in ThreeWayReconci
 		// 保持既有 OpenHalted 状态：不静默自动解禁，必须由人工显式 ResolveReconcileHalt 解除。
 		res.OpenHalted = cash.OpenHalted
 		res.HaltReason = cash.HaltReason
-		if book == BookLive && !cash.OpenHalted {
-			e.liveStartupReconciled = true
-			e.liveLastReconciledAt = asOf
-		}
+
 	}
 
 	evs = append(evs, Event{
@@ -464,6 +547,9 @@ func (e *Engine) ResolveReconcileHalt(ctx context.Context, account, operator, no
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if book, _ := bookOf(account); book == BookLive {
+		e.clearLiveProofLocked()
+	}
 	var view AccountView
 	err := e.withLedger(ctx, "global", func(c context.Context) error {
 		book, err := bookOf(account)
@@ -507,4 +593,32 @@ func (e *Engine) ResolveReconcileHalt(ctx context.Context, account, operator, no
 		return err
 	})
 	return view, err
+}
+
+// 已入账的成交编号也要核对经济内容。持久层同时兼容旧裸号和超长编号的存储形式。
+func (e *Engine) reconcileFill(ctx context.Context, book string, tr BrokerExecution) (Fill, bool, error) {
+	if store, ok := e.store.(interface {
+		LookupFillExec(context.Context, string, string, string) (Fill, bool, error)
+	}); ok {
+		return store.LookupFillExec(ctx, book, tr.SID, tr.ExecID)
+	}
+	rows, err := e.orderFills(ctx, Order{Book: book, ClientOrderID: tr.SID})
+	if err != nil {
+		return Fill{}, false, err
+	}
+	for _, row := range rows {
+		if row.Book == book && row.ClientOrderID == tr.SID && row.ExecID == tr.ExecID {
+			return row, true, nil
+		}
+	}
+	return Fill{}, false, nil
+}
+
+func sameExecution(local Fill, tr BrokerExecution) bool {
+	a, errA := symbol.Parse(local.Symbol)
+	b, errB := symbol.Parse(tr.Symbol)
+	return errA == nil && errB == nil && a.Tongdaxin() == b.Tongdaxin() &&
+		strings.EqualFold(tr.Side, local.Side) && tr.Qty > 0 && tr.Qty == local.Qty &&
+		tr.Price > 0 && math.Abs(local.Price-tr.Price) <= 0.000001 &&
+		(tr.Amount == 0 || tr.Amount > 0 && math.Abs(local.Amount-tr.Amount) <= 0.010001)
 }

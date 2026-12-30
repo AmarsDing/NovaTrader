@@ -29,6 +29,8 @@ export const FOCUSABLE_SELECTOR = [
 export interface ModalFocusOptions {
   /** 打开后首选焦点元素；缺省取层内首个可聚焦元素。 */
   initial?: HTMLElement | null
+  /** 子菜单或二次确认接管时，不从上层弹框抢回 Tab。 */
+  isTop?: () => boolean
   /** 关闭后焦点归位元素；缺省为打开前的 ownerDocument.activeElement。 */
   fallback?: HTMLElement | null
   /** 是否经 useOverlay 栈响应 Esc；默认 true。已自持 useOverlay 的组件（如 NtModal）传 false。 */
@@ -66,7 +68,7 @@ export function createModalFocus() {
     if (restore && restoreEl?.isConnected) {
       const target = restoreEl
       const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null)
-      const schedule = win?.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
+      const schedule = win?.requestAnimationFrame?.bind(win) ?? ((cb: () => void) => setTimeout(cb, 0))
       schedule(() => target.focus({ preventScroll: true }))
     }
     restoreEl = null
@@ -91,7 +93,7 @@ export function createModalFocus() {
     }
 
     keyHandler = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || !dialog) return
+      if (event.key !== 'Tab' || !dialog || event.defaultPrevented || options.isTop?.() === false) return
       const list = queryFocusableElements(dialog)
       if (!list.length) {
         event.preventDefault()

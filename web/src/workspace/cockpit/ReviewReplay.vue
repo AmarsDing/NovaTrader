@@ -7,6 +7,7 @@
  * - 接入 `TradeReplayModal`（默认 5m 日内回放，可切 1m / 5m / 1d）与 `DecisionSnapshotModal`。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { FrozenEmotion } from '@/api/brain'
 import { getEmotionPath, getIntradayAlerts, getLadder, listLimits, type EmotionPathPoint, type IntradayAlert } from '@/api/market'
 import { getJournal, type JournalTrip } from '@/api/journal'
 import type { BacktestTrade } from '@/api/types/backtest'
@@ -30,11 +31,13 @@ const props = withDefaults(
   defineProps<{
     book?: 'SIM' | 'LIVE'
     targetDate?: string
+    frozen?: FrozenEmotion | null
     suppressOfflineBanner?: boolean
   }>(),
   {
     book: undefined,
     targetDate: '',
+    frozen: null,
     suppressOfflineBanner: false,
   },
 )
@@ -54,6 +57,9 @@ const alerts = ref<IntradayAlert[]>([])
 const trips = ref<JournalTrip[]>([])
 const state = ref<'loading' | 'ok' | 'offline' | 'error'>('loading')
 const offlineReason = ref('')
+const partialError = ref('')
+const boardsAvailable = ref(false)
+const journalAvailable = ref(false)
 const idx = ref(0)
 const playing = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
@@ -107,6 +113,7 @@ async function init(force = false) {
     offlineReason.value = settled.reason
     state.value = 'offline'
   } else {
+    offlineReason.value = settled.reason
     state.value = 'error'
   }
 }
@@ -118,7 +125,7 @@ async function load(d: string, force = false) {
   stop()
   state.value = 'loading'
   offlineReason.value = ''
-  const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
+  const opts = { fastFailIfOffline: !force }
   const [p, b, a, j] = await Promise.all([
     withOfflineSettlement(() => getEmotionPath(d), opts),
     withOfflineSettlement(() => listLimits('UP', d), opts),
@@ -126,23 +133,34 @@ async function load(d: string, force = false) {
     withOfflineSettlement(() => getJournal(book, d, d), opts),
   ])
   if (disposed || seq !== loadSeq) return
-  points.value = p.ok ? p.data.points : []
+  points.value = p.ok && (!p.data.date || p.data.date === d) ? p.data.points : []
+  boardsAvailable.value = b.ok
+  journalAvailable.value = j.ok
+  partialError.value = [
+    !b.ok && `封板名单 · ${b.reason}`,
+    !a.ok && `异动 · ${a.reason}`,
+    !j.ok && `成交 · ${j.reason}`,
+  ].filter(Boolean).join(' / ')
   boards.value = b.ok ? b.data : []
   alerts.value = a.ok ? a.data : []
   trips.value = j.ok ? tripsOnDay(j.data.trips, d) : []
   idx.value = Math.max(0, times.value.length - 1)
-  if (p.ok) {
+  if (p.ok && p.data.date && p.data.date !== d) {
+    offlineReason.value = '情绪截面与回放日不一致'
+    state.value = 'error'
+  } else if (p.ok) {
     state.value = 'ok'
   } else if (p.offline) {
     offlineReason.value = p.reason
     state.value = 'offline'
   } else {
+    offlineReason.value = p.reason
     state.value = 'error'
   }
 }
 
 void init(false)
-watch(day, (d) => void load(d, false))
+watch(day, (d) => void load(d, true))
 watch(activeBook, () => {
   if (day.value) void load(day.value, false)
 })
@@ -157,6 +175,9 @@ watch(
 
 const times = computed(() => replayTimes(points.value, day.value))
 const now = computed(() => replayAt(times.value[idx.value] ?? '', points.value, boards.value, alerts.value, trips.value, day.value))
+const snapshot = computed(() => now.value.point?.auction ? null : now.value.point)
+const closeReport = computed(() => props.frozen?.date === day.value && formatMinute(now.value.time) >= '15:00' ? props.frozen : null)
+const alertLabel = (kind: string) => kind === 'limit_up' ? '封板异动' : kind === 'break' ? '开板异动' : '急拉异动'
 const replaySliderPct = computed(() => {
   const max = Math.max(1, times.value.length - 1)
   return `${Math.max(0, Math.min(100, (idx.value / max) * 100)).toFixed(1)}%`
@@ -267,7 +288,9 @@ onBeforeUnmount(() => {
     <header class="nt-card-head">
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title">盘中回放</h2>
-        <NtHint text="拖动时间轴或点击播放，按 5 分钟情绪截面重放当时涨跌停、已封板标的、异动与成交。每行均支持「回放」打开 5m/1m/1d K 线现场与「决策快照」查看上下文。" />
+        <NtHint text="盘中截面取自当时的情绪采样。名单累计统计截至该时刻有首封记录的标的，含已炸板。全市场收盘结果以复盘日定稿为准。" />
+        <NtBadge v-if="state === 'ok'" tone="neutral">{{ now.point?.auction ? '竞价' : '盘中采样' }}</NtBadge>
+        <NtBadge v-if="state === 'ok' && snapshot?.stale" tone="warn">截面已过期</NtBadge>
         <NtBadge v-if="state === 'offline'" tone="warn">离线待同步</NtBadge>
       </div>
       <div class="nt-card-head__actions">
@@ -280,23 +303,19 @@ onBeforeUnmount(() => {
 
     <div class="replay__body">
       <p v-if="state === 'loading'" class="muted" aria-live="polite">盘中情绪截面同步中…</p>
-      <div v-else-if="state === 'offline' && !suppressOfflineBanner" class="nt-offline-state replay-offline">
-        <div class="replay-offline__info">
-          <span class="nt-offline-state__badge">离线待同步</span>
-          <span class="nt-offline-state__meta">盘中情绪截面回放 —（{{ offlineReason || '后端 admin 未连接' }}）</span>
-        </div>
-        <NtButton size="sm" variant="quiet" @click="day ? load(day, true) : init(true)">手动重试</NtButton>
+      <div v-else-if="state === 'offline' || state === 'error'" class="replay-empty" role="alert">
+        <span>盘中回放查询失败 · {{ offlineReason }}</span>
+        <NtButton size="sm" variant="quiet" @click="day ? load(day, true) : init(true)">重试回放</NtButton>
       </div>
-      <div v-else-if="state === 'offline'" class="replay-empty">
-        <NtMissing label="—" reason="离线待同步" />
-        <span class="t3">盘中 5 分钟情绪截面回放待后端同步</span>
-      </div>
-      <p v-else-if="state === 'error'" class="muted">这天的情绪分时没有返回。</p>
       <div v-else-if="!times.length" class="replay-empty">
         <NtMissing label="—" reason="无情绪截面存档" />
         <span class="t3">该交易日暂无 5 分钟情绪截面，无法回放</span>
       </div>
       <template v-else>
+        <div v-if="partialError" class="replay-empty" role="alert">
+          <span>部分记录查询失败 · {{ partialError }}</span>
+          <NtButton size="sm" variant="quiet" @click="load(day, true)">重试回放</NtButton>
+        </div>
         <div class="bar">
           <NtButton size="sm" variant="quiet" :aria-label="playing ? '暂停' : '播放'" @click="play">{{ playing ? '暂停' : '播放' }}</NtButton>
           <input
@@ -315,15 +334,19 @@ onBeforeUnmount(() => {
 
         <div class="grid">
           <dl class="kv">
-            <div><dt>情绪阶段</dt><dd>{{ phaseName(now.point?.phase) }}</dd></div>
-            <div><dt>涨停 / 跌停</dt><dd class="mono"><span class="up">{{ now.point?.up ?? '—' }}</span> / <span class="down">{{ now.point?.down ?? '—' }}</span></dd></div>
-            <div><dt>炸板</dt><dd class="mono">{{ now.point?.broken ?? '—' }}（{{ ratioPct(now.point?.brokenRate ?? null, 0) }}）</dd></div>
-            <div><dt>最高板</dt><dd class="mono">{{ now.point?.maxHeight || '—' }}</dd></div>
-            <div><dt>我的成交 ({{ activeBook }})</dt><dd class="mono">{{ now.trades.length }} 笔</dd></div>
+            <div><dt>情绪阶段</dt><dd>{{ now.point?.auction ? '集合竞价' : phaseName(snapshot?.phase) }}</dd></div>
+            <div><dt>截面涨停 / 跌停</dt><dd class="mono"><span class="up">{{ snapshot?.up ?? '—' }}</span> / <span class="down">{{ snapshot?.down ?? '—' }}</span></dd></div>
+            <div><dt>截面炸板</dt><dd class="mono">{{ snapshot?.broken ?? '—' }}<template v-if="snapshot">（{{ ratioPct(snapshot.brokenRate, 0) }}）</template></dd></div>
+            <div><dt>截面最高板</dt><dd class="mono">{{ snapshot?.maxHeight ?? '—' }}</dd></div>
+            <template v-if="closeReport">
+              <div><dt>定稿涨停 / 跌停</dt><dd class="mono">{{ closeReport.upCount ?? '—' }} / {{ closeReport.downCount ?? '—' }}</dd></div>
+              <div><dt>定稿炸板 / 最高板</dt><dd class="mono">{{ closeReport.brokenCount ?? '—' }} / {{ closeReport.maxHeight ?? '—' }}</dd></div>
+            </template>
+            <div><dt>我的成交 ({{ activeBook }})</dt><dd class="mono">{{ journalAvailable ? now.trades.length : '—' }} 笔</dd></div>
           </dl>
 
           <div class="col">
-            <span class="col__t">已封板 {{ now.sealed.length }} 只</span>
+            <span class="col__t">曾封板 {{ boardsAvailable ? now.sealed.length : '—' }} 只（含已炸板）</span>
             <ul class="list">
               <li
                 v-for="s in now.sealed.slice(0, 10)"
@@ -382,8 +405,8 @@ onBeforeUnmount(() => {
                 <SymbolName :code="a.symbol" mode="inline" :clickable="false" />
                 <span class="mono t3">{{ a.kind === 'limit_up' ? '封板' : a.kind === 'break' ? '开板' : '急拉' }} {{ a.pct != null ? `${a.pct.toFixed(1)}%` : '' }}</span>
                 <span class="item-acts" @click.stop>
-                  <NtButton size="sm" variant="quiet" data-testid="replay-row-kline-btn" @click="openIntradayReplay(a.symbol, a.time, '', a.kind)">回放</NtButton>
-                  <NtButton size="sm" variant="quiet" data-testid="replay-row-snapshot-btn" @click="openDecisionSnap(a.symbol, a.time, '', a.kind)">决策快照</NtButton>
+                  <NtButton size="sm" variant="quiet" data-testid="replay-row-kline-btn" @click="openIntradayReplay(a.symbol, a.time, '', alertLabel(a.kind))">回放</NtButton>
+                  <NtButton size="sm" variant="quiet" data-testid="replay-row-snapshot-btn" @click="openDecisionSnap(a.symbol, a.time, '', alertLabel(a.kind))">决策快照</NtButton>
                 </span>
               </li>
             </ul>

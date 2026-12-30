@@ -26,6 +26,9 @@ func (c *Collector) CollectSecurities(ctx context.Context, only string) (Collect
 	day := dateOf(c.now())
 	n, err := c.repo.UpsertSecurities(ctx, items, src, ready(DomainSecurity, day, len(items), src, false))
 	if err == nil {
+		c.expectMu.Lock()
+		c.expected = nil
+		c.expectMu.Unlock()
 		// 更名史缺失时回测把历史 ST 全当成非 ST；取不到只告警，不影响当日名单。
 		if err := c.collectNameChanges(ctx, day); err != nil && ctx.Err() == nil {
 			c.log.Warnf("name history: %v", err)

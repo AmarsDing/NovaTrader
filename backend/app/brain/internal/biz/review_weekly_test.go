@@ -233,6 +233,25 @@ func TestGenerateWeeklyReviewScrubCountsFabricatedNumbers(t *testing.T) {
 	}
 }
 
+func TestWeeklyYearEndRead(t *testing.T) {
+	uc, _, rv := newWeeklyEnv(t, weeklyReply)
+	// 年末周查找最后交易日会跨到下一年，必须跳过元旦并留在本周内。
+	yearEnd, err := uc.weekLastOpenDay(weeklyDay(t, "2026-12-29"))
+	if err != nil || yearEnd.Format("2006-01-02") != "2026-12-31" {
+		t.Fatalf("跨年周应落在 12 月 31 日：%v %v", yearEnd, err)
+	}
+	ctx := context.Background()
+	if err := rv.SaveReview(ctx, yearEnd, "ai_week", "跨年周复盘", nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, date := range []string{"2026-12-28", "2026-12-29", "2027-01-01"} {
+		content, _, _, _, effective, err := uc.Review(ctx, weeklyDay(t, date), "ai_week")
+		if err != nil || !effective.Equal(yearEnd) || content != "跨年周复盘" {
+			t.Fatalf("%s 读取跨年周报失败：%s %q %v", date, effective, content, err)
+		}
+	}
+}
+
 func TestWeeklyCalendarHelpers(t *testing.T) {
 	uc, _, _ := newWeeklyEnv(t, weeklyReply)
 	// 周五是本周最后交易日；周三不是。

@@ -471,8 +471,8 @@ export function adaptSeatStatsToUnified(reply: SeatStatsReply | null | undefined
     winRateT5: r.sampleT5 > 0 ? r.winRateT5 : null,
     avgRetT5: r.sampleT5 > 0 ? r.avgRetT5 : null,
     sampleT5: r.sampleT5,
-    scope: '1d',
-    netBuyAmount: null,
+    scope: r.scope ?? '1d',
+    netBuyAmount: r.netBuyAmount ?? null,
     tradeDate: reply.tradeDate || r.asOf || '',
   }))
 }

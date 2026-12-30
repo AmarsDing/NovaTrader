@@ -5,7 +5,7 @@
  * 世界坐标约定：y 向下增长，单位是「未缩放的 CSS 像素」。
  * 视口变换：screen = world * scale + offset。
  */
-import { funnelRate, funnelWidths, FUNNEL_MIN_W, type FunnelModel } from './funnel'
+import { funnelRate, funnelWidths, FUNNEL_MAX_W, FUNNEL_MIN_W, type FunnelModel } from './funnel'
 import { PALETTE } from '../theme/tokens'
 import type { NodeStatus, Pulse, SceneGraph, SceneNode } from './types'
 
@@ -335,7 +335,7 @@ export function buildStage(graph: SceneGraph, options?: StageOptions): StageLayo
     })
   }
 
-  return { nodes, edges, columns, bounds: stageBounds(nodes, funnel), funnel }
+  return { nodes, edges, columns, bounds: stageBounds(nodes, funnel?.band), funnel }
 }
 
 /** 主干束线判定：被漏斗光带取代的三段（扫描→四维、四维→综合、综合→信号） */
@@ -456,7 +456,16 @@ export function reCurve(edge: StageEdgeLayout, rects: ReadonlyMap<string, StageR
   return fiberCurves(from, to, edge.outIndex, edge.outCount, edge.inIndex, edge.inCount, edge.id)
 }
 
-function stageBounds(nodes: StageNodeLayout[], funnel?: StageFunnelLayout | null): StageRect {
+/** 初始和重置共用核心链路取景。接入列只取首张定位，其余可平移查看；
+ * 按漏斗最大厚度预留空间，异步采样后不改变取景范围。 */
+export function overviewBounds({ nodes, funnel }: StageLayout): StageRect {
+  const firstSource = nodes.find((item) => item.domain === 'source')
+  const core = nodes.filter((item) => item.domain !== 'source' || item === firstSource)
+  const band = funnel ? { ...funnel.band, h: FUNNEL_MAX_W + FUNNEL_LABEL_DROP } : undefined
+  return stageBounds(core, band)
+}
+
+function stageBounds(nodes: StageNodeLayout[], band?: StageRect): StageRect {
   if (nodes.length === 0) return { x: 0, y: 0, w: 1280, h: 560 }
   let minX = Infinity
   let minY = Infinity
@@ -469,10 +478,10 @@ function stageBounds(nodes: StageNodeLayout[], funnel?: StageFunnelLayout | null
     maxY = Math.max(maxY, item.rect.y + item.rect.h)
   }
   /* S3：光带与侧漏收集线纳入取景，避免被裁出画面 */
-  if (funnel) {
-    minX = Math.min(minX, funnel.band.x)
-    maxX = Math.max(maxX, funnel.band.x + funnel.band.w + FUNNEL_COLLECTOR_DX)
-    maxY = Math.max(maxY, funnel.band.y + funnel.band.h + FUNNEL_LEAK_DROP)
+  if (band) {
+    minX = Math.min(minX, band.x)
+    maxX = Math.max(maxX, band.x + band.w + FUNNEL_COLLECTOR_DX)
+    maxY = Math.max(maxY, band.y + band.h + FUNNEL_LEAK_DROP)
   }
   return { x: minX - 32, y: minY - 56, w: maxX - minX + 64, h: maxY - minY + 96 }
 }

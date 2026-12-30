@@ -230,7 +230,7 @@ func (s *MarketService) GetQuote(ctx context.Context, req *v1.GetQuoteRequest) (
 		LimitUpPrice: q.LimitUp, LimitDownPrice: q.LimitDown, NoLimit: q.NoLimit,
 		High_52W: q.High52, Low_52W: q.Low52, // proto high_52w/low_52w 的 Go 生成名（*float64 缺省直传）
 		VolumeRatio: q.VolumeRatio,
-		Source: q.Source, AsOf: fmtTime(q.AsOf), Stale: q.Stale, Found: q.Found,
+		Source:      q.Source, AsOf: fmtTime(q.AsOf), Stale: q.Stale, Found: q.Found,
 	}
 	for _, l := range q.Bid {
 		out.Bid = append(out.Bid, &v1.QuoteLevel{Price: l[0], Volume: int64(l[1])})
@@ -648,7 +648,7 @@ func (s *MarketService) GetSeatStats(ctx context.Context, req *v1.GetSeatStatsRe
 	if err != nil {
 		return nil, err
 	}
-	report, err := s.uc.SeatStatsSnapshot(ctx, day, int(req.GetTop()))
+	report, err := s.uc.SeatStatsByScope(ctx, day, int(req.GetTop()), req.GetSplitScopes())
 	if err != nil {
 		return nil, internal(err)
 	}
@@ -661,7 +661,7 @@ func (s *MarketService) GetSeatStats(ctx context.Context, req *v1.GetSeatStatsRe
 			Lookback: int32(r.Lookback), Sample: int32(r.Sample), SampleT5: int32(r.SampleT5),
 			WinRateT1: r.WinRateT1, AvgRetT1: r.AvgRetT1, MedRetT1: r.MedRetT1,
 			WinRateT5: r.WinRateT5, AvgRetT5: r.AvgRetT5, MedRetT5: r.MedRetT5,
-			Source: r.Source,
+			Source: r.Source, Scope: r.Scope, NetBuyAmount: r.NetBuy,
 		})
 	}
 	return reply, nil

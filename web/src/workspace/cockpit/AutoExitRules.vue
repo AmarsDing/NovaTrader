@@ -477,8 +477,10 @@ defineExpose({ load })
           </table>
         </div>
 
-        <p v-else class="exit-card__blank">
-          {{ rules.length ? '当前筛选状态下无卖出条件。' : '暂无活跃卖出条件。在上方选模拟盘持仓与条件类型挂上。' }}
+        <p v-else class="exit-card__blank" role="status">
+          <template v-if="statusFilter !== 'all'">暂无{{ EXIT_STATUS_LABEL[statusFilter] }}的卖出条件。</template>
+          <template v-else-if="isSim && holdingOptions.length">暂无卖出条件。在上方选择模拟盘持仓与条件类型。</template>
+          <template v-else>暂无卖出条件。</template>
         </p>
       </template>
     </div>

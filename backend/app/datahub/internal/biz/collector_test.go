@@ -38,6 +38,21 @@ func (s *snapshotMemoryStore) WriteSnapshots(_ context.Context, items []Snapshot
 }
 
 func (s *snapshotMemoryStore) Meta(context.Context) (SnapshotMeta, error) { return s.meta, nil }
+
+func TestClosingSnapshotFailover(t *testing.T) {
+	closeAt := time.Date(2026, 12, 29, 15, 0, 0, 0, shanghai())
+	before := &fakeSnap{name: SourceTencent, items: []Snapshot{{Symbol: "600519.SH", Time: closeAt.Add(-time.Second), Last: 1532}}}
+	after := &fakeSnap{name: SourceSina, items: []Snapshot{{Symbol: "600519.SH", Time: closeAt, Last: 1532, Volume: 2310170, Amount: 3541094681}}}
+	p := testPipe(t, []Source{before, after}, before.name, after.name)
+	store := &snapshotMemoryStore{}
+	c := NewCollector(p, &snapshotIssueRepo{}, store, nil, nil, nil, Options{MinSnapshotCount: 1}, log.DefaultLogger)
+	c.now = func() time.Time { return closeAt.Add(2 * time.Minute) }
+	meta, err := c.CollectSnapshot(context.Background())
+	if err != nil || meta.Source != SourceSina || len(store.items) != 1 || store.items[0].Stale || !store.items[0].Time.Equal(closeAt) {
+		t.Fatalf("meta=%+v items=%+v err=%v", meta, store.items, err)
+	}
+}
+
 func (s *snapshotMemoryStore) MarkStale(_ context.Context, meta SnapshotMeta) error {
 	s.meta = meta
 	for i := range s.items {
@@ -98,5 +113,16 @@ func TestCollectSnapshotAllStaleMarksPreviousBatch(t *testing.T) {
 	meta, err := c.CollectSnapshot(context.Background())
 	if err == nil || !meta.Stale || store.writes != 0 || !store.items[0].Stale || len(repo.issues) != 2 {
 		t.Fatalf("meta=%+v store=%+v issues=%+v err=%v", meta, store, repo.issues, err)
+	}
+}
+
+func TestSnapshotNumeratorUsesFreshActiveStocks(t *testing.T) {
+	now := time.Now()
+	items := []Snapshot{{Symbol: "600519.SH", Last: 12, Time: now}, {Symbol: "600519.SH", Last: 12, Time: now}, {Symbol: "000300.SH", Last: 1000, Time: now}, {Symbol: "000001.SZ", Last: 11, Time: now, Stale: true}, {Symbol: "300750.SZ", Last: 1, Time: now}}
+	if got := freshStocks(items, map[string]bool{"600519.SH": true, "000001.SZ": true}); got != 1 {
+		t.Fatal(got)
+	}
+	if _, _, err := CheckSnapshots(items, SnapshotRules{Now: now}); err == nil {
+		t.Fatal("duplicate data")
 	}
 }

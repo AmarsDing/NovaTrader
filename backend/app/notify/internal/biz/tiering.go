@@ -464,6 +464,12 @@ const (
 	digestLines = 12
 )
 
+type digestQueue interface {
+	QueueCount(context.Context) (int, error)
+	QueueWindow(context.Context) ([]Message, error)
+	SealDigest(context.Context, Message, []int) (Message, bool, error)
+}
+
 // digest 在盘前、午间、盘后各把攒下的提醒合成一条。没有内容就不发。
 func (p *Pipeline) digest(ctx context.Context, now time.Time) error {
 	ts := p.tierStore()
@@ -482,7 +488,14 @@ func (p *Pipeline) digest(ctx context.Context, now time.Time) error {
 		if now.Before(at) || now.Sub(at) > digestLate {
 			continue
 		}
-		rows, err := p.store.ListStatus(ctx, StatusQueued)
+		q, durable := p.store.(digestQueue)
+		var rows []Message
+		var err error
+		if durable {
+			rows, err = q.QueueWindow(ctx)
+		} else {
+			rows, err = p.store.ListStatus(ctx, StatusQueued)
+		}
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -490,6 +503,19 @@ func (p *Pipeline) digest(ctx context.Context, now time.Time) error {
 		msg := buildDigest(id, slot.name, rows)
 		msg.CreatedAt = now
 		msg.Fields["tier"], msg.Fields["tier_kind"] = TierToday, "digest"
+		if durable {
+			ids := make([]int, 0, len(rows))
+			for _, r := range rows {
+				ids = append(ids, r.ID)
+			}
+			msg.Fields["watermark"] = strconv.Itoa(ids[len(ids)-1])
+			msg.Fields["queued_count"] = strconv.Itoa(len(ids))
+			row, dup, err := q.SealDigest(ctx, msg, ids)
+			if err != nil || dup {
+				return err
+			}
+			return p.deliver(ctx, row)
+		}
 		row, dup, err := p.store.Insert(ctx, msg)
 		if err != nil {
 			return err
@@ -676,11 +702,19 @@ func (p *Pipeline) TierStatus(ctx context.Context) (TierStatus, error) {
 			out.Overrides = append(out.Overrides, r)
 		}
 	}
-	queued, err := p.store.ListStatus(ctx, StatusQueued)
-	if err != nil {
-		return out, err
+	if q, ok := p.store.(digestQueue); ok {
+		count, err := q.QueueCount(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.Queued = count
+	} else {
+		queued, err := p.store.ListStatus(ctx, StatusQueued)
+		if err != nil {
+			return out, err
+		}
+		out.Queued = len(queued)
 	}
-	out.Queued = len(queued)
 	recent, err := ts.ListSince(ctx, now.AddDate(0, 0, -30), 5000)
 	if err != nil {
 		return out, err

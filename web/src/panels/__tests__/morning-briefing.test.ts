@@ -70,6 +70,24 @@ describe('晨报面板（W2b.b 报告卡接线）', () => {
     expect(wrapper!.text()).not.toContain('头版 ·')
   })
 
+  it('按原顺序展示文字风险提示，明确本期没有结构化计划', async () => {
+    const risks = ['高位股分歧加大', '成交量下降']
+    mock.req.mockResolvedValue({ ...RAW, risks })
+    await mountPanel()
+    expect(wrapper!.findAll('.plain li').map((item) => item.text())).toEqual(risks)
+    expect(wrapper!.text()).toContain('本期晨报仅提供文字风险提示，未提供结构化风险计划。')
+    expect(reportOf().riskPlan).toBeNull()
+  })
+
+  it('降级晨报没有风险文字时不显示空列表，也不暗示已有风险提示', async () => {
+    mock.req.mockResolvedValue({ ...RAW, degraded: true, risks: [], reason: '模型不可用' })
+    await mountPanel()
+    expect(wrapper!.text()).toContain('降级原因：模型不可用')
+    expect(wrapper!.text()).toContain('本期晨报未提供风险提示或结构化风险计划。')
+    expect(wrapper!.find('.plain').exists()).toBe(false)
+    expect(reportOf().riskPlan).toBeNull()
+  })
+
   it('404=这一天还没有晨报：不挂卡、不报错引导', async () => {
     mock.req.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }))
     await mountPanel()

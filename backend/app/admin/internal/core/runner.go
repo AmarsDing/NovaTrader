@@ -57,7 +57,7 @@ func NewRunner(audit *data.AuditStore, store scheduler.Store, bus *events.Bus, l
 	r.sched = scheduler.New(tradecal.Default, store, scheduler.Job{
 		// 每日 03:30（上海）逻辑备份，不限交易日；错过时点 12h 内补跑。
 		Name: jobBackup, Spec: "30 3 * * *",
-		Timeout: 12 * time.Minute, Retry: 1, MaxDelay: 12 * time.Hour,
+		Timeout: 65 * time.Minute, Retry: 0, MaxDelay: 12 * time.Hour,
 		Run: func(ctx context.Context) error {
 			res, err := audit.Backup(ctx)
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"server/pkg/ashare"
 	"server/pkg/events"
 	"server/pkg/metrics"
 	"server/pkg/observe"
@@ -29,8 +30,12 @@ var (
 
 // Options 是采集参数，零值用默认值。
 type Options struct {
-	StaleAfter       time.Duration
-	SnapshotTimeout  time.Duration
+	StaleAfter      time.Duration
+	SnapshotTimeout time.Duration
+	// SnapshotHedgeAfter 只在前两位为独立快照源时启用，0 沿用串行调用。
+	SnapshotHedgeAfter time.Duration
+	// MinVenueCoverage 分别检查沪、深、北的有效个股，避免全市场比例掩盖单个市场缺失。
+	MinVenueCoverage float64
 	MinSnapshotCount int
 	// MaxBarPct 相对前收的涨跌幅超过它记异常值，默认 0.31（北交所 30% 加容差）
 	MaxBarPct float64
@@ -84,26 +89,41 @@ type Collector struct {
 	selfheal  selfhealState // D2 对账自修复窗口（内存近似，见 reconcile_selfheal.go）
 	sunkDone  sunkDoneState // D10 确认回执的进程级已裁决集（见 backfill_sunk.go）
 
-	expectMu    sync.Mutex // expectDay/expectCount 按日缓存锁（快照轮 3 秒一轮：成功后当日直取缓存；失败故意不入负缓存、每轮重查——当日一旦取到分母即刻生效，避免整轮自封覆盖率缺口）
-	expectDay   string
-	expectCount int
+	expectMu  sync.Mutex // expectDay/expected 按日缓存锁（快照轮 3 秒一轮：成功后当日直取缓存；失败故意不入负缓存、每轮重查——当日一旦取到分母即刻生效，避免整轮自封覆盖率缺口）
+	expectDay string
+	expected  map[string]bool
 }
 
-// expectSymbolCount 返回当日活跃代码数（快照覆盖率分母），按日缓存；取不到时 ok=false，
-// 调用方只做可见性标记，绝不把未知当满覆盖。
-func (c *Collector) expectSymbolCount(ctx context.Context, day time.Time) (int, bool) {
+// 缓存只读证券集合。名录刷新成功后立即失效，空或失败的查询不入缓存。
+func (c *Collector) expectedSymbols(ctx context.Context, day time.Time) map[string]bool {
 	key := dateOf(day).Format("2006-01-02")
 	c.expectMu.Lock()
 	defer c.expectMu.Unlock()
-	if c.expectDay == key {
-		return c.expectCount, c.expectCount > 0
+	if c.expectDay == key && len(c.expected) > 0 {
+		return c.expected
 	}
 	syms, err := c.repo.ActiveSymbols(ctx, day)
-	if err != nil || len(syms) == 0 {
-		return 0, false
+	if err != nil {
+		return nil
 	}
-	c.expectDay, c.expectCount = key, len(syms)
-	return c.expectCount, true
+	want := make(map[string]bool, len(syms))
+	for _, sym := range syms {
+		if ashare.IsAStock(sym) {
+			want[sym] = true
+		}
+	}
+	c.expectDay, c.expected = key, want
+	return want
+}
+
+func freshStocks(items []Snapshot, expected map[string]bool) int {
+	seen := make(map[string]bool, len(items))
+	for _, v := range items {
+		if !v.Stale && v.Last > 0 && !v.Time.IsZero() && (expected[v.Symbol] || len(expected) == 0 && ashare.IsAStock(v.Symbol)) {
+			seen[v.Symbol] = true
+		}
+	}
+	return len(seen)
 }
 
 // sunkDoneState 记录已经裁决过的 sunk 任务 ID（确认/登记重查/终止周期均终态）。
@@ -159,7 +179,7 @@ type CollectSummary struct {
 }
 
 // CollectSnapshot 采一轮全市场快照写 Redis，发 market.snapshot。FR-01-04。
-// 只在集合竞价和连续竞价时段调用；调用方用 Session 判断。
+// 由调用方按交易时段和收盘补采窗口调度。
 func (c *Collector) CollectSnapshot(ctx context.Context) (SnapshotMeta, error) {
 	finish := observe.ForService("datahub").Op("snapshot_collect").Begin()
 	meta, err := c.collectSnapshot(ctx)
@@ -174,35 +194,15 @@ func (c *Collector) collectSnapshot(ctx context.Context) (SnapshotMeta, error) {
 		return SnapshotMeta{}, err
 	}
 	rules := SnapshotRules{Now: start, StaleAfter: c.opt.StaleAfter, Trading: InQuoteSession(sess), MinCount: c.opt.MinSnapshotCount}
-	var issues []Issue
-	var attemptedSource string
+	if sess.Phase == tradecal.PostClose {
+		rules.CloseAt = dateOf(start).Add(15 * time.Hour)
+	}
+	expected := c.expectedSymbols(ctx, start)
+	result := c.fetchSnapshots(ctx, rules, expected)
+	batch, src, issues, err := result.batch, result.source, result.issues, result.err
+	attemptedSource := result.attempted
+	fresh := result.fresh
 	var newest time.Time
-	batch, src, err := Run(ctx, c.p, DomainSnapshot, RunOptions{Timeout: c.opt.SnapshotTimeout},
-		func(ctx context.Context, s Source) (*SnapshotBatch, error) {
-			attemptedSource = s.Name()
-			b, err := s.(SnapshotSource).Snapshots(ctx, nil)
-			return &b, err
-		},
-		func(b *SnapshotBatch) error {
-			rules.Now = c.now()
-			clean, iss, err := CheckSnapshots(b.Items, rules)
-			b.Items = clean
-			if err != nil {
-				check := CheckCompleteness
-				var stale *StaleError
-				if errors.As(err, &stale) {
-					check = CheckStale
-				} else if len(clean) == 0 {
-					check = CheckEmpty
-				}
-				iss = append(iss, Issue{Check: check, Severity: "error", Message: err.Error()})
-			}
-			for i := range iss {
-				iss[i].Source = attemptedSource
-			}
-			issues = append(issues, iss...)
-			return err
-		})
 	if err != nil {
 		snapFailures.Inc()
 		c.saveIssues(ctx, DomainSnapshot, attemptedSource, dateOf(start), issues)
@@ -226,14 +226,16 @@ func (c *Collector) collectSnapshot(ctx context.Context) (SnapshotMeta, error) {
 	meta := SnapshotMeta{AsOf: asOf, Source: src, Count: len(batch.Items), LatencyMs: asOf.Sub(start).Milliseconds(), Seq: c.seq.Add(1)}
 	// 覆盖率双闸上档（vibe 语义）：不可用闸由 SnapshotRules.MinCount 在清洗阶段执行（默认 3000≈半数市场），
 	// 这里补 partial 档与覆盖率可见性——低覆盖原样进 M02/brain 是「小样本冒充全市场」假阳性通道。
-	if n, ok := c.expectSymbolCount(ctx, start); ok {
-		cov := float64(len(batch.Items)) / float64(n)
+	if n := len(expected); n > 0 {
+		cov := float64(fresh) / float64(n)
 		meta.Coverage = &cov
 		if cov < c.opt.CompletenessPartial {
 			meta.Partial = true
 			issues = append(issues, Issue{Check: CheckCompleteness, Severity: "warn",
-				Message: fmt.Sprintf("快照覆盖 %.1f%%（%d/%d），按 partial 标记", cov*100, len(batch.Items), n)})
+				Message: fmt.Sprintf("快照覆盖 %.1f%%（%d/%d），按 partial 标记", cov*100, fresh, n)})
 		}
+	} else {
+		meta.Partial = true
 	}
 	if err := c.snap.WriteSnapshots(ctx, batch.Items, meta); err != nil {
 		return meta, fmt.Errorf("datahub: write snapshots: %w", err)

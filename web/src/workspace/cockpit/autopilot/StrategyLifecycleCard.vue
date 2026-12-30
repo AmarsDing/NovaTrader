@@ -60,13 +60,23 @@ let ctrl: AbortController | null = null
 
 const isLoaded = computed(() => status.value === 'ready' && overview.value != null)
 
+// 服务端返回 S0_Incubate 等完整枚举。只在展示和筛选时取短码，裁决仍传原值。
+function stageCode(value: string) {
+  return value.trim().toUpperCase().split('_', 1)[0]
+}
+
+function stageLabel(value: string) {
+  const stage = CANONICAL_STAGES.find((s) => s.stage === stageCode(value))
+  return stage ? `${stage.stage} ${stage.shortLabel}` : '阶段待核对'
+}
+
 const stageNodes = computed(() => {
-  const metaMap = new Map(overview.value?.stages.map((s) => [s.stage.toUpperCase(), s]) ?? [])
+  const metaMap = new Map(overview.value?.stages.map((s) => [stageCode(s.stage), s]) ?? [])
   const strategies = overview.value?.strategies ?? []
 
   return CANONICAL_STAGES.map((def) => {
     const meta = metaMap.get(def.stage)
-    const items = strategies.filter((s) => s.currentStage.toUpperCase() === def.stage)
+    const items = strategies.filter((s) => stageCode(s.currentStage) === def.stage)
     const hasBlocker = items.some((s) => s.blockers.length > 0 || s.checks.some((c) => c.status === 'fail'))
     const hasRetrain = items.some((s) => s.retrainTrigger?.triggered)
     const hasPromote = items.some((s) => s.transition === 'promote')
@@ -91,7 +101,7 @@ const stageNodes = computed(() => {
 const filteredStrategies = computed<LifecycleDecisionItem[]>(() => {
   const all = overview.value?.strategies ?? []
   if (!selectedStage.value) return all
-  return all.filter((s) => s.currentStage.toUpperCase() === selectedStage.value)
+  return all.filter((s) => stageCode(s.currentStage) === selectedStage.value)
 })
 
 function toggleStage(stage: string) {
@@ -187,7 +197,7 @@ async function triggerEvaluate(item: LifecycleDecisionItem): Promise<void> {
       }
       toast.success(
         '生命周期门禁已复核',
-        `${res.data.strategy}：${res.data.currentStage} → ${res.data.nextStage || res.data.currentStage}（${transitionMeta(res.data.transition).label}）`,
+        `${res.data.strategy}：${stageLabel(res.data.currentStage)} → ${stageLabel(res.data.nextStage || res.data.currentStage)}（${transitionMeta(res.data.transition).label}）`,
       )
     } else if (res.offline) {
       status.value = 'offline'
@@ -330,9 +340,9 @@ defineExpose({ load })
                 <div class="lc__row-main">
                   <strong class="lc__strat">{{ item.strategy }}</strong>
                   <span class="lc__flow nt-tabular">
-                    {{ item.currentStage }}
-                    <template v-if="item.nextStage && item.nextStage !== item.currentStage">
-                      → {{ item.nextStage }}
+                    {{ stageLabel(item.currentStage) }}
+                    <template v-if="item.nextStage && stageCode(item.nextStage) !== stageCode(item.currentStage)">
+                      → {{ stageLabel(item.nextStage) }}
                     </template>
                   </span>
                   <NtBadge :tone="transitionMeta(item.transition).tone">
@@ -399,7 +409,7 @@ defineExpose({ load })
               <tr v-for="item in filteredStrategies" :key="item.strategy">
                 <td class="lc__strat">{{ item.strategy }}</td>
                 <td class="nt-tabular">
-                  {{ item.currentStage }}<template v-if="item.nextStage && item.nextStage !== item.currentStage">→{{ item.nextStage }}</template>
+                  {{ stageLabel(item.currentStage) }}<template v-if="item.nextStage && stageCode(item.nextStage) !== stageCode(item.currentStage)">→{{ stageLabel(item.nextStage) }}</template>
                 </td>
                 <td>
                   <NtBadge :tone="transitionMeta(item.transition).tone">

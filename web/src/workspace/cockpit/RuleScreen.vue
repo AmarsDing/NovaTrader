@@ -6,7 +6,7 @@
  * - 统一收口 Obsidian .nt-terminal-card + 34px .nt-card-head + 28px .nt-card-subbar；
  * - 所有网络请求经 withOfflineSettlement 包装，严守「只试扫、不出信号、不写候选池（autoExecute: false）」。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { askBrain } from '@/api/brain'
 import { tryRule, type TryRuleResult } from '@/api/strategy'
 import SymbolName from '@/display/SymbolName.vue'
@@ -20,9 +20,9 @@ import {
   parseLocalRule,
   RULE_PRESETS,
   rulePrompt,
-  type RuleDef,
   type RulePreset,
 } from '@/view/rule-text'
+import { parseRuleDraft } from '@/view/rule-draft'
 import { messageOf, price } from '@/utils/format'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 
@@ -45,14 +45,36 @@ const note = ref('')
 const result = ref<TryRuleResult | null>(null)
 const full = ref(false)
 
-const parsed = computed<RuleDef | null>(() => {
-  try {
-    const d = JSON.parse(code.value) as RuleDef
-    return d && d.version === 1 && d.filter ? d : null
-  } catch {
-    return null
-  }
-})
+const parsed = computed(() => parseRuleDraft(code.value))
+const editorOpen = ref(false)
+const accepted = ref(false)
+const canTry = computed(() => !!parsed.value && accepted.value && !busy.value && !tryBusy.value)
+let draftRevision = 0
+let scanRevision = 0
+
+watch([sentence, code, full], () => {
+  scanRevision++
+  result.value = null
+  err.value = ''
+}, { flush: 'sync' })
+
+watch([sentence, code], () => {
+  draftRevision++
+  accepted.value = false
+  note.value = ''
+}, { flush: 'sync' })
+
+watch(sentence, () => {
+  code.value = ''
+  if (editorOpen.value) note.value = '条件已更改，请重新转译或编辑规则。'
+}, { flush: 'sync' })
+
+function acceptRule(value: string, message: string) {
+  code.value = value
+  editorOpen.value = true
+  accepted.value = !!parsed.value
+  note.value = accepted.value ? message : ''
+}
 
 const validAnchorId = computed<number>(() => {
   const n = Number(props.decisionId)
@@ -61,8 +83,7 @@ const validAnchorId = computed<number>(() => {
 
 function applyPreset(p: RulePreset) {
   sentence.value = p.sentence
-  code.value = JSON.stringify(p.def, null, 2)
-  note.value = `已载入机构预设「${p.label}」，请核对中文翻译后点击「试扫」。`
+  acceptRule(JSON.stringify(p.def, null, 2), `已载入「${p.label}」`)
   err.value = ''
   result.value = null
 }
@@ -70,6 +91,10 @@ function applyPreset(p: RulePreset) {
 async function translate() {
   const s = sentence.value.trim()
   if (!s || busy.value) return
+  accepted.value = false
+  editorOpen.value = true
+  code.value = ''
+  const revision = ++draftRevision
   busy.value = true
   err.value = ''
   note.value = ''
@@ -79,8 +104,7 @@ async function translate() {
     // 1. 优先本地白名单确定性解析（零 LLM 调用，零 ad-hoc analyzeBrain 依赖）
     const local = parseLocalRule(s)
     if (local) {
-      code.value = local.code
-      note.value = '已通过本地白名单规则引擎确定性生成声明式 JSON，确认无误后点击「试扫」。'
+      acceptRule(local.code, '本地转译完成')
       return
     }
 
@@ -90,16 +114,16 @@ async function translate() {
         () => askBrain({ decision_id: validAnchorId.value, question: rulePrompt(s), pane: 'rule-screen' }),
         { timeoutMs: 8000, fastFailIfOffline: false },
       )
+      if (revision !== draftRevision) return
       if (!res.ok) {
         err.value = res.reason
         return
       }
       const extracted = extractRule(res.data.answer)
       if (extracted) {
-        code.value = extracted.code
-        note.value = '已由智脑生成声明式规则 JSON，请核对中文翻译后再试扫。'
+        acceptRule(extracted.code, '智脑转译完成')
       } else {
-        note.value = res.data.aiDegraded
+        err.value = res.data.aiDegraded
           ? `模型降级（${res.data.reason || '未配置'}），请选择上方预设或直接编辑规则 JSON。`
           : '未能从回复中提取有效声明式规则，可直接使用上方预设模板或手工编辑 JSON。'
       }
@@ -107,26 +131,28 @@ async function translate() {
     }
 
     // 3. 无既有锚点且本地未命中关键词：绝不隐式伪造 analyzeBrain('600519.SH')，引导预设或 JSON 编辑
-    note.value = '暂未匹配标准白名单句式（支持量比/换手率/涨跌幅/连板/竞价涨幅/板块排名/均线），可点选上方预设或直接修改 JSON。'
-    if (!code.value) {
-      code.value = JSON.stringify(RULE_PRESETS[0]!.def, null, 2)
-    }
+    err.value = '暂未匹配选股条件，请改写、选择预设或编辑并采用 JSON。'
   } catch (e) {
-    err.value = messageOf(e)
+    if (revision === draftRevision) err.value = messageOf(e)
   } finally {
     busy.value = false
   }
 }
 
 async function runTry() {
-  if (!code.value.trim() || tryBusy.value) return
+  if (!canTry.value) return
+  const revision = ++scanRevision
+  const rule = code.value
+  const market = full.value
   tryBusy.value = true
   err.value = ''
+  result.value = null
   try {
-    const res = await withOfflineSettlement(() => tryRule(code.value, [], full.value), {
+    const res = await withOfflineSettlement(() => tryRule(rule, [], market), {
       timeoutMs: 6000,
       fastFailIfOffline: false,
     })
+    if (revision !== scanRevision) return
     if (res.ok) {
       result.value = res.data
     } else {
@@ -134,6 +160,7 @@ async function runTry() {
       result.value = null
     }
   } catch (e) {
+    if (revision !== scanRevision) return
     err.value = messageOf(e)
     result.value = null
   } finally {
@@ -173,7 +200,6 @@ async function runTry() {
           {{ p.label }}
         </button>
       </div>
-      <span class="nt-tabular t3 rs__sub-meta">白名单 DSL v1</span>
     </div>
 
     <div class="rs__body">
@@ -188,23 +214,25 @@ async function runTry() {
         <NtButton type="submit" size="sm" variant="primary" :loading="busy">转成规则</NtButton>
       </form>
 
-      <p v-if="note" class="rs__note">{{ note }}</p>
+      <p v-if="note" class="rs__note" role="status">{{ note }}</p>
 
-      <template v-if="code || note">
+      <template v-if="editorOpen">
         <p v-if="parsed" class="rs__text">
           <strong>{{ parsed.title || parsed.name }}</strong>：{{ exprText(parsed.filter) }}
         </p>
-        <p v-else-if="code" class="rs__note">规则 JSON 格式不对（要有 version=1、name、filter）。</p>
+        <p v-else-if="code" class="rs__err" role="alert">规则 JSON 格式不对，请核对版本、名称、持有天数和表达式。</p>
         <textarea
           v-model="code"
           class="rs__code"
           rows="6"
           spellcheck="false"
           aria-label="规则 JSON"
-          placeholder='{"version":1,"name":"dsl_x","filter":{...},"score":{"base":50}}'
+          :aria-invalid="!!code && !parsed"
+          placeholder='{"version":1,"name":"dsl_x","hold_days":2,"filter":{...}}'
         />
         <div class="rs__acts">
-          <NtButton size="sm" :loading="tryBusy" :disabled="!code.trim()" @click="runTry">试扫</NtButton>
+          <NtButton v-if="!accepted" size="sm" :disabled="!parsed || busy" @click="acceptRule(code, '已采用手动规则')">采用 JSON</NtButton>
+          <NtButton size="sm" :loading="tryBusy" :disabled="!canTry" @click="runTry">试扫</NtButton>
         </div>
       </template>
 
@@ -247,15 +275,15 @@ async function runTry() {
 }
 
 .rs__presets {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
 }
 
 .rs__preset {
   height: 20px;
-  padding: 0 8px;
+  padding: 0 4px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-1);
   background: var(--nt-data-bg);
@@ -272,9 +300,9 @@ async function runTry() {
   color: var(--nt-text-1);
 }
 
-.rs__sub-meta {
-  font-size: var(--nt-fs-micro);
-  white-space: nowrap;
+.rs__preset:focus-visible {
+  outline: 2px solid var(--nt-accent);
+  outline-offset: 4px;
 }
 
 .rs__body {
@@ -310,6 +338,7 @@ async function runTry() {
 }
 
 .rs__text {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--nt-fs-caption);
   line-height: 18px;

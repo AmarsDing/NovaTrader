@@ -13,6 +13,7 @@ import {
   type WhatIfRequest,
   type WhatIfResult,
 } from '@/api/arena'
+import { ApiError } from '@/api/http'
 import { getAccount, listPositions } from '@/api/trade'
 import { useAccountStore } from '@/stores/account'
 import { useSecurityStore } from '@/stores/security'
@@ -45,7 +46,6 @@ const useDemoPortfolio = ref(false)
 
 const loading = ref(false)
 const fallbackUsed = ref(false)
-const offlineReason = ref('')
 const result = ref<WhatIfResult | null>(null)
 const rawPositions = ref<WhatIfPositionInput[]>([])
 /** 行业从证券资料补：缺行业时后端与本地都按「综合」算，出口管制等行业冲击会对真实持仓完全不起作用。 */
@@ -109,6 +109,8 @@ function dominantFactor(breakdown: Record<string, number | null>): string {
   return `${FACTOR_LABELS[bestKey] || bestKey} ${sign}${(bestVal * 100).toFixed(1)}%`
 }
 
+const demoEquity = 250000
+const demoMarketValue = DEMO_STRESS_POSITIONS.reduce((sum, p) => sum + p.quantity * p.price, 0)
 const impactRows = computed<ImpactRow[]>(() =>
   [...(result.value?.positions ?? [])]
     .sort((a, b) => (a.estimatedPnl ?? 0) - (b.estimatedPnl ?? 0))
@@ -159,7 +161,7 @@ function buildRequest(): WhatIfRequest {
 
   if (useDemoPortfolio.value) {
     req.positions = DEMO_STRESS_POSITIONS.map((p) => ({ ...p }))
-    req.total_equity = 250000
+    req.total_equity = demoEquity
   } else if (livePositions.value.length > 0) {
     req.positions = livePositions.value
     if (liveEquity.value != null) req.total_equity = liveEquity.value
@@ -196,21 +198,25 @@ async function runScenario(force = false) {
   if (disposed || seq !== runSeq) return
   if (settled.ok) {
     const res = settled.data
-    offlineReason.value = ''
     // 若后端无持仓且未勾选演练组合，但本地拿到实时持仓，用本地持仓重算一次
     if (res.degraded && !res.positions.length && livePositions.value.length > 0 && !req.positions?.length) {
-      result.value = computeLocalWhatIf(req, livePositions.value, liveEquity.value)
+      result.value = computeLocalWhatIf(req, livePositions.value, liveEquity.value, '服务端未返回持仓，已用当前持仓在本地预演。')
       fallbackUsed.value = true
     } else {
       result.value = res
       fallbackUsed.value = false
     }
   } else {
-    offlineReason.value = settled.offline ? settled.reason : ''
     const fallbackList = useDemoPortfolio.value
       ? DEMO_STRESS_POSITIONS.map((p) => ({ ...p }))
       : livePositions.value
-    result.value = computeLocalWhatIf(req, fallbackList, useDemoPortfolio.value ? 250000 : liveEquity.value)
+    const reason = settled.error instanceof ApiError && settled.error.status === 403
+      ? `服务端拒绝演算（HTTP 403）。${settled.reason}`
+      : `服务端演算未完成。${settled.reason}`
+    const local = computeLocalWhatIf(req, fallbackList, useDemoPortfolio.value ? demoEquity : liveEquity.value, reason)
+    // 空仓时计算器会覆盖 note，保留空仓引导和服务端回执。
+    if (!local.positions.length) local.note = `${reason}。${local.note}`
+    result.value = local
     fallbackUsed.value = true
   }
   loading.value = false
@@ -387,11 +393,14 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 结果 KPI 条 -->
+      <div v-if="useDemoPortfolio" class="wi__note mono" aria-live="polite">
+        演练权益 {{ demoEquity.toLocaleString('zh-CN') }} 元 · 持仓市值 {{ demoMarketValue.toLocaleString('zh-CN') }} 元
+      </div>
       <div class="wi__kpis">
         <div class="wi__kpi">
           <span class="wi__k">预估组合回撤</span>
           <span class="wi__v mono down">
-            <template v-if="result?.portfolioDrawdownPct != null">-{{ ratioPct(Math.abs(result.portfolioDrawdownPct), 2) }}</template>
+            <template v-if="result?.portfolioDrawdownPct != null">{{ ratioPct(-Math.abs(result.portfolioDrawdownPct), 2) }}</template>
             <NtMissing v-else label="—" reason="无持仓样本" />
           </span>
         </div>
@@ -418,7 +427,7 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="positionsError && !useDemoPortfolio" class="wi__note" role="alert">持仓没读到：{{ positionsError }}，下面的结果不含你的真实持仓。</p>
-      <p v-if="result?.note" class="wi__note">{{ result.note }}</p>
+      <p v-if="result?.note" class="wi__note" :role="fallbackUsed ? 'alert' : undefined">{{ result.note }}</p>
 
       <!-- Top 风险暴露持仓表 -->
       <NtTable
@@ -600,6 +609,11 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);
+}
+
+.wi__note[role='alert'] {
+  color: var(--nt-warn);
+  overflow-wrap: anywhere;
 }
 
 .lock-badge {

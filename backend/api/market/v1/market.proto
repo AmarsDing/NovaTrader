@@ -718,6 +718,7 @@ message GetSecurityBasicsReply {
 message GetSeatStatsRequest {
   string trade_date = 1; // 2006-01-02，空为今天（未收盘回退上一交易日）
   int32 top = 2;         // 席位数上限（按 sample 倒序），默认 50，上限 200
+  bool split_scopes = 3; // 从上榜原因分别统计单日榜和三日榜，各取 top。默认仍读历史汇总。
 }
 
 // SeatStatRow 一个席位一个基准日的滚动窗口胜率统计。收益率与胜率均为分数（0.0323 = 3.23%）。
@@ -737,6 +738,8 @@ message SeatStatRow {
   optional double avg_ret_t5 = 10;  // T+5 平均收益率
   optional double med_ret_t5 = 11;  // T+5 中位数收益率
   string source = 12;
+  string scope = 13; // 1d、3d，未分榜时为空
+  optional double net_buy_amount = 14; // 本榜窗口内买入减卖出
 }
 
 // GetSeatStatsReply found=false 表示该基准日 seat_stats 无行（当日龙虎榜空或任务未跑）。

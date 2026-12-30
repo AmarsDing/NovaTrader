@@ -66,6 +66,12 @@ func (s *Source) freezePanel(ctx context.Context, cfg backtest.Config, from, sta
 			if err != nil {
 				return nil, err
 			}
+			if !cutoff.Before(d.Add(15 * time.Hour)) {
+				if err := s.checkMinuteTotals(ctx, d, nil, bars); err != nil {
+					return nil, err
+				}
+			}
+			stripNonTrades(bars)
 			if len(bars) > 0 {
 				mem.Minute[d.Format("2006-01-02")] = bars
 			}
@@ -156,13 +162,25 @@ func (s *Source) allMinuteBars(ctx context.Context, day, cutoff time.Time) (map[
 	}
 	out := map[string][]backtest.MinBar{}
 	for _, r := range rows {
-		if !r.ok() || !validBar(*r.Open, *r.High, *r.Low, *r.Close) || r.BarTime.Add(time.Minute).After(cutoff) {
+		if r.BarTime.Add(time.Minute).After(cutoff) {
+			continue
+		}
+		if r.nonTrade() {
+			out[r.Symbol] = append(out[r.Symbol], backtest.MinBar{Time: r.BarTime.In(tradecal.Shanghai())})
+			continue
+		}
+		if !r.ok() || !validBar(*r.Open, *r.High, *r.Low, *r.Close) || r.Volume == nil || r.Amount == nil || *r.Volume < 0 || *r.Amount < 0 {
 			continue
 		}
 		out[r.Symbol] = append(out[r.Symbol], backtest.MinBar{
 			Time: r.BarTime.In(tradecal.Shanghai()), Open: *r.Open, High: *r.High, Low: *r.Low, Close: *r.Close,
 			Volume: val(r.Volume), Amount: val(r.Amount),
 		})
+	}
+	for sym, bars := range out {
+		if !continuousBars(day, bars, cutoff) {
+			return nil, fmt.Errorf("%s %s 分钟断档，不能用于回测", sym, day.Format("2006-01-02"))
+		}
 	}
 	return out, nil
 }

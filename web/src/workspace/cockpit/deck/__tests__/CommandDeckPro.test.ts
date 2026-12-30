@@ -136,7 +136,7 @@ function makeMicrostructure(overrides: Partial<SymbolMicrostructureReport> = {})
     degradeReasons: [],
     window: { code: 'W2', name: '主升确认', timeRange: '09:45-10:30', semantics: '', riskBias: 'high_alpha', windowIndex: 2 },
     ofiWobi: { ofi: -0.48, rawOfi: -120, level1Ofi: -0.4, wobi: -0.35, top5Obi: -0.52, levelsUsed: 5, degraded: false, source: 'l1', degradeReason: '', available: true },
-    vpin: { vpin: 0.72, percentileRank: 0.94, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
+    vpin: { vpin: 0.72, percentileRank: 94, bucketVolume: 5000, bucketCount: 50, windowBuckets: 50, series: [], available: true },
     fakeBreakout: {
       detected: true,
       confidence: 0.87,
@@ -145,7 +145,7 @@ function makeMicrostructure(overrides: Partial<SymbolMicrostructureReport> = {})
       degraded: false,
       top5Obi: -0.52,
       cancelToTradeRatio: 2.4,
-      vpinPercentile: 0.94,
+      vpinPercentile: 94,
     },
     ewmaCusum: { posCusum: 0.2, negCusum: 3.1, maxCusum: 3.1, zScore: -2.85, threshold: 2.5, driftDetected: true, direction: 'down', samples: 40, available: true },
     bocpd: { changePointProb: 0.82, instantCpProb: 0.76, mapRunLength: 3, expectedRunLength: 4.5, probSeries: [], samples: 40, available: true },
@@ -784,6 +784,15 @@ describe('DeckScannerColumn', () => {
     expect(wrapper.text()).toContain('一字')
     expect(wrapper.find('.sec-groups').attributes('role')).toBe('listbox')
 
+    await wrapper.get('.scanner__search-in').setValue('no-match')
+    expect(wrapper.findAll('.sec-card')).toHaveLength(0)
+    expect(wrapper.text()).toContain('无匹配，请清空筛选')
+    await wrapper.setProps({ activeTab: 'auction' })
+    expect(wrapper.text()).toContain('匹配 0')
+    expect(wrapper.text()).toContain('无匹配，请清空筛选')
+    await wrapper.get('.scanner__search-clr').trigger('click')
+    expect(wrapper.find('.auc-list').exists()).toBe(true)
+
     // Virtualization activates when rows > 80
     const manyTickets = Array.from({ length: 95 }, (_, idx) =>
       makeTicket({ id: `sig-${idx}`, symbol: `${String(600000 + idx)}.SH`, score: 90 - (idx % 10) }),
@@ -955,7 +964,7 @@ describe('DeckChartWorkspace', () => {
     mocks.getFactors.mockResolvedValue([
       {
         symbol: '600519.SH',
-        kind: 'kronos',
+        kind: 'close',
         stale: false,
         values: [
           { name: 'kronos_up_prob', value: 0.68 },
@@ -1003,7 +1012,7 @@ describe('DeckChartWorkspace', () => {
     mocks.getFactors.mockClear()
     wrapper.findComponent(NtKlineStub).vm.$emit('toggle-kronos', true)
     await flushPromises()
-    expect(mocks.getFactors).toHaveBeenCalledWith('600519.SH', 'kronos')
+    expect(mocks.getFactors).toHaveBeenCalledWith('600519.SH', 'close', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(kline().attributes('data-kronos')).toBe('true')
     expect(kline().attributes('data-has-kronos')).toBe('true')
 

@@ -13,6 +13,14 @@ const requestMock = vi.mocked(request)
 beforeEach(() => vi.resetAllMocks())
 
 describe('notify REST 归一（W2-a）', () => {
+  it('只在旧网关缺少分级收件箱时回退消息列表', async () => {
+    requestMock.mockRejectedValueOnce({ status: 404 }).mockResolvedValueOnce({ messages: [{ id: 2 }] })
+    expect(await listMessages({ limit: 100 })).toHaveLength(1)
+    expect(requestMock).toHaveBeenLastCalledWith('/api/notify/messages', { query: { limit: 100 } })
+    requestMock.mockRejectedValueOnce({ status: 403 })
+    await expect(listMessages()).rejects.toMatchObject({ status: 403 })
+    expect(requestMock).toHaveBeenCalledTimes(3)
+  })
   it('priority/category/dedup_key 全保留：critical 落到 level，category 落 kind，causeKey 取前两段', async () => {
     requestMock.mockResolvedValue({
       messages: [{

@@ -51,6 +51,8 @@ export async function request<T = unknown>(path: string, options: RequestOptions
     })
   }
   const token = getToken()
+  // 本地预览没有服务端身份。禁止把本地标记作为凭据发送并因 401 退出。
+  if (token.startsWith('local-')) throw new ApiError('本地预览未连接后台，请退出预览后登录。', 0)
   const merged = new Headers({ Accept: 'application/json', ...headers })
   if (json !== undefined) merged.set('Content-Type', 'application/json')
   if (token) merged.set('Authorization', `Bearer ${token}`)

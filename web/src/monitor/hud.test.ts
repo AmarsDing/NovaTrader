@@ -82,6 +82,7 @@ function fixture(): MonitorInput {
       { symbol: 'SZ300001', name: '漏选甲', strategy: 's', stage: 'ai_scored', missReason: '评分 84 未过线', ruleScore: null, aiScore: null, finalScore: 84 },
       { symbol: 'SZ300002', name: '漏选乙', strategy: 's', stage: 'ai_scored', missReason: '评分 84 未过线', ruleScore: null, aiScore: null, finalScore: 84 },
       { symbol: 'SZ300003', name: '漏选丙', strategy: 's', stage: 'ai_scored', missReason: '涨停后才入选', ruleScore: null, aiScore: null, finalScore: 88 },
+      { symbol: 'SZ300004', name: '入选丁', strategy: 's', stage: 'selected', missReason: '', ruleScore: 99, aiScore: 95, finalScore: 96 },
     ],
   }
   input.risk = { ok: true, mode: 'SIM', killActive: false, killReason: '', buysToday: 2, marketBreaker: '' }
@@ -166,7 +167,7 @@ describe('resolveHud · 默认十格', () => {
     expect(cells[4].sub).toBe('最高 91 分')
   })
 
-  it('漏选取候选数与原因众数', () => {
+  it('漏选剔除已入选的候选，显示漏选数和原因众数', () => {
     expect(cells[5].face).toBe('3')
     expect(cells[5].sub).toBe('评分 84 未过线')
   })

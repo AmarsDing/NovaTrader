@@ -19,10 +19,10 @@ import (
 type LiquidityBucketKey string
 
 const (
-	LiquidityBucketSmall   LiquidityBucketKey = "adv_lt_2e8"    // ADV < 2亿
-	LiquidityBucketMedium  LiquidityBucketKey = "adv_2e8_10e8"  // 2-10亿
-	LiquidityBucketLarge   LiquidityBucketKey = "adv_gt_10e8"   // > 10亿
-	LiquidityBucketUnknown LiquidityBucketKey = "adv_unknown"   // 流动性缺失
+	LiquidityBucketSmall   LiquidityBucketKey = "adv_lt_2e8"   // ADV < 2亿
+	LiquidityBucketMedium  LiquidityBucketKey = "adv_2e8_10e8" // 2-10亿
+	LiquidityBucketLarge   LiquidityBucketKey = "adv_gt_10e8"  // > 10亿
+	LiquidityBucketUnknown LiquidityBucketKey = "adv_unknown"  // 流动性缺失
 
 	advSmallCutoffYuan = 200_000_000.0   // 2 亿人民币
 	advLargeCutoffYuan = 1_000_000_000.0 // 10 亿人民币
@@ -88,16 +88,16 @@ type TCAExcursionInput struct {
 
 // TCACalibratorConfig 控制 MFE/MAE 诊断阈值和 sim/match.go 自动校准边界。
 type TCACalibratorConfig struct {
-	CurrentRule            sim.MatchRule `json:"current_rule"`
-	MinBucketSamples       int           `json:"min_bucket_samples"`        // 最小可信分桶样本数（默认 3）
-	HighMFEThreshold       float64       `json:"high_mfe_threshold"`        // 触发“高MFE”诊断线（默认 0.04 = 4%）
-	LowExitEffThreshold    float64       `json:"low_exit_eff_threshold"`    // 退出效率警戒线（默认 0.40 = 40%）
-	WideMAEThreshold       float64       `json:"wide_mae_threshold"`        // 承压过重线（默认 -0.05 = -5%）
-	MinSlippageTicks       int           `json:"min_slippage_ticks"`        // 默认 1
-	MaxSlippageTicks       int           `json:"max_slippage_ticks"`        // 默认 15
-	MinVolumeCap           float64       `json:"min_volume_cap"`            // 默认 0.01
-	MaxVolumeCap           float64       `json:"max_volume_cap"`            // 默认 0.15
-	SlippageSafetyBuffer   float64       `json:"slippage_safety_buffer"`    // 校准缓冲比例（默认 0.15）
+	CurrentRule          sim.MatchRule `json:"current_rule"`
+	MinBucketSamples     int           `json:"min_bucket_samples"`     // 最小可信分桶样本数（默认 3）
+	HighMFEThreshold     float64       `json:"high_mfe_threshold"`     // 触发“高MFE”诊断线（默认 0.04 = 4%）
+	LowExitEffThreshold  float64       `json:"low_exit_eff_threshold"` // 退出效率警戒线（默认 0.40 = 40%）
+	WideMAEThreshold     float64       `json:"wide_mae_threshold"`     // 承压过重线（默认 -0.05 = -5%）
+	MinSlippageTicks     int           `json:"min_slippage_ticks"`     // 默认 1
+	MaxSlippageTicks     int           `json:"max_slippage_ticks"`     // 默认 15
+	MinVolumeCap         float64       `json:"min_volume_cap"`         // 默认 0.01
+	MaxVolumeCap         float64       `json:"max_volume_cap"`         // 默认 0.15
+	SlippageSafetyBuffer float64       `json:"slippage_safety_buffer"` // 校准缓冲比例（默认 0.15）
 }
 
 // DefaultTCACalibratorConfig 返回机构级默认校准配置。
@@ -169,19 +169,19 @@ type SimMatchRecommendation struct {
 
 // LiquidityBucketTCA 汇总单个流动性分桶的 4 维实现缺口、MFE/MAE 与撮合校准建议。
 type LiquidityBucketTCA struct {
-	Bucket            LiquidityBucketKey      `json:"bucket"`
-	Label             string                  `json:"label"`
-	FillCount         int                     `json:"fill_count"`
-	SkippedFills      int                     `json:"skipped_fills"`
+	Bucket             LiquidityBucketKey     `json:"bucket"`
+	Label              string                 `json:"label"`
+	FillCount          int                    `json:"fill_count"`
+	SkippedFills       int                    `json:"skipped_fills"`
 	TotalPaperNotional float64                `json:"total_paper_notional"`
-	FillRate          *float64                `json:"fill_rate"`
-	DelayBps          *float64                `json:"delay_bps"`
-	SlippageBps       *float64                `json:"slippage_bps"`
-	OpportunityBps    *float64                `json:"opportunity_bps"`
-	FeesBps           *float64                `json:"fees_bps"`
-	TotalISBps        *float64                `json:"total_is_bps"`
-	Excursion         *ExitEfficiencySummary  `json:"excursion,omitempty"`
-	Recommendation    SimMatchRecommendation  `json:"recommendation"`
+	FillRate           *float64               `json:"fill_rate"`
+	DelayBps           *float64               `json:"delay_bps"`
+	SlippageBps        *float64               `json:"slippage_bps"`
+	OpportunityBps     *float64               `json:"opportunity_bps"`
+	FeesBps            *float64               `json:"fees_bps"`
+	TotalISBps         *float64               `json:"total_is_bps"`
+	Excursion          *ExitEfficiencySummary `json:"excursion,omitempty"`
+	Recommendation     SimMatchRecommendation `json:"recommendation"`
 }
 
 // ExitEfficiencyTrade 是单笔闭环回合的 MFE/MAE 退出效率明细。
@@ -217,33 +217,35 @@ type ExitEfficiencySummary struct {
 
 // TCACalibrationRequest 用于 POST /v1/backtest/tca。
 type TCACalibrationRequest struct {
-	Strategy   string                `json:"strategy,omitempty"`
-	TaskID     int                   `json:"task_id,omitempty"`
-	Source     string                `json:"source,omitempty"` // live | sim | all
-	Fills      []TCAFillRecord       `json:"fills,omitempty"`
-	Excursions []TCAExcursionInput   `json:"excursions,omitempty"`
-	Config     *TCACalibratorConfig  `json:"config,omitempty"`
+	Strategy   string               `json:"strategy,omitempty"`
+	TaskID     int                  `json:"task_id,omitempty"`
+	Source     string               `json:"source,omitempty"` // live | sim | all
+	Fills      []TCAFillRecord      `json:"fills,omitempty"`
+	Excursions []TCAExcursionInput  `json:"excursions,omitempty"`
+	Config     *TCACalibratorConfig `json:"config,omitempty"`
 }
 
 // TCACalibrationReport 是 4 维 TCA、MFE/MAE 退出效率与 sim/match.go 自动校准的完整报告。
 type TCACalibrationReport struct {
-	AsOf               string                                       `json:"as_of"`
-	Strategy           string                                       `json:"strategy,omitempty"`
-	TaskID             *int                                         `json:"task_id,omitempty"`
-	Source             string                                       `json:"source"`
-	Degraded           bool                                         `json:"degraded"`
-	Note               string                                       `json:"note,omitempty"`
-	OverallTCA         backtest.TCASummary                          `json:"overall_tca"`
-	DelayBps           *float64                                     `json:"delay_bps"`
-	SlippageBps        *float64                                     `json:"slippage_bps"`
-	OpportunityBps     *float64                                     `json:"opportunity_bps"`
-	FeesBps            *float64                                     `json:"fees_bps"`
-	TotalISBps         *float64                                     `json:"total_is_bps"`
-	FillRate           *float64                                     `json:"fill_rate"`
-	Excursion          ExitEfficiencySummary                        `json:"excursion"`
-	DiagnosticTags     []string                                     `json:"diagnostic_tags"`
-	Buckets            []LiquidityBucketTCA                         `json:"buckets"`
-	MatchRuleByBucket  map[LiquidityBucketKey]SimMatchRecommendation `json:"match_rule_by_bucket"`
+	// 仅自动读账时填写。strategy/task_id 标识模拟样本，实盘与实时遥测均为整个 LIVE 账本。
+	LiveAccountOrders int                                           `json:"live_account_orders,omitempty"`
+	AsOf              string                                        `json:"as_of"`
+	Strategy          string                                        `json:"strategy,omitempty"`
+	TaskID            *int                                          `json:"task_id,omitempty"`
+	Source            string                                        `json:"source"`
+	Degraded          bool                                          `json:"degraded"`
+	Note              string                                        `json:"note,omitempty"`
+	OverallTCA        backtest.TCASummary                           `json:"overall_tca"`
+	DelayBps          *float64                                      `json:"delay_bps"`
+	SlippageBps       *float64                                      `json:"slippage_bps"`
+	OpportunityBps    *float64                                      `json:"opportunity_bps"`
+	FeesBps           *float64                                      `json:"fees_bps"`
+	TotalISBps        *float64                                      `json:"total_is_bps"`
+	FillRate          *float64                                      `json:"fill_rate"`
+	Excursion         ExitEfficiencySummary                         `json:"excursion"`
+	DiagnosticTags    []string                                      `json:"diagnostic_tags"`
+	Buckets           []LiquidityBucketTCA                          `json:"buckets"`
+	MatchRuleByBucket map[LiquidityBucketKey]SimMatchRecommendation `json:"match_rule_by_bucket"`
 }
 
 // CalibrateTCA 纯函数：按流动性分桶（<2亿 / 2-10亿 / >10亿 / 缺失）计算 4 维实现缺口、
@@ -316,7 +318,7 @@ func CalibrateTCA(req TCACalibrationRequest, now time.Time) (*TCACalibrationRepo
 		bTCA := backtest.ComputeImplementationShortfall(bOrders)
 		evidence, evidenceTCA := independentFills(bFills, bTCA)
 		rec := recommendSimMatchRule(bk, evidence, evidenceTCA, cfg)
-		if len(evidence) < len(bFills) && !rec.Calibrated {
+		if len(evidence) == 0 && len(bFills) > 0 && !rec.Calibrated {
 			rec.Confidence = "sim_only_not_evidence"
 			rec.Rationale = "模拟/回测成交的滑点就是撮合参数本身，不能反过来校准该参数；需要实盘成交样本。" + rec.Rationale
 		}
@@ -388,11 +390,17 @@ func CalibrateTCA(req TCACalibrationRequest, now time.Time) (*TCACalibrationRepo
 	return rep, nil
 }
 
-// RunTCACalibration 为 HTTP GET/POST /v1/backtest/tca 提供业务入口。
-// 当请求未携带显式成交或回合数据且指定了 strategy/task_id 时，自动从最新回测报告的
-// TCA / Trades / Excursion 提取可用观测样本（严守「没取到 ≠ 0」）。
+// 仅限已有实盘账本的只读归因，不参与交易链路。
+type liveTCALedger interface {
+	LiveTCAOrders(context.Context, time.Time) ([]TCAFillRecord, error)
+}
+
+// RunTCACalibration 在没有显式样本时按来源取数。合并的是逐单观测，
+// 再统一按目标名义金额计算 IS，不能相加或直接平均两组 bps。
 func (uc *Usecase) RunTCACalibration(ctx context.Context, req TCACalibrationRequest) (*TCACalibrationReport, error) {
-	if (len(req.Fills) == 0 || len(req.Excursions) == 0) && (req.TaskID > 0 || strings.TrimSpace(req.Strategy) != "") && uc.repo != nil {
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	loadLive := (source == "" || source == "all" || source == "live") && len(req.Fills) == 0 && len(req.Excursions) == 0
+	if source != "live" && (len(req.Fills) == 0 || len(req.Excursions) == 0) && (req.TaskID > 0 || strings.TrimSpace(req.Strategy) != "") && uc.repo != nil {
 		var t *Task
 		var err error
 		if req.TaskID > 0 {
@@ -460,7 +468,25 @@ func (uc *Usecase) RunTCACalibration(ctx context.Context, req TCACalibrationRequ
 			}
 		}
 	}
-	return CalibrateTCA(req, uc.now())
+	now := uc.now()
+	liveCount := 0
+	if ledger, ok := uc.repo.(liveTCALedger); ok && loadLive {
+		live, err := ledger.LiveTCAOrders(ctx, now)
+		if err != nil {
+			return nil, fmt.Errorf("读取实盘归因样本: %w", err)
+		}
+		for _, row := range live {
+			if row.Source == "live" {
+				req.Fills = append(req.Fills, row)
+				liveCount++
+			}
+		}
+	}
+	report, err := CalibrateTCA(req, now)
+	if err == nil {
+		report.LiveAccountOrders = liveCount
+	}
+	return report, err
 }
 
 // fillsFromReportTCA 将 backtest.Report.TCA.Orders 映射为 TCAFillRecord。
@@ -588,6 +614,8 @@ func toBacktestTCAOrder(f TCAFillRecord) backtest.TCAOrder {
 		AvgExecPrice:  f.AvgExecPrice,
 		ClosePrice:    f.ClosePrice,
 		ExplicitFees:  f.ExplicitFees,
+		ADVYuan:       f.ADVYuan,
+		BarVolume:     f.BarVolume,
 	}
 }
 

@@ -2,7 +2,9 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"server/ent"
 	"sync"
 	"time"
 
@@ -19,6 +21,19 @@ type Job struct {
 	Retry          int
 	MaxDelay       time.Duration
 	Run            func(ctx context.Context) error
+}
+
+// OutcomeError 表示任务已持久化但只得到部分结果，不能当完整成功或当作未执行反复重跑。
+type OutcomeError string
+
+func (e OutcomeError) Error() string { return string(e) }
+
+const Partial OutcomeError = "partial"
+const Degraded OutcomeError = "degraded"
+
+type durableAttempts interface {
+	Reserve(context.Context, string, time.Time, int, time.Duration) (int, bool, error)
+	Complete(context.Context, int, error) error
 }
 
 // Store 保存执行记录，用来补跑和避免同一时刻重复执行。
@@ -169,16 +184,36 @@ func (s *Scheduler) runJob(ctx context.Context, job Job, now time.Time) (bool, e
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	began := time.Now()
 	var runErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		if err := s.store.Start(ctx, job.Name, slot, attempt); err != nil {
+		durable, ok := s.store.(durableAttempts)
+		id := 0
+		if ok {
+			var acquired bool
+			id, acquired, err = durable.Reserve(ctx, job.Name, slot, attempt, timeout)
+			if err != nil || !acquired {
+				return false, err
+			}
+		} else if err := s.store.Start(ctx, job.Name, slot, attempt); err != nil {
 			return false, err
 		}
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		runErr = job.Run(runCtx)
 		cancel()
-		if err := s.store.Finish(ctx, job.Name, slot, attempt, runErr); err != nil {
+		if ok {
+			persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err = durable.Complete(persist, id, runErr)
+			stop()
+			if err != nil {
+				return false, err
+			}
+		} else if err := s.store.Finish(ctx, job.Name, slot, attempt, runErr); err != nil {
 			return false, err
+		}
+		if errors.Is(runErr, Partial) || errors.Is(runErr, Degraded) || ent.IsValidationError(runErr) {
+			s.noteFailure(job.Name, slot, now.Add(time.Since(began)))
+			return true, runErr
 		}
 		if runErr == nil {
 			s.clearFailure(job.Name, slot)
@@ -186,7 +221,7 @@ func (s *Scheduler) runJob(ctx context.Context, job Job, now time.Time) (bool, e
 		}
 	}
 	// 本轮重试用尽：进入冷却，避免同一个 slot 每 20 秒重跑一轮长作业。
-	s.noteFailure(job.Name, slot, now)
+	s.noteFailure(job.Name, slot, now.Add(time.Since(began)))
 	return true, runErr
 }
 

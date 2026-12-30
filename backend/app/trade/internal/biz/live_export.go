@@ -35,6 +35,7 @@ type FileBroker interface {
 func (e *Engine) AttachLiveBroker(b LiveBroker) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.clearLiveProofLocked()
 	e.liveBroker = b
 }
 
@@ -128,6 +129,8 @@ func (e *Engine) settleLiveSubmit(ctx context.Context, order Order) (Order, erro
 	var serr error
 	if broker == nil {
 		serr = fmt.Errorf("%w: 实盘券商出口未装配", ErrInvalid)
+	} else if !e.set.BrokerConnected || !e.set.LiveEnabled || !e.liveProofLocked() || order.Channel != e.liveProofChannel {
+		serr = fmt.Errorf("%w: 发布前授权或对账状态已失效", ErrInvalid)
 	} else {
 		receipt, serr = broker.SubmitLive(ctx, order)
 	}

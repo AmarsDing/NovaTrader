@@ -41,6 +41,7 @@ type ReportSection[T any] struct {
 // state 为柜台枚举、order_business 已译为 buy/sell）。
 type BrokerOrderReport struct {
 	SID, Symbol, Side string
+	PriceType         string
 	State             string // PENDING/ACKNOWLEDGED/PARTIAL/FILLED/CANCELLED/REJECTED/EXPIRED/UNKNOWN
 	Price             float64
 	Volume, Filled    int
@@ -61,12 +62,14 @@ type BrokerCash struct{ Balance, Available, Frozen float64 }
 // BrokerReport 是一帧快照里 trade 关心的部分。各节独立带 Ready：
 // 回报不齐/不新鲜只跳过对应节，决不把「没取到」当成「没有」。
 type BrokerReport struct {
-	Account    string
-	AsOf       time.Time
-	Orders     ReportSection[BrokerOrderReport]
-	Executions ReportSection[BrokerExecution]
-	Positions  ReportSection[RemotePosition]
-	Cash       ReportSection[BrokerCash]
+	Channel       string
+	SnapshotReady bool
+	Account       string
+	AsOf          time.Time
+	Orders        ReportSection[BrokerOrderReport]
+	Executions    ReportSection[BrokerExecution]
+	Positions     ReportSection[RemotePosition]
+	Cash          ReportSection[BrokerCash]
 }
 
 // OrphanReport 是一条无本地委托对应或语义冲突的回报（必须人核）。
@@ -178,6 +181,13 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if rep.Channel != "" && e.liveBroker != nil && rep.Channel != e.liveChannelNameLocked() {
+		e.clearLiveProofLocked()
+		return out, fmt.Errorf("%w: 回报通道与当前账本不匹配", ErrInvalid)
+	}
+	if rep.Channel != "" && (!rep.SnapshotReady || !rep.Cash.Ready || !rep.Orders.Ready || !rep.Executions.Ready || e.clock().Sub(rep.AsOf) > liveProofTTL) {
+		e.clearLiveProofLocked()
+	}
 	var children []Order // 沿用确认、需在账本提交后发往柜台的追价子单
 	err = e.withLedger(ctx, "global", func(c context.Context) error {
 		// 隔夜后先结转 T+1 与日初权益，再入当日成交；结转失败不阻塞真实成交入账。
@@ -225,6 +235,11 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 		priorFills := map[string][]Fill{}
 		if rep.Executions.Ready {
 			for _, ex := range rep.Executions.Records {
+				if ex.Kind != "FILL" && ex.Kind != "CANCEL_REJECTED" {
+					out.Malformed++
+					out.Orphans = append(out.Orphans, OrphanReport{Kind: "orphan_fill", SID: ex.SID, ExecID: ex.ExecID, Note: "未知成交回报类型"})
+					continue
+				}
 				if ex.Kind != "FILL" {
 					// CANCEL_REJECTED 不是资产事实，但它推翻「撤单中」：委托仍在柜台有效。
 					out.CancelRejections++
@@ -239,7 +254,8 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 					}
 					continue
 				}
-				if ex.ExecID == "" || ex.SID == "" || ex.Qty <= 0 || ex.Price <= 0 {
+				if ex.ExecID == "" || ex.SID == "" || ex.Qty <= 0 || ex.Price <= 0 || math.IsNaN(ex.Price) || math.IsInf(ex.Price*float64(ex.Qty), 0) ||
+					math.IsNaN(ex.Amount) || ex.Amount < 0 || (ex.Amount > 0 && math.Abs(ex.Amount-ex.Price*float64(ex.Qty)) > 0.010001) {
 					out.Malformed++
 					out.Orphans = append(out.Orphans, OrphanReport{Kind: "orphan_fill", SID: ex.SID, ExecID: ex.ExecID, Note: "成交回报字段不完整"})
 					continue
@@ -264,6 +280,10 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				}
 				if order.Book != BookLive {
 					out.Orphans = append(out.Orphans, OrphanReport{Kind: "book_mismatch", SID: ex.SID, ExecID: ex.ExecID, Note: "本地同号委托不在实盘账本"})
+					continue
+				}
+				if rep.Channel != "" && order.Channel != "" && order.Channel != rep.Channel {
+					out.Orphans = append(out.Orphans, OrphanReport{Kind: "order_conflict", SID: ex.SID, Note: "成交通道不符"})
 					continue
 				}
 				if note := verifyFillIdentity(order, ex); note != "" {
@@ -357,6 +377,14 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 				if order.Book != BookLive {
 					out.Orphans = append(out.Orphans, OrphanReport{Kind: "book_mismatch", SID: row.SID, Note: "本地同号委托不在实盘账本"})
 					continue
+				}
+				if rep.Channel != "" {
+					rs, re := symbol.Parse(row.Symbol)
+					ls, le := symbol.Parse(order.Symbol)
+					if re != nil || le != nil || rs.Tongdaxin() != ls.Tongdaxin() || !strings.EqualFold(order.Side, row.Side) || order.Volume != row.Volume || (order.Channel != "" && order.Channel != rep.Channel) {
+						out.Orphans = append(out.Orphans, OrphanReport{Kind: "order_conflict", SID: row.SID, Note: "委托通道、证券、方向或数量不符"})
+						continue
+					}
 				}
 				switch row.State {
 				case "CANCELLED", "EXPIRED", "REJECTED":
@@ -458,6 +486,9 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 		}
 		// 3.5) 追价安全重报：仅对本帧已确认终态 CANCELLED 且原处于 StatusCancelling 的
 		// 盯盘单，按本帧成交入账后的真实未成交量重报下一代。
+		if len(out.Orphans) > 0 || out.Malformed > 0 {
+			e.clearLiveProofLocked()
+		}
 		for _, cid := range chaseConfirmed {
 			child, created, chaseErr := e.chaseResubmitConfirmedLocked(c, cid)
 			if chaseErr != nil {
@@ -507,7 +538,11 @@ func (e *Engine) ApplyBrokerReport(ctx context.Context, rep BrokerReport) (out R
 		return nil
 	})
 	if err != nil {
+		e.clearLiveProofLocked()
 		return out, err
+	}
+	if out.Reconciled != nil && !*out.Reconciled {
+		e.clearLiveProofLocked()
 	}
 	for _, child := range children {
 		if _, sendErr := e.sendInherited(ctx, child); sendErr != nil {

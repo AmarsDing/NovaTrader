@@ -58,7 +58,8 @@ const effectiveOffline = computed(() => state.value === 'offline' || (props.hubO
 
 async function load(force = false) {
   activeCtrl?.abort()
-  activeCtrl = new AbortController()
+  const ctrl = new AbortController()
+  activeCtrl = ctrl
   const isFirst = state.value !== 'ready'
   if (isFirst) state.value = 'loading'
   refreshing.value = true
@@ -69,7 +70,7 @@ async function load(force = false) {
   const opts = {
     timeoutMs: 3200,
     fastFailIfOffline: !force,
-    signal: activeCtrl.signal,
+    signal: ctrl.signal,
   }
 
   const [uRes, lRes, sRes, gRes] = await Promise.all([
@@ -79,8 +80,8 @@ async function load(force = false) {
     withOfflineSettlement(() => getOpsGpu(), opts),
   ])
 
+  if (ctrl.signal.aborted) return
   refreshing.value = false
-  if (activeCtrl.signal.aborted) return
 
   usage.value = uRes.ok ? uRes.data : null
   usageLoaded.value = uRes.ok
@@ -104,6 +105,8 @@ async function load(force = false) {
 
 function switchWindow(next: 'today' | '1h' | '24h') {
   if (windowMode.value === next) return
+  usageLoaded.value = false
+  usage.value = null
   windowMode.value = next
   void load(false)
 }
@@ -215,15 +218,15 @@ function pickCard(key: '7b' | '122b' | 'kronos', title: string, subtitle: string
     ? matchedStats.reduce((acc, s) => acc + (s.queued ?? s.waiting ?? 0), 0)
     : null
 
-  let statusText = '待命'
+  // stats 只证明是否已配置与熔断状态，没有最近探测成功时间。
+  let statusText = '未核验'
   let statusTone: BadgeTone = 'neutral'
   if (circuitOpen) {
     statusText = '熔断'
     statusTone = 'danger'
-  } else if (configured || (calls != null && calls > 0)) {
-    statusText = '在线'
-    statusTone = 'ai'
-  } else if (key === 'kronos') {
+  } else if (configured) {
+    statusText = '已配置'
+  } else if (matchedStats.length > 0) {
     statusText = '未配置'
     statusTone = 'neutral'
   }
@@ -259,7 +262,7 @@ function pickCard(key: '7b' | '122b' | 'kronos', title: string, subtitle: string
     }
   } else if (hasErrorBudget && failures! > 0) {
     const errRate = (failures! / calls!) * 100
-    satLabel = '错误预算'
+    satLabel = matchedUsage.length ? '失败率' : '累计失败率'
     satPct = Math.min(100, Math.round(errRate))
     satText = `${failures}/${calls} (${errRate.toFixed(1)}%)`
     satTone = errRate >= 10 ? 'danger' : errRate >= 2 ? 'warn' : 'ai'
@@ -269,7 +272,7 @@ function pickCard(key: '7b' | '122b' | 'kronos', title: string, subtitle: string
     satPct = 0
     satTone = 'ai'
   } else if (hasErrorBudget) {
-    satLabel = '错误预算'
+    satLabel = matchedUsage.length ? '失败率' : '累计失败率'
     satPct = 0
     satText = `0/${calls} (0.0%)`
     satTone = 'ai'
@@ -406,7 +409,7 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
     <header class="nt-card-head mu-head">
       <div class="nt-card-head__left">
         <h2 class="nt-card-head__title mu-title">大模型 &amp; Kronos 算力用量</h2>
-        <NtHint text="展示 DGX Spark 本地三核（7B 快语义 / 122B 深研判 / Kronos 时序核）真实容量饱和度（KV 缓存 / 并发队列 / 错误预算）、GPU 温功耗与吞吐、以及近 60 分钟 8 桶尾延迟直方图；未取到一律显 —。" />
+        <NtHint text="模型徽章来自配置与熔断统计，接口未提供最近成功探测。展示 DGX Spark 本地三核（7B 快语义 / 122B 深研判 / Kronos 时序核）真实容量饱和度（KV 缓存 / 并发队列 / 错误预算）、GPU 温功耗与吞吐、以及近 60 分钟 8 桶尾延迟直方图；未取到一律显 —。" />
         <span class="nt-card-head__meta">{{ latencySummary }}</span>
       </div>
       <div class="nt-card-head__actions">
@@ -437,6 +440,10 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
             <NtBadge :tone="c.statusTone" dot>{{ c.statusText }}</NtBadge>
           </div>
           <div class="mu-core__metrics">
+            <div class="mu-kv">
+              <span class="mu-kv__k">最近探测</span>
+              <span class="mu-kv__v">未核验</span>
+            </div>
             <div class="mu-kv">
               <span class="mu-kv__k">P50/P95</span>
               <span class="mu-kv__v nt-tabular">{{ c.latencyText }}</span>
@@ -514,7 +521,7 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
         <NtErrorGuide :error="errorReason" context="读取算力用量" retry="重试" :retry-loading="refreshing" @retry="load(true)" />
       </div>
 
-      <div v-else-if="state === 'loading'" class="mu-inline-note">
+      <div v-else-if="state === 'loading' || (refreshing && !usageLoaded)" class="mu-inline-note" role="status">
         <NtBadge tone="ai" dot>核验算力与 Token 配额中…</NtBadge>
       </div>
 
@@ -525,7 +532,7 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
       </div>
 
       <div v-else-if="!usage.tiers.length" class="mu-inline-note">
-        今日暂无大模型调用明细（已核验 · 总计 Token：{{ fmtTokens(usage.total.totalTokens) }}）。
+        {{ windowMode === 'today' ? '今日' : windowMode }} 暂无大模型调用明细（已核验 · 总计 Token：{{ fmtTokens(usage.total.totalTokens) }}）。
       </div>
 
       <div v-else class="mu-scroll">
@@ -606,6 +613,7 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
   padding: 10px 12px 12px;
   display: grid;
   gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
   background: var(--nt-data-bg);
 }
 
@@ -617,6 +625,7 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
 
 .mu-core {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 8px 10px;
   border: 1px solid var(--nt-border-1);
@@ -649,9 +658,11 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
 
 .mu-kv {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: baseline;
   justify-content: space-between;
-  gap: 6px;
+  gap: 0 4px;
   font-size: var(--nt-fs-micro);
 }
 
@@ -661,8 +672,12 @@ function statsForTier(tier: string, model: string): TierStats | undefined {
 }
 
 .mu-kv__v {
+  margin-left: auto;
+  min-width: 0;
   color: var(--nt-text-1);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .sat--warn {

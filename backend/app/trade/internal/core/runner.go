@@ -368,6 +368,7 @@ func (r *Runner) probeLive(ctx context.Context) {
 	done := observe.ForService("trade").Op("live_probe").Begin()
 
 	anyHealthy := false
+	primaryHealthy := false
 	unknownTotal := 0
 	unknownChannel := ""
 	var lastErr error
@@ -381,6 +382,7 @@ func (r *Runner) probeLive(ctx context.Context) {
 			}
 		} else {
 			anyHealthy = true
+			primaryHealthy = true
 			if qh.TransportUnknown > 0 {
 				unknownChannel = biz.ChannelQMT
 			}
@@ -403,7 +405,8 @@ func (r *Runner) probeLive(ctx context.Context) {
 		}
 	}
 
-	if !anyHealthy {
+	// 两个券商共享默认 LIVE 账本时只接受主通道核验。不能由备用通道的健康状态代替。
+	if !anyHealthy || (r.live.QMTClient != nil && !primaryHealthy && r.e != nil && r.e.HasStore()) {
 		observe.FinishError(done, lastErr)
 		if r.e != nil {
 			r.e.SetBrokerConnected(false)
@@ -906,7 +909,7 @@ func (r *Runner) onBars(msg *nats.Msg) {
 		op := observe.ForService("trade").Op("minute_bar")
 		op.Received()
 		done := op.BeginFrom(b.Time, env.Time)
-		if b.Time.IsZero() || now.Before(b.Time.Add(time.Minute)) || now.Sub(b.Time) > 2*time.Minute {
+		if slot, valid := market.Slot(b.Time); !valid || !slot.Equal(b.Time) || b.Time.IsZero() || now.Before(b.Time.Add(time.Minute)) || now.Sub(b.Time) > 2*time.Minute {
 			done(observe.Rejected)
 			continue
 		}
@@ -915,14 +918,6 @@ func (r *Runner) onBars(msg *nats.Msg) {
 			done(observe.Rejected)
 			continue
 		}
-		r.cacheBarQuote(b.Symbol, ems.Quote{
-			Symbol:    b.Symbol,
-			Last:      b.Close,
-			LimitUp:   up,
-			LimitDown: down,
-			MinuteVol: b.Volume,
-			At:        b.Time,
-		})
 		applied, err := r.e.ApplySourceBar(events.ContextWithEnvelope(ctx, env), "SIM", b.Symbol, biz.Quote{
 			Time: b.Time,
 			Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume,
@@ -939,6 +934,10 @@ func (r *Runner) onBars(msg *nats.Msg) {
 			r.log.Warnf("apply %s: %v", b.Symbol, err)
 			continue
 		}
+		if !applied.Consumed {
+			continue
+		}
+		r.cacheBarQuote(b.Symbol, ems.Quote{Symbol: b.Symbol, Last: b.Close, LimitUp: up, LimitDown: down, MinuteVol: b.Volume, At: b.Time})
 		// 业务深度方案 E-08：这根线撮合完，再看这只票的卖出条件（移动止损、炸板即卖、定时卖出）。
 		// 触发后下的卖单只会被之后的分钟线撮合。
 		if exitErr := r.e.EvalExitRules(ctx, b.Symbol, biz.Quote{

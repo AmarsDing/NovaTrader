@@ -80,6 +80,10 @@ export interface SectorHeat {
 /** getIndicators 返回的扁平指标点。 */
 export interface MarketIndicator {
   time: string
+  vwap?: number | null
+  boll_upper?: number | null
+  boll_mid?: number | null
+  boll_lower?: number | null
   ma5: number | null
   ma10: number | null
   ma20: number | null

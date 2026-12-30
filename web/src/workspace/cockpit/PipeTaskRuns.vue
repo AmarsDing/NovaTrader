@@ -46,7 +46,8 @@ const effectiveOffline = computed(() => state.value === 'offline' || (props.hubO
 
 async function load(force = false) {
   activeCtrl?.abort()
-  activeCtrl = new AbortController()
+  const ctrl = new AbortController()
+  activeCtrl = ctrl
   const isFirst = state.value !== 'ready'
   if (isFirst) state.value = 'loading'
   refreshing.value = true
@@ -58,12 +59,12 @@ async function load(force = false) {
     {
       timeoutMs: 3200,
       fastFailIfOffline: !force,
-      signal: activeCtrl.signal,
+      signal: ctrl.signal,
     },
   )
 
+  if (ctrl.signal.aborted) return
   refreshing.value = false
-  if (activeCtrl.signal.aborted) return
 
   if (res.ok) {
     runs.value = res.data.runs
@@ -322,7 +323,7 @@ function dur(ms: number | null): string {
               </td>
               <td>
                 <span class="nd-state" :class="tone(r.status)">{{ STATUS[r.status] || r.status || '—' }}</span>
-                <span v-if="r.error" class="err" :title="r.error"> {{ r.error.slice(0, 32) }}</span>
+                <NtHint v-if="r.error" :text="r.error" />
               </td>
             </tr>
           </tbody>
@@ -480,8 +481,4 @@ function dur(ms: number | null): string {
   color: var(--nt-text-2);
 }
 
-.err {
-  font-size: var(--nt-fs-micro);
-  color: var(--nt-text-3);
-}
 </style>

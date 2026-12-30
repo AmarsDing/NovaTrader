@@ -64,11 +64,12 @@ func TestAggregatorBuildsMinutes(t *testing.T) {
 	if b.Time.Format("15:04") != "09:30" || b.Open != 10.1 || b.High != 10.5 || b.Low != 10.1 || b.Close != 10.3 || b.Volume != 2000 || b.Amount != 20300 {
 		t.Fatalf("%+v", b)
 	}
-	// 09:32、09:33 没有快照，09:34 来了一条：补两根平线。
-	out = a.Push(snap("09:34:01", 10.4, 10.5, 10.1, 2700, 27540))
+	// 09:32、09:33 没有快照，09:34 累计没变，确认两根平线。
+	out = a.Push(snap("09:34:01", 10.4, 10.5, 10.1, 2600, 26500))
 	if len(out) != 3 || out[0].Volume != 600 || out[1].Volume != 0 || out[2].Volume != 0 || out[2].Close != 10.4 {
 		t.Fatalf("%+v", out)
 	}
+	a.Push(snap("09:34:12", 10.4, 10.5, 10.1, 2700, 27540))
 	// 封口靠 Flush。
 	if got := a.Flush(at("09:35:03"), 5*time.Second); len(got) != 0 {
 		t.Fatal("not due yet")
@@ -77,9 +78,9 @@ func TestAggregatorBuildsMinutes(t *testing.T) {
 	if len(got) != 1 || got[0].Volume != 100 {
 		t.Fatalf("%+v", got)
 	}
-	// 再过两分钟没有快照，补平线。
+	// 再过两分钟没有快照，不能只根据时钟补平。
 	got = a.Flush(at("09:37:06"), 5*time.Second)
-	if len(got) != 2 || got[1].Time.Format("15:04") != "09:36" {
+	if len(got) != 0 {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -98,7 +99,7 @@ func TestAggregatorLateTradeCorrectsClosedBar(t *testing.T) {
 	if got := a.Flush(at("12:00:00"), 5*time.Second); len(got) != 0 {
 		t.Fatalf("%+v", got)
 	}
-	out = a.Push(snap("13:01:00", 10.02, 10.02, 10, 1200, 12003))
+	out = a.Push(snap("13:01:00", 10.01, 10.01, 10, 1100, 11001))
 	if len(out) != 1 || out[0].Time.Format("15:04") != "13:00" {
 		t.Fatalf("%+v", out)
 	}

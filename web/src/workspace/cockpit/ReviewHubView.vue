@@ -123,7 +123,10 @@ const benchmarkSelectOptions: SelectOption[] = BENCHMARK_OPTIONS.map((bm) => ({
   label: `${bm.short} ${bm.label}`,
 }))
 
-const loading = ref(false)
+const refreshing = ref(false)
+const dateLoading = ref(false)
+const reportLoading = ref(false)
+const loading = computed(() => refreshing.value || dateLoading.value || reportLoading.value)
 const offline = ref(false)
 const offlineReason = ref('')
 const genBusy = ref(false)
@@ -133,13 +136,17 @@ const reviewKind = ref<ReviewKind>('program')
 const replayTargetDate = ref('')
 
 const frozen = ref<FrozenEmotion | null>(null)
-/** 读取失败原因；空串 = 读到了（可能确实没有存档）。 */
 const reviewError = ref('')
+const reportMissing = ref(false)
+const missingWeekEnd = ref('')
+const dateError = ref('')
 const checksError = ref('')
 const review = ref<ProgramReview | null>(null)
 const ladder = ref<LadderSummary | null>(null)
 const premium = ref<PremiumSummary | null>(null)
-const checks = ref<PredictionCheck[]>([])
+const allChecks = ref<PredictionCheck[]>([])
+const checks = computed(() => allChecks.value.filter((item) => item.checkDate && item.checkDate <= reviewDate.value))
+const availableDates = ref<string[]>([])
 const perf = ref<StrategyPerformance | null>(null)
 
 const shadowStats = ref<ShadowStats | null>(null)
@@ -166,12 +173,15 @@ const benchmarkMetrics = ref<BenchmarkRelativeMetrics | null>(null)
 let loadAllSeq = 0
 let extrasSeq = 0
 let sliceSeq = 0
+let reportSeq = 0
 let wfSeq = 0
 let disposed = false
 
 const effectiveOffline = computed(() => offline.value || reachability.isOffline.value)
+// 重试返回 404 时共享离线状态可能尚未恢复，报告卡优先采用本次查询结果。
+const reportOffline = computed(() => effectiveOffline.value && !reportMissing.value && !review.value?.content)
 const effectiveOfflineReason = computed(
-  () => offlineReason.value || reachability.reason.value || '后端 admin 未连接，复盘指标均以 — 占位，绝不拿 0 顶替',
+  () => offlineReason.value || reachability.reason.value || '复盘服务连接中断，暂时无法同步。请稍后重试。',
 )
 
 const activeWfTask = computed(() => walkForwardTasks.value.find((t) => t.id === selectedWfTaskId.value) ?? null)
@@ -220,6 +230,25 @@ const postTradeWaterfall = computed(() =>
 
 const currentBenchmarkLabel = computed(() => benchmarkLabel(selectedBenchmark.value))
 const latestCheck = computed(() => checks.value[0] ?? null)
+const reportLabel = computed(() => ({ program: '程序版', ai: 'AI 日复盘', ai_week: 'AI 周报' })[reviewKind.value])
+const missingReportLabel = computed(() => {
+  const scope = reviewKind.value !== 'ai_week' ? reviewDate.value
+    : missingWeekEnd.value ? `本周最后交易日 ${missingWeekEnd.value}` : `${reviewDate.value} 所在周`
+  return `${scope} 暂无「${reportLabel.value}」存档`
+})
+// 降级存档中的 lessons 可能是逐日数据或缺失说明，不应作为操作建议。
+const showLessons = computed(() => Boolean(review.value?.lessons.length && (reviewKind.value === 'program' || review.value.model?.trim())))
+const reportLines = computed(() => (review.value?.content ?? '').split(/\r?\n/).filter((line) => line.trim()).map((line) => ({
+  heading: /^#{1,6}\s+/.test(line),
+  text: line.replace(/^(?:#{1,6}|>)\s+/, '').replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/market_sentiment/g, '市场情绪').replace(/limit_pool/g, '涨停池')
+    .replace(/margin_detail/g, '两融明细').replace(/去 market_data 查 1d 数据/g, '请检查日线行情').replace(/market_data/g, '行情数据'),
+})))
+const dateMissing = computed(() => {
+  if (dateLoading.value || (refreshing.value && !availableDates.value.length)) return '读取中'
+  if (effectiveOffline.value) return ''
+  return dateError.value ? '数据未取得' : '当日无存档'
+})
 
 /** 紧凑 4 标志机构准入门禁条（严守「没取到 ≠ 过闸」）。 */
 interface AdmissionGateFlag {
@@ -346,15 +375,6 @@ const sealQuality = computed<SealQuality>(() => {
   }
 })
 
-const availableDates = computed<string[]>(() => {
-  const set = new Set<string>()
-  if (premium.value?.tradeDate) set.add(premium.value.tradeDate)
-  for (const d of premium.value?.days ?? []) if (d.tradeDate) set.add(d.tradeDate)
-  for (const d of ladder.value?.days ?? []) if (d.tradeDate) set.add(d.tradeDate)
-  for (const c of checks.value) if (c.checkDate) set.add(c.checkDate)
-  return [...set].sort().reverse().slice(0, 7)
-})
-
 function sealRateFmt(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return '—'
   return v > 1 ? ppText(v, 1) : ratioPct(v, 1)
@@ -393,6 +413,9 @@ function buildExportPayload(): ReviewExportPayload {
   return {
     date: reviewDate.value,
     book: activeBook.value,
+    windowDays: selectedWindow.value,
+    benchmarkLabel: currentBenchmarkLabel.value,
+    reportError: [reviewError.value, dateError.value].filter(Boolean).join(' · '),
     title: 'NovaTrader 复盘与绩效快照',
     frozen: frozen.value,
     premium: premium.value,
@@ -412,31 +435,85 @@ function exportMarkdown() {
   toast.success('已导出复盘 Markdown 快照', `日期：${reviewDate.value}`)
 }
 
-function exportPng() {
-  const ok = exportReviewPngSnapshot(buildExportPayload())
-  if (ok) toast.success('已导出复盘 PNG 快照', `日期：${reviewDate.value}`)
-  else toast.error('导出 PNG 失败', '当前环境不支持 Canvas 图像导出')
+const exportingPng = ref(false)
+async function exportPng() {
+  const payload = buildExportPayload()
+  exportingPng.value = true
+  try {
+    const ok = await exportReviewPngSnapshot(payload)
+    if (ok) toast.success('已生成复盘 PNG 快照', `日期：${payload.date}`)
+    else toast.error('导出 PNG 失败', '当前环境无法生成图像')
+  } catch (err) {
+    toast.error('导出 PNG 失败', messageOf(err))
+  } finally {
+    exportingPng.value = false
+  }
 }
 
-async function loadDateSlices(day: string, kind: ReviewKind = reviewKind.value, force = false): Promise<number> {
+function archiveError(error: unknown, reason: string) {
+  const status = (error as { status?: number } | null)?.status
+  return status === 404 ? '' : status ? `HTTP ${status} · ${reason}` : reason
+}
+
+async function loadReport(day: string, kind: ReviewKind, force = false) {
+  const seq = ++reportSeq
+  reportLoading.value = true
+  reviewError.value = ''
+  reportMissing.value = false
+  missingWeekEnd.value = ''
+  review.value = null
+  const res = await withOfflineSettlement(() => getProgramReview(day, kind), { fastFailIfOffline: !force })
+  if (disposed || seq !== reportSeq) return
+  reportLoading.value = false
+  if (!res.ok) {
+    reviewError.value = archiveError(res.error, res.reason)
+    reportMissing.value = (res.error as { status?: number } | null)?.status === 404
+    if (kind === 'ai_week' && reportMissing.value && res.error instanceof Error) {
+      // 仅使用服务端实际对齐的交易日，节假日不能直接假定为周五。
+      missingWeekEnd.value = res.error.message.match(/(\d{4}-\d{2}-\d{2})\s+没有 kind=ai_week/)?.[1] ?? ''
+    }
+  } else if (kind !== 'ai_week' && res.data.date !== day) reviewError.value = '返回的报告日期与复盘日不一致'
+  else review.value = res.data
+}
+
+async function loadDateSlices(day: string, force = false, initial?: { prem: PremiumSummary | null; lad: LadderSummary | null }) {
   const seq = ++sliceSeq
-  const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
-  const [frozRes, revRes] = await Promise.all([
+  dateLoading.value = true
+  dateError.value = ''
+  frozen.value = null
+  ladder.value = null
+  premium.value = null
+  const opts = { fastFailIfOffline: !force }
+  const [frozRes, premRes, ladRes] = await Promise.all([
     withOfflineSettlement(() => getFrozenEmotion(day), opts),
-    withOfflineSettlement(() => getProgramReview(day, kind), opts),
+    withOfflineSettlement(() => initial?.prem?.tradeDate === day
+      ? Promise.resolve(initial.prem) : getLimitPremium(5, 16, { tradeDate: day }), opts),
+    withOfflineSettlement(() => initial?.lad?.days[0]?.tradeDate === day
+      ? Promise.resolve(initial.lad) : getLadder(5, { to: day }), opts),
   ])
-  if (disposed || seq !== sliceSeq) return seq
-  frozen.value = frozRes.ok ? frozRes.data : null
-  reviewError.value = revRes.ok ? '' : revRes.reason
-  review.value = revRes.ok ? revRes.data : null
-  if (frozRes.ok || revRes.ok) {
-    offline.value = false
-    offlineReason.value = ''
-  } else if (frozRes.offline && revRes.offline) {
-    offline.value = true
-    offlineReason.value = frozRes.reason || revRes.reason
+  if (disposed || seq !== sliceSeq) return
+  dateLoading.value = false
+  const issues: string[] = []
+  if (frozRes.ok) {
+    if (frozRes.data.date === day) frozen.value = frozRes.data
+    else issues.push('收盘定稿日期不一致')
+  } else {
+    const reason = archiveError(frozRes.error, frozRes.reason)
+    if (reason) issues.push(`收盘定稿读取失败 · ${reason}`)
   }
-  return seq
+  if (!premRes.ok) issues.push(`溢价读取失败 · ${premRes.reason}`)
+  else {
+    const data = premRes.data
+    if (data.tradeDate !== day || (data.summary && data.summary.tradeDate !== day)) {
+      issues.push('溢价日期与复盘日不一致，已隐藏')
+    } else {
+      premium.value = { ...data, rows: data.rows.filter((row) => row.tradeDate === day) }
+    }
+  }
+  if (!ladRes.ok) issues.push(`晋级率读取失败 · ${ladRes.reason}`)
+  else if (ladRes.data.days.some((entry) => entry.tradeDate > day)) issues.push('晋级率包含复盘日之后的数据，已隐藏')
+  else ladder.value = ladRes.data
+  dateError.value = issues.join(' · ')
 }
 
 async function loadWalkForwardTask(task: BacktestTask, force = false) {
@@ -529,7 +606,8 @@ async function loadInstitutionalExtras(force = false) {
 
 async function loadAll(explicitDate?: string, force = false) {
   const seq = ++loadAllSeq
-  loading.value = true
+  const originalSlice = sliceSeq
+  refreshing.value = true
   error.value = ''
   if (force) clearReviewDedupCache()
   const opts = { timeoutMs: 1200, fastFailIfOffline: !force }
@@ -547,19 +625,27 @@ async function loadAll(explicitDate?: string, force = false) {
 
   if (primaryRes.status === 'fulfilled') {
     const [ladRes, premRes, chkRes, perfRes] = primaryRes.value
-    if (ladRes.ok) ladder.value = ladRes.data
-    if (premRes.ok) premium.value = premRes.data
-    if (chkRes.ok) checks.value = chkRes.data
+    allChecks.value = chkRes.ok ? chkRes.data : []
+    const dates = new Set(allChecks.value.map((c) => c.checkDate))
+    if (ladRes.ok) for (const d of ladRes.data.days) dates.add(d.tradeDate)
+    if (premRes.ok) {
+      dates.add(premRes.data.tradeDate)
+      for (const d of premRes.data.days) dates.add(d.tradeDate)
+    }
+    const choices = [...dates].filter(Boolean).sort().reverse().slice(0, 7)
+    if (choices.length) availableDates.value = choices
     checksError.value = chkRes.ok ? '' : chkRes.reason
-    if (perfRes.ok) perf.value = perfRes.data
+    perf.value = perfRes.ok ? perfRes.data : null
 
     const anyOnline = ladRes.ok || premRes.ok || chkRes.ok || perfRes.ok
     const allOffline = !anyOnline && ladRes.offline && premRes.offline && chkRes.offline && perfRes.offline
     if (allOffline) {
       offline.value = true
-      offlineReason.value = ladRes.reason || premRes.reason
+      // 底栏探活正常时，这四项查询也可能超时，不能据此判断整个网关离线。
+      const timeout = [ladRes, premRes, chkRes, perfRes].some((r) => /超时|timeout/i.test(r.reason))
+      offlineReason.value = `梯队、溢价、预测核对和策略表现${timeout ? '请求超时' : '未能加载'}，已有读数保留上次结果。请手动重试。`
       await Promise.allSettled([extrasPromise])
-      if (!disposed && seq === loadAllSeq) loading.value = false
+      if (!disposed && seq === loadAllSeq) refreshing.value = false
       return
     }
     if (anyOnline) {
@@ -568,39 +654,30 @@ async function loadAll(explicitDate?: string, force = false) {
     }
   }
 
-  const targetDay =
-    explicitDate ||
-    (availableDates.value.includes(reviewDate.value) ? reviewDate.value : availableDates.value[0] || reviewDate.value)
-  reviewDate.value = targetDay
-
-  await Promise.allSettled([loadDateSlices(targetDay, reviewKind.value, force), extrasPromise])
-  if (!disposed && seq === loadAllSeq) loading.value = false
+  if (originalSlice === sliceSeq) {
+    const targetDay = explicitDate ||
+      (availableDates.value.includes(reviewDate.value) ? reviewDate.value : availableDates.value[0] || reviewDate.value)
+    reviewDate.value = targetDay
+    const [lad, prem] = primaryRes.status === 'fulfilled' ? primaryRes.value : []
+    await Promise.allSettled([
+      loadDateSlices(targetDay, force, { prem: prem?.data ?? null, lad: lad?.data ?? null }),
+      loadReport(targetDay, reviewKind.value, force),
+    ])
+  }
+  await extrasPromise
+  if (!disposed && seq === loadAllSeq) refreshing.value = false
 }
 
 async function switchDate(day: string) {
   if (!day || day === reviewDate.value) return
   reviewDate.value = day
-  loading.value = true
-  const expectedSeq = await loadDateSlices(day, reviewKind.value, false)
-  if (!disposed && expectedSeq === sliceSeq) loading.value = false
+  await Promise.all([loadDateSlices(day, true), loadReport(day, reviewKind.value, true)])
 }
 
 async function switchKind(kind: ReviewKind) {
   if (reviewKind.value === kind) return
   reviewKind.value = kind
-  const seq = ++sliceSeq
-  loading.value = true
-  const settled = await withOfflineSettlement(() => getProgramReview(reviewDate.value, kind), {
-    timeoutMs: 1200,
-  })
-  if (disposed || seq !== sliceSeq) return
-  review.value = settled.ok ? settled.data : null
-  reviewError.value = settled.ok ? '' : settled.reason
-  if (settled.offline) {
-    offline.value = true
-    offlineReason.value = settled.reason
-  }
-  loading.value = false
+  await loadReport(reviewDate.value, kind, true)
 }
 
 async function triggerAIReview() {
@@ -614,10 +691,12 @@ async function triggerAIReview() {
     if (disposed) return
     // 生成要一两分钟，期间用户可能已切到别的日期：不能把旧日期的复盘贴上去。
     if (day === reviewDate.value) {
-      sliceSeq += 1
+      reportSeq += 1
       review.value = generated
       reviewKind.value = kind
-      loading.value = false
+      reportLoading.value = false
+      reportMissing.value = false
+      reviewError.value = ''
     }
     toast.success('AI 复盘已生成', `日期：${day}`)
   } catch (err) {
@@ -632,8 +711,16 @@ watch(activeBook, () => {
   navDays.value = []
 })
 watch([activeBook, selectedWindow], () => {
+  benchmarkMetrics.value = null
+  journalTrips.value = []
+  arenaEntries.value = []
+  overrideAlpha.value = null
+  tcaReport.value = null
+  navDays.value = []
   void loadInstitutionalExtras(false)
 })
+watch(selectedBenchmark, () => { benchmarkMetrics.value = null })
+watch(reviewDate, (day) => { replayTargetDate.value = day })
 
 onMounted(() => void loadAll())
 onBeforeUnmount(() => {
@@ -705,8 +792,8 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="scope-bar__actions">
-        <NtButton size="sm" variant="quiet" title="一键导出 Markdown 复盘快照" @click="exportMarkdown">导出 MD</NtButton>
-        <NtButton size="sm" variant="quiet" title="一键导出曜石 PNG 复盘快照" @click="exportPng">导出 PNG</NtButton>
+        <NtButton size="sm" variant="quiet" :disabled="loading" title="导出全部 28 项指标" @click="exportMarkdown">导出 MD</NtButton>
+        <NtButton size="sm" variant="quiet" :disabled="loading" :loading="exportingPng" title="导出核心 10 项指标摘要" @click="exportPng">导出 PNG</NtButton>
         <button type="button" class="nd-link" @click="emit('open-panel', 'emotion-review')">完整复盘面板</button>
         <NtButton size="sm" :loading="loading" @click="loadAll(reviewDate, true)">
           {{ effectiveOffline ? '手动重试' : '刷新' }}
@@ -720,8 +807,9 @@ onBeforeUnmount(() => {
         <NtBadge tone="warn">离线待同步</NtBadge>
         <span class="reach-banner__text nd-mono">{{ effectiveOfflineReason }}</span>
       </div>
-      <NtButton size="sm" variant="quiet" :loading="loading" @click="loadAll(reviewDate, true)">手动重试</NtButton>
     </div>
+    <div v-else-if="dateError" class="card-inset-row" role="alert">{{ dateError }}</div>
+    <span v-else-if="dateLoading" aria-live="polite">正在读取 {{ reviewDate }} 收盘定稿与溢价…</span>
 
     <!-- 3. 紧凑 4 标志机构准入门禁条 -->
     <div class="gate-strip" data-testid="review-admission-gates" aria-label="机构准入门禁总览">
@@ -772,14 +860,14 @@ onBeforeUnmount(() => {
                     <small>/</small>
                     <span :class="{ down: frozen.downCount != null }">{{ frozen.downCount ?? '—' }}</span>
                   </template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                  <NtMissing v-else label="—" :reason="dateMissing" />
                 </span>
               </div>
               <div class="kpi-slot kpi-slot--focal">
                 <span class="kpi-slot__k">封板率</span>
                 <span class="kpi-slot__v nd-mono">
                   <template v-if="frozen?.sealRate != null">{{ sealRateFmt(frozen.sealRate) }}</template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                  <NtMissing v-else label="—" :reason="dateMissing" />
                 </span>
                 <span class="kpi-slot__s nd-mono">炸板 {{ frozen?.brokenCount ?? '—' }} 家</span>
               </div>
@@ -787,7 +875,7 @@ onBeforeUnmount(() => {
                 <span class="kpi-slot__k">空间最高板</span>
                 <span class="kpi-slot__v nd-mono accent">
                   <template v-if="frozen?.maxHeight != null">{{ frozen.maxHeight }}<small>板</small></template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                  <NtMissing v-else label="—" :reason="dateMissing" />
                 </span>
               </div>
               <div class="kpi-slot">
@@ -796,7 +884,7 @@ onBeforeUnmount(() => {
                   <template v-if="sealQuality.oneSeal != null || sealQuality.reSeal != null || sealQuality.morningSeal != null">
                     {{ sealQuality.oneSeal ?? '—' }} / {{ sealQuality.reSeal ?? '—' }} / {{ sealQuality.morningSeal ?? '—' }}
                   </template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                  <NtMissing v-else label="—" :reason="dateMissing" />
                 </span>
               </div>
             </div>
@@ -804,7 +892,7 @@ onBeforeUnmount(() => {
             <div v-if="ladder?.total.length" class="promo">
               <div class="promo__head">
                 <span class="promo__title">连板晋级率</span>
-                <span class="promo__hint">近 5 个交易日</span>
+                <span class="promo__hint nd-mono">截至 {{ reviewDate }} · 近 {{ ladder.days.length }} 个交易日</span>
               </div>
               <div class="promo__grid">
                 <div v-for="step in ladder.total" :key="step.fromHeight" class="promo__cell">
@@ -832,12 +920,12 @@ onBeforeUnmount(() => {
           <header class="nt-card-head">
             <div class="nt-card-head__left">
               <h2 class="nt-card-head__title">昨日涨停，今天怎么走</h2>
-              <span class="nt-card-head__meta">{{ premium?.tradeDate || '—' }}</span>
+              <span class="nt-card-head__meta nd-mono">{{ reviewDate }}</span>
               <NtBadge v-if="effectiveOffline && !premium" tone="warn">离线待同步</NtBadge>
             </div>
             <div class="nt-card-head__actions">
               <span v-if="premium?.summary" class="nt-card-head__meta">
-                样本 {{ premium.summary.sample }} · 再板 <span class="up">{{ premium.summary.limitAgain }}</span>
+                样本 {{ premium.summary.sample }} · 再板 <span :class="{ up: premium.summary.hasClose }">{{ premium.summary.hasClose ? premium.summary.limitAgain : '—' }}</span>
               </span>
             </div>
           </header>
@@ -848,14 +936,14 @@ onBeforeUnmount(() => {
                 <span class="kpi-slot__k">开盘溢价</span>
                 <span class="kpi-slot__v nd-mono" :class="pnlClass(premium?.summary?.openAvg ?? null)">
                   <template v-if="premium?.summary?.openAvg != null">{{ pctFmt(premium.summary.openAvg) }}</template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                  <NtMissing v-else label="—" :reason="dateMissing" />
                 </span>
               </div>
               <div class="kpi-slot">
                 <span class="kpi-slot__k">最高溢价</span>
                 <span class="kpi-slot__v nd-mono" :class="pnlClass(premium?.summary?.highAvg ?? null)">
                   <template v-if="premium?.summary?.highAvg != null">{{ pctFmt(premium.summary.highAvg) }}</template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
+                  <NtMissing v-else label="—" :reason="dateMissing" />
                 </span>
               </div>
               <div class="kpi-slot kpi-slot--focal">
@@ -865,14 +953,14 @@ onBeforeUnmount(() => {
                   :class="pnlClass(premium?.summary?.hasClose ? premium.summary.closeAvg : null)"
                 >
                   <template v-if="premium?.summary?.hasClose">{{ pctFmt(premium.summary.closeAvg) }}</template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '尚未收盘或无存档'" />
+                  <NtMissing v-else label="—" :reason="premium?.summary ? '尚未定稿' : dateMissing" />
                 </span>
               </div>
               <div class="kpi-slot">
                 <span class="kpi-slot__k">收盘红盘率</span>
                 <span class="kpi-slot__v nd-mono">
                   <template v-if="premium?.summary?.hasClose">{{ ratioPct(premium.summary.closeWin, 1) }}</template>
-                  <NtMissing v-else label="—" :reason="effectiveOffline ? '离线待同步' : '尚未收盘或无存档'" />
+                  <NtMissing v-else label="—" :reason="premium?.summary ? '尚未定稿' : dateMissing" />
                 </span>
               </div>
             </div>
@@ -901,23 +989,25 @@ onBeforeUnmount(() => {
                   >
                     <td><SymbolName :code="r.symbol" mode="inline" :clickable="false" /></td>
                     <td class="r nd-mono">{{ r.consecutive }} 板</td>
-                    <td class="r nd-mono" :class="pnlClass(r.openPremium)">{{ pctFmt(r.openPremium) }}</td>
-                    <td class="r nd-mono" :class="pnlClass(r.highPremium)">{{ pctFmt(r.highPremium) }}</td>
+                    <td class="r nd-mono" :class="pnlClass(r.open > 0 ? r.openPremium : null)">{{ pctFmt(r.open > 0 ? r.openPremium : null) }}</td>
+                    <td class="r nd-mono" :class="pnlClass(r.hasClose ? r.highPremium : null)">
+                      <template v-if="r.hasClose && premium.summary?.highAvg != null">{{ pctFmt(r.highPremium) }}</template>
+                      <NtMissing v-else label="—" title="最高溢价尚未归档" />
+                    </td>
                     <td class="r nd-mono" :class="pnlClass(r.hasClose ? r.closePremium : null)">
                       {{ r.hasClose ? pctFmt(r.closePremium) : '—' }}
                     </td>
                     <td>
-                      <span class="nd-state" :class="r.limitAgain ? 'nd-state--accent' : ''">
-                        {{ r.limitAgain ? '再涨停' : '非板' }}
+                      <span class="nd-state" :class="r.hasClose && r.limitAgain ? 'nd-state--accent' : ''">
+                        {{ !r.hasClose ? '待定稿' : r.limitAgain ? '再涨停' : '非板' }}
                       </span>
                     </td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <div v-else class="card-inset-row">
-              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              <span class="t3">{{ effectiveOffline ? '离线待同步，昨涨停溢价明细恢复后自动填充' : '当日无昨日涨停溢价明细存档' }}</span>
+            <div v-else-if="!dateLoading" class="card-inset-row">
+              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : dateError && !premium ? '溢价未读取' : '当日无溢价明细存档'" />
             </div>
           </div>
         </section>
@@ -982,7 +1072,7 @@ onBeforeUnmount(() => {
                   <tr v-for="c in checks.slice(0, 6)" :key="`${c.signalDate}-${c.checkDate}`">
                     <td class="nd-mono">{{ c.signalDate }} → {{ c.checkDate }}</td>
                     <td class="r nd-mono">
-                      {{ c.candidateCount != null ? c.candidateCount : c.missing.length ? `缺${c.missing.join('/')}` : '—' }}
+                      {{ c.candidateCount != null ? c.candidateCount : c.missing.includes('briefing') ? '缺简报' : '—' }}
                     </td>
                     <td class="r nd-mono">{{ ratioPct(c.hitRate, 1) }}</td>
                     <td class="r nd-mono" :class="pnlClass(c.avgPct)">{{ pctFmt(c.avgPct) }}</td>
@@ -1003,7 +1093,7 @@ onBeforeUnmount(() => {
           <header class="nt-card-head">
             <div class="nt-card-head__left">
               <h2 class="nt-card-head__title">策略绩效</h2>
-              <span class="nt-card-head__meta">{{ activeBook }} · 近 20 笔已闭环</span>
+              <span class="nt-card-head__meta">策略当前快照 · 近 20 笔已闭环</span>
               <NtBadge v-if="perf && perf.sample > 0 && perf.sample < 20" tone="warn">
                 样本 {{ perf.sample }} 笔，不足 20
               </NtBadge>
@@ -1074,9 +1164,9 @@ onBeforeUnmount(() => {
               <h2 class="nt-card-head__title" :class="{ 'nd-sec__title--ai': reviewKind !== 'program' }">
                 <span v-if="reviewKind !== 'program'" aria-hidden="true">✦</span>复盘报告
               </h2>
-              <span class="nt-card-head__meta">{{ reviewDate }}</span>
+              <span class="nt-card-head__meta nd-mono">{{ review?.date || reviewDate }}</span>
               <NtAiLabel v-if="reviewKind !== 'program' && review?.content && review.model" :model="review.model" />
-              <NtBadge v-if="effectiveOffline && !review?.content" tone="warn">离线待同步</NtBadge>
+              <NtBadge v-if="reportOffline" tone="warn">离线待同步</NtBadge>
             </div>
             <div class="nt-card-head__actions">
               <NtButton v-if="!auth.isViewer()" size="sm" :loading="genBusy" @click="triggerAIReview">生成 AI 复盘</NtButton>
@@ -1116,9 +1206,19 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="top-card__body">
-            <div v-if="review?.content" class="review-split" :class="{ 'review-split--single': !review.lessons.length }">
-              <pre class="review-pre">{{ review.content }}</pre>
-              <div v-if="review.lessons.length" class="lessons">
+            <div v-if="reportLoading" class="card-inset-row" aria-live="polite">正在查询{{ reportLabel }}…</div>
+            <div v-else-if="reviewError" class="card-inset-row" role="alert" data-testid="review-report-error">
+              <span>{{ reportLabel }}查询失败 · {{ reviewError }}</span>
+              <NtButton size="sm" variant="quiet" @click="loadReport(reviewDate, reviewKind, true)">重试查询</NtButton>
+            </div>
+            <div v-else-if="review?.content" class="review-split" :class="{ 'review-split--single': !showLessons }">
+              <article class="review-pre" tabindex="0">
+                <template v-for="(line, i) in reportLines" :key="i">
+                  <h3 v-if="line.heading">{{ line.text }}</h3>
+                  <p v-else>{{ line.text }}</p>
+                </template>
+              </article>
+              <div v-if="showLessons" class="lessons">
                 <span class="lessons__title">明日纪律</span>
                 <ol class="lessons__list">
                   <li v-for="(l, i) in review.lessons" :key="i">
@@ -1129,16 +1229,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div v-else class="card-inset-row">
-              <NtMissing label="—" :reason="effectiveOffline ? '离线待同步' : '当日无存档'" />
-              <span class="t3">
-                {{
-                  effectiveOffline
-                    ? '离线待同步，复盘报告待后端连接恢复后读取'
-                    : reviewError
-                      ? `复盘没读到：${reviewError}`
-                      : `${reviewDate} 暂无「${reviewKind === 'program' ? '程序版' : reviewKind === 'ai' ? 'AI 日复盘' : 'AI 周报'}」存档`
-                }}
-              </span>
+              <NtMissing label="—" :reason="reportOffline ? '离线待同步' : missingReportLabel" />
             </div>
           </div>
         </section>
@@ -1248,7 +1339,8 @@ onBeforeUnmount(() => {
       />
       <ReviewReplay
         :book="activeBook"
-        :target-date="replayTargetDate"
+        :target-date="replayTargetDate || reviewDate"
+        :frozen="frozen"
         :suppress-offline-banner="true"
         @inspect-symbol="(code) => emit('inspect-symbol', code)"
       />
@@ -1666,6 +1758,27 @@ onBeforeUnmount(() => {
   color: var(--nt-text-1);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.review-pre h3,
+.review-pre p {
+  margin: 0;
+  max-width: 72ch;
+}
+
+.review-pre h3 {
+  font: 600 var(--nt-fs-body) / 1.35 var(--nt-font-sans);
+  margin-bottom: 4px;
+}
+
+.review-pre h3:not(:first-child) {
+  margin-top: 12px;
+}
+
+.kpi-slot__v :deep(.nt-missing-inline) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lessons {

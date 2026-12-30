@@ -22,6 +22,7 @@ import ConfigRevisionPanel from '@/view/ConfigRevisionPanel.vue'
 import { effectiveScopeOf } from '@/view/config-field-meta'
 import { ApiError } from '@/api/http'
 import NtButton from '@/ui/NtButton.vue'
+import NtModal from '@/ui/NtModal.vue'
 import { useOverlay } from '@/ui/useOverlay'
 import { useToast } from '@/ui/useToast'
 import { linkStatus, statusOf } from '@/ui/status-map'
@@ -42,7 +43,7 @@ import { buildEdgeDetail, edgeOf, retainEdgePulses } from './edge-detail'
 import { CounterFlow, KILL_EDGE_ID, MODEL_EDGE_KEYS, PulseFlow, tierFor, type EdgeFlow } from './flow'
 import { cardFreshness, cardSilence, channelSilence, decorate, observeGraph, sourceKind, sourceNodeId } from './freshness'
 import { computeHealth } from './health'
-import { resolveHud } from './hud'
+import { resolveHud, type HudCellView } from './hud'
 import { emptyMonitorInput, loadMonitorInput } from './load-input'
 import { bindPulses, subscribeScopedMarket } from './pulses'
 import { assertMonitorRecovery } from './recovery'
@@ -264,6 +265,20 @@ function onTapeFlash(id: string) {
 /* ---- 顶部 HUD：时段决定十格，格内容来自 resolveHud ---- */
 
 const hud = computed(() => resolveHud(input.value, hudCells(bandKey.value), nowMs.value))
+const metricNotes: Record<string, string> = {
+  'gap:winrate': '按最近已有实际结果的信号统计胜率，样本可跨多个交易日。',
+  'gap:attribution': '按归因出现笔数从高到低取第一项。次数只代表出现频率，无法衡量盈亏金额。',
+  'gap:correlation': '评分与后续收益的皮尔逊相关系数，范围为 −1 至 1。少于两条记录时不计算。',
+  mainline: '取最新板块列表首行，涨跌幅为该板块平均值。排名随采样更新。',
+  gpu: '优先显示首张显卡的利用率。只有显存数据时显示显存占比，未采集时保留原因。',
+}
+const metricKey = ref('')
+const metric = computed(() => hud.value.find((cell) => cell.key === metricKey.value))
+function selectMetric(cell: HudCellView) {
+  if (!metricNotes[cell.key]) return select(cell.select)
+  healthOpen.value = false
+  metricKey.value = cell.key
+}
 
 const sparks = {
   limit: new RingSeries(30),
@@ -617,6 +632,7 @@ async function saveDraft() {
 
 function resetView() {
   stage.value?.resetLayout()
+  toast.info('已重置视图', '拖动画布移动视角，滚轮可缩放。')
 }
 
 /* ---- 数据轮询与实时脉冲 ---- */
@@ -859,7 +875,7 @@ watch(healthOpen, async (open) => {
       <h1>监控驾驶舱</h1>
       <TraceExplorer />
       <EnvironmentExplorer />
-      <NtButton size="sm" variant="ghost" @click="resetView">重置视图</NtButton>
+      <NtButton size="sm" variant="ghost" title="拖动画布可平移，滚轮可缩放" @click="resetView">重置视图</NtButton>
       <div class="nt-health">
         <button type="button" class="nt-health__badge" :data-tone="health.tone" @click="healthOpen = !healthOpen">
           {{ health.score == null ? '健康待判定' : `健康 ${health.score}` }} · 观测 {{ health.measuredCount }}/{{ health.totalCount }}<i class="dot" :class="`is-${health.tone}`"></i>
@@ -915,17 +931,18 @@ watch(healthOpen, async (open) => {
         type="button"
         :class="{ 'is-hero': cell.hero }"
         :title="cell.sub"
-        @click="select(cell.select)"
+        :disabled="!sampled"
+        @click="selectMetric(cell)"
       >
         <span>{{ cell.label }}</span>
-        <strong :class="cell.tone">{{ cell.face }}</strong>
+        <strong :class="cell.tone">{{ sampled ? cell.face : '采样中' }}</strong>
         <Sparkline
           v-if="cell.spark"
           class="nt-hud__spark"
           :points="sparkPoints(cell.spark)"
           :tone="cell.spark === 'equity' ? cell.tone : 'flat'"
         />
-        <small v-if="cell.sub">{{ cell.sub }}</small>
+        <small v-if="sampled && cell.sub">{{ cell.sub }}</small>
       </button>
     </section>
 
@@ -1057,7 +1074,20 @@ watch(healthOpen, async (open) => {
       </section>
     </div>
 
+    <NtModal :open="!!metric" :title="metric?.label" @update:open="metricKey = ''">
+      <div v-if="metric" class="nt-metric-reading">
+        <strong :class="metric.tone">{{ metric.face }}</strong>
+        <span>{{ metric.sub }}</span>
+        <span>{{ metricNotes[metric.key] }}</span>
+        <small>采样 {{ sampled }}</small>
+      </div>
+    </NtModal>
     <LimitFocus :open="limitFocusOpen" @close="closeLimitFocus" />
     <AlertCenter :extra="channelAlert" />
   </div>
 </template>
+
+<style scoped>
+.nt-metric-reading { display: grid; gap: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.nt-metric-reading strong { font-size: var(--nt-fs-title); font-variant-numeric: tabular-nums; }
+</style>

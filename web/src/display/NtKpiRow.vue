@@ -7,6 +7,7 @@
  * 纪律：字段缺失一律「—」（intText/ratioPct/compactAmount 自带缺失口径），禁 hero。
  */
 import type { Sentiment } from '@/api/market'
+import { formatDateTime, formatMinute } from '@/utils/time'
 import NtSkeleton from '@/ui/NtSkeleton.vue'
 import { compactAmount, intText, phaseName, ratioPct } from '@/utils/format'
 
@@ -53,9 +54,11 @@ const scoreSub = () => {
       <p class="kpi-cell__s">只</p>
     </article>
     <article class="kpi-cell">
-      <p class="kpi-cell__k">炸板率</p>
+      <p class="kpi-cell__k">炸板率 · 情绪截面 <time :title="formatDateTime(sentiment?.asOf)">{{ formatMinute(sentiment?.asOf) || '—' }}</time></p>
       <p class="kpi-cell__v warn">{{ ratioPct(sentiment?.brokenRate) }}</p>
-      <p class="kpi-cell__s">{{ sentiment?.brokenCount != null ? `${sentiment.brokenCount} 只炸板` : ' ' }}</p>
+      <p v-if="sentiment?.brokenCount != null" class="kpi-cell__s">
+        {{ sentiment.brokenCount }} 只炸板 / 触板 {{ sentiment.upCount == null ? '—' : sentiment.brokenCount + sentiment.upCount }}
+      </p>
     </article>
     <article class="kpi-cell">
       <p class="kpi-cell__k">最高连板</p>
@@ -104,6 +107,11 @@ const scoreSub = () => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.kpi-cell__k time {
+  font-family: var(--nt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .kpi-cell__v {

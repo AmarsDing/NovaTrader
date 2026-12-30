@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type countRisk struct{ calls atomic.Int32 }
@@ -79,5 +80,33 @@ func TestOneSignalCannotSubmitUnderDifferentManualOrderIDs(t *testing.T) {
 	orders, _ := mem.ListOrders(context.Background(), BookPaper, -1)
 	if len(orders) != 1 {
 		t.Fatalf("got %d orders", len(orders))
+	}
+}
+
+func TestPreRiskValidationKeepsTerminalIdempotency(t *testing.T) {
+	ctx := context.Background()
+	for _, req := range []PlaceRequest{
+		{ClientOrderID: "invalid-symbol", Account: "SIM", Symbol: "600519", Side: "buy", Price: 1, Volume: 100},
+		{ClientOrderID: "invalid-side", Account: "SIM", Symbol: "600519.SH", Side: "hold", Price: 1, Volume: 100},
+		{ClientOrderID: "missing-actor", Account: "SIM", Symbol: "600519.SH", Side: "buy", Price: 1, Volume: 100, Source: "manual"},
+		{ClientOrderID: "weekend", Account: "SIM", Symbol: "000001.SZ", Side: "buy", Price: 11.5, Volume: 100, Source: "manual", Operator: "admin"},
+	} {
+		m := NewMemStore()
+		risk := &countRisk{}
+		e := NewEngine(m, risk, Settings{}, log.DefaultLogger)
+		e.SetClock(func() time.Time { return time.Date(2026, 12, 6, 6, 33, 41, 0, time.UTC) })
+		c := Cash{Book: BookPaper, Cash: 100000, DayStartEquity: 100000, DayStartDate: "2026-12-04"}
+		if err := m.Commit(ctx, Batch{Cash: &c}); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			_, err := e.Place(ctx, req)
+			if !errors.Is(err, ErrInvalid) || errors.Is(err, ErrUncertain) || m.intents[req.ClientOrderID].State != "rejected" || risk.calls.Load() != 0 {
+				t.Fatal(req.ClientOrderID, err, m.intents)
+			}
+		}
+		if orders, _ := m.ListOrders(ctx, BookPaper, -1); len(orders) > 0 {
+			t.Fatal(orders)
+		}
 	}
 }

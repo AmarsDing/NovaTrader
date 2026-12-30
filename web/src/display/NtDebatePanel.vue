@@ -90,6 +90,12 @@ const TAB_ITEMS: TabItem[] = [
   { value: 'judge', label: '裁决与证伪红线 Judge' },
 ]
 
+const EMBEDDED_TABS: TabItem[] = [
+  { value: 'bull', label: '多方逻辑' },
+  { value: 'bear', label: '空方风险' },
+  { value: 'judge', label: '裁决与证伪' },
+]
+
 const COMMITTEE_CHANNEL_META: ReadonlyArray<{
   channel: string
   role: string
@@ -321,14 +327,14 @@ const activeStreamText = computed(() => {
       </div>
     </header>
 
-    <NtTabs :model-value="activeTab" :items="TAB_ITEMS" @update:model-value="onTabChange" />
+    <NtTabs :model-value="activeTab" :items="embedded ? EMBEDDED_TABS : TAB_ITEMS" @update:model-value="onTabChange" />
 
     <div v-if="loading && !hasAnyPayload" class="nt-debate__loading">
       <NtSkeleton :rows="4" />
     </div>
 
     <!-- 无辩论负载时渲染双列机构脚手架（多方核心催化 | 空方事前验尸 + 逻辑证伪红线），杜绝空白方框 -->
-    <div v-else-if="!hasAnyPayload" class="nt-debate__scaffold" role="region" aria-label="红蓝对抗待触发脚手架">
+    <div v-else-if="!embedded && !hasAnyPayload" class="nt-debate__scaffold" role="region" aria-label="红蓝对抗待触发脚手架">
       <div class="nt-debate__scaffold-grid">
         <article class="nt-debate__slot-card is-bull" :class="{ 'is-focused': activeTab === 'bull' }">
           <header class="nt-debate__slot-head">

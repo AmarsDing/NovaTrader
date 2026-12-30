@@ -3,7 +3,7 @@
  * 1–3 跳双时态因果传导图谱（曜石 Obsidian）：
  * - 按需引入 echarts/core GraphChart，零裸色，全部从 useChartPalette 取语义令牌；
  * - 边色编码传导极性：--nt-up 受益 / --nt-down 受损 / --nt-ai 外溢；边宽编码权重；
- * - 自适应纵间距：按每跳最大节点数动态扩展垂直跨度，>6 节点绝不重叠；
+ * - 按画布高度限制各跳同时绘制的路径，选边时优先保留该路径；
  * - 点击节点/边派发 select-node / select-edge 与完整上下游路径 select-path；
  * - readonly=true 时禁用右键边改写动作，防止只读角色误触发覆写；
  * - 支持 height="100%" 弹性填充与 0x0 ResizeObserver rAF 守卫。
@@ -15,7 +15,7 @@ import { GraphChart } from 'echarts/charts'
 import { TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { CausalEdge, CausalNode, EdgeOverrideRequest, PropagationHit } from '@/api/causal'
-import { CHART_TEXT_STYLE, colorWithAlpha, useChartPalette } from '@/theme/tokens'
+import { CHART_TEXT_STYLE, useChartPalette } from '@/theme/tokens'
 import { useVisualRendering } from '@/theme/visual-quality'
 import NtContextMenu, { type NtContextMenuItem } from '@/ui/NtContextMenu.vue'
 import NtEmpty from '@/ui/NtEmpty.vue'
@@ -92,6 +92,8 @@ let observer: ResizeObserver | null = null
 let resizeRaf: number | null = null
 
 const isFillHeight = computed(() => props.height === '100%')
+const canvasHeight = ref(320)
+const selectedEdge = ref<CausalEdge | null>(null)
 
 const activeHops = ref<CausalHopLimit>(props.maxHops)
 watch(
@@ -111,8 +113,6 @@ function onHopChange(val: string | number) {
 /* ---------- 节点与 1–3 跳自适应分层布局 ---------- */
 
 const MIN_STEP_Y = 64
-const MAX_STEP_Y = 96
-const BASE_SPAN_Y = 220
 const HOP_STEP_X = 220
 
 function nodeIdentity(node: CausalNode): string {
@@ -218,43 +218,11 @@ const graphData = computed(() => {
     if (hop <= maxH) visibleNodeKeys.add(key)
   }
 
-  const columns = new Map<number, string[]>()
-  for (const key of visibleNodeKeys) {
-    const hop = hopMap.get(key) ?? 0
-    const bucket = columns.get(hop) ?? []
-    bucket.push(key)
-    columns.set(hop, bucket)
-  }
-
-  // 自适应纵间距：依据最密集跳层节点数动态扩展纵向跨度，保证每层相邻节点间距 >= MIN_STEP_Y。
-  let maxPerHop = 1
-  for (const keys of columns.values()) {
-    if (keys.length > maxPerHop) maxPerHop = keys.length
-  }
-  const canvasSpanY = Math.max(BASE_SPAN_Y, (maxPerHop - 1) * MIN_STEP_Y)
-  const centerY = 40 + canvasSpanY / 2
-
-  const positions = new Map<string, { x: number; y: number }>()
-  for (const [hop, keys] of columns.entries()) {
-    const x = 80 + hop * HOP_STEP_X
-    if (keys.length === 1) {
-      positions.set(keys[0]!, { x, y: centerY })
-    } else {
-      const colStep = Math.min(MAX_STEP_Y, Math.max(MIN_STEP_Y, canvasSpanY / (keys.length - 1)))
-      const colSpan = colStep * (keys.length - 1)
-      const startY = centerY - colSpan / 2
-      keys.forEach((key, idx) => {
-        positions.set(key, { x, y: startY + idx * colStep })
-      })
-    }
-  }
-
   const visibleNodes = [...visibleNodeKeys].map((key) => ({
     key,
     node: keyToNode.get(key)!,
     hop: hopMap.get(key) ?? 0,
     hit: propByKey.get(key) ?? null,
-    pos: positions.get(key) ?? { x: 80, y: centerY },
   }))
 
   const visibleEdges = resolvedEdges.filter((item) => visibleNodeKeys.has(item.src) && visibleNodeKeys.has(item.dst))
@@ -320,8 +288,50 @@ function edgePolarityKind(edge: CausalEdge): 'up' | 'down' | 'ai' {
   return 'ai'
 }
 
+// ECharts scales graph coordinates to fit, but labels keep their screen size.
+// Reserve enough rows in real pixels and retain every edge in the picker.
+const plotted = computed(() => {
+  const { visibleNodes, visibleEdges, idToKey } = graphData.value
+  const rows = Math.max(2, Math.floor(canvasHeight.value / 36))
+  const chosen = new Set<string>()
+  const byKey = new Map(visibleNodes.map((n) => [n.key, n]))
+  const columns = new Map<number, string[]>()
+  function include(key: string) {
+    const node = byKey.get(key)
+    if (!node || chosen.has(key)) return
+    const col = columns.get(node.hop) ?? []
+    if (col.length >= rows) return
+    col.push(key)
+    columns.set(node.hop, col)
+    chosen.add(key)
+  }
+  if (selectedEdge.value) {
+    const { src, dst } = resolveEdgeEndpoints(selectedEdge.value, idToKey)
+    include(src)
+    include(dst)
+    buildPathTo(src).forEach(include)
+  }
+  if (props.selectedNodeKey) buildPathTo(props.selectedNodeKey).forEach(include)
+  if (props.rootKey) include(props.rootKey)
+  const ranked = [...visibleEdges].sort((a, b) => Math.abs(b.edge.weight ?? 0) - Math.abs(a.edge.weight ?? 0))
+  for (let hop = 0; hop <= activeHops.value; hop++) {
+    for (const { src, dst } of ranked) {
+      if (byKey.get(src)?.hop !== hop) continue
+      if (hop === 0) include(src)
+      if (chosen.has(src)) include(dst)
+    }
+  }
+  if (!chosen.size || !visibleEdges.length) visibleNodes.forEach(({ key }) => include(key))
+  const nodes = visibleNodes.filter(({ key }) => chosen.has(key)).map((node) => {
+    const col = columns.get(node.hop)!
+    const y = (col.indexOf(node.key) - (col.length - 1) / 2) * MIN_STEP_Y
+    return { ...node, pos: { x: node.hop * HOP_STEP_X, y } }
+  })
+  return { nodes, edges: visibleEdges.filter(({ src, dst }) => chosen.has(src) && chosen.has(dst)) }
+})
+
 const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
-  const { visibleNodes, visibleEdges } = graphData.value
+  const { nodes: visibleNodes, edges: visibleEdges } = plotted.value
   if (!visibleNodes.length) return null
   const p = palette.value
 
@@ -338,29 +348,26 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
           : dir != null && dir < 0
             ? p.down
             : p.border2
-    const fillColor = isSelected
-      ? colorWithAlpha(p.accent, 0.24)
-      : isRoot
-        ? colorWithAlpha(p.ai, 0.22)
-        : p.bg2
-
     return {
       id: key,
       name: node.name || key,
       x: pos.x,
       y: pos.y,
-      symbolSize: isRoot ? 36 : isSelected ? 32 : 26,
+      symbol: 'roundRect',
+      symbolSize: [80, 24],
       rawNode: node,
       hop,
       propagatedScore: hit?.propagatedScore ?? null,
       itemStyle: {
-        color: fillColor,
+        color: p.bg2,
         borderColor,
         borderWidth: isSelected || isRoot ? 2 : 1.5,
       },
       label: {
         show: true,
-        position: 'bottom',
+        position: 'inside',
+        width: 72,
+        overflow: 'truncate',
         color: isSelected ? p.text0 : p.text1,
         fontSize: 11,
         fontFamily: CHART_TEXT_STYLE.fontFamily,
@@ -387,15 +394,7 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
         type: disabled ? 'dashed' : 'solid',
         curveness: 0.14,
       },
-      label: {
-        show: Boolean(edge.relationType),
-        formatter: () => {
-          const wText = edge.weight != null ? ` ${edge.weight.toFixed(2)}` : ''
-          return `${edge.relationType}${wText}`
-        },
-        fontSize: 11,
-        color: disabled ? p.text3 : p.text2,
-      },
+      label: { show: false },
     }
   })
 
@@ -434,7 +433,7 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
           const srcLabel = escapeHtml(e.srcName || e.srcKey)
           const dstLabel = escapeHtml(e.dstName || e.dstKey)
           const actionHint = props.readonly ? '只读视图' : '右键可禁用或调权'
-          return `${srcLabel} → ${dstLabel}<br/>极性：${pol} · 权重：${w} · 滞后：${lag}${state}<br/>${actionHint}`
+          return `${srcLabel} → ${dstLabel}<br/>${escapeHtml(e.relationType)} · 极性：${pol} · 权重：${w} · 滞后：${lag}${state}<br/>${actionHint}`
         }
         if (item.dataType === 'node' && item.data?.rawNode) {
           const n = item.data.rawNode
@@ -448,6 +447,10 @@ const chartOption = computed<echarts.EChartsCoreOption | null>(() => {
     series: [
       {
         type: 'graph',
+        left: 48,
+        right: 48,
+        top: 18,
+        bottom: 18,
         layout: 'none',
         roam: true,
         draggable: false,
@@ -470,7 +473,6 @@ const menuOpen = ref(false)
 const menuX = ref(0)
 const menuY = ref(0)
 const menuEdge = ref<CausalEdge | null>(null)
-const selectedEdge = ref<CausalEdge | null>(null)
 
 const activeInspectorEdge = computed<CausalEdge | null>(() => {
   if (!selectedEdge.value) return null
@@ -478,7 +480,12 @@ const activeInspectorEdge = computed<CausalEdge | null>(() => {
   const match = graphData.value.visibleEdges.find(
     (item) => (sel.id != null && item.edge.id === sel.id) || (item.src === sel.srcKey && item.dst === sel.dstKey),
   )
-  return match ? match.edge : sel
+  return match?.edge ?? null
+})
+
+watch(() => props.nodes, () => {
+  if (!activeInspectorEdge.value) selectedEdge.value = null
+  closeContextMenu()
 })
 
 function onInspectorSelectEdge(event: Event) {
@@ -629,6 +636,7 @@ function bindChartEvents(instance: echarts.ECharts) {
   instance.on('click', (params: unknown) => {
     const p = params as { dataType?: string; data?: { rawNode?: CausalNode; rawEdge?: CausalEdge } }
     if (p.dataType === 'node' && p.data?.rawNode) {
+      selectedEdge.value = null
       closeContextMenu()
       emit('select-node', p.data.rawNode)
       emit('select-path', buildNodeSelection(p.data.rawNode))
@@ -663,6 +671,7 @@ function scheduleResize() {
     resizeRaf = null
     if (!chart || !mountedEl) return
     if (mountedEl.clientWidth > 0 && mountedEl.clientHeight > 0) {
+      canvasHeight.value = mountedEl.clientHeight
       chart.resize()
     }
   }
@@ -688,6 +697,7 @@ function disposeChart() {
 function initChart(el: HTMLDivElement) {
   chart = echarts.init(el, null, { renderer: 'canvas' })
   mountedEl = el
+  if (el.clientHeight > 0) canvasHeight.value = el.clientHeight
   bindChartEvents(chart)
   renderChart()
   observer = new ResizeObserver(scheduleResize)
@@ -782,9 +792,9 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
       <div ref="chartEl" class="nt-causal__canvas" :style="isFillHeight ? undefined : { height }" />
 
       <!-- 可见传导边检视与改写栏（镜像右键菜单全部动作，绝不把唯一入口隐藏在右键内） -->
-      <div v-if="!readonly && graphData.visibleEdges.length" class="graph-inspector" aria-label="传导边权重与启停控制">
+      <div v-if="graphData.visibleEdges.length" class="graph-inspector" aria-label="传导边权重与启停控制">
         <label class="graph-inspector__picker">
-          <span class="graph-inspector__label">传导边</span>
+          <span class="graph-inspector__label mono" title="图中边数 / 可选边数，优先显示高权重路径">传导边 {{ plotted.edges.length }}/{{ graphData.visibleEdges.length }}</span>
           <select
             class="graph-inspector__select mono"
             aria-label="选择传导边"
@@ -811,7 +821,7 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
           <span class="graph-inspector__meta mono">
             w={{ activeInspectorEdge.weight != null ? activeInspectorEdge.weight.toFixed(2) : '—' }}
           </span>
-          <div class="graph-inspector__actions">
+          <div v-if="!readonly" class="graph-inspector__actions">
             <button
               type="button"
               class="graph-inspector__btn"
@@ -982,12 +992,12 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
 
 .nt-causal.is-fill-height .nt-causal__canvas {
   flex: 1;
-  min-height: 180px;
-  height: 100%;
+  min-height: 0;
 }
 
 .graph-inspector {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
@@ -999,6 +1009,7 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
 
 .graph-inspector__picker {
   display: inline-flex;
+  flex: 1 1 240px;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -1012,7 +1023,9 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
 .graph-inspector__select {
   height: 24px;
   min-height: 0;
-  max-width: 220px;
+  flex: 1;
+  min-width: 0;
+  width: 0;
   padding: 0 6px;
   border-radius: var(--nt-radius-s);
   border: 1px solid var(--nt-border-1);
@@ -1023,7 +1036,7 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
 
 .graph-inspector__select:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 1px;
+  outline-offset: 4px;
 }
 
 .graph-inspector__meta {
@@ -1073,7 +1086,7 @@ defineExpose({ openEdgeContextMenu, closeContextMenu })
 
 .graph-inspector__btn:focus-visible {
   outline: 2px solid var(--nt-accent);
-  outline-offset: 2px;
+  outline-offset: 4px;
 }
 
 .mono {

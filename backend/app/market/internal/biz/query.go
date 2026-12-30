@@ -137,16 +137,18 @@ func (u *Usecase) live(day, asOf time.Time) (*market.Engine, bool) {
 	return eng, true
 }
 
-// FactorsCross 返回因子截面。as_of 非空时按时点读库：每只股票取 as_of 之前最新的一行。
+// FactorsCross 返回因子截面。指定 as_of 或实时截面为空时，按交易日、股票和类别取截止时刻最新的一行。
 func (u *Usecase) FactorsCross(ctx context.Context, day, asOf time.Time, kind string, symbols, names []string) ([]FactorRecord, error) {
 	if eng, ok := u.live(day, asOf); ok && (kind == "" || kind == KindIntraday) {
-		rows := eng.Cross(symbols)
-		out := make([]FactorRecord, len(rows))
-		for i, r := range rows {
-			r.Values = pick(r.Values, names)
-			out[i] = FactorRecord{FactorRow: r, Kind: "live"}
+		// 引擎预热后可能尚未收到快照。此时走下方同日读库，保留落库类别、时间与过期标记。
+		if rows := eng.Cross(symbols); len(rows) > 0 {
+			out := make([]FactorRecord, len(rows))
+			for i, r := range rows {
+				r.Values = pick(r.Values, names)
+				out[i] = FactorRecord{FactorRow: r, Kind: "live"}
+			}
+			return out, nil
 		}
-		return out, nil
 	}
 	if asOf.IsZero() {
 		asOf = time.Now()

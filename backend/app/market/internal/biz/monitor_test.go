@@ -300,6 +300,23 @@ func TestIntradayAlertsWatchOnly(t *testing.T) {
 	}
 }
 
+func TestIntradayAlertsEmptyWatchPool(t *testing.T) {
+	repo := &alertsRepo{}
+	uc := NewUsecase(repo, nil, nil, Config{}, log.DefaultLogger)
+	now := time.Now()
+	uc.SetWatchlist("web", []string{"A"}, time.Minute)
+	for _, symbols := range [][]string{nil, {""}} {
+		rows, err := uc.IntradayAlerts(context.Background(), now, 1.5, symbols, true, now.Add(time.Hour))
+		if err != nil || len(rows) != 0 || repo.gotMinPct != 0 {
+			t.Fatalf("empty watch should not query the full market: rows=%v minPct=%v err=%v", rows, repo.gotMinPct, err)
+		}
+	}
+	rows, err := uc.IntradayAlerts(context.Background(), now, 1.5, []string{"A"}, true, now.Add(time.Hour))
+	if err != nil || len(rows) != 1 || len(repo.gotSymbols) != 1 || repo.gotSymbols[0] != "A" {
+		t.Fatalf("explicit symbols should still apply: rows=%v symbols=%v err=%v", rows, repo.gotSymbols, err)
+	}
+}
+
 func TestIntradayAlertsNoWatch(t *testing.T) {
 	repo := &alertsRepo{}
 	uc := NewUsecase(repo, nil, nil, Config{}, log.DefaultLogger)

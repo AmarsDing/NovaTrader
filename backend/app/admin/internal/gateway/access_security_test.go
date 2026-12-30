@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"server/pkg/params"
+	"server/pkg/privatefile"
 	"server/pkg/secret"
 )
 
@@ -354,7 +355,7 @@ func TestInitialPasswordFile(t *testing.T) {
 	}
 	info, _ := os.Stat(path)
 	password := strings.TrimSpace(string(raw))
-	if len(password) < 16 || info.Mode().Perm()&0o077 != 0 {
+	if len(password) < 16 || !privatefile.Protected(path) {
 		t.Fatalf("初始口令强度或文件权限不对：len=%d mode=%v", len(password), info.Mode())
 	}
 	if _, err := EnsureInitialPassword(&second, path); err != nil {

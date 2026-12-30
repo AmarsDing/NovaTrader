@@ -19,6 +19,7 @@ import { useRecentStore } from '@/stores/recent'
 import { useSecurityStore } from '@/stores/security'
 import { useSettingsStore } from '@/stores/settings'
 import { useSymbolStore } from '@/stores/symbol'
+import { createModalFocus } from '@/ui/modal-focus'
 import { useOverlay } from '@/ui/useOverlay'
 import { messageOf } from '@/utils/format'
 import { normalizeCode } from '@/utils/symbol'
@@ -79,7 +80,9 @@ const settings = useSettingsStore()
 const security = useSecurityStore()
 const symbolStore = useSymbolStore()
 const recent = useRecentStore()
-const overlay = useOverlay(() => onEsc())
+const overlay = useOverlay(() => onEsc(), { blocking: true })
+const focus = createModalFocus()
+const dialog = ref<HTMLElement | null>(null)
 const query = ref('')
 const active = ref(0)
 const inputEl = ref<HTMLInputElement | null>(null)
@@ -853,7 +856,7 @@ const footCard = computed(() => {
         : `用法：${s.prefix}`
     return `${s.prefix} ${def.title} — ${s.description} ${argDoc}`
   }
-  return '直达：gzmt / 贵州茅台 / 600519 F10 · BUY 600519 100 仅预填 · 帮助 GP · 设置 风控 · `>` 命令态'
+  return 'gzmt · 600519 F10 · BUY 600519 100 仅预填 · 帮助 GP · 设置 风控 · > 命令'
 })
 
 watch(results, () => {
@@ -876,7 +879,8 @@ function run(item: Item | undefined) {
     return
   }
   if (!item.run) return
-  close(false)
+  // 帮助和配置等后续弹层应从原始入口接管焦点。
+  close(true)
   item.run()
 }
 
@@ -903,10 +907,14 @@ function open(source: PaletteMode = 'panel') {
   answer.value = null
   askError.value = ''
   overlay.open()
-  void nextTick(() => inputEl.value?.focus())
+  void nextTick(() => {
+    if (!overlay.visible.value) return
+    focus.activate(dialog.value, onEsc, { initial: inputEl.value, esc: false, isTop: overlay.isTopModal })
+  })
 }
 
 function close(restoreFocus = true) {
+  focus.deactivate(false)
   overlay.close()
   query.value = ''
   if (restoreFocus && previousFocus && typeof previousFocus.focus === 'function') {
@@ -921,7 +929,7 @@ defineExpose({ open, close })
 <template>
   <Teleport to="body">
     <div v-if="overlay.visible.value" class="mask" :style="{ zIndex: overlay.zIndex.value }" @click.self="close(true)">
-      <div class="sheet" role="dialog" aria-modal="true" aria-label="命令面板">
+      <div ref="dialog" class="sheet" role="dialog" tabindex="-1" aria-modal="true" aria-label="命令面板">
         <div class="bar">
           <span class="badge">{{ mode === 'command' ? '命令' : '直达' }}</span>
           <input

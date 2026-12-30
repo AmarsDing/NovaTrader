@@ -45,7 +45,7 @@ function findInitialFocus(root: HTMLElement | null): HTMLElement | null {
   if (!root) return null
   const bodyEl = root.querySelector<HTMLElement>('.nt-modal__body')
   const footEl = root.querySelector<HTMLElement>('.nt-modal__foot')
-  const bodyFocusable = bodyEl ? queryFocusableElements(bodyEl)[0] : undefined
+  const bodyFocusable = bodyEl ? queryFocusableElements(bodyEl).find((el) => !el.matches('.nt-hint')) : undefined
   if (bodyFocusable) return bodyFocusable
   const footFocusable = footEl ? queryFocusableElements(footEl)[0] : undefined
   if (footFocusable) return footFocusable
@@ -62,6 +62,7 @@ watch(
       const initial = findInitialFocus(el)
       focus.activate(el, () => props.closable && emit('update:open', false), {
         initial,
+        isTop: overlay.isTopModal,
         esc: false,
       })
     } else {

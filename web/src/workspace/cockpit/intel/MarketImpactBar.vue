@@ -225,6 +225,10 @@ function toggle(key: string) {
 
 .mib__headline {
   display: -webkit-box;
+  align-self: stretch;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
@@ -235,6 +239,7 @@ function toggle(key: string) {
 }
 
 .mib__valid {
+  max-width: 100%;
   overflow: hidden;
   font-size: var(--nt-fs-micro);
   color: var(--nt-text-3);

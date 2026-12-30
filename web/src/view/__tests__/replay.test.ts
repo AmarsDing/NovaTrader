@@ -10,6 +10,19 @@ const bd = (symbol: string, seal: string, status = 'SEALED', breakAt?: string): 
 const al = (symbol: string, hm: string): IntradayAlert => ({ symbol, name: '', kind: 'surge', time: T(hm), pct: 2, price: 1 })
 
 describe('replayAt', () => {
+  it('开板后至回封前标记已炸，不提前读取无开板时间的收盘状态', () => {
+    const boards = [{ ...bd('A', '09:40', 'SEALED', '10:05'), lastSealAt: T('10:30') }, bd('B', '09:45', 'BROKEN')]
+    const statuses = (t: string) => replayAt(T(t), [], boards, [], [], '2026-12-04').sealed.map((s) => s.brokenNow)
+    expect(statuses('10:10')).toEqual([false, true])
+    expect(statuses('10:30')).toEqual([false, false])
+    expect(statuses('15:00')).toEqual([true, false])
+  })
+
+  it('隔夜仓位今日平仓不重复报昨日开仓', () => {
+    const trip = { openAt: '2026-12-03T06:00:00Z', closeAt: T('10:00') } as JournalTrip
+    expect(replayAt(T('15:00'), [], [], [], [trip], '2026-12-04').trades.map((trade) => trade.kind)).toEqual(['close'])
+  })
+
   it('只显示到这一刻为止发生的事', () => {
     const s = replayAt(T('10:00'), [pt('09:35', 5), pt('10:00', 12), pt('10:30', 20)], [bd('A', '09:40'), bd('B', '10:20'), bd('C', '09:50', 'BROKEN', '10:10')], [al('X', '09:45'), al('Y', '10:15')], [])
     expect(s.point?.up).toBe(12)

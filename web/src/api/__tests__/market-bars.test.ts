@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getBars } from '@/api/market'
+import { getBars, getIndicators } from '@/api/market'
 import { request } from '@/api/http'
 
 vi.mock('@/api/http', () => ({ request: vi.fn() }))
@@ -10,6 +10,18 @@ function callArgs(index = 0): [string, { query: Record<string, unknown> }] {
   if (!call) throw new Error('request 未被调用')
   return call as [string, { query: Record<string, unknown> }]
 }
+
+it('日线指标保留逐日 VWAP 和布林带三轨，缺值不补零', async () => {
+  requestMock.mockResolvedValue({
+    points: [
+      { time: '2026-12-28', values: {} },
+      { time: '2026-12-29', values: { vwap: '1532.84', boll_up: 1556.79, boll_mid: 1510.98, boll_low: 1465.18 } },
+    ],
+  })
+  const points = await getIndicators('600519.SH')
+  expect(points[0]).toMatchObject({ vwap: null, boll_upper: null, boll_mid: null, boll_lower: null })
+  expect(points[1]).toMatchObject({ vwap: 1532.84, boll_upper: 1556.79, boll_mid: 1510.98, boll_lower: 1465.18 })
+})
 
 describe('getBars 窗口透传（P2-9）', () => {
   beforeEach(() => {

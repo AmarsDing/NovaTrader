@@ -55,7 +55,9 @@ export interface SecurityResolved {
 }
 
 const KEY = 'nt.secbasic.v1'
-const MAX = 3000
+// 覆盖基础档案接口单次返回的全部 6000 个代码，并给自选和 ETF 保留空间。
+const MAX = 8000
+const MAX_PERSISTED = 3000
 const BATCH_MS = 300
 const COOLDOWN_MS = 5 * 60 * 1000
 
@@ -117,7 +119,11 @@ export const useSecurityStore = defineStore('security', () => {
 
   function persist() {
     try {
-      localStorage.setItem(KEY, JSON.stringify([...basics.value.values()]))
+      const records = [...basics.value.values()]
+      if (records.length > MAX_PERSISTED) {
+        records.sort((a, b) => (a.seenAt ?? a.updatedAt ?? 0) - (b.seenAt ?? b.updatedAt ?? 0))
+      }
+      localStorage.setItem(KEY, JSON.stringify(records.slice(-MAX_PERSISTED)))
     } catch {
       /* 存储满/隐私模式忽略 */
     }

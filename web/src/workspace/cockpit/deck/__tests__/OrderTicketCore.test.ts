@@ -630,6 +630,48 @@ describe('OrderTicketCore', () => {
   }
   const priceOf = (w: VueWrapper) => (w.find('input[aria-label="委托价格"]').element as HTMLInputElement).value
 
+  it('快查清空证券即撤销旧价、数量、止损建议和在途放行', async () => {
+    const w = await mountFilled('100', '300', { mode: 'dock' })
+    const stop = w.get('input[aria-label="止损价（元）"]')
+    await stop.setValue('97.50')
+    let resolve!: (value: unknown) => void
+    mock.preview.mockReturnValueOnce(new Promise((done) => { resolve = done }))
+    await w.get('.otc__btn-trial').trigger('click')
+    await w.setProps({ symbol: '', externalQuote: null })
+    resolve({ approved: true })
+    await flushPromises()
+    expect(priceOf(w)).toBe('')
+    expect((stop.element as HTMLInputElement).value).toBe('')
+    expect((w.get('input[aria-label="委托数量"]').element as HTMLInputElement).value).toBe('')
+    expect(w.find('.otc__preview').exists()).toBe(false)
+    expect(w.get('.otc__btn-confirm').attributes('disabled')).toBeDefined()
+  })
+
+  it('空仓卖出区分可卖零股和未读取，改正股数立即清掉错误', async () => {
+    const w = await mountFilled('100', '99', { mode: 'dock', side: 'sell' })
+    expect(w.get('.otc__bp-strip').text()).toContain('可卖 0股')
+    await w.setProps({ positionsOk: false })
+    expect(w.get('.otc__bp-strip').text()).toContain('可卖 —')
+    await w.get('.otc__btn-trial').trigger('click')
+    expect(w.text()).toContain('委托数量须为正整数')
+    await w.get('input[aria-label="委托数量"]').setValue('100')
+    expect(w.text()).not.toContain('委托数量须为正整数')
+  })
+
+  it('收盘拒绝只显示一次，改价立即清除', async () => {
+    const w = await mountFilled('100', '100', { mode: 'dock' })
+    mock.preview.mockResolvedValueOnce({
+      approved: false, blockRule: 'R03', reason: '可交易：时段 CLOSED 不接受委托',
+      hits: [{ pass: false, code: 'R03', name: '可交易', detail: '时段 CLOSED 不接受委托' }],
+    })
+    await w.get('.otc__btn-trial').trigger('click')
+    await flushPromises()
+    expect(w.text().match(/R03/g)).toHaveLength(1)
+    expect(w.get('.otc__dock-result').text()).toContain('当前休市')
+    await w.get('input[aria-label="委托价格"]').setValue('99.50')
+    expect(w.text()).not.toContain('R03')
+  })
+
   it('换标的清掉旧价旧量；预填自带的新价不受影响', async () => {
     const w = await mountFilled('10.00', '500')
     await w.setProps({ symbol: '000001.SZ' })

@@ -923,7 +923,11 @@ watch(
 }
 
 .gaps button {
+  display: block;
   width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
   text-align: left;
   padding: 8px 8px;
   border-radius: var(--nt-radius-s);

@@ -42,6 +42,7 @@ import { statusOf } from '@/ui/status-map'
 import { withOfflineSettlement } from '@/utils/offline-guard'
 import { clock, intText, messageOf, pnlClass, ratioPct } from '@/utils/format'
 import { loadPanelPrefs, savePanelPrefs } from '@/utils/panel-prefs'
+import { evolutionPrefsAllow as PREFS_ALLOW, evolutionPrefsKey as PREFS_KEY } from './evolution-prefs'
 import InstitutionalMetricsStrip from '@/workspace/cockpit/review/InstitutionalMetricsStrip.vue'
 import LiveArenaBoard from '@/workspace/cockpit/review/LiveArenaBoard.vue'
 import OverrideAlphaCard from '@/workspace/cockpit/review/OverrideAlphaCard.vue'
@@ -51,8 +52,6 @@ const auth = useAuthStore()
 const symbolStore = useSymbolStore()
 
 // W3-2 面板偏好持久化：键版勿改，扩展 arena 页签兼容旧档。
-const PREFS_KEY = 'nt.prefs.evolution.v1'
-const PREFS_ALLOW = { tab: ['shadow', 'arena', 'intro', 'proposal', 'admission'], strategy: '*' } as const
 const prefs = loadPanelPrefs(PREFS_KEY, PREFS_ALLOW)
 
 const tab = ref(prefs.tab ?? 'shadow')

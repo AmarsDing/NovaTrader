@@ -109,8 +109,9 @@ async function fetchAll(quiet = false) {
     withOfflineSettlement(() => getOpsGpu(), opts),
   ])
 
-  if (!quiet) loading.value = false
-  if (activeCtrl.signal.aborted) return
+  // 切换面板时 activeCtrl 可能已为空或指向下一批请求。
+  if (opts.signal.aborted) return
+  loading.value = false
 
   if (statusRes.ok) {
     services.value = statusRes.data.services

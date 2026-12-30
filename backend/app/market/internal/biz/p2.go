@@ -2,8 +2,10 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"server/pkg/market"
@@ -149,7 +151,17 @@ func (u *Usecase) KlineCheck(ctx context.Context, now time.Time) error {
 		}
 	}
 	sort.Strings(missing)
-	if len(universe) == 0 || len(missing) == 0 {
+	if checker, ok := u.repo.(interface {
+		CheckMinutes(context.Context, time.Time) error
+	}); ok {
+		if err := checker.CheckMinutes(ctx, day); err != nil {
+			return err
+		}
+	}
+	if len(universe) == 0 {
+		return errors.New("日线检查缺少全市场基准")
+	}
+	if len(missing) == 0 {
 		return nil
 	}
 	rate := float64(len(missing)) / float64(len(universe))
@@ -170,7 +182,7 @@ func (u *Usecase) KlineCheck(ctx context.Context, now time.Time) error {
 	issues := make([]QualityIssue, 0, len(sample)+1)
 	issues = append(issues, QualityIssue{
 		Domain: "market", Check: "completeness", Symbol: "", TradeDate: day,
-		Severity: severity, Source: "market.kline-check",
+		Severity: severity, Source: "market.kline",
 		Message: "日线缺口：全市场 " + itoa(len(missing)) + "/" + itoa(len(universe)) + " 只缺 1d 收盘行",
 		Detail:  detail,
 	})
@@ -181,7 +193,7 @@ func (u *Usecase) KlineCheck(ctx context.Context, now time.Time) error {
 		}
 		issues = append(issues, QualityIssue{
 			Domain: "market", Check: "completeness", Symbol: sym, TradeDate: day,
-			Severity: "warn", Source: "market.kline-check",
+			Severity: "warn", Source: "market.kline",
 			Message: "该股票 " + day.Format("2006-01-02") + " 无日线收盘行（停牌或采集缺失）",
 			Detail:  map[string]any{"universe": len(universe), "missing": len(missing)},
 		})
@@ -700,6 +712,8 @@ type SeatRecord struct {
 	Symbol string
 	Day    time.Time
 	Seat   string
+	Reason string
+	NetBuy float64
 }
 
 // SeatStatRow 是 seat_stats 的一行：一个席位一个基准日的滚动窗口胜率统计。
@@ -707,6 +721,8 @@ type SeatRecord struct {
 // （数据纪律：样本数是事实列照常落 int，收益率与胜率只能由有效样本算出，样本为零保持 NULL）。
 type SeatStatRow struct {
 	Seat      string
+	Scope     string
+	NetBuy    *float64
 	AsOf      time.Time
 	Lookback  int
 	Sample    int // 窗口内上榜次数（含 T+5 未发生的）
@@ -756,11 +772,48 @@ func statTriple(rets []float64) (win, avg, med *float64) {
 //   - T+5 未发生（t+5 越过窗口末）只计 sample，不计 sample_t5，T+5 三列保持 NULL；
 //   - 窗口内无龙虎榜记录（合法日子）不落行——「没取到」靠 SeatStatsSnapshot.found=false 表达。
 func (u *Usecase) SeatStatsClose(ctx context.Context, now time.Time) error {
+	rows, err := u.aggregateSeatStats(ctx, now, false)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	if err := u.repo.SaveSeatStats(ctx, rows); err != nil {
+		return err
+	}
+	if err := u.SyncLhbSeatProfiles(ctx, now, rows); err != nil {
+		u.log.Warnf("sync lhb_seat_profiles: %v", err)
+	}
+	return nil
+}
+
+// 上榜原因决定榜单类型，三日榜不是把过去三个单日榜相加。
+func seatScope(reason string) string {
+	reason = strings.Join(strings.Fields(reason), "")
+	for _, k := range []string{"三个交易日", "3个交易日", "三交易日", "3交易日", "连续三日", "连续3日", "三日榜", "3日榜"} {
+		if strings.Contains(reason, k) {
+			return "3d"
+		}
+	}
+	if strings.Contains(reason, "连续") || strings.Contains(reason, "累计") {
+		return ""
+	}
+	for _, k := range []string{"当日", "单日", "日换手", "日涨幅", "日跌幅", "日收盘", "日振幅", "日价格", "一日榜", "1日榜"} {
+		if strings.Contains(reason, k) {
+			return "1d"
+		}
+	}
+	return ""
+}
+
+type seatHistoryReader interface {
+	SeatDailyCloses(context.Context, time.Time, time.Time, []SeatRecord) (map[string][]market.DayBar, error)
+}
+
+func (u *Usecase) aggregateSeatStats(ctx context.Context, now time.Time, split bool) ([]SeatStatRow, error) {
 	day := market.DateOf(now)
 	lookback := seatLookback
 	window := u.openDays(ctx, day, lookback) // 倒序：[0] 最新
 	if len(window) == 0 {
-		return nil
+		return nil, nil
 	}
 	asc := make([]time.Time, len(window))
 	for i, d := range window {
@@ -772,14 +825,19 @@ func (u *Usecase) SeatStatsClose(ctx context.Context, now time.Time) error {
 	}
 	seats, err := u.repo.LhbSeatRange(ctx, asc[0], day.AddDate(0, 0, 1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(seats) == 0 {
-		return nil
+		return nil, nil
 	}
-	hist, err := u.repo.DailyHistory(ctx, day.AddDate(0, 0, 1), lookback)
+	var hist map[string][]market.DayBar
+	if reader, ok := u.repo.(seatHistoryReader); split && ok {
+		hist, err = reader.SeatDailyCloses(ctx, asc[0], day.AddDate(0, 0, 1), seats)
+	} else {
+		hist, err = u.repo.DailyHistory(ctx, day.AddDate(0, 0, 1), lookback)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// close[sym][dayKey] = 1d 收盘（≤0 当缺失，不产键）
 	close := make(map[string]map[string]float64, len(hist))
@@ -795,21 +853,31 @@ func (u *Usecase) SeatStatsClose(ctx context.Context, now time.Time) error {
 	type acc struct {
 		sample, sampleT5 int
 		r1, r5           []float64
+		netBuy           float64
 	}
-	aggs := map[string]*acc{}
-	order := make([]string, 0)
+	type seatKey struct{ name, scope string }
+	aggs := map[seatKey]*acc{}
+	order := make([]seatKey, 0)
 	for _, rec := range seats {
 		name := rec.Seat
 		if name == "" {
 			continue
 		}
-		a, ok := aggs[name]
+		k := seatKey{name: name}
+		if split {
+			k.scope = seatScope(rec.Reason)
+			if _, valid := idx[keyDay(rec.Day)]; !valid || k.scope == "" {
+				continue
+			}
+		}
+		a, ok := aggs[k]
 		if !ok {
 			a = &acc{}
-			aggs[name] = a
-			order = append(order, name)
+			aggs[k] = a
+			order = append(order, k)
 		}
 		a.sample++
+		a.netBuy += rec.NetBuy
 		i, ok := idx[keyDay(rec.Day)]
 		if !ok {
 			continue // 防御：查询口径外记录本不应出现
@@ -831,25 +899,23 @@ func (u *Usecase) SeatStatsClose(ctx context.Context, now time.Time) error {
 		}
 	}
 	rows := make([]SeatStatRow, 0, len(order))
-	for _, name := range order {
-		a := aggs[name]
+	for _, k := range order {
+		a := aggs[k]
 		w1, g1, m1 := statTriple(a.r1)
 		w5, g5, m5 := statTriple(a.r5)
+		var net *float64
+		if split {
+			net = &a.netBuy
+		}
 		rows = append(rows, SeatStatRow{
-			Seat: name, AsOf: day, Lookback: lookback,
+			Seat: k.name, Scope: k.scope, NetBuy: net, AsOf: day, Lookback: lookback,
 			Sample: a.sample, SampleT5: a.sampleT5,
 			WinRateT1: w1, AvgRetT1: g1, MedRetT1: m1,
 			WinRateT5: w5, AvgRetT5: g5, MedRetT5: m5,
 			Source: SourceMarketAgg,
 		})
 	}
-	if err := u.repo.SaveSeatStats(ctx, rows); err != nil {
-		return err
-	}
-	if err := u.SyncLhbSeatProfiles(ctx, now, rows); err != nil {
-		u.log.Warnf("sync lhb_seat_profiles: %v", err)
-	}
-	return nil
+	return rows, nil
 }
 
 // SeatStatsReport 是席位胜率快照读结果。
@@ -862,6 +928,10 @@ type SeatStatsReport struct {
 
 // SeatStatsSnapshot 读某基准日的席位胜率落库行（只读，不实算）。
 func (u *Usecase) SeatStatsSnapshot(ctx context.Context, day time.Time, top int) (*SeatStatsReport, error) {
+	return u.SeatStatsByScope(ctx, day, top, false)
+}
+
+func (u *Usecase) SeatStatsByScope(ctx context.Context, day time.Time, top int, split bool) (*SeatStatsReport, error) {
 	if top <= 0 {
 		top = 50
 	}
@@ -869,7 +939,13 @@ func (u *Usecase) SeatStatsSnapshot(ctx context.Context, day time.Time, top int)
 		top = 200
 	}
 	report := &SeatStatsReport{Day: day, AsOf: u.now()}
-	rows, err := u.repo.SeatStatsRows(ctx, day)
+	var rows []SeatStatRow
+	var err error
+	if split {
+		rows, err = u.aggregateSeatStats(ctx, day, true)
+	} else {
+		rows, err = u.repo.SeatStatsRows(ctx, day)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -881,12 +957,21 @@ func (u *Usecase) SeatStatsSnapshot(ctx context.Context, day time.Time, top int)
 		if rows[i].Sample != rows[j].Sample {
 			return rows[i].Sample > rows[j].Sample
 		}
-		return rows[i].SampleT5 > rows[j].SampleT5
+		if rows[i].SampleT5 != rows[j].SampleT5 {
+			return rows[i].SampleT5 > rows[j].SampleT5
+		}
+		if rows[i].Seat != rows[j].Seat {
+			return rows[i].Seat < rows[j].Seat
+		}
+		return rows[i].Scope < rows[j].Scope
 	})
-	if len(rows) > top {
-		rows = rows[:top]
+	counts := make(map[string]int)
+	for _, row := range rows {
+		if counts[row.Scope] < top {
+			report.Rows = append(report.Rows, row)
+			counts[row.Scope]++
+		}
 	}
-	report.Rows = rows
 	return report, nil
 }
 

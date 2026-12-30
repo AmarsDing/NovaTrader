@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"server/pkg/privatefile"
 	"server/pkg/productmode"
 )
 
@@ -201,7 +202,7 @@ func EnsureInitialPassword(s *Settings, path string) (string, error) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return "", err
 			}
-			if err := os.WriteFile(path, []byte(password+"\n"), 0o600); err != nil {
+			if err := privatefile.WriteNew(path, []byte(password+"\n")); err != nil {
 				return "", err
 			}
 		}

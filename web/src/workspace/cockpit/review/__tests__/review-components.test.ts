@@ -68,6 +68,7 @@ vi.mock('@/api/http', async (importOriginal) => {
   }
 })
 
+import { ApiError } from '@/api/http'
 import { attributePnl } from '@/view/journal-view'
 import ReviewJournal from '../../ReviewJournal.vue'
 import ReviewReplay from '../../ReviewReplay.vue'
@@ -209,6 +210,10 @@ describe('W4-E · LiveArenaBoard 两级钻取与 20 日 SIM 准入进度', () =>
     expect(w.text()).toContain('首板弱转强')
     expect(w.text()).toContain('14/20d')
     expect(w.text()).toContain('D#901')
+    const scope = w.get('.arena__scope-meta')
+    expect(scope.text()).toContain('策略独立曲线')
+    expect(scope.text()).toContain('策略指标 · 回测')
+    expect(scope.text()).toContain('模型曲线与指标 · 影子信号')
 
     const decBtn = w.findAll('button.dec-link').find((b) => b.text() === 'D#901')
     expect(decBtn).toBeTruthy()
@@ -305,6 +310,11 @@ describe('W4-E · OverrideAlphaCard 四象限归因', () => {
   it('完整渲染四象限计数与归因码汇总', async () => {
     const w = mount(OverrideAlphaCard)
     await flushPromises()
+    expect(mocks.getOverrideAlpha).toHaveBeenCalledWith({ targetType: undefined, limit: 50 })
+    expect(w.get('.oa__scope-meta').text()).toBe('全账本 · 最近 50 条')
+    await w.setProps({ book: 'LIVE', windowDays: 20 })
+    await flushPromises()
+    expect(w.get('.oa__scope-meta').text()).toBe('全账本 · 最近 50 条')
     expect(w.text()).toContain('有效否决 · Veto Alpha')
     expect(w.text()).toContain('错失牛股 · Missed Gain')
     expect(w.text()).toContain('人机双赢 · Dual-Win')
@@ -350,6 +360,30 @@ describe('W4-E · WhatIfSandbox 交互压力推演与离线降级', () => {
     await techBtn!.trigger('click')
     await flushPromises()
     expect(techBtn!.attributes('aria-pressed')).toBe('true')
+    w.unmount()
+  })
+
+  it('403 回执在空仓和演练组合中均可见，重试成功后解除提示', async () => {
+    const reason = '当前账号仍是公开的默认口令，请先在「访问与安全」修改口令再操作'
+    mocks.listPositions.mockResolvedValue([])
+    mocks.runWhatIf.mockRejectedValue(new ApiError(reason, 403))
+    const w = mount(WhatIfSandbox)
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain(reason)
+    expect(w.text()).toContain('无持仓样本')
+    await w.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('HTTP 403')
+    expect(w.get('[role="alert"]').text()).toContain(reason)
+    expect(w.text()).toContain('本地预演')
+    expect(w.text()).toContain('688981')
+    expect(w.text()).not.toContain('离线降级')
+    mocks.runWhatIf.mockResolvedValue({ positions: [], recommendations: [], note: '服务端演算完成' })
+    await w.findAll('button').find((b) => b.text() === '演算压力')!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('服务端演算完成')
+    expect(w.text()).not.toContain(reason)
+    expect(w.find('[role="alert"]').exists()).toBe(false)
     w.unmount()
   })
 

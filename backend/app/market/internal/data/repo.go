@@ -30,10 +30,12 @@ import (
 )
 
 // batchSize 控制每条 INSERT 的行数，避免超过 PostgreSQL 65535 个参数上限。
-const batchSize = 1000
+const batchSize = 240
 
 // SourceAgg 是本服务由分钟线合成的日线来源名。
 const SourceAgg = "market_agg"
+
+const sourcePartial = "market_partial"
 
 // Repo 实现 biz.Repo。
 type Repo struct {
@@ -86,9 +88,11 @@ func i64(p *int64) int64 {
 }
 
 // barOK 报告一行是不是完整 K 线：OHLC 缺一即不完整。
-// 写入侧（datahub CheckBars）已拦非正价，所以库里 NULL 价 = 写入不完整，而不是「价是 0」；
-// 不完整行不得伪装成 0 价混进指标序列，读取时整行跳过。
+// 无成交分钟（含旧档案中带参考价的零成交格）只供完整性质检，不能向行情和指标提供虚拟价格。
 func barOK(row *ent.MarketData) bool {
+	if row.Freq == "1m" && (row.Volume == nil || *row.Volume <= 0 || row.Amount == nil || *row.Amount <= 0) {
+		return false
+	}
 	return row.Open != nil && row.High != nil && row.Low != nil && row.Close != nil
 }
 
@@ -147,7 +151,8 @@ func (r *Repo) StockBasic(ctx context.Context, symbol string) (biz.StockBasicRow
 func toDayBar(row *ent.MarketData) market.DayBar {
 	return market.DayBar{
 		Symbol: row.Symbol, Time: row.BarTime.In(tradecal.Shanghai()),
-		Open: f64(row.Open), High: f64(row.High), Low: f64(row.Low), Close: f64(row.Close),
+		Incomplete: row.Source == sourcePartial || row.Source == "tdx_bj_total",
+		Open:       f64(row.Open), High: f64(row.High), Low: f64(row.Low), Close: f64(row.Close),
 		PreClose: f64(row.PreClose), Volume: i64(row.Volume), Amount: f64(row.Amount), Adj: row.AdjFactor,
 	}
 }
@@ -263,7 +268,8 @@ func (r *Repo) SaveMinuteBars(ctx context.Context, bars []market.Bar, adj map[st
 				SetVolume(b.Volume).SetAmount(b.Amount).SetAdjFactor(a).SetSource(SourceAgg))
 		}
 		return r.db.MarketData.CreateBulk(creates...).
-			OnConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq).
+			OnConflict(entsql.ConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq),
+				entsql.UpdateWhere(entsql.And(entsql.ExprP("market_data.source = excluded.source"), entsql.ExprP("(market_data.open,market_data.high,market_data.low,market_data.close,market_data.volume,market_data.amount,market_data.adj_factor) IS DISTINCT FROM (excluded.open,excluded.high,excluded.low,excluded.close,excluded.volume,excluded.amount,excluded.adj_factor)")))).
 			UpdateNewValues().Exec(ctx)
 	})
 }
@@ -277,18 +283,25 @@ func (r *Repo) SaveDailyIfAbsent(ctx context.Context, bars []market.DayBar) erro
 			if a <= 0 {
 				a = 1
 			}
+			source := SourceAgg
+			if b.Incomplete {
+				source = sourcePartial
+			}
 			c := r.db.MarketData.Create().
 				SetSymbol(b.Symbol).SetBarTime(market.DateOf(b.Time)).SetFreq("1d").
 				SetOpen(b.Open).SetHigh(b.High).SetLow(b.Low).SetClose(b.Close).
-				SetVolume(b.Volume).SetAmount(b.Amount).SetAdjFactor(a).SetSource(SourceAgg)
+				SetVolume(b.Volume).SetAmount(b.Amount).SetAdjFactor(a).SetSource(source)
 			if b.PreClose > 0 {
 				c.SetPreClose(b.PreClose)
 			}
 			creates = append(creates, c)
 		}
 		return r.db.MarketData.CreateBulk(creates...).
-			OnConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq).
-			DoNothing().Exec(ctx)
+			OnConflict(entsql.ConflictColumns(marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldFreq),
+				entsql.UpdateWhere(entsql.And(
+					entsql.ExprP("market_data.source = '"+sourcePartial+"'"),
+					entsql.ExprP("excluded.source = '"+SourceAgg+"'")))).
+			UpdateNewValues().Exec(ctx)
 	})
 }
 
@@ -526,7 +539,7 @@ func (r *Repo) MoneyFlows(ctx context.Context, day time.Time, n int) (map[string
 	by := map[string][]item{}
 	for _, row := range rows {
 		by[row.Symbol] = append(by[row.Symbol], item{
-			day: row.TradeDate,
+			day:  row.TradeDate,
 			flow: flowOf(row),
 		})
 	}
@@ -618,6 +631,9 @@ func (r *Repo) OverseasMappings(ctx context.Context) ([]market.Mapping, error) {
 // Bars 从 end 往前取 limit 根，按时间升序返回。
 func (r *Repo) Bars(ctx context.Context, symbol, freq string, start, end time.Time, limit int) ([]biz.BarRow, error) {
 	q := r.db.MarketData.Query().Where(marketdata.SymbolEQ(symbol), marketdata.FreqEQ(freq))
+	if freq == "1m" {
+		q = q.Where(marketdata.VolumeGT(0), marketdata.AmountGT(0), marketdata.OpenNotNil(), marketdata.HighNotNil(), marketdata.LowNotNil(), marketdata.CloseNotNil())
+	}
 	if !start.IsZero() {
 		q = q.Where(marketdata.BarTimeGTE(start))
 	}
@@ -850,6 +866,9 @@ func (r *Repo) BarsMulti(ctx context.Context, symbols []string, freq string, sta
 		return nil, nil
 	}
 	q := r.db.MarketData.Query().Where(marketdata.SymbolIn(symbols...), marketdata.FreqEQ(freq))
+	if freq == "1m" {
+		q = q.Where(marketdata.VolumeGT(0), marketdata.AmountGT(0), marketdata.OpenNotNil(), marketdata.HighNotNil(), marketdata.LowNotNil(), marketdata.CloseNotNil())
+	}
 	if !start.IsZero() {
 		q = q.Where(marketdata.BarTimeGTE(start))
 	}

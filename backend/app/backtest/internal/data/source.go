@@ -13,7 +13,9 @@ import (
 	"server/ent/stockbasic"
 	"server/ent/stockdailybasic"
 	"server/ent/tradecalendar"
+	"server/pkg/ashare"
 	"server/pkg/backtest"
+	"server/pkg/market"
 	"server/pkg/tradecal"
 )
 
@@ -53,6 +55,7 @@ func (s *Source) TradingDays(ctx context.Context, from, to time.Time) ([]time.Ti
 }
 
 type barRow struct {
+	Source   string    `json:"source"`
 	Symbol   string    `json:"symbol"`
 	BarTime  time.Time `json:"bar_time"`
 	Open     *float64  `json:"open"`
@@ -65,6 +68,27 @@ type barRow struct {
 	PreClose *float64  `json:"pre_close"`
 }
 
+// 只有完整序列经日量验证后产生的无成交记录才能用于检查时间连续性。
+// 禁止将无成交分钟转换成可供策略观察的零价或上一笔价格。
+func (r barRow) nonTrade() bool {
+	return (r.Source == "sina_zero" || r.Source == "tape_zero" || r.Source == "dw_zero") && r.Volume != nil && *r.Volume == 0 && r.Amount != nil && *r.Amount == 0 && r.Open == nil && r.High == nil && r.Low == nil && r.Close == nil
+}
+func stripNonTrades(out map[string][]backtest.MinBar) {
+	for symbol, bars := range out {
+		n := 0
+		for _, b := range bars {
+			if b.Open > 0 && b.Volume > 0 && b.Amount > 0 {
+				bars[n] = b
+				n++
+			}
+		}
+		if n == 0 {
+			delete(out, symbol)
+		} else {
+			out[symbol] = bars[:n:n]
+		}
+	}
+}
 func (r barRow) ok() bool {
 	return r.Open != nil && r.High != nil && r.Low != nil && r.Close != nil && *r.Open > 0 && *r.Close > 0
 }
@@ -77,7 +101,7 @@ func val[T int64 | float64](p *T) T {
 }
 
 var barFields = []string{
-	marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldOpen, marketdata.FieldHigh, marketdata.FieldLow,
+	marketdata.FieldSource, marketdata.FieldSymbol, marketdata.FieldBarTime, marketdata.FieldOpen, marketdata.FieldHigh, marketdata.FieldLow,
 	marketdata.FieldClose, marketdata.FieldVolume, marketdata.FieldAmount, marketdata.FieldAdjFactor, marketdata.FieldPreClose,
 }
 
@@ -109,6 +133,9 @@ func (s *Source) DailyBars(ctx context.Context, from, to time.Time) (map[string]
 		}
 		lo = hi
 	}
+	if err := s.addBenchmark(ctx, backtest.Day(from), end, out); err != nil {
+		return nil, err
+	}
 	for sym, bars := range out {
 		sort.SliceStable(bars, func(i, j int) bool { return bars[i].Day.Before(bars[j].Day) })
 		out[sym] = bars
@@ -134,7 +161,11 @@ func (s *Source) MinuteBars(ctx context.Context, day time.Time, symbols []string
 			return nil, err
 		}
 		for _, r := range rows {
-			if !r.ok() {
+			if r.nonTrade() {
+				out[r.Symbol] = append(out[r.Symbol], backtest.MinBar{Time: r.BarTime.In(tradecal.Shanghai())})
+				continue
+			}
+			if !r.ok() || !validBar(*r.Open, *r.High, *r.Low, *r.Close) || r.Volume == nil || r.Amount == nil || *r.Volume < 0 || *r.Amount < 0 {
 				continue
 			}
 			out[r.Symbol] = append(out[r.Symbol], backtest.MinBar{
@@ -143,7 +174,89 @@ func (s *Source) MinuteBars(ctx context.Context, day time.Time, symbols []string
 			})
 		}
 	}
+	for _, sym := range symbols {
+		if bars := out[sym]; len(bars) > 0 && !continuousBars(lo, bars, hi) {
+			return nil, fmt.Errorf("%s %s 分钟不完整，不能用于撮合", sym, lo.Format("2006-01-02"))
+		}
+	}
+	if len(symbols) > 0 {
+		if err := s.checkMinuteTotals(ctx, lo, symbols, out); err != nil {
+			return nil, err
+		}
+	}
+	stripNonTrades(out)
 	return out, nil
+}
+
+// 分钟序列一个时点都没有时，不能直接认作停牌。只用日线做数据校验，绝不把收盘值传给盘中决策。
+func (s *Source) checkMinuteTotals(ctx context.Context, day time.Time, symbols []string, bySymbol map[string][]backtest.MinBar) error {
+	q := s.client.MarketData.Query().Where(marketdata.FreqEQ("1d"), marketdata.BarTimeEQ(backtest.Day(day)), marketdata.VolumeGT(0))
+	if len(symbols) > 0 {
+		q = q.Where(marketdata.SymbolIn(symbols...))
+	}
+	var rows []barRow
+	if err := q.Select(barFields...).Scan(ctx, &rows); err != nil {
+		return err
+	}
+	return validateMinuteTotals(day, rows, bySymbol)
+}
+
+// 除成交明细外，旧档案还含有带参考价的零量格。它们只能用于判定网格连续性，
+// 不参与 OHLC、成交均价和回测撮合。没有日线却出现成交时也必须拒绝。
+func validateMinuteTotals(day time.Time, rows []barRow, bySymbol map[string][]backtest.MinBar) error {
+	seen := make(map[string]bool, len(rows))
+	for _, d := range rows {
+		if !ashare.IsAStock(d.Symbol) {
+			continue
+		}
+		bars := bySymbol[d.Symbol]
+		if seen[d.Symbol] || len(bars) != 240 || !d.ok() || d.Volume == nil || d.Amount == nil || d.Source == "market_partial" || d.Source == "tdx_bj_total" {
+			return fmt.Errorf("%s %s 缺少可核验的日线或分钟，禁止用于回测", d.Symbol, day.Format("2006-01-02"))
+		}
+		seen[d.Symbol] = true
+		p := []float64{*d.Open, *d.High, *d.Low, *d.Close, float64(*d.Volume), *d.Amount}
+		active := make([][]float64, 0, len(bars))
+		for i, b := range bars {
+			if b.Volume == 0 && b.Amount == 0 {
+				continue
+			}
+			active = append(active, []float64{float64(i), b.Open, b.High, b.Low, b.Close, float64(b.Volume), b.Amount})
+		}
+		// 有独立收盘加权凭据时，收盘价可以与最后成交不同。日线仍需满足自身价域。
+		if (d.Source == "l2_close_vwap" || d.Source == "l2_tdx_vwap") && len(active) > 0 && market.ValidTradedBar(p) && active[len(active)-1][0] < 237 {
+			p[3] = active[len(active)-1][4]
+		}
+		if err := market.CheckSession(p, active); err != nil {
+			return fmt.Errorf("%s %s 分钟与日线无法核平，禁止用于回测: %w", d.Symbol, day.Format("2006-01-02"), err)
+		}
+	}
+	for sym, bars := range bySymbol {
+		if seen[sym] || !ashare.IsAStock(sym) {
+			continue
+		}
+		for _, b := range bars {
+			if b.Volume != 0 || b.Amount != 0 {
+				return fmt.Errorf("%s %s 有分钟成交但缺少日线，禁止用于回测", sym, day.Format("2006-01-02"))
+			}
+		}
+	}
+	return nil
+}
+
+func continuousBars(day time.Time, bars []backtest.MinBar, cutoff time.Time) bool {
+	i := 0
+	for slot := market.DateOf(day).Add(570 * time.Minute); !slot.Add(time.Minute).After(cutoff); {
+		if i >= len(bars) || !bars[i].Time.Equal(slot) {
+			return false
+		}
+		i++
+		next, ok := market.NextSlot(slot)
+		if !ok {
+			break
+		}
+		slot = next
+	}
+	return len(bars) == i
 }
 
 func (s *Source) Names(ctx context.Context) (map[string][]backtest.NameSpan, error) {
@@ -158,6 +271,9 @@ func (s *Source) Names(ctx context.Context) (map[string][]backtest.NameSpan, err
 			sp.End = backtest.Day(*r.EndDate)
 		}
 		out[r.Symbol] = append(out[r.Symbol], sp)
+	}
+	if err := s.addObservedNames(ctx, out); err != nil {
+		return nil, err
 	}
 	for sym, spans := range out {
 		sort.Slice(spans, func(i, j int) bool { return spans[i].Start.Before(spans[j].Start) })
